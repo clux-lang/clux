@@ -1,0 +1,50 @@
+#ifndef _H_SEMA_PASS_CTX_
+#define _H_SEMA_PASS_CTX_
+#include "core/allocator.h"
+#include "core/vec.h"
+#include "engine/context.h"
+#include "parser/node.h"
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* pass ctx：归一化管线单 pass 的运行上下文（delta-design 3.1）。
+   runner 在每个 pass 边界栈上构建、随 pass 生灭；实现（pipeline.c）
+   同文件承载 pass arena 的建/销与合成名渲染。 */
+
+/* pass arena：单 pass 产物树的分配通道（delta-design 2.2 per-pass
+   arena 链）——pass N 读 arena_{N-1}、产树写 arena_N，pass 边界销毁
+   arena_{N-1}（峰值恒 2 树）。B0 以"登记-逐释"实现：块内存逐块经
+   allocator_t 统一通道分配（保持泄露检测完整性），destroy 时逐块
+   释放；后续批次如需 chunk 化在实现内部替换，本接口不变。 */
+typedef struct _pass_arena_t {
+  allocator_t *channel; /* 块内存统一通道（ctx allocator，借用） */
+  vec_t *blocks;        /* 本 arena 产出的块（destroy 逐块释放） */
+  int serial;           /* 建/销序号（测试 seam：观测链交替协议） */
+} pass_arena_t;
+
+pass_arena_t *pass_arena_create(allocator_t *channel, int serial);
+void pass_arena_destroy(pass_arena_t **arena);
+void *pass_arena_alloc(pass_arena_t *arena, size_t size);
+size_t pass_arena_block_count(const pass_arena_t *arena);
+int pass_arena_serial(const pass_arena_t *arena);
+
+typedef struct _pass_ctx_t {
+  int pass_id; /* 1..9（S1..S9） */
+  /* 本 pass 合成名自增 id：每 pass 从 0 独立起计数（先 ++ 再取号），
+     语义域隔离防跨 pass 撞名（delta-spec 5.10.3 场景 3）。 */
+  size_t synth_seq;
+  pass_arena_t *arena;    /* 本 pass 产树 arena（runner 建/销） */
+  clux_context_t *engine; /* ctx 借用：diag/类型表只读通道，错误经
+                             clux_context_diag 上报 */
+} pass_ctx_t;
+
+/* 合成名渲染：prefix$N（'$' 中缀连接，名字合成三分法 §1.3）。N 走
+   本 pass 独立 synth_seq。文本分配进本 pass arena（随 arena 生灭）；
+   需要跨 arena 存活的永久名由 S9 纯克隆时 intern 进产物 program 的
+   strings 表。返回 NULL = arena 分配失败。 */
+char *pass_synth_name(pass_ctx_t *ctx, const char *prefix);
+#ifdef __cplusplus
+}
+#endif
+#endif

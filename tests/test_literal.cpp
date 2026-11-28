@@ -570,6 +570,7 @@ TEST(LiteralNumericTest, AttachesParent) {
       .filename = "test.clux",
       .begin = {.offset = src, .column = 1, .line = 1},
       .end = {.offset = src, .column = 1, .line = 1},
+      .synthetic = 0,
   };
   node_t *parent = create_node(a, CLUX_NODE_PROGRAM);
   node_set_location(parent, &ploc);

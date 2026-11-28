@@ -257,6 +257,7 @@ TEST(ParserTest, PushErrorAppends) {
       .filename = "test.clux",
       .begin = {.offset = "", .column = 1, .line = 1},
       .end = {.offset = "", .column = 1, .line = 1},
+      .synthetic = 0,
   };
   clux_error_t *e1 = create_error(a, &loc, "first");
   clux_error_t *e2 = create_error(a, &loc, "second");

@@ -25,3 +25,11 @@ bool location_is(const location_t *loc, const char *str) {
   }
   return true;
 }
+void location_mark_synthetic(location_t *loc) {
+  if (loc) {
+    loc->synthetic = 1;
+  }
+}
+bool location_is_synthetic(const location_t *loc) {
+  return loc && loc->synthetic != 0;
+}
