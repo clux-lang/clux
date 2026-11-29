@@ -812,15 +812,9 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
         idx++; /* 普通 var/import/extern：不安装（引用即报错语义保持） */
         continue;
       }
-      if (is_comptime && !stmt_var_node_get_value(stmt)) {
-        node_t *name_node = stmt_var_node_get_name(stmt);
-        clux_context_diag(engine,
-                          CLUX_DIAG_ERROR,
-                          node_get_location(stmt),
-                          "comptime variable requires an initializer");
-        (void)name_node;
-        goto fail;
-      }
+      /* comptime var 声明形态（comptime var a: T;，5.14 规则 5）：放行
+         经 exec_node 走 exec 声明通道（TDZ 注册进 exec-1），不报错；
+         编译期 TDZ 检查由 exec 求值通道的消费检查报错后经下方转发。 */
       clux_value_t *value = exec_node(exec1, stmt);
       if (phase_a_fwd_exec1_diag(ctx, exec1, stmt)) {
         goto fail;
@@ -829,7 +823,9 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
         phase_a_value_diag(ctx, stmt, value);
         goto fail;
       }
-      if (is_comptime) {
+      /* names 表只收定义形态（有初值）：声明（TDZ）不折叠——引用在
+         定义前经消费检查报编译期 TDZ，定义后正常折叠。 */
+      if (is_comptime && stmt_var_node_get_value(stmt)) {
         node_t *name_node = stmt_var_node_get_name(stmt);
         char *name = location_get(node_get_location(name_node), channel);
         if (!name || !value) {

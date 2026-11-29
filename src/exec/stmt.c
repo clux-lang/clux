@@ -184,6 +184,23 @@ clux_value_t *exec_stmt_var(clux_context_t *ctx, node_t *node) {
         return value;
       }
     }
+    /* 声明/定义分离（5.14 规则 3）：定义点遇本层同名 TDZ 声明 = 首赋值
+       补完。类型标注可省——assign 按声明类型 safe_cast，与 `a = 1;`
+       语句通道语义一致；本层非 TDZ 命中 = 重复定义拒绝；不同层是遮蔽，
+       走 declare_value 正常登记。 */
+    clux_scope_t *scope = clux_context_get_scope(ctx);
+    if (scope && clux_scope_defined_here(scope, name)) {
+      clux_value_t *declared = clux_scope_get(scope, name);
+      if (clux_value_is_tdz(declared)) {
+        value = clux_context_assign(ctx, declared, value, loc);
+        allocator_free(allocator, (void **)&name);
+        return value;
+      }
+      clux_value_t *err = clux_context_create_error_message(
+          ctx, loc, "duplicate declaration '%s'", name);
+      allocator_free(allocator, (void **)&name);
+      return err;
+    }
     value = clux_context_declare_value(ctx, value, name, loc);
   }
   allocator_free(allocator, (void **)&name);

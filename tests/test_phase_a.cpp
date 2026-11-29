@@ -124,8 +124,10 @@ TEST(PhaseAErrorTest, RejectsNonLiteralComptimeValue) {
   golden_env_destroy(&env);
 }
 
-/* 无初值 comptime var：语义期直接报错（旧 sema 同文案语义）。 */
-TEST(PhaseAErrorTest, RejectsInitializerlessComptimeVar) {
+/* 无标注 comptime var 声明（comptime var n;）：声明通道要求类型标注
+   （5.14 规则 5——声明登记类型不折叠），exec 声明通道报错经 phase_a
+   转发。 */
+TEST(PhaseAErrorTest, RejectsAnnotationlessComptimeVarDeclaration) {
   golden_env_t env;
   golden_env_create(&env);
   allocator_t *a = env.a;
@@ -138,10 +140,63 @@ TEST(PhaseAErrorTest, RejectsInitializerlessComptimeVar) {
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
   EXPECT_NE(diag, nullptr);
   if (diag) {
-    EXPECT_NE(strstr(string_get_data(diag), "initializer"), nullptr);
+    EXPECT_NE(strstr(string_get_data(diag), "type annotation"), nullptr);
     delete_string(&diag);
   }
   delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 编译期 TDZ（delta-spec 5.14 规则 5 验收）：声明后、定义前引用
+   comptime var → exec 求值通道消费检查报错，phase_a 转发后语义期失败。 */
+TEST(PhaseAErrorTest, RejectsComptimeUseBeforeDefinition) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a,
+      "e.clux",
+      "comptime var a: i32;\ncomptime var b = a;\ncomptime var a = 1;\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "before initialization"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* comptime var 声明/定义分离（5.14 规则 5）：声明语句（无初值）登记
+   类型不折叠，定义语句首赋值补完进折叠表；两条语句均摘除，引用点
+   按定义值折叠。 */
+TEST(PhaseAGoldenTest, FoldsComptimeVarDeclDefPair) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "comptime var a: i32;\ncomptime var a = 41 + 1;\nvar u = a;\n",
+              "var u = 42i32;\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 无体 func 声明安装签名 + 无体 type 前向声明（5.14 规则 3/4）：
+   声明/定义对经 exec-1 原地补完，语句本体全数保留（声明+定义均不
+   摘除——只摘 comptime var）。 */
+TEST(PhaseAGoldenTest, KeepsFuncAndTypeDeclDefPairs) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func f(x: i32): i32;\nfunc f(x: i32): i32 { return x; }\n"
+              "type T;\ntype T = i32;\n",
+              "func f(x: i32): i32;\nfunc f(x: i32): i32 {\n  return x;\n}\n"
+              "type T;\ntype T = i32;\n",
+              1);
   golden_env_destroy(&env);
 }
 
