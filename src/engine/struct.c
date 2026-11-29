@@ -25,6 +25,10 @@ typedef struct _clux_struct_meta_t {
   size_t subtype_count;
   bool installed; /* 三表安装只允许一次（全空也置位） */
   void *tables_block;
+  size_t capacity;   /* deferred 路径字段块容量（常规路径 = count） */
+  bool fields_owned; /* 字段表独立块（deferred 增长路径）才释放 */
+  bool alias_placeholder; /* 别名前向声明占位壳（type A;）——struct 定义
+                             补完通道不得误消费 */
 } clux_struct_meta_t;
 
 static clux_struct_meta_t *struct_meta(clux_type_t *type) {
@@ -454,6 +458,10 @@ static void struct_delete_meta(clux_type_t *self) {
   }
   allocator_t *allocator = clux_type_get_allocator(self);
   allocator_free(allocator, &meta->tables_block);
+  /* deferred 路径字段表是独立块，须单独释放；常规连体块随 meta 释放。 */
+  if (meta->fields_owned) {
+    allocator_free(allocator, (void **)&meta->fields);
+  }
 }
 
 static clux_vtable_t g_struct_vtable = {
@@ -518,11 +526,13 @@ bool clux_struct_type_install(clux_type_t *self,
    attribute/method/subtype 是类型命名空间成员，不参与 Data 布局。
    字段表一次定局（布局即时 seal），三表留空待 install——两阶段构造
    适配方法签名引用 struct 自身（壳先按名 define）。 */
-static clux_type_t *
-struct_type_create_from_fields(allocator_t *allocator,
-                               const char *name,
-                               const clux_struct_field_t *fields,
-                               size_t field_count) {
+/* 布局计算（建壳与 deferred seal 共用）：字段按声明序顺序平铺（各自按
+   自身对齐取偏移），align = max(字段 align)，size = round_up(平铺末尾,
+   align)，零字段 size 定 1（有大小才有地址与内存分配）。 */
+static void struct_layout_compute(const clux_struct_field_t *fields,
+                                  size_t field_count,
+                                  size_t *out_size,
+                                  size_t *out_align) {
   size_t align = 1;
   for (size_t idx = 0; idx < field_count; idx++) {
     size_t field_align = clux_type_get_align(fields[idx].type);
@@ -542,6 +552,18 @@ struct_type_create_from_fields(allocator_t *allocator,
   if (field_count == 0) {
     size = 1;
   }
+  *out_size = size;
+  *out_align = align;
+}
+
+static clux_type_t *
+struct_type_create_from_fields(allocator_t *allocator,
+                               const char *name,
+                               const clux_struct_field_t *fields,
+                               size_t field_count) {
+  size_t size = 0;
+  size_t align = 1;
+  struct_layout_compute(fields, field_count, &size, &align);
   clux_type_t *type = create_clux_type(
       allocator, CLUX_TYPE_STRUCT, name, size, align, get_clux_struct_vtable());
   /* meta 与字段表连体单块分配：delete_clux_type 释放 meta 本体即整块释放 */
@@ -563,8 +585,102 @@ struct_type_create_from_fields(allocator_t *allocator,
   meta->subtype_count = 0;
   meta->installed = false;
   meta->tables_block = NULL;
+  meta->capacity = field_count;
+  meta->fields_owned = false;
+  meta->alias_placeholder = false;
   clux_type_seal(type); /* 布局即时定局：构造完成即完整 */
   return type;
+}
+
+/* deferred 壳（5.14 前向声明）：无体声明注册的未 seal 空壳，布局待
+   定义补完时经 add_field 填充 + seal 冻结。size/align 在 seal 前为 0，
+   只允许出现在指针位置（seal 完整性门禁拦截值位置使用）。 */
+clux_type_t *create_clux_struct_type_deferred(allocator_t *allocator,
+                                              const char *name) {
+  clux_type_t *type = create_clux_type(
+      allocator, CLUX_TYPE_STRUCT, name, 0, 0, get_clux_struct_vtable());
+  clux_struct_meta_t *meta = clux_type_create_meta(type, sizeof(*meta));
+  meta->fields = NULL;
+  meta->count = 0;
+  meta->attrs = NULL;
+  meta->attr_count = 0;
+  meta->methods = NULL;
+  meta->method_count = 0;
+  meta->subtypes = NULL;
+  meta->subtype_count = 0;
+  meta->installed = false;
+  meta->tables_block = NULL;
+  meta->capacity = 0;
+  meta->fields_owned = true;
+  meta->alias_placeholder = false;
+  return type;
+}
+
+/* 别名前向声明占位标记（5.14 规则 4）：type A; 复用 deferred 壳作
+   "名字已注册、目标未定局"的占位载体，标记区分 struct 前向声明壳——
+   struct 定义补完（add_field + seal）与别名定义补完（data 块原地切换
+   目标）按标记各走各的通道，交叉组合一律按重复声明拒绝。 */
+void clux_struct_type_mark_alias_placeholder(clux_type_t *self) {
+  clux_struct_meta_t *meta = self ? struct_meta(self) : NULL;
+  if (meta) {
+    meta->alias_placeholder = true;
+  }
+}
+
+bool clux_struct_type_is_alias_placeholder(clux_type_t *self) {
+  clux_struct_meta_t *meta = self ? struct_meta(self) : NULL;
+  return meta ? meta->alias_placeholder : false;
+}
+
+/* deferred 壳字段填充：已 seal / 重名 / 空字段拒绝。字段块几何扩容
+   （首次分配 4，其后倍增），name/type 由调用方保证生命周期
+   （context 路径经 strs 驻留）。 */
+bool clux_struct_type_add_field(clux_type_t *self,
+                                allocator_t *allocator,
+                                const clux_struct_field_t *field) {
+  clux_struct_meta_t *meta = self ? struct_meta(self) : NULL;
+  if (!meta || clux_type_is_seal(self) || !field || !field->name) {
+    return false;
+  }
+  for (size_t idx = 0; idx < meta->count; idx++) {
+    if (strcmp(meta->fields[idx].name, field->name) == 0) {
+      return false;
+    }
+  }
+  if (meta->count == meta->capacity) {
+    size_t next = meta->capacity > 0 ? meta->capacity * 2 : 4;
+    allocator_t *own = allocator ? allocator : clux_type_get_allocator(self);
+    clux_struct_field_t *block =
+        (clux_struct_field_t *)allocator_alloc(own, next * sizeof(*block));
+    if (!block) {
+      return false;
+    }
+    if (meta->count > 0) {
+      (void)memcpy(block, meta->fields, meta->count * sizeof(*block));
+    }
+    allocator_free(own, (void **)&meta->fields);
+    meta->fields = block;
+    meta->capacity = next;
+  }
+  meta->fields[meta->count] = *field;
+  meta->count++;
+  return true;
+}
+
+/* deferred 布局冻结：按填充后的字段表计算 size/align 并 seal。 */
+bool clux_struct_type_seal(clux_type_t *self) {
+  clux_struct_meta_t *meta = self ? struct_meta(self) : NULL;
+  if (!meta || clux_type_is_seal(self)) {
+    return false;
+  }
+  size_t size = 0;
+  size_t align = 1;
+  struct_layout_compute(meta->fields, meta->count, &size, &align);
+  if (!clux_type_set_size(self, size) || !clux_type_set_align(self, align)) {
+    return false;
+  }
+  clux_type_seal(self);
+  return true;
 }
 
 clux_type_t *create_clux_struct_type_shell(allocator_t *allocator,

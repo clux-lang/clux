@@ -167,6 +167,19 @@ TEST(UnparseTest, TypeAlias) {
   expect_unparse("export type T = *i32;", "export type T = *i32;\n");
 }
 
+/* 无体声明 = 前向声明（L 批，delta-spec 5.14）：文本化必须输出 ';'，
+   绝不可回退成 ' {}' 空体定义（会把声明翻转成定义的语义颠倒）。 */
+TEST(UnparseTest, BodylessForwardDeclarations) {
+  expect_unparse("var x: i32;", "var x: i32;\n");
+  expect_unparse("type T;", "type T;\n");
+  expect_unparse("type Box[T];", "type Box[T];\n");
+  expect_unparse("func g(x: i32): void;", "func g(x: i32): void;\n");
+  expect_unparse("struct S;", "struct S;\n");
+  expect_unparse("struct Box[T];", "struct Box[T];\n");
+  expect_unparse("union U;", "union U;\n");
+  expect_unparse("enum E: u32;", "enum E: u32;\n");
+}
+
 /* ---- 控制流 ---- */
 
 TEST(UnparseTest, IfElseChain) {

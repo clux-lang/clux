@@ -10,17 +10,27 @@ extern "C" {
 #endif
 /* 枚举成员（白皮书 §3.6）：底层为整数时 value 是编译期整数常量按
    底层类型宽度截断存储的原始位型（无符号读取，解释归底层类型的
-   kind）；底层为 str 时 str 是成员的字符串常量（context 路径经 strs
-   驻留），value 不用（恒 0）。全表成员值形态与底层类型一致。 */
+   kind）；底层为 str 时 str 是成员的字符串常量，value 不用（恒 0）。
+   全表成员值形态与底层类型一致。经 add_variant 填充的 name/str 由
+   类型自拷持有，随类型释放。 */
 typedef struct _clux_enum_variant_t {
-  const char *name; /* 借用调用方的驻留字符串，类型不拷贝不释放 */
+  const char *name; /* 自拷持有（add_variant 路径） */
   uint64_t value;
   const char *str; /* 底层为 str 时非 NULL，否则 NULL */
 } clux_enum_variant_t;
-/* 创建具名 enum 类型（白皮书 §3.6）：布局（size/align）与底层类型
-   （整数或 str）一致，值表示即底层的原始位型。variant 表整体拷入
-   meta，variant name 与 str 常量由调用方保证生命周期（context 路径
-   经 strs 驻留）。 */
+/* 两阶段构造（L 批 delta-spec 5.14 规则 4）：shell 预建未 seal 的壳
+   （布局即底层布局，variant 表空），add_variant 逐个填充（name/str
+   自拷，重名/已 seal 拒绝），seal 冻结完整性。未 seal 的壳只能出现在
+   指针位置，值位置由 seal 门禁拒绝。 */
+clux_type_t *create_clux_enum_shell(allocator_t *allocator,
+                                    const char *name,
+                                    clux_type_t *underlying);
+bool clux_enum_type_add_variant(clux_type_t *self,
+                                allocator_t *allocator,
+                                const clux_enum_variant_t *variant);
+void clux_enum_type_seal(clux_type_t *self);
+/* 创建具名 enum 类型（白皮书 §3.6）——一次性便捷通道：内部走
+   shell → add_variant → seal，variant 的 name/str 由类型自拷持有。 */
 clux_type_t *create_clux_enum_type(allocator_t *allocator,
                                    const char *name,
                                    clux_type_t *underlying,
@@ -39,7 +49,7 @@ clux_type_t *clux_enum_get_underlying(clux_type_t *type);
    判等（与 union 一致：结构兼容的不同具名类型可以比较）。 */
 bool clux_enum_variants_equal(clux_type_t *self,
                               clux_type_t *underlying,
-                              const clux_enum_variant_t *variants,
+                              const clux_enum_variant_t *const *variants,
                               size_t count);
 #ifdef __cplusplus
 }

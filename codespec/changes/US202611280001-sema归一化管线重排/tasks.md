@@ -85,8 +85,9 @@ var 求值走 exec（替代 ctfe.c 直推域）+ 固化树 AST-to-AST 产出。
 - [ ] **parser/lexer**：`var a;`（无类型无初值）解析报错；无体 func
   （`func g(...): R;`）正式支持为前向声明（语法零新增）；**无体类型语句**
   正式支持为类型前向声明（`struct B;` / `struct B[T];` /
-  `struct Array[N: usize];` / `union U;` / `enum E;` / `type A;`——
-  无体 + 可选泛型参数表，区分残缺容错节点）；comptime 变体同步
+  `struct Array[N: usize];` / `union U;` / `enum E: i32;` / `type A;`——
+  无体 + 可选泛型参数表，区分残缺容错节点；enum 前向声明必须携带底层
+  类型（底层类型是签名一部分，2026-11-29 定夺））；comptime 变体同步
 - [ ] **exec**：删除 `exec_stmt_block_hoist` 整体（pass 1a union shell /
   1b func 预定义+延迟捕获绑定 / 1c var TDZ 预注册）；无体 func = 签名安装、
   体延迟执行；无体类型语句 = 不完整类型注册（名字 + 泛型元数/参数壳，
@@ -96,6 +97,10 @@ var 求值走 exec（替代 ctfe.c 直推域）+ 固化树 AST-to-AST 产出。
   预注册"（单语句内非跨语句）
 - [ ] **旧 sema/check**：删除 check.c 块级预扫描 hoistable 预登记
   （闭包体/comptime 块豁免随之消亡）；无体 func/类型声明登记签名；
+  **§8.15 收窄**：删两遍定型协议（`check_modvar_contains_addr`/
+  `check_modvar_addr_is_ready`），`.&` 操作数改"源码序在前的已声明/
+  已定义名字"，单遍定型；互引用指针模式报 undeclared；单语句自引用
+  `var a: *i32 = a.&;`（带标注）维持合法；
   mangling 提升（代码生成提升）保留——可见性提升与代码生成提升二分，
   旧 hoist 表混载的可见性语义效果废除
 - [ ] **phase_a**：无体 func 声明安装签名、无体类型声明安装不完整类型
@@ -106,7 +111,10 @@ var 求值走 exec（替代 ctfe.c 直推域）+ 固化树 AST-to-AST 产出。
   （声明/定义分离、严格源码序、显式前向声明含类型前向声明与泛型参数
   形态、闭包经 `var f: func |捕获表|(): R;` 前向声明）
 - [ ] **测试面**：块提升既有用例按新语义改写（前向引用 → 报错期望；
-  相互递归用例 → 加显式前向声明）；conformance 对应用例同步；
+  相互递归用例 → 加显式前向声明）；§8.15 用例改写
+  （`ModuleVarAddrOfForwardReferenceIsAccepted` → 无声明报 undeclared +
+  补 `var b: i32;` 声明后通过两形态；`ModuleVarAddrOfCyclesStayUntyped`
+  → 互引用指针模式报 undeclared）；conformance 对应用例同步；
   新增 5.14 六条规则验收用例（含三异常场景：显式声明前前向引用 /
   声明后定义前 TDZ 引用 / 前向声明无定义 + 类型前向声明四条：B 无声明
   undeclared / 加声明通过 / 泛型签名不一致报错 / 声明无定义报错）

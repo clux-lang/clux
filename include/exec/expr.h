@@ -13,13 +13,6 @@ clux_value_t *exec_expr_func_type(clux_context_t *ctx, node_t *node);
 clux_value_t *exec_expr_func_decl(clux_context_t *ctx, node_t *node);
 /* 匿名函数值求值：不按名 define，供函数装饰器包装路径使用。 */
 clux_value_t *exec_func_decl_value(clux_context_t *ctx, node_t *node);
-/* 块提升两阶段捕获：phase 1 仅定义（跳过捕获初始化），phase 2 对已
-   定义函数值统一补做定义点捕获快照——前向捕获成立（相互递归被类型
-   判等拒绝：func.c signature_equal 含捕获表，类型无限回归）。 */
-clux_value_t *exec_func_decl_define(clux_context_t *ctx, node_t *node);
-clux_value_t *exec_func_decl_bind_captures(clux_context_t *ctx,
-                                           clux_value_t *func,
-                                           node_t *node);
 /* 捕获表构造/初始化公共体（defer 延期体与函数定义共用 FUNC_CAPTURES
    布局）：capture_entry 并入一项捕获（|f: T| 标注 / |f| 名字推断 /
    |h = expr| 默认值推断）；init_captures 按 captures_node 做定义点

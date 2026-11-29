@@ -4912,7 +4912,7 @@ TEST_F(ExecLiteralTest, FuncDeclCapturesArePartOfSignature) {
    预期: 分别报 "function definition requires a return type" /
          "function definition requires a body" /
          泛型声明产出 func 模板值并按名 define（AST 载荷可取回） */
-TEST_F(ExecLiteralTest, FuncDeclMissingReturnBodyAndGenericsErrors) {
+TEST_F(ExecLiteralTest, FuncDeclMissingReturnForwardDeclAndGenerics) {
   /* 缺返回类型：RETURN 槽为 NULL */
   node_t *no_return_params = create_func_params_node(a);
   func_params_node_add_param(no_return_params,
@@ -4933,7 +4933,8 @@ TEST_F(ExecLiteralTest, FuncDeclMissingReturnBodyAndGenericsErrors) {
                "function definition requires a return type");
   delete_node(&no_return);
 
-  /* 缺函数体：BODY 槽为 NULL */
+  /* 无函数体：BODY 槽为 NULL = 前向声明（delta-spec 5.14 规则 3）——
+     仅安装签名，lookup 恒等返回，体延迟到定义语句补完 */
   node_t *no_body_params = create_func_params_node(a);
   func_params_node_add_param(no_body_params,
                              make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32"));
@@ -4948,9 +4949,10 @@ TEST_F(ExecLiteralTest, FuncDeclMissingReturnBodyAndGenericsErrors) {
   clux_value_t *no_body_result = exec_expr_func_decl(ctx, no_body);
   ASSERT_NE(no_body_result, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(no_body_result)),
-            CLUX_TYPE_ERROR);
-  EXPECT_STREQ(error_message_of(no_body_result),
-               "function definition requires a body");
+            CLUX_TYPE_FUNC);
+  clux_value_t *no_body_lookup = clux_context_lookup(ctx, "fd_nb", NULL);
+  ASSERT_NE(no_body_lookup, nullptr);
+  EXPECT_EQ(no_body_lookup, no_body_result);
   delete_node(&no_body);
 
   /* 泛型参数：GENERICS 槽非 NULL → 产出 func 模板值并按名 define */
@@ -5228,9 +5230,9 @@ TEST_F(ExecLiteralTest, FuncDeclDuplicateNameErrors) {
   ASSERT_NE(first_result, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(first_result)),
             CLUX_TYPE_FUNC);
-  delete_node(&first);
 
-  /* 同名第二次定义：类型不同（两参数）也因重名被拒 */
+  /* 同名第二次定义：类型不同（两参数）也因重名被拒
+     （first 的 AST 由函数值借用，须在整个 exec 结束后才可释放） */
   node_t *second_params = create_func_params_node(a);
   func_params_node_add_param(
       second_params,
@@ -5263,6 +5265,9 @@ TEST_F(ExecLiteralTest, FuncDeclDuplicateNameErrors) {
   ASSERT_NE(lookup, nullptr);
   EXPECT_EQ(lookup, first_result);
   EXPECT_EQ(clux_func_param_count(clux_value_get_type(lookup)), (size_t)1);
+
+  /* first 的 AST 由函数值借用，须在所有借用方使用完毕后才可释放 */
+  delete_node(&first);
 }
 
 /* 场景: 无标注捕获 |ic|——作用域先有 ic: i32 = 7
@@ -7713,16 +7718,22 @@ TEST_F(ExecLiteralTest, UnionGenericsNotSupportedReports) {
   delete_node(&decl);
 }
 
-/* 场景: 空成员表——BODY 为 NULL 与空字段节点 {} 两种容错形态
-   预期: 均报 "union 'UB' requires at least one member" */
+/* 场景: 无体 union 声明（BODY 为 NULL）= 类型前向声明（delta-spec 5.14
+        规则 4）——注册未 seal 的名字壳；空字段节点 {} 仍为空成员表报错
+   预期: 无体声明产出具名 type value 且 lookup 恒等返回；空 {} 报
+         "union 'UB' requires at least one member" */
 TEST_F(ExecLiteralTest, UnionEmptyBodyReports) {
   node_t *null_body = make_union_decl_of(a, "union", "UB", NULL, NULL);
   clux_value_t *null_result = exec_expr_union(ctx, null_body);
   ASSERT_NE(null_result, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(null_result)),
-            CLUX_TYPE_ERROR);
-  EXPECT_STREQ(error_message_of(null_result),
-               "union 'UB' requires at least one member");
+            CLUX_TYPE_TYPE);
+  clux_type_t *null_described = type_described_by(null_result);
+  ASSERT_NE(null_described, nullptr);
+  EXPECT_EQ(clux_type_get_kind(null_described), CLUX_TYPE_UNION);
+  clux_value_t *null_lookup = clux_context_lookup(ctx, "UB", NULL);
+  ASSERT_NE(null_lookup, nullptr);
+  EXPECT_EQ(null_lookup, null_result);
   delete_node(&null_body);
 
   node_t *empty_body =
@@ -8405,16 +8416,25 @@ TEST_F(ExecLiteralTest, EnumUnderlyingNotTypeValueReports) {
   delete_node(&decl);
 }
 
-/* 场景: 空成员表——BODY 为 NULL 与空成员节点 {} 两种容错形态
-   预期: 均报 "enum 'EB' requires at least one variant" */
-TEST_F(ExecLiteralTest, EnumEmptyBodyReports) {
+/* 场景: 无体 enum = 类型前向声明（delta-spec 5.14 规则 4）：注册
+   未定局壳（布局即底层布局），lookup 恒等返回该绑定值；空成员节点
+   {} 不是前向声明，仍报 "enum 'EB' requires at least one variant" */
+TEST_F(ExecLiteralTest, EnumBodylessDeclForwardAndEmptyBodyReports) {
   node_t *null_body = make_enum_decl_of(a, "EB", "u8", NULL);
   clux_value_t *null_result = exec_expr_enum_decl(ctx, null_body);
   ASSERT_NE(null_result, nullptr);
-  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(null_result)),
-            CLUX_TYPE_ERROR);
-  EXPECT_STREQ(error_message_of(null_result),
-               "enum 'EB' requires at least one variant");
+  /* 前向声明产出 type value，内层是未 seal 的 enum 壳。 */
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(null_result)),
+            CLUX_TYPE_TYPE);
+  clux_type_t *shell = *(clux_type_t **)clux_value_get_raw(null_result, 0);
+  ASSERT_NE(shell, nullptr);
+  EXPECT_EQ(clux_type_get_kind(shell), CLUX_TYPE_ENUM);
+  EXPECT_FALSE(clux_type_is_seal(shell));
+  EXPECT_EQ(clux_type_get_size(shell), 1);
+  clux_value_t *bound =
+      clux_context_lookup(ctx, "EB", node_get_location(null_body));
+  ASSERT_NE(bound, nullptr);
+  EXPECT_EQ(bound, null_result);
   delete_node(&null_body);
 
   node_t *empty_body =
@@ -8426,6 +8446,74 @@ TEST_F(ExecLiteralTest, EnumEmptyBodyReports) {
   EXPECT_STREQ(error_message_of(empty_result),
                "enum 'EB' requires at least one variant");
   delete_node(&empty_body);
+}
+
+/* 场景: enum 前向声明 → 定义补完（delta-spec 5.14 规则 4）：
+   enum FE: u8; 先注册壳，定义语句命中壳补全 variant + 定局
+   预期: 定义结果恒等返回声明的绑定值（lookup 一致），壳被 seal，
+   variant 表可查 */
+TEST_F(ExecLiteralTest, EnumForwardDeclDefinitionCompletes) {
+  /* enum FE: u8; —— 前向声明 */
+  node_t *fwd = make_enum_decl_of(a, "FE", "u8", NULL);
+  clux_value_t *fwd_result = exec_expr_enum_decl(ctx, fwd);
+  ASSERT_NE(fwd_result, nullptr);
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(fwd_result)),
+            CLUX_TYPE_TYPE);
+
+  /* enum FE: u8 { Red = 1, Green = 2 } —— 定义补完 */
+  node_t *variants = create_enum_variants_node(a);
+  enum_variants_node_add_variant(
+      variants, make_enum_variant_of(a, "Red", CLUX_NODE_LITERAL_NUMERIC, "1"));
+  enum_variants_node_add_variant(
+      variants,
+      make_enum_variant_of(a, "Green", CLUX_NODE_LITERAL_NUMERIC, "2"));
+  node_t *def = make_enum_decl_of(a, "FE", "u8", variants);
+  clux_value_t *def_result = exec_expr_enum_decl(ctx, def);
+  ASSERT_NE(def_result, nullptr);
+  /* 补完路径：语句结果返回既有绑定值（恒等），壳被 seal。 */
+  EXPECT_EQ(def_result, fwd_result);
+  clux_type_t *type = *(clux_type_t **)clux_value_get_raw(def_result, 0);
+  ASSERT_NE(type, nullptr);
+  EXPECT_EQ(clux_type_get_kind(type), CLUX_TYPE_ENUM);
+  EXPECT_TRUE(clux_type_is_seal(type));
+  EXPECT_EQ(clux_enum_variant_count(type), 2u);
+  const clux_enum_variant_t *red = clux_enum_find_variant(type, "Red");
+  ASSERT_NE(red, nullptr);
+  EXPECT_EQ(red->value, 1u);
+  clux_value_t *bound = clux_context_lookup(ctx, "FE", node_get_location(def));
+  ASSERT_NE(bound, nullptr);
+  EXPECT_EQ(bound, fwd_result);
+  delete_node(&def);
+  delete_node(&fwd);
+}
+
+/* 场景: enum 前向声明与定义的底层类型不一致（delta-spec 5.14 规则 4
+   签名一致性）
+   预期: 定义报 "enum 'MM' definition underlying type 'i32' does not
+   match its forward declaration 'u8'"，壳保持未定局 */
+TEST_F(ExecLiteralTest, EnumForwardDeclUnderlyingMismatchReports) {
+  node_t *fwd = make_enum_decl_of(a, "MM", "u8", NULL);
+  clux_value_t *fwd_result = exec_expr_enum_decl(ctx, fwd);
+  ASSERT_NE(fwd_result, nullptr);
+  clux_type_t *shell = *(clux_type_t **)clux_value_get_raw(fwd_result, 0);
+  ASSERT_NE(shell, nullptr);
+  EXPECT_FALSE(clux_type_is_seal(shell));
+
+  node_t *variants = create_enum_variants_node(a);
+  enum_variants_node_add_variant(
+      variants, make_enum_variant_of(a, "Red", CLUX_NODE_LITERAL_NUMERIC, "1"));
+  node_t *def = make_enum_decl_of(a, "MM", "i32", variants);
+  clux_value_t *def_result = exec_expr_enum_decl(ctx, def);
+  ASSERT_NE(def_result, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(def_result)),
+            CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(def_result),
+               "enum 'MM' definition underlying type 'i32' does not match "
+               "its forward declaration 'u8'");
+  /* 失败不污染壳：仍未定局。 */
+  EXPECT_FALSE(clux_type_is_seal(shell));
+  delete_node(&def);
+  delete_node(&fwd);
 }
 
 /* 场景: 成员缺名——enum MN: u8 { = 1 } 首成员无 NAME
@@ -9387,13 +9475,15 @@ TEST_F(ExecLiteralTest, TypeAliasRequiresName) {
 
 /* 场景: 缺 value 子节点（只设 name 不设 value）
    预期: 报 "type statement requires a type expression" */
+/* 场景: 无体 type 语句（delta-spec 5.14 规则 4 后不再是错误）——
+   注册为别名前向声明占位；重复声明报 duplicate（详见
+   TypeForwardDecl 系列用例） */
 TEST_F(ExecLiteralTest, TypeAliasRequiresValueExpression) {
   node_t *node = make_stmt_type(a, "type Missing", "Missing", NULL);
   clux_value_t *result = exec_stmt_type(ctx, node);
   ASSERT_NE(result, nullptr);
-  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_ERROR);
-  EXPECT_STREQ(error_message_of(result),
-               "type statement requires a type expression");
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(result)), CLUX_TYPE_TYPE)
+      << "body-less type statement is now a forward declaration";
   delete_node(&node);
 }
 
@@ -9701,11 +9791,12 @@ TEST_F(ExecLiteralTest, StructFieldDecoratorKeepsFieldType) {
   delete_node(&echo_decl);
 }
 
-/* ===== exec_stmt_block 块内提升（hoist pass 正式用例） ===== */
+/* ===== exec_stmt_block 严格源码序（废除块提升，delta-spec 5.14 规则 1） ===== */
 
-/* 场景: 块级前向调用——调用语句先于 func 声明（体内无自由名字）
-   预期: pass 1b 预执行函数定义，f(3) 返回 3 */
-TEST_F(ExecLiteralTest, BlockHoistForwardCallExecutesHoistedFunction) {
+/* 场景: 块级前向调用——调用语句先于 func 定义（无前向声明）
+   预期: 严格源码序，f 未声明，报
+         "use of undeclared identifier 'f'" */
+TEST_F(ExecLiteralTest, BlockForwardCallWithoutDeclReports) {
   node_t *block = create_stmt_block_node(a);
   node_t *call_arg = make_node(CLUX_NODE_LITERAL_NUMERIC, "3");
   node_t *f_call_node = make_call_of(
@@ -9715,6 +9806,45 @@ TEST_F(ExecLiteralTest, BlockHoistForwardCallExecutesHoistedFunction) {
   stmt_block_node_add_stmt(block, call_stmt);
   stmt_block_node_add_stmt(
       block, make_stmt_func_of(a, make_i32_identity_decl(a, "f")));
+
+  clux_value_t *result = exec_stmt_block(ctx, block);
+  ASSERT_NE(result, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(result), "use of undeclared identifier 'f'");
+  delete_node(&block);
+}
+
+/* 场景: 前向调用经无体前向声明合法化（delta-spec 5.14 规则 3）——
+        无体 func 声明安装签名后、定义补完前的调用按前向声明放行，
+        体延迟到定义语句执行
+   预期: 声明后调用前定义完成，f(3) 返回 3 */
+TEST_F(ExecLiteralTest, BlockForwardCallViaBodylessDeclExecutes) {
+  node_t *block = create_stmt_block_node(a);
+  /* 无体前向声明：func f(x: i32): i32; */
+  node_t *fwd_params = create_func_params_node(a);
+  func_params_node_add_param(
+      fwd_params,
+      make_named_param_of(a,
+                          make_node(CLUX_NODE_LITERAL_IDENTIFIER, "x"),
+                          make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *fwd_decl =
+      make_func_decl_of(a,
+                        NULL,
+                        NULL,
+                        fwd_params,
+                        make_node(CLUX_NODE_LITERAL_IDENTIFIER, "f"),
+                        make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+                        NULL);
+  stmt_block_node_add_stmt(block, make_stmt_func_of(a, fwd_decl));
+  /* 定义补完：带体定义 */
+  stmt_block_node_add_stmt(
+      block, make_stmt_func_of(a, make_i32_identity_decl(a, "f")));
+  node_t *call_arg = make_node(CLUX_NODE_LITERAL_NUMERIC, "3");
+  node_t *f_call_node = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "f"), 1, &call_arg);
+  node_t *call_stmt = create_stmt_expr_node(a);
+  stmt_expr_node_set_expr(call_stmt, f_call_node);
+  stmt_block_node_add_stmt(block, call_stmt);
 
   clux_value_t *result = exec_stmt_block(ctx, block);
   ASSERT_NE(result, nullptr);
@@ -9774,10 +9904,10 @@ TEST_F(ExecLiteralTest, BlockHoistCaptureBindsInSourceOrder) {
   delete_node(&block);
 }
 
-/* 场景: 前向捕获——f 以 |g| 捕获但 g 后声明（两阶段捕获：phase 1 全部
-        仅定义，phase 2 在全部名字就位后统一做定义点快照）
-   预期: 前向捕获成立，f(3) 经后声明的 g 返回 3 */
-TEST_F(ExecLiteralTest, BlockHoistForwardCaptureBindsAfterAllDefines) {
+/* 场景: 前向捕获被拒——f 以 |g| 捕获但 g 后声明（废除块提升后无两阶段
+        捕获，捕获在 f 定义点做快照，g 尚未声明）
+   预期: 报 "use of undeclared identifier 'g'" */
+TEST_F(ExecLiteralTest, BlockForwardCaptureWithoutDeclReports) {
   node_t *f_params = create_func_params_node(a);
   func_params_node_add_param(
       f_params,
@@ -9821,18 +9951,16 @@ TEST_F(ExecLiteralTest, BlockHoistForwardCaptureBindsAfterAllDefines) {
 
   clux_value_t *result = exec_stmt_block(ctx, block);
   ASSERT_NE(result, nullptr);
-  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
-  EXPECT_EQ(read_i32(result), 3);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(result), "use of undeclared identifier 'g'");
   delete_node(&block);
 }
 
-/* 场景: 双向相互递归被类型判等拒绝（语义决策 2026-11-20）——func 类型
-        判等含捕获表（func.c signature_equal），f 的捕获槽要装 g 就得
-        闭式写出 g 的类型，而 g 的类型又含捕获 f 的类型，无限回归无法
-        书写。两阶段化只解决名字就位，类型层不放过。
-   预期: g 的带捕获类型与 f 捕获槽的无捕获类型不相等，assign 的
-         safe_cast 拦截报 "type 'g' cannot be safely cast to 'func'" */
-TEST_F(ExecLiteralTest, BlockHoistMutualRecursionRejectedByTypeEquality) {
+/* 场景: 块级闭包双向相互递归被源码序拒绝（废除块提升）——f 定义点做
+        |g| 捕获快照时 g 尚未声明（规则 5：闭包捕获保持定义点快照；
+        模块级 func 相互递归走规则 6 天然成立，闭包无此通道）
+   预期: f 定义点捕获初始化报 "use of undeclared identifier 'g'" */
+TEST_F(ExecLiteralTest, BlockForwardCaptureMutualRecursionRejected) {
   /* f: func |g: func(i32)->i32| f(x: i32): i32 { return g(x); } */
   node_t *f_params = create_func_params_node(a);
   func_params_node_add_param(
@@ -9915,15 +10043,14 @@ TEST_F(ExecLiteralTest, BlockHoistMutualRecursionRejectedByTypeEquality) {
   clux_value_t *result = exec_stmt_block(ctx, block);
   ASSERT_NE(result, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_ERROR);
-  EXPECT_STREQ(error_message_of(result),
-               "type 'g' cannot be safely cast to 'func'");
+  EXPECT_STREQ(error_message_of(result), "use of undeclared identifier 'g'");
   delete_node(&block);
 }
 
-/* 场景: 提升期函数定义失败上抛——func 声明缺函数体
-   预期: pass 1b 快速失败，块出口转换 error，报
-         "function definition requires a body" */
-TEST_F(ExecLiteralTest, BlockHoistFuncDefineErrorPropagates) {
+/* 场景: 块内无体 func 语句 = 前向声明（delta-spec 5.14 规则 3）——
+        仅安装签名，不报错；定义可在后续语句补完
+   预期: 块成功执行，lookup f 得到 func 值（签名已就位） */
+TEST_F(ExecLiteralTest, BlockFuncBodylessDeclInstallsSignature) {
   node_t *params = create_func_params_node(a);
   func_params_node_add_param(
       params,
@@ -9943,8 +10070,10 @@ TEST_F(ExecLiteralTest, BlockHoistFuncDefineErrorPropagates) {
 
   clux_value_t *result = exec_stmt_block(ctx, block);
   ASSERT_NE(result, nullptr);
-  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_ERROR);
-  EXPECT_STREQ(error_message_of(result), "function definition requires a body");
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  /* 块值 = 最后语句（无体声明）的返回值：签名已就位的 func 值 */
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_FUNC);
+  EXPECT_EQ(clux_func_param_count(clux_value_get_type(result)), (size_t)1);
   delete_node(&block);
 }
 
@@ -9969,11 +10098,11 @@ TEST_F(ExecLiteralTest, BlockHoistDecoratedFuncStaysInSourceOrder) {
   delete_node(&block);
 }
 
-/* 场景: 捕获 TDZ 源拒绝——func f |x: i32| 先声明，var x = 5 后声明；
-        phase 2 在 var TDZ 预注册后做捕获快照，按 TDZ 拒绝
-   预期: "use of a value before initialization"（定义点快照语义，
-         捕获 var 必须在捕获方定义点之前完成定义） */
-TEST_F(ExecLiteralTest, BlockHoistCaptureOfTdzVarRejected) {
+/* 场景: 捕获未声明源拒绝——func f |x: i32| 先声明，var x = 5 后声明；
+        废除块提升后无 TDZ 预注册，f 定义点捕获快照时 x 尚未声明
+   预期: "use of undeclared identifier 'x'"（定义点快照语义，
+         捕获名必须在捕获方定义点之前完成声明） */
+TEST_F(ExecLiteralTest, BlockForwardCaptureOfUndeclaredVarRejected) {
   node_t *f_params = create_func_params_node(a);
   func_params_node_add_param(
       f_params,
@@ -10017,15 +10146,14 @@ TEST_F(ExecLiteralTest, BlockHoistCaptureOfTdzVarRejected) {
   clux_value_t *result = exec_stmt_block(ctx, block);
   ASSERT_NE(result, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_ERROR);
-  EXPECT_STREQ(error_message_of(result),
-               "use of a value before initialization");
+  EXPECT_STREQ(error_message_of(result), "use of undeclared identifier 'x'");
   delete_node(&block);
 }
 
-/* 场景: TDZ 前向读拦截——提升预注册 var y 后，源码序定义之前的读取按
-        TDZ 语义报错（而非 undeclared）
-   预期: "use of a value before initialization" */
-TEST_F(ExecLiteralTest, BlockHoistVarForwardReadReportsTdz) {
+/* 场景: var 前向读拦截——读取先于 var 声明（废除块提升后无 TDZ 预注册，
+        名字尚未声明）
+   预期: "use of undeclared identifier 'y'" */
+TEST_F(ExecLiteralTest, BlockVarForwardReadWithoutDeclReports) {
   node_t *block = create_stmt_block_node(a);
   node_t *read_stmt = create_stmt_expr_node(a);
   stmt_expr_node_set_expr(read_stmt,
@@ -10038,14 +10166,12 @@ TEST_F(ExecLiteralTest, BlockHoistVarForwardReadReportsTdz) {
   clux_value_t *result = exec_stmt_block(ctx, block);
   ASSERT_NE(result, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_ERROR);
-  EXPECT_STREQ(error_message_of(result),
-               "use of a value before initialization");
+  EXPECT_STREQ(error_message_of(result), "use of undeclared identifier 'y'");
   delete_node(&block);
 }
 
-/* 场景: 提升预注册 var 的定义处首赋值——var y = 7 后块级读取（本块无
-        func 声明，顺带覆盖 hoist 的 func_count 为 0 路径）
-   预期: TDZ 槽被首赋值清标记，读出 7 */
+/* 场景: var 定义处首赋值——var y = 7 后块级读取（源码序）
+   预期: 读出 7 */
 TEST_F(ExecLiteralTest, BlockHoistVarDefinitionAssignsTdzSlot) {
   node_t *block = create_stmt_block_node(a);
   stmt_block_node_add_stmt(
@@ -10187,10 +10313,11 @@ TEST_F(ExecLiteralTest, BlockHoistDuplicateVarFailsFast) {
   delete_node(&block);
 }
 
-/* 场景: union 前向指针 base——union A { f: *B } 先于 union B 声明
-   预期: *B 以空壳为 base 合法（ptr 构造即 seal），A/B 都成功 seal，
-         末尾 type Check = A 产出 type value */
-TEST_F(ExecLiteralTest, BlockHoistUnionForwardPtrBaseAllowed) {
+/* 场景: union 前向指针 base（delta-spec 5.14 规则 4）——先无体声明
+        union B;（注册未 seal 壳），union A { f: *B } 以壳为 ptr base
+        合法（指针位置可用），B 定义补完 seal，末尾 type Check = A
+   预期: 全链成功，A/B 都 seal，type Check = A 产出 type value */
+TEST_F(ExecLiteralTest, BlockUnionForwardPtrBaseViaDeclAllowed) {
   node_t *a_fields = create_fields_node(a);
   node_t *field_f = create_field_node(a);
   field_node_set_name(field_f, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "f"));
@@ -10203,6 +10330,11 @@ TEST_F(ExecLiteralTest, BlockHoistUnionForwardPtrBaseAllowed) {
   fields_node_add_field(a_fields, field_f);
 
   node_t *block = create_stmt_block_node(a);
+  /* union B; —— 无体前向声明 */
+  node_t *stmt_fwd = create_stmt_union_node(a);
+  stmt_union_node_set_union_decl(
+      stmt_fwd, make_union_decl_of(a, "union", "B", NULL, NULL));
+  stmt_block_node_add_stmt(block, stmt_fwd);
   node_t *stmt_a = create_stmt_union_node(a);
   stmt_union_node_set_union_decl(
       stmt_a, make_union_decl_of(a, "union", "A", NULL, a_fields));
@@ -10228,23 +10360,23 @@ TEST_F(ExecLiteralTest, BlockHoistUnionForwardPtrBaseAllowed) {
   delete_node(&block);
 }
 
-/* 场景: union 值位置前向引用——union A { b: B }，B 后声明
-   预期: 报 "union 'A' member 'b' has incomplete type 'B'" */
-TEST_F(ExecLiteralTest, BlockHoistUnionValueMemberIncompleteRejected) {
+/* 场景: union 值位置前向引用——先无体声明 union B;（壳未 seal），
+        union A { b: B } 以壳作值位置成员
+   预期: 报 "union 'A' member 'b' has incomplete type 'B'"（值位置
+         的未 seal 类型拒绝） */
+TEST_F(ExecLiteralTest, BlockUnionValueMemberIncompleteRejected) {
   node_t *a_fields = create_fields_node(a);
   fields_node_add_field(a_fields, make_union_field_of(a, "b", "B"));
-  node_t *b_fields = create_fields_node(a);
-  fields_node_add_field(b_fields, make_union_field_of(a, "a", "i32"));
 
   node_t *block = create_stmt_block_node(a);
+  node_t *stmt_fwd = create_stmt_union_node(a);
+  stmt_union_node_set_union_decl(
+      stmt_fwd, make_union_decl_of(a, "union", "B", NULL, NULL));
+  stmt_block_node_add_stmt(block, stmt_fwd);
   node_t *stmt_a = create_stmt_union_node(a);
   stmt_union_node_set_union_decl(
       stmt_a, make_union_decl_of(a, "union", "A", NULL, a_fields));
   stmt_block_node_add_stmt(block, stmt_a);
-  node_t *stmt_b = create_stmt_union_node(a);
-  stmt_union_node_set_union_decl(
-      stmt_b, make_union_decl_of(a, "union", "B", NULL, b_fields));
-  stmt_block_node_add_stmt(block, stmt_b);
 
   clux_value_t *result = exec_stmt_block(ctx, block);
   ASSERT_NE(result, nullptr);
@@ -10254,19 +10386,18 @@ TEST_F(ExecLiteralTest, BlockHoistUnionValueMemberIncompleteRejected) {
   delete_node(&block);
 }
 
-/* 场景: 别名指向空壳——type X = B，union B 后声明
+/* 场景: 别名指向未 seal 壳——先无体声明 union B;，type X = B 取壳
    预期: 报 "cannot alias incomplete type 'B'" */
-TEST_F(ExecLiteralTest, BlockHoistAliasToIncompleteShellRejected) {
+TEST_F(ExecLiteralTest, BlockAliasToIncompleteShellRejected) {
   node_t *block = create_stmt_block_node(a);
+  node_t *stmt_fwd = create_stmt_union_node(a);
+  stmt_union_node_set_union_decl(
+      stmt_fwd, make_union_decl_of(a, "union", "B", NULL, NULL));
+  stmt_block_node_add_stmt(block, stmt_fwd);
   stmt_block_node_add_stmt(
       block,
       make_stmt_type(
           a, "type X = B", "X", make_node(CLUX_NODE_LITERAL_IDENTIFIER, "B")));
-  node_t *stmt_b = create_stmt_union_node(a);
-  stmt_union_node_set_union_decl(
-      stmt_b,
-      make_union_decl_of(a, "union", "B", NULL, make_two_member_fields(a)));
-  stmt_block_node_add_stmt(block, stmt_b);
 
   clux_value_t *result = exec_stmt_block(ctx, block);
   ASSERT_NE(result, nullptr);
@@ -10275,10 +10406,10 @@ TEST_F(ExecLiteralTest, BlockHoistAliasToIncompleteShellRejected) {
   delete_node(&block);
 }
 
-/* 场景: cunion 空壳路径——cunion A { f: *B } 先于 cunion B 声明
-        （pass 1a 按 KEYWORD 文本判别预建 C union 空壳）
-   预期: *B 前向 base 合法，A/B 均 seal，末尾 type Check = A 成功 */
-TEST_F(ExecLiteralTest, BlockHoistCunionForwardPtrBaseAllowed) {
+/* 场景: cunion 前向指针 base——先无体声明 cunion B;（C union 壳），
+        cunion A { f: *B } 前向 base 合法，B 定义补完 seal
+   预期: A/B 均 seal，末尾 type Check = A 成功 */
+TEST_F(ExecLiteralTest, BlockCunionForwardPtrBaseViaDeclAllowed) {
   node_t *a_fields = create_fields_node(a);
   node_t *field_f = create_field_node(a);
   field_node_set_name(field_f, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "f"));
@@ -10291,6 +10422,11 @@ TEST_F(ExecLiteralTest, BlockHoistCunionForwardPtrBaseAllowed) {
   fields_node_add_field(a_fields, field_f);
 
   node_t *block = create_stmt_block_node(a);
+  /* cunion B; —— 无体前向声明 */
+  node_t *stmt_fwd = create_stmt_union_node(a);
+  stmt_union_node_set_union_decl(
+      stmt_fwd, make_union_decl_of(a, "cunion", "B", NULL, NULL));
+  stmt_block_node_add_stmt(block, stmt_fwd);
   node_t *stmt_a = create_stmt_union_node(a);
   stmt_union_node_set_union_decl(
       stmt_a, make_union_decl_of(a, "cunion", "A", NULL, a_fields));
@@ -10382,20 +10518,19 @@ TEST_F(ExecLiteralTest, BlockHoistEnumStaysInSourceOrder) {
   delete_node(&block);
 }
 
-/* 场景: 嵌套块独立提升——内层块前向调用自身声明的 g；外层块 var y = 7
-        先经首赋值落地，内层块作为外层最后语句
-   预期: 内层 g(3) 经内层提升执行返回 3（若未提升会报 undeclared 使块
-         以 error 中断），外层 y 读取语句无错执行 */
-TEST_F(ExecLiteralTest, BlockHoistNestedBlockHoistsIndependently) {
+/* 场景: 嵌套块严格源码序——内层块先声明 g 再调用（废除提升后无前向
+        调用）；外层块 var y = 7 先落地，内层块作为外层最后语句
+   预期: 内层 g(3) 源码序执行返回 3，外层 y 读取语句无错执行 */
+TEST_F(ExecLiteralTest, BlockNestedBlockSourceOrderProceeds) {
   node_t *inner = create_stmt_block_node(a);
+  stmt_block_node_add_stmt(
+      inner, make_stmt_func_of(a, make_i32_identity_decl(a, "g")));
   node_t *call_arg = make_node(CLUX_NODE_LITERAL_NUMERIC, "3");
   node_t *g_call_node = make_call_of(
       a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "g"), 1, &call_arg);
   node_t *call_stmt = create_stmt_expr_node(a);
   stmt_expr_node_set_expr(call_stmt, g_call_node);
   stmt_block_node_add_stmt(inner, call_stmt);
-  stmt_block_node_add_stmt(
-      inner, make_stmt_func_of(a, make_i32_identity_decl(a, "g")));
 
   node_t *outer = create_stmt_block_node(a);
   stmt_block_node_add_stmt(
@@ -10411,7 +10546,7 @@ TEST_F(ExecLiteralTest, BlockHoistNestedBlockHoistsIndependently) {
   ASSERT_NE(result, nullptr);
   ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
   EXPECT_EQ(read_i32(result), 3)
-      << "the nested block value must come from the forward call to g";
+      << "the nested block value must come from the call to g";
   delete_node(&outer);
 }
 
@@ -10434,9 +10569,9 @@ TEST_F(ExecLiteralTest, BlockHoistTypeAnnotationErrorPropagates) {
   delete_node(&block);
 }
 
-/* 场景: 无标注 var 的初值探测无值——var v = {}（空块初值，探产出 NULL）
-   预期: "variable hoist cannot infer the initializer type" */
-TEST_F(ExecLiteralTest, BlockHoistValuelessInitializerCannotInfer) {
+/* 场景: 无值初值拒绝——var v = {}（空块初值，求值产出 NULL）
+   预期: 源码序通道报 "declaration requires a value and a name" */
+TEST_F(ExecLiteralTest, BlockValuelessInitializerCannotInfer) {
   /* 初值是非 kind+text 形态的块表达式：手工构造 stmt，避免 make_stmt_var
      的占位初值被 set_value 顶替成孤儿 node（children 手工维护契约）。 */
   node_t *stmt = create_stmt_var_node(a);
@@ -10450,7 +10585,7 @@ TEST_F(ExecLiteralTest, BlockHoistValuelessInitializerCannotInfer) {
   ASSERT_NE(result, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_ERROR);
   EXPECT_STREQ(error_message_of(result),
-               "variable hoist cannot infer the initializer type");
+               "declaration requires a value and a name");
   delete_node(&block);
 }
 
@@ -10471,27 +10606,18 @@ TEST_F(ExecLiteralTest, BlockHoistSelfReferentialInitializerRejectedAtProbe) {
   delete_node(&block);
 }
 
-/* 场景: 残缺/匿名节点容错——无 FUNC_DECL 槽的 func 语句在提升 pass 1b
-        被无害跳过；匿名 union 语句提升 pass 1a 跳过（不抢报错），
-        语句层 union 强制具名的错误在源码序由 pass 2 报出
-   预期: 块返回错误 "union statement requires a named union declaration" */
-TEST_F(ExecLiteralTest, BlockHoistDegenerateNodesSkippedAndBlockProceeds) {
+/* 场景: 残缺节点快速失败——无 FUNC_DECL 槽的 func 语句在源码序被
+        exec_stmt_func 拒绝（废除提升后不再无害跳过，块即刻中断）
+   预期: 块返回错误 "function statement requires a function declaration" */
+TEST_F(ExecLiteralTest, BlockDegenerateFuncStmtFailsFast) {
   node_t *block = create_stmt_block_node(a);
   stmt_block_node_add_stmt(block, create_stmt_func_node(a));
-  node_t *anon_union = create_stmt_union_node(a);
-  stmt_union_node_set_union_decl(
-      anon_union,
-      make_union_decl_of(a, "union", NULL, NULL, make_two_member_fields(a)));
-  stmt_block_node_add_stmt(block, anon_union);
-  stmt_block_node_add_stmt(
-      block,
-      make_stmt_var("y", (node_kind_t)0, NULL, CLUX_NODE_LITERAL_NUMERIC, "7"));
 
   clux_value_t *result = exec_stmt_block(ctx, block);
   ASSERT_NE(result, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_ERROR);
   EXPECT_STREQ(error_message_of(result),
-               "union statement requires a named union declaration");
+               "function statement requires a function declaration");
   delete_node(&block);
 }
 
@@ -11877,6 +12003,296 @@ TEST_F(ExecLiteralTest, StructDeclEmbedExpandsFieldsInDeclarationOrder) {
       << "embed expansion must borrow the source field type pointers";
   delete_node(&decl);
   delete_node(&base_decl);
+}
+
+/* 场景: 无体 struct = 类型前向声明（delta-spec 5.14 规则 4）：注册
+   deferred 空壳（size/align 0、未 seal、指针位置可用），lookup 恒等
+   返回绑定值；定义语句命中壳走补完通道（add_field 填充 + seal 冻结
+   布局），语句结果恒等返回既有绑定值 */
+TEST_F(ExecLiteralTest, StructForwardDeclDefinitionCompletes) {
+  /* struct FS; —— 前向声明 */
+  node_t *fwd = make_struct_decl_of(a, "FS", NULL, NULL);
+  clux_value_t *fwd_result = exec_expr_struct_decl(ctx, fwd);
+  ASSERT_NE(fwd_result, nullptr);
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(fwd_result)),
+            CLUX_TYPE_TYPE);
+  clux_type_t *shell = *(clux_type_t **)clux_value_get_raw(fwd_result, 0);
+  ASSERT_NE(shell, nullptr);
+  EXPECT_EQ(clux_type_get_kind(shell), CLUX_TYPE_STRUCT);
+  EXPECT_FALSE(clux_type_is_seal(shell));
+  EXPECT_EQ(clux_type_get_size(shell), 0u);
+  EXPECT_EQ(clux_struct_field_count(shell), 0u);
+  clux_value_t *bound = clux_context_lookup(ctx, "FS", NULL);
+  ASSERT_NE(bound, nullptr);
+  EXPECT_EQ(bound, fwd_result);
+
+  /* struct FS { id: i32; next: *FS } —— 定义补完（next 自引用穿过
+     声明壳的按名绑定：指针位置允许未定局 base）。 */
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "id"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "next"),
+          make_binary_of(
+              a,
+              NULL,
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "*"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "FS"))));
+  node_t *def = make_struct_decl_of(a, "FS", NULL, members);
+  clux_value_t *def_result = exec_expr_struct_decl(ctx, def);
+  ASSERT_NE(def_result, nullptr);
+  /* 补完路径：语句结果恒等返回声明的绑定值，壳被 seal。 */
+  EXPECT_EQ(def_result, fwd_result);
+  EXPECT_TRUE(clux_type_is_seal(shell));
+  EXPECT_EQ(clux_struct_field_count(shell), 2u);
+  /* 布局：i32(4) + 填充到 8 + 指针(8)，align 8 → size 16。 */
+  EXPECT_EQ(clux_type_get_size(shell), 16u);
+  EXPECT_EQ(clux_type_get_align(shell), 8u);
+  const clux_struct_field_t *next = clux_struct_find_field(shell, "next");
+  ASSERT_NE(next, nullptr);
+  EXPECT_EQ(clux_type_get_kind(next->type), CLUX_TYPE_PTR);
+  clux_value_t *final_bound = clux_context_lookup(ctx, "FS", NULL);
+  EXPECT_EQ(final_bound, fwd_result);
+  delete_node(&def);
+  delete_node(&fwd);
+}
+
+/* 场景: 前向声明的壳在值位置使用（delta-spec 5.14 规则 4 seal 完整性
+   门禁）：struct IV { v: IV } 字段类型解析回未定局壳本体
+   预期: 定义报 "struct 'IV' field 'v' has an incomplete type 'IV'"，
+   补完失败不污染壳（保持未 seal，允许后续合法定义重试） */
+TEST_F(ExecLiteralTest, StructForwardDeclValuePositionIncompleteReports) {
+  node_t *fwd = make_struct_decl_of(a, "IV", NULL, NULL);
+  clux_value_t *fwd_result = exec_expr_struct_decl(ctx, fwd);
+  ASSERT_NE(fwd_result, nullptr);
+  clux_type_t *shell = *(clux_type_t **)clux_value_get_raw(fwd_result, 0);
+  ASSERT_NE(shell, nullptr);
+
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "IV")));
+  node_t *def = make_struct_decl_of(a, "IV", NULL, members);
+  clux_value_t *def_result = exec_expr_struct_decl(ctx, def);
+  ASSERT_NE(def_result, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(def_result)),
+            CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(def_result),
+               "struct 'IV' field 'v' has an incomplete type 'IV'");
+  /* 失败不污染壳：仍未定局。 */
+  EXPECT_FALSE(clux_type_is_seal(shell));
+  EXPECT_EQ(clux_struct_field_count(shell), 0u);
+  clux_value_t *bound = clux_context_lookup(ctx, "IV", NULL);
+  EXPECT_EQ(bound, fwd_result);
+  delete_node(&def);
+  delete_node(&fwd);
+}
+
+/* 场景: 前向声明类型不参与实际类型计算（delta-spec 5.14 规则 4）——
+        #sizeof(FwS)/#alignof(FwS) 在定义到达前（壳未 seal）报错
+   预期: 报 "cannot apply '#sizeof'/'#alignof' to incomplete type 'FwS'"；
+         定义到达 seal 后 #sizeof 产出 usize 正常值 */
+TEST_F(ExecLiteralTest, StructForwardDeclSizeofIncompleteRejected) {
+  node_t *fwd = make_struct_decl_of(a, "FwS", NULL, NULL);
+  clux_value_t *fwd_result = exec_expr_struct_decl(ctx, fwd);
+  ASSERT_NE(fwd_result, nullptr);
+  EXPECT_FALSE(clux_value_is_error(fwd_result));
+
+  node_t *size_node = make_builtin_of("sizeof");
+  builtin_node_add_arg(
+      size_node, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "FwS"));
+  clux_value_t *size = exec_node(ctx, size_node);
+  ASSERT_NE(size, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(size)), CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(size),
+               "cannot apply '#sizeof' to incomplete type 'FwS'");
+  delete_node(&size_node);
+
+  node_t *align_node = make_builtin_of("alignof");
+  builtin_node_add_arg(
+      align_node, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "FwS"));
+  clux_value_t *align = exec_node(ctx, align_node);
+  ASSERT_NE(align, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(align)), CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(align),
+               "cannot apply '#alignof' to incomplete type 'FwS'");
+  delete_node(&align_node);
+
+  /* 定义到达：壳补完 seal，类型计算放开。 */
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *def = make_struct_decl_of(a, "FwS", NULL, members);
+  clux_value_t *def_result = exec_expr_struct_decl(ctx, def);
+  ASSERT_NE(def_result, nullptr);
+  EXPECT_FALSE(clux_value_is_error(def_result));
+
+  node_t *size_after = make_builtin_of("sizeof");
+  builtin_node_add_arg(
+      size_after, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "FwS"));
+  clux_value_t *size_value = exec_node(ctx, size_after);
+  ASSERT_NE(size_value, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(size_value)),
+            CLUX_TYPE_USIZE);
+  EXPECT_EQ(read_usize(size_value), 4u);
+  delete_node(&size_after);
+  delete_node(&def);
+  delete_node(&fwd);
+}
+
+/* 场景: 无体 type = 别名前向声明（delta-spec 5.14 规则 4）：注册
+   「type value 包裹的 alias 占位壳」（deferred 空壳 + alias 标记，
+   size 0 未 seal，指针位置可用），lookup 恒等；定义语句 type FA = S
+   命中占位原地补完（data 块切换为别名目标 S），语句结果恒等返回既有
+   绑定值，lookup(FA) 描述的目标与 S 恒等 */
+TEST_F(ExecLiteralTest, TypeForwardDeclDefinitionCompletes) {
+  /* 定义一个实体 struct S 作为别名目标。 */
+  node_t *s_members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      s_members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "id"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *s_decl = make_struct_decl_of(a, "S", NULL, s_members);
+  clux_value_t *s_result = exec_expr_struct_decl(ctx, s_decl);
+  ASSERT_NE(s_result, nullptr);
+  clux_type_t *s_type = *(clux_type_t **)clux_value_get_raw(s_result, 0);
+  ASSERT_NE(s_type, nullptr);
+  EXPECT_TRUE(clux_type_is_seal(s_type));
+
+  /* type FA; —— 别名前向声明 */
+  node_t *fwd = make_stmt_type(a, "type FA", "FA", NULL);
+  clux_value_t *fwd_result = exec_stmt_type(ctx, fwd);
+  ASSERT_NE(fwd_result, nullptr);
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(fwd_result)),
+            CLUX_TYPE_TYPE);
+  clux_type_t *shell = *(clux_type_t **)clux_value_get_raw(fwd_result, 0);
+  ASSERT_NE(shell, nullptr);
+  EXPECT_EQ(clux_type_get_kind(shell), CLUX_TYPE_STRUCT);
+  EXPECT_FALSE(clux_type_is_seal(shell));
+  EXPECT_EQ(clux_type_get_size(shell), 0u);
+  EXPECT_TRUE(clux_struct_type_is_alias_placeholder(shell));
+  clux_value_t *bound = clux_context_lookup(ctx, "FA", NULL);
+  ASSERT_NE(bound, nullptr);
+  EXPECT_EQ(bound, fwd_result);
+
+  /* type FA = S; —— 定义补完：占位 data 块原地切换为 S，恒等返回。 */
+  node_t *def = make_stmt_type(
+      a, "type FA = S", "FA", make_node(CLUX_NODE_LITERAL_IDENTIFIER, "S"));
+  clux_value_t *def_result = exec_stmt_type(ctx, def);
+  ASSERT_NE(def_result, nullptr);
+  EXPECT_EQ(def_result, fwd_result)
+      << "alias definition must return the forward-declared binding";
+  clux_type_t *completed = *(clux_type_t **)clux_value_get_raw(def_result, 0);
+  EXPECT_EQ(completed, s_type)
+      << "completed placeholder must describe the alias target itself";
+  clux_value_t *final_bound = clux_context_lookup(ctx, "FA", NULL);
+  EXPECT_EQ(final_bound, fwd_result);
+  delete_node(&def);
+  delete_node(&fwd);
+  delete_node(&s_decl);
+}
+
+/* 场景: 别名前向声明重复（type FA; 两次）
+   预期: 第二次声明报 "duplicate declaration 'FA'"（create_type_value
+         内部 define 通道判重，与 struct 前向声明重复同构） */
+TEST_F(ExecLiteralTest, TypeForwardDeclDuplicateReports) {
+  node_t *first = make_stmt_type(a, "type FA", "FA", NULL);
+  clux_value_t *first_result = exec_stmt_type(ctx, first);
+  ASSERT_NE(first_result, nullptr);
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(first_result)),
+            CLUX_TYPE_TYPE);
+  node_t *second = make_stmt_type(a, "type FA", "FA", NULL);
+  clux_value_t *second_result = exec_stmt_type(ctx, second);
+  ASSERT_NE(second_result, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(second_result)),
+            CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(second_result), "duplicate declaration 'FA'");
+  /* 原绑定不受重复声明影响。 */
+  clux_value_t *bound = clux_context_lookup(ctx, "FA", NULL);
+  EXPECT_EQ(bound, first_result);
+  delete_node(&second);
+  delete_node(&first);
+}
+
+/* 场景: 别名目标是前向占位（type FA; 后 type TB = FA）
+   预期: 常规 seal 门禁拦截——"cannot alias incomplete type 'FA'"
+         （占位壳未定局，别名补完只接受 seal 目标） */
+TEST_F(ExecLiteralTest, TypeForwardDeclCannotAliasIncomplete) {
+  node_t *fwd = make_stmt_type(a, "type FA", "FA", NULL);
+  clux_value_t *fwd_result = exec_stmt_type(ctx, fwd);
+  ASSERT_NE(fwd_result, nullptr);
+  node_t *def = make_stmt_type(
+      a, "type TB = FA", "TB", make_node(CLUX_NODE_LITERAL_IDENTIFIER, "FA"));
+  clux_value_t *def_result = exec_stmt_type(ctx, def);
+  ASSERT_NE(def_result, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(def_result)),
+            CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(def_result),
+               "cannot alias incomplete type 'FA'");
+  /* 失败不污染占位：仍可后续合法定义。 */
+  clux_value_t *bound = clux_context_lookup(ctx, "FA", NULL);
+  EXPECT_EQ(bound, fwd_result);
+  delete_node(&def);
+  delete_node(&fwd);
+}
+
+/* 场景: 前向声明来源交叉（alias 占位标记分流）——type X; 后用 struct
+   定义、struct Y; 后用别名定义
+   预期: 各报 "duplicate declaration"——struct 补完通道不消费 alias
+         占位壳，别名补完通道不消费 struct 前向声明壳 */
+TEST_F(ExecLiteralTest, TypeForwardDeclAndStructDeclCrossRejects) {
+  /* type X; + struct X { id: i32 } —— struct 定义不消费 alias 占位。 */
+  node_t *alias_fwd = make_stmt_type(a, "type X", "X", NULL);
+  clux_value_t *alias_fwd_result = exec_stmt_type(ctx, alias_fwd);
+  ASSERT_NE(alias_fwd_result, nullptr);
+  node_t *x_members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      x_members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "id"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *x_decl = make_struct_decl_of(a, "X", NULL, x_members);
+  clux_value_t *x_result = exec_expr_struct_decl(ctx, x_decl);
+  ASSERT_NE(x_result, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(x_result)), CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(x_result), "duplicate declaration 'X'");
+  delete_node(&x_decl);
+  delete_node(&alias_fwd);
+
+  /* struct Y; + type Y = i32 —— 别名定义不消费 struct 前向声明壳。 */
+  node_t *struct_fwd = make_struct_decl_of(a, "Y", NULL, NULL);
+  clux_value_t *struct_fwd_result = exec_expr_struct_decl(ctx, struct_fwd);
+  ASSERT_NE(struct_fwd_result, nullptr);
+  node_t *alias_def = make_stmt_type(
+      a, "type Y = i32", "Y", make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32"));
+  clux_value_t *alias_def_result = exec_stmt_type(ctx, alias_def);
+  ASSERT_NE(alias_def_result, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(alias_def_result)),
+            CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(alias_def_result), "duplicate declaration 'Y'");
+  /* struct 占位壳不受失败的别名定义污染：仍可 struct 定义补完。 */
+  clux_type_t *y_shell =
+      *(clux_type_t **)clux_value_get_raw(struct_fwd_result, 0);
+  EXPECT_FALSE(clux_type_is_seal(y_shell));
+  delete_node(&alias_def);
+  delete_node(&struct_fwd);
 }
 
 /* 场景: exec_stmt_struct / exec_expr_struct_decl 拒绝路径——语句缺声明

@@ -7553,6 +7553,36 @@ TEST(ExpressionFuncDeclTest, CfuncWithCapturesAndGenericsIsParsed) {
   delete_allocator(&a);
 }
 
+/* 无体 func（签名后直接 ';'）= 前向声明（L 批，delta-spec 5.14 规则 3）：
+   签名已完整故 ';' 无歧义，body 槽 NULL 即声明。 */
+TEST(ExpressionFuncDeclTest, ForwardDeclarationWithoutBody) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "func g(x: i32): void;");
+  expect_func_decl(expr, "func");
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_FUNC_DECL_BODY), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 带捕获/泛型的无体形态：语法层照常解析，匿名/带捕获前向声明是否合法
+   留给语义检查。 */
+TEST(ExpressionFuncDeclTest, BodylessWithCapturesAndGenericsIsParsed) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "func |(o: i32)| f[T](x: T): T;");
+  expect_func_decl(expr, "func");
+  EXPECT_NE(node_get_child(expr, CLUX_EXPR_FUNC_DECL_CAPTURES), nullptr);
+  EXPECT_NE(node_get_child(expr, CLUX_EXPR_FUNC_DECL_GENERICS), nullptr);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_FUNC_DECL_BODY), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
 /* 泛型：编译期值参数、约束、默认值、多参数、参数包。 */
 TEST(ExpressionFuncDeclTest, GenericParameterForms) {
   const char *sources[] = {"func f[T, U](x: T): T { a; }",
@@ -8467,6 +8497,38 @@ TEST(ExpressionUnionTest, MissingBodyReportsError) {
   delete_allocator(&a);
 }
 
+/* 无体 union = 类型前向声明（L 批，delta-spec 5.14 规则 4）。
+   expect_union 断言 body 非空，故此处手工断言。 */
+TEST(ExpressionUnionTest, ForwardDeclarationWithoutBody) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "union V;");
+  ASSERT_NE(expr, nullptr);
+  EXPECT_EQ(node_get_kind(expr), CLUX_NODE_EXPR_UNION);
+  EXPECT_NE(node_get_child(expr, CLUX_EXPR_UNION_NAME), nullptr);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_UNION_GENERICS), nullptr);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_UNION_BODY), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 泛型形态的无体 union 前向声明：泛型签名随声明携带。 */
+TEST(ExpressionUnionTest, GenericForwardDeclarationWithoutBody) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "union V[T];");
+  ASSERT_NE(expr, nullptr);
+  EXPECT_EQ(node_get_kind(expr), CLUX_NODE_EXPR_UNION);
+  EXPECT_NE(node_get_child(expr, CLUX_EXPR_UNION_GENERICS), nullptr);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_UNION_BODY), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
 TEST(ExpressionUnionTest, LastFieldWithoutSemicolonReportsError) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
@@ -8703,6 +8765,23 @@ TEST(ExpressionEnumDeclTest, MissingBodyReportsError) {
   ASSERT_GE(vec_get_size(errors), 1u);
   EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
                "expected '{' to start enum body");
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 无体 enum = 类型前向声明（L 批，delta-spec 5.14 规则 4）。
+   enum 的底层类型是签名一部分，无体形态同样要求 `: Underlying`。 */
+TEST(ExpressionEnumDeclTest, ForwardDeclarationWithoutBody) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "enum Color: u32;");
+  ASSERT_NE(expr, nullptr);
+  EXPECT_EQ(node_get_kind(expr), CLUX_NODE_EXPR_ENUM_DECL);
+  EXPECT_NE(node_get_child(expr, CLUX_EXPR_ENUM_DECL_NAME), nullptr);
+  EXPECT_NE(node_get_child(expr, CLUX_EXPR_ENUM_DECL_UNDERLYING), nullptr);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_ENUM_DECL_BODY), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
   delete_node(&expr);
   delete_parser(&p);
   delete_allocator(&a);
@@ -9068,6 +9147,41 @@ TEST(ExpressionStructDeclTest, MissingBodyReportsError) {
   ASSERT_GE(vec_get_size(errors), 1u);
   EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
                "expected '{' to start struct body");
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 无体 struct = 类型前向声明（L 批，delta-spec 5.14 规则 4）。 */
+TEST(ExpressionStructDeclTest, ForwardDeclarationWithoutBody) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "struct Node;");
+  ASSERT_NE(expr, nullptr);
+  EXPECT_EQ(node_get_kind(expr), CLUX_NODE_EXPR_STRUCT_DECL);
+  EXPECT_NE(node_get_child(expr, CLUX_EXPR_STRUCT_DECL_NAME), nullptr);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_STRUCT_DECL_GENERICS), nullptr);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_STRUCT_DECL_IMPLEMENTS), nullptr);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_STRUCT_DECL_BODY), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 泛型形态的无体 struct 前向声明：泛型签名随声明携带（`struct Array[N: usize];`）。 */
+TEST(ExpressionStructDeclTest, GenericForwardDeclarationWithoutBody) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "struct Array[N: usize];");
+  ASSERT_NE(expr, nullptr);
+  EXPECT_EQ(node_get_kind(expr), CLUX_NODE_EXPR_STRUCT_DECL);
+  node_t *generics = node_get_child(expr, CLUX_EXPR_STRUCT_DECL_GENERICS);
+  ASSERT_NE(generics, nullptr);
+  EXPECT_EQ(node_get_kind(generics), CLUX_NODE_GENERIC_PARAMS);
+  EXPECT_EQ(vec_get_size(node_get_children(generics)), 1u);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_STRUCT_DECL_BODY), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
   delete_node(&expr);
   delete_parser(&p);
   delete_allocator(&a);

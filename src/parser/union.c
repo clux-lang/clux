@@ -136,6 +136,16 @@ node_t *parser_read_expr_union(allocator_t *allocator, parser_t *parser) {
     token = parser_peek_token(parser);
   }
 
+  /* 无体 union/cunion（';' 直接收尾）= 类型前向声明（L 批，
+     delta-spec 5.14 规则 4）。名字已解析完毕，此处 ';' 无歧义；
+     cunion 是否允许前向声明等限制留给语义检查。 */
+  if (token_is(token, CLUX_TOKEN_SYMBOL, ";")) {
+    end_loc = token_get_location(token);
+    parser_next(parser); /* ';' */
+    node_set_location_span(node, &keyword_loc, end_loc);
+    return node; /* body 保持 NULL = 前向声明。 */
+  }
+
   /* 字段列表。 */
   if (!token_is(token, CLUX_TOKEN_SYMBOL, "{")) {
     location_t loc = expression_error_location(parser, end_loc);

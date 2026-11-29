@@ -1312,6 +1312,43 @@ TEST(StmtVarTest, MissingSemicolonReportsError) {
   delete_allocator(&a);
 }
 
+/* ---- 声明/定义分离（L 批，delta-spec 5.14 规则 2）---- */
+
+/* var 声明：带类型标注、无初值，value 槽 NULL = 声明（TDZ 交给语义层）。 */
+TEST(StmtVarTest, DeclarationWithoutInitializer) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "var x: i32;");
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_VAR);
+  EXPECT_NE(node_get_child(node, CLUX_STMT_VAR_KEYWORD), nullptr);
+  EXPECT_NE(node_get_child(node, CLUX_STMT_VAR_NAME), nullptr);
+  EXPECT_NE(node_get_child(node, CLUX_STMT_VAR_TYPE), nullptr);
+  EXPECT_EQ(node_get_child(node, CLUX_STMT_VAR_VALUE), nullptr);
+  EXPECT_EQ(parser_get_position(p), vec_get_size(parser_get_tokens(p)));
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 无类型无初值的 `var x;` 非法：声明必须携带类型标注。
+   报错路径不消费 ';'，残缺节点仍可安全释放。 */
+TEST(StmtVarTest, BareDeclarationWithoutTypeReportsError) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "var x;");
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_VAR);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_GE(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "variable declaration requires a type annotation");
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
 /* 装饰器后既不是 var 也不是 func/cfunc。 */
 TEST(StmtVarTest, DecoratorFollowedByNonDeclarationReportsError) {
   allocator_t *a = create_allocator(malloc, free);
@@ -1645,6 +1682,40 @@ TEST(StmtTypeTest, MissingSemicolonReportsError) {
   ASSERT_GE(vec_get_size(errors), 1u);
   EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
                "expected ';' after type statement");
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* type 前向声明：签名后直接 ';'，value 槽 NULL（L 批，delta-spec 5.14 规则 4）。 */
+TEST(StmtTypeTest, ForwardDeclaration) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "type Node;");
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_TYPE);
+  EXPECT_NE(node_get_child(node, CLUX_STMT_TYPE_NAME), nullptr);
+  EXPECT_EQ(node_get_child(node, CLUX_STMT_TYPE_GENERICS), nullptr);
+  EXPECT_EQ(node_get_child(node, CLUX_STMT_TYPE_VALUE), nullptr);
+  EXPECT_EQ(parser_get_position(p), vec_get_size(parser_get_tokens(p)));
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 泛型形态的 type 前向声明：泛型签名随声明携带。 */
+TEST(StmtTypeTest, GenericForwardDeclaration) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "type Box[T];");
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_TYPE);
+  node_t *generics = node_get_child(node, CLUX_STMT_TYPE_GENERICS);
+  ASSERT_NE(generics, nullptr);
+  EXPECT_EQ(node_get_kind(generics), CLUX_NODE_GENERIC_PARAMS);
+  EXPECT_EQ(node_get_child(node, CLUX_STMT_TYPE_VALUE), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
   delete_node(&node);
   delete_parser(&p);
   delete_allocator(&a);

@@ -187,6 +187,16 @@ node_t *parser_read_expr_enum_decl(allocator_t *allocator, parser_t *parser) {
   node_set_location_span(node, &keyword_loc, end_loc);
   parser_skip_trivia(parser);
 
+  /* 无体 enum（';' 直接收尾）= 类型前向声明（L 批，delta-spec 5.14
+     规则 4）。名字与底层类型已解析完毕，此处 ';' 无歧义。 */
+  token = parser_peek_token(parser);
+  if (token_is(token, CLUX_TOKEN_SYMBOL, ";")) {
+    end_loc = token_get_location(token);
+    parser_next(parser); /* ';' */
+    node_set_location_span(node, &keyword_loc, end_loc);
+    return node; /* body 保持 NULL = 前向声明。 */
+  }
+
   /* 成员列表。 */
   token = parser_peek_token(parser);
   if (!token_is(token, CLUX_TOKEN_SYMBOL, "{")) {

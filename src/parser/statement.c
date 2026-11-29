@@ -472,6 +472,26 @@ node_t *parser_read_stmt_var(allocator_t *allocator, parser_t *parser) {
     token = parser_peek_token(parser);
   }
 
+  /* 无初值形态：有类型标注 = var 声明（L 批，delta-spec 5.14 规则 2，
+     TDZ 注册由语义层重释）；无类型标注 = 解析错误（声明必须带类型）。 */
+  if (token_is(token, CLUX_TOKEN_SYMBOL, ";")) {
+    if (!stmt_var_node_get_type(node)) {
+      location_t loc = stmt_error_location(parser, node_get_location(name));
+      parser_push_error(
+          parser,
+          create_error(allocator,
+                       &loc,
+                       "variable declaration requires a type annotation"));
+      return node;
+    }
+    location_t decl_loc = begin_loc;
+    decl_loc.end = token_get_location(token)->end;
+    parser_next(parser); /* ';' */
+    decl_loc.filename = parser_get_filename(parser);
+    node_set_location(node, &decl_loc);
+    return node; /* value 保持 NULL = 声明。 */
+  }
+
   /* 初值必须显式给出。 */
   if (!token_is(token, CLUX_TOKEN_SYMBOL, "=")) {
     location_t loc = stmt_error_location(parser, node_get_location(name));
@@ -578,6 +598,19 @@ node_t *parser_read_stmt_type(allocator_t *allocator, parser_t *parser) {
     stmt_type_node_set_generics(node, generics);
     parser_skip_trivia(parser);
     token = parser_peek_token(parser);
+  }
+
+  /* 无体 type 语句（';' 直接收尾）= 类型前向声明（L 批，delta-spec
+     5.14 规则 4）。名字（及可选泛型参数）已解析完毕，此处 ';' 无歧义；
+     value 保持 NULL = 前向声明，由语义层登记不完整类型。 */
+  token = parser_peek_token(parser);
+  if (token_is(token, CLUX_TOKEN_SYMBOL, ";")) {
+    location_t loc = begin_loc;
+    loc.end = token_get_location(token)->end;
+    parser_next(parser); /* ';' */
+    loc.filename = parser_get_filename(parser);
+    node_set_location(node, &loc);
+    return node;
   }
 
   /* '='。 */

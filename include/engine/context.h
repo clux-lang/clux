@@ -302,8 +302,9 @@ clux_type_t *clux_context_create_union_type(clux_context_t *self,
                                             const char *name,
                                             const clux_union_member_t *members,
                                             size_t count);
-/* 块提升的两阶段空壳（union/cunion 同构，is_cunion 分派）：预建未 seal
-   的壳并托管进 context，具名 define 与成员补全由提升调用方完成。 */
+/* 类型前向声明的两阶段空壳（union/cunion 同构，is_cunion 分派，L 批
+   delta-spec 5.14 规则 4）：预建未 seal 的壳并托管进 context，具名
+   define 与成员补全由 exec 声明/定义调用方完成。 */
 clux_type_t *clux_context_create_union_shell(clux_context_t *self,
                                              const char *name,
                                              bool is_cunion);
@@ -324,6 +325,12 @@ clux_type_t *clux_context_create_enum_type(clux_context_t *self,
                                            clux_type_t *underlying,
                                            const clux_enum_variant_t *variants,
                                            size_t count);
+/* enum 前向声明的两阶段空壳（L 批 delta-spec 5.14 规则 4）：底层类型
+   必填（整数或 str 白名单），预建未 seal 的壳并托管进 context，variant
+   补全与 seal 由 exec 定义补完调用方完成。 */
+clux_type_t *clux_context_create_enum_shell(clux_context_t *self,
+                                            const char *name,
+                                            clux_type_t *underlying);
 /* 创建具名 bitfield 类型（白皮书 §10）：底层仅 u8/u16/u32/u64，字段
    按 LSB 起声明序连续排布，宽度合法范围 1..底层位宽，总位数可超底层
    字宽（跨字访问由语言定义）。布局按隐藏存储数组（ceil(total_bits/
@@ -498,6 +505,16 @@ bool clux_context_install_struct_tables(clux_context_t *self,
                                         size_t method_count,
                                         const clux_struct_subtype_t *subtypes,
                                         size_t subtype_count);
+/* struct 前向声明的 deferred 空壳（L 批 delta-spec 5.14 规则 4）：无体
+   声明注册的未 seal 空壳（size/align 0，只允许出现在指针位置，seal
+   完整性门禁拦截值位置使用），托管进 named_types；complete 是定义补完
+   （字段校验+驻留+add_field+seal，失败保持壳未 seal 不污染声明）。 */
+clux_type_t *clux_context_create_struct_shell(clux_context_t *self,
+                                              const char *name);
+bool clux_context_complete_struct_type(clux_context_t *self,
+                                       clux_type_t *type,
+                                       const clux_struct_field_t *fields,
+                                       size_t field_count);
 /* 创建 struct 零值（memset 清零，全部字段同时有效）：type 须是
    CLUX_TYPE_STRUCT。字段读写走通用 field（写穿 view）。 */
 clux_value_t *clux_context_create_struct(clux_context_t *self,

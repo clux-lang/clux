@@ -989,8 +989,8 @@ clux_value_t *clux_context_create_cunion(clux_context_t *self,
   memset(ptr_to_raw(data, 0), 0, size);
   return clux_context_create_value(self, type, data, name, loc);
 }
-/* 块提升 pass 的两阶段空壳：为后声明的 union/cunion 预建未定局壳并
-   托管进 named_types（源码序的声明语句复用同一实例逐成员补全 + seal）。
+/* 类型前向声明的两阶段空壳（L 批，delta-spec 5.14 规则 4）：预建未定局
+   壳并托管进 named_types（定义语句复用同一实例逐成员补全 + seal）。
    指针可先行以空壳为 base；直接以空壳作值类型会被 seal 门禁拒绝。 */
 clux_type_t *clux_context_create_union_shell(clux_context_t *self,
                                              const char *name,
@@ -1148,10 +1148,15 @@ clux_type_t *clux_context_create_enum_type(clux_context_t *self,
       }
     }
   }
-  /* 结构去重：已存在底层类型与成员名/值按声明序一致的实例时恒等返回。 */
+  /* 结构去重：已存在底层类型与成员名/值按声明序一致的实例时恒等返回
+     （对比原始成员表的指针数组，无需先构造临时类型实例）。 */
+  const clux_enum_variant_t *variant_ptrs[count];
+  for (size_t idx = 0; idx < count; idx++) {
+    variant_ptrs[idx] = &variants[idx];
+  }
   for (size_t idx = 0; idx < vec_get_size(self->named_types); idx++) {
     clux_type_t *existing = vec_get(self->named_types, idx);
-    if (clux_enum_variants_equal(existing, underlying, variants, count)) {
+    if (clux_enum_variants_equal(existing, underlying, variant_ptrs, count)) {
       return existing;
     }
   }
@@ -1176,6 +1181,49 @@ clux_type_t *clux_context_create_enum_type(clux_context_t *self,
       create_clux_enum_type(self->allocator, name, underlying, interned, count);
   (void)vec_push(self->named_types, type);
   return type;
+}
+
+/* enum 前向声明的两阶段空壳（L 批 delta-spec 5.14 规则 4）：底层类型
+   必填（与定义一致的白名单校验），预建未 seal 的壳（布局即底层布局）
+   并托管进 named_types；variant 补全与 seal 由 exec 定义补完调用方
+   完成。壳不参与结构去重（variant 表空，去重在补完后的创建路径裁决）。 */
+clux_type_t *clux_context_create_enum_shell(clux_context_t *self,
+                                            const char *name,
+                                            clux_type_t *underlying) {
+  if (!self || !name || !underlying) {
+    (void)clux_context_create_error_message(
+        self,
+        NULL,
+        "enum requires a name and an underlying type");
+    return NULL;
+  }
+  switch (clux_type_kind_unwrap(underlying)) {
+  case CLUX_TYPE_I8:
+  case CLUX_TYPE_I16:
+  case CLUX_TYPE_I32:
+  case CLUX_TYPE_I64:
+  case CLUX_TYPE_U8:
+  case CLUX_TYPE_U16:
+  case CLUX_TYPE_U32:
+  case CLUX_TYPE_U64:
+  case CLUX_TYPE_ISIZE:
+  case CLUX_TYPE_USIZE:
+  case CLUX_TYPE_STR:
+    break;
+  default:
+    (void)clux_context_create_error_message(
+        self,
+        NULL,
+        "enum '%s' underlying type must be an integer or str type",
+        name);
+    return NULL;
+  }
+  clux_type_t *shell =
+      create_clux_enum_shell(self->allocator, name, underlying);
+  if (shell) {
+    (void)vec_push(self->named_types, shell);
+  }
+  return shell;
 }
 
 /* 创建具名 bitfield 类型（白皮书 §10）：前置校验（底层类型/空表/
@@ -1821,6 +1869,20 @@ static bool struct_fields_valid(clux_context_t *self,
         return false;
       }
     }
+    /* 完整性门禁（5.14 规则 4）：值位置字段类型必须已定局——指针以
+       不完整类型为 base 合法（ptr 构造即 seal），但直接使用不完整类型
+       （前向声明的壳）作值字段是错误（布局依赖 size/align）。 */
+    if (!clux_type_is_seal(fields[idx].type)) {
+      const char *field_type_name = clux_type_get_name(fields[idx].type);
+      (void)clux_context_create_error_message(
+          self,
+          NULL,
+          "struct '%s' field '%s' has an incomplete type '%s'",
+          name,
+          fields[idx].name,
+          field_type_name ? field_type_name : "<unknown>");
+      return false;
+    }
   }
   return true;
 }
@@ -1950,6 +2012,64 @@ clux_type_t *clux_context_begin_struct_type(clux_context_t *self,
     (void)vec_push(self->named_types, type);
   }
   return type;
+}
+/* struct 前向声明的 deferred 空壳（L 批 delta-spec 5.14 规则 4）：无体
+   声明注册的未 seal 空壳（size/align 0，只允许出现在指针位置，seal
+   完整性门禁拦截值位置使用），托管进 named_types；字段补全与 seal 由
+   定义补完调用方经 clux_context_complete_struct_type 完成。 */
+clux_type_t *clux_context_create_struct_shell(clux_context_t *self,
+                                              const char *name) {
+  if (!self || !name) {
+    (void)clux_context_create_error_message(
+        self, NULL, "struct declaration requires a name");
+    return NULL;
+  }
+  clux_type_t *shell = create_clux_struct_type_deferred(self->allocator, name);
+  if (shell) {
+    (void)vec_push(self->named_types, shell);
+  }
+  return shell;
+}
+/* 定义补完：字段校验与一次性通道一致，字段名经 strs 驻留后逐个
+   add_field，成功即 seal 冻结布局；失败保持壳未 seal（不污染声明，
+   允许后续合法定义重试）。 */
+bool clux_context_complete_struct_type(clux_context_t *self,
+                                       clux_type_t *type,
+                                       const clux_struct_field_t *fields,
+                                       size_t field_count) {
+  if (!self || !type ||
+      clux_type_get_kind(type) != CLUX_TYPE_STRUCT ||
+      clux_type_is_seal(type)) {
+    return false;
+  }
+  const char *type_name = clux_type_get_name(type);
+  if (!struct_fields_valid(self,
+                           type_name ? type_name : "struct",
+                           fields,
+                           field_count)) {
+    return false;
+  }
+  /* 零长度 VLA 是 UB，count 为 0 的表占位 1 个槽位（不会被读取）。 */
+  clux_struct_field_t interned_fields[field_count ? field_count : 1];
+  for (size_t idx = 0; idx < field_count; idx++) {
+    char *field_name = clux_context_alloc_str(self, strlen(fields[idx].name));
+    (void)memcpy(field_name, fields[idx].name, strlen(fields[idx].name));
+    interned_fields[idx].name = field_name;
+    interned_fields[idx].type = fields[idx].type;
+  }
+  for (size_t idx = 0; idx < field_count; idx++) {
+    if (!clux_struct_type_add_field(
+            type, self->allocator, &interned_fields[idx])) {
+      (void)clux_context_create_error_message(
+          self,
+          NULL,
+          "struct '%s' field '%s' installation failed",
+          type_name ? type_name : "struct",
+          fields[idx].name);
+      return false;
+    }
+  }
+  return clux_struct_type_seal(type);
 }
 /* 两阶段构造收尾：三表校验 + 名字驻留 + 安装（只允许一次）。type 须是
    本 context 的 struct 类型；已安装返回 false 并记录 error。 */

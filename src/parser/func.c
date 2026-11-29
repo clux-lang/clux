@@ -884,6 +884,16 @@ read_func_decl(allocator_t *allocator, parser_t *parser, bool signature_only) {
     return node;
   }
 
+  /* 无体 func（签名后直接 ';'）= 前向声明（L 批，delta-spec 5.14 规则 3）。
+     此处签名已完整（形参列表 + 返回类型），';' 无歧义；匿名/带捕获的
+     无体形态是否合法留给语义检查（语法层照常解析）。 */
+  if (token_is(token, CLUX_TOKEN_SYMBOL, ";")) {
+    end_loc = token_get_location(token);
+    parser_next(parser); /* ';' */
+    node_set_location_span(node, &keyword_loc, end_loc);
+    return node; /* body 保持 NULL = 前向声明。 */
+  }
+
   if (!token_is(token, CLUX_TOKEN_SYMBOL, "{")) {
     location_t loc = expression_error_location(parser, end_loc);
     parser_push_error(

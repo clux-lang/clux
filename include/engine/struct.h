@@ -72,6 +72,24 @@ bool clux_struct_type_install(clux_type_t *self,
                               size_t method_count,
                               const clux_struct_subtype_t *subtypes,
                               size_t subtype_count);
+/* deferred 壳三件套（5.14 前向声明）：无体声明注册的未 seal 空壳
+   （size/align 为 0，只允许出现在指针位置，seal 完整性门禁拦截值位置
+   使用）。定义补完经 add_field 逐字段填充（几何扩容独立块，已 seal/
+   重名/空字段拒绝），seal 时按字段表计算布局并冻结。字段 name 由调用方
+   保证生命周期（context 路径经 strs 驻留）。 */
+clux_type_t *create_clux_struct_type_deferred(allocator_t *allocator,
+                                              const char *name);
+bool clux_struct_type_add_field(clux_type_t *self,
+                                allocator_t *allocator,
+                                const clux_struct_field_t *field);
+bool clux_struct_type_seal(clux_type_t *self);
+/* 别名前向声明占位标记（5.14 规则 4）：type A; 复用 deferred 壳作
+   占位载体（名字注册、别名目标未定局），标记区分 struct 前向声明壳
+   ——struct 定义补完与别名定义补完按标记分流，交叉组合按重复声明
+   拒绝。补完时占位 type value 的 data 块原地切换为别名目标，壳本体
+   保持未 seal 指针占位语义。 */
+void clux_struct_type_mark_alias_placeholder(clux_type_t *self);
+bool clux_struct_type_is_alias_placeholder(clux_type_t *self);
 /* 字段表查询：按声明序。 */
 size_t clux_struct_field_count(clux_type_t *type);
 const clux_struct_field_t *clux_struct_get_field(clux_type_t *type, size_t idx);

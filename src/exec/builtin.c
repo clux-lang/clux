@@ -93,6 +93,19 @@ clux_value_t *exec_expr_builtin(clux_context_t *ctx, node_t *node) {
     if (!type) {
       return err;
     }
+    /* seal 即完整性判据：未 seal 的类型（前向声明壳、永不 seal 的
+       void/interface）布局未知，不参与实际类型计算——定义到达前
+       只允许指针/切片位置使用（delta-spec 5.14）。 */
+    if (!clux_type_is_seal(type)) {
+      const char *type_name = clux_type_get_name(type);
+      return clux_context_create_error_message(ctx,
+                                               loc,
+                                               "cannot apply '#%s' to "
+                                               "incomplete type '%s'",
+                                               name,
+                                               type_name ? type_name
+                                                         : "<unknown>");
+    }
     size_t size =
         is_sizeof ? clux_type_get_size(type) : clux_type_get_align(type);
     return clux_context_create_usize(ctx, size, NULL, loc);

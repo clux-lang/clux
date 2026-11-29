@@ -12,6 +12,7 @@
 #include "engine/qualifier.h"
 #include "engine/scope.h"
 #include "engine/slice.h"
+#include "engine/struct.h"
 #include "engine/tuple.h"
 #include "engine/type.h"
 #include "engine/value.h"
@@ -83,9 +84,9 @@ clux_value_t *exec_apply_decorator(clux_context_t *ctx,
       ctx, wrapper, 1, &value, node_get_location(decorator));
 }
 
-/* 类型标注求值公共体（exec_stmt_var 与块提升 pass 1c 共用）：求值类型
-   表达式并要求 type value，返回被描述类型；失败返回 NULL 且 *out_fail
-   携带 error（操作数 error 优先传播）。 */
+/* 类型标注求值公共体（exec_stmt_var 使用）：求值类型表达式并要求
+   type value，返回被描述类型；失败返回 NULL 且 *out_fail 携带 error
+   （操作数 error 优先传播）。 */
 static clux_type_t *stmt_var_type_of(clux_context_t *ctx,
                                      node_t *node_type,
                                      clux_value_t **out_fail) {
@@ -122,8 +123,19 @@ clux_value_t *exec_stmt_var(clux_context_t *ctx, node_t *node) {
         node_get_location(node_value),
         "undefined initializer requires a type annotation");
   }
+  /* var x: T;（无初值）= 声明（L 批，delta-spec 5.14 规则 2）：注册名字
+     与类型，值为 TDZ 未定义态；定义点首赋值走 assign 的 TDZ 通道，声明
+     到定义之间的引用由消费检查拒绝。类型标注必填——parser 已拒绝
+     `var x;`，此处对残缺节点防御报错。 */
+  bool is_declaration = !node_value;
+  if (is_declaration && !node_type) {
+    return clux_context_create_error_message(
+        ctx,
+        node_get_location(node),
+        "variable declaration requires a type annotation");
+  }
   clux_value_t *value = NULL;
-  if (!is_undefined) {
+  if (!is_undefined && !is_declaration) {
     value = exec_operand(ctx, node_value);
     if (clux_value_is_error(value)) {
       return value;
@@ -159,6 +171,10 @@ clux_value_t *exec_stmt_var(clux_context_t *ctx, node_t *node) {
     /* 类型标注已由上方的必填检查保证存在 */
     value = clux_context_create_tdz_value(
         ctx, type, name, node_get_location(node_value));
+  } else if (is_declaration) {
+    /* 声明通道：loc 指向语句本身（无初值表达式） */
+    value =
+        clux_context_create_tdz_value(ctx, type, name, node_get_location(node));
   } else {
     const location_t *loc = node_get_location(node_value);
     if (type) {
@@ -181,6 +197,28 @@ clux_value_t *exec_stmt_var(clux_context_t *ctx, node_t *node) {
    经 declare_value 以别名注册进作用域。export（run 阶段产出）是编译期
    语义，exec 层不处理；泛型别名产 type 模板值（STMT_TYPE 节点本身即
    AST 载荷，实例化通道按下标实参重求值 VALUE 表达式）。 */
+/* 前向别名占位查找（5.14 规则 4）：作用域链上命中「type value 包裹的
+   alias 占位壳」返回该绑定值（定义补完复用）；其余情形（未命中、非
+   type value、非占位壳）返回 NULL。alias 占位标记区分 struct 前向声明
+   壳——struct 定义与别名定义各补各的占位，交叉组合走重复声明拒绝。 */
+static clux_value_t *alias_placeholder_lookup(clux_context_t *ctx,
+                                              const char *name) {
+  if (!name) {
+    return NULL;
+  }
+  clux_value_t *bound = clux_scope_get(clux_context_get_scope(ctx), name);
+  if (!bound ||
+      clux_type_kind_unwrap(clux_value_get_type(bound)) != CLUX_TYPE_TYPE) {
+    return NULL;
+  }
+  clux_type_t *inner = *(clux_type_t **)clux_value_get_raw(bound, 0);
+  if (!inner || clux_type_get_kind(inner) != CLUX_TYPE_STRUCT ||
+      !clux_struct_type_is_alias_placeholder(inner)) {
+    return NULL;
+  }
+  return bound;
+}
+
 clux_value_t *exec_stmt_type(clux_context_t *ctx, node_t *node) {
   node_t *name_node = stmt_type_node_get_name(node);
   if (!name_node) {
@@ -189,10 +227,41 @@ clux_value_t *exec_stmt_type(clux_context_t *ctx, node_t *node) {
   }
   node_t *value_node = stmt_type_node_get_value(node);
   if (!value_node) {
-    return clux_context_create_error_message(
-        ctx,
-        node_get_location(node),
-        "type statement requires a type expression");
+    /* 无体 type = 别名前向声明（delta-spec 5.14 规则 4）：注册
+       「type value 包裹的 alias 占位壳」——deferred 空壳（size/align 0，
+       未 seal，指针位置可用，值位置由 seal 门禁拒绝）+ alias 占位标记；
+       定义语句 type A = S; 经 alias_placeholder_lookup 命中占位原地补完。
+       create_type_value 内部 define（重复名报 duplicate declaration）。
+       泛型无体声明仍走下方模板通道（名字 + 元数即注册形态）。 */
+    if (stmt_type_node_get_generics(node)) {
+      allocator_t *generic_allocator = clux_context_get_allocator(ctx);
+      char *generic_name =
+          location_get(node_get_location(name_node), generic_allocator);
+      clux_value_t *template_value = clux_context_create_type_template(
+          ctx, node, generic_name, node_get_location(node));
+      allocator_free(generic_allocator, (void **)&generic_name);
+      return template_value;
+    }
+    allocator_t *allocator = clux_context_get_allocator(ctx);
+    char *name = location_get(node_get_location(name_node), allocator);
+    clux_value_t *fwd = NULL;
+    clux_type_t *shell = clux_context_create_struct_shell(ctx, name);
+    if (shell) {
+      clux_struct_type_mark_alias_placeholder(shell);
+      fwd = clux_context_create_type_value(
+          ctx, shell, name, node_get_location(node));
+    }
+    if (!fwd || clux_value_is_error(fwd)) {
+      clux_value_t *decl_fail = fwd ? fwd
+                                    : clux_context_create_error_message(
+                                          ctx,
+                                          node_get_location(node),
+                                          "type declaration requires a name");
+      allocator_free(allocator, (void **)&name);
+      return decl_fail;
+    }
+    allocator_free(allocator, (void **)&name);
+    return fwd;
   }
   if (stmt_type_node_get_generics(node)) {
     allocator_t *allocator = clux_context_get_allocator(ctx);
@@ -240,203 +309,21 @@ clux_value_t *exec_stmt_type(clux_context_t *ctx, node_t *node) {
   }
   allocator_t *allocator = clux_context_get_allocator(ctx);
   char *name = location_get(node_get_location(name_node), allocator);
+  /* 前向别名占位补完（5.14 规则 4）：作用域链命中 alias 占位时本语句
+     是定义——占位 type value 的 data 块原地切换为别名目标（绑定不变、
+     与 struct 壳补完同构的恒等语义，lookup(A) 即目标本身），跳过
+     declare；非占位绑定照常 declare（struct 前向声明壳遇别名定义按
+     重复声明拒绝）。 */
+  clux_value_t *placeholder = alias_placeholder_lookup(ctx, name);
+  if (placeholder) {
+    *(clux_type_t **)clux_value_get_raw(placeholder, 0) = target;
+    allocator_free(allocator, (void **)&name);
+    return placeholder;
+  }
   clux_value_t *bound = clux_context_declare_value(
       ctx, value, name, node_get_location(name_node));
   allocator_free(allocator, (void **)&name);
   return bound;
-}
-
-/* union/cunion 声明按 KEYWORD 文本判别（与 exec_expr_union_impl 同一
-   约定：cunion → C union，其余 → tag union）。 */
-static bool stmt_union_decl_is_cunion(clux_context_t *ctx, node_t *decl) {
-  node_t *keyword_node = decl ? union_node_get_keyword(decl) : NULL;
-  if (!keyword_node) {
-    return false;
-  }
-  allocator_t *allocator = clux_context_get_allocator(ctx);
-  char *keyword = location_get(node_get_location(keyword_node), allocator);
-  bool is_cunion = keyword && strcmp(keyword, "cunion") == 0;
-  allocator_free(allocator, (void **)&keyword);
-  return is_cunion;
-}
-
-/* 块提升 pass（exec 与 sema 分离后 exec 自嵌的静态分析）：块作用域入口
-   完成三类提升，为块内代码提供前向引用——
-   pass 1a 具名无装饰 union/cunion：预建两阶段空壳并按名注册，成员补全
-   留待源码序的声明语句复用同一实例；指针先行以空壳为 base 即合法，
-   直接以空壳作值类型/别名目标被 seal 门禁拒绝；
-   pass 1b 无装饰 func（两阶段）：phase 1 全部仅定义（签名求值 + 按
-   名 define + 挂 AST，捕获初始化推迟），phase 2 在 var TDZ 预注册后
-   统一做定义点捕获初始化——前向捕获成立（TDZ 源拒绝保持；相互递归
-   被类型判等拒绝——捕获表参与判等致类型无限回归，2026-11-20），
-   函数体惰性，任何真实调用点执行时全部声明已在位；
-   pass 1c 无装饰 var：TDZ 预注册——有标注按标注类型，无标注开 shadow
-   模式求初值表达式取类型（不执行函数体、不落存储、不触发 TDZ 消费
-   检查），源码序的定义处转首赋值（exec_stmt_var 的 TDZ 通道）。
-   装饰器是值级包装，依赖被装饰目标的求值时序，不参与提升，保持源码
-   序执行。任何一步失败立即上抛（快速失败），返回 NULL 表示全部成功。
-   匿名/残缺节点不抢源码序的报错，仅跳过。 */
-static clux_value_t *exec_stmt_block_hoist(clux_context_t *ctx, node_t *node) {
-  allocator_t *allocator = clux_context_get_allocator(ctx);
-  size_t count = stmt_block_node_get_stmt_count(node);
-  /* pass 1a */
-  for (size_t idx = 0; idx < count; idx++) {
-    node_t *stmt = stmt_block_node_get_stmt(node, idx);
-    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_UNION ||
-        stmt_union_node_get_decorator_count(stmt) != 0) {
-      continue;
-    }
-    node_t *decl = stmt_union_node_get_union_decl(stmt);
-    node_t *name_node = decl ? union_node_get_name(decl) : NULL;
-    if (!name_node) {
-      continue;
-    }
-    char *name = location_get(node_get_location(name_node), allocator);
-    if (!name) {
-      return clux_context_create_error_message(
-          ctx, node_get_location(name_node), "union hoist requires a name");
-    }
-    clux_type_t *shell = clux_context_create_union_shell(
-        ctx, name, stmt_union_decl_is_cunion(ctx, decl));
-    clux_value_t *bound =
-        shell ? clux_context_create_type_value(
-                    ctx, shell, name, node_get_location(name_node))
-              : NULL;
-    allocator_free(allocator, (void **)&name);
-    if (!shell) {
-      return clux_context_create_error_message(
-          ctx,
-          node_get_location(name_node),
-          "union hoist failed to create a type shell");
-    }
-    if (!bound || clux_value_is_error(bound)) {
-      return bound;
-    }
-  }
-  /* pass 1b phase 1：无装饰 func 仅定义（签名求值 + 按名 define + 挂
-     AST，捕获初始化推迟）——全部函数名字先就位。 */
-  size_t func_count = 0;
-  for (size_t idx = 0; idx < count; idx++) {
-    node_t *stmt = stmt_block_node_get_stmt(node, idx);
-    if (stmt && node_get_kind(stmt) == CLUX_NODE_STMT_FUNC &&
-        stmt_func_node_get_decorator_count(stmt) == 0 &&
-        stmt_func_node_get_func_decl(stmt)) {
-      func_count++;
-    }
-  }
-  struct {
-    node_t *decl;
-    clux_value_t *value;
-  } hoisted_funcs[func_count ? func_count : 1];
-  size_t hoisted = 0;
-  for (size_t idx = 0; idx < count; idx++) {
-    node_t *stmt = stmt_block_node_get_stmt(node, idx);
-    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_FUNC ||
-        stmt_func_node_get_decorator_count(stmt) != 0) {
-      continue;
-    }
-    node_t *decl = stmt_func_node_get_func_decl(stmt);
-    if (!decl) {
-      continue;
-    }
-    clux_value_t *value = exec_func_decl_define(ctx, decl);
-    if (!value) {
-      return clux_context_create_error_message(
-          ctx, node_get_location(stmt), "function hoist produced no value");
-    }
-    if (clux_value_is_error(value)) {
-      return value;
-    }
-    hoisted_funcs[hoisted].decl = decl;
-    hoisted_funcs[hoisted].value = value;
-    hoisted++;
-  }
-  /* pass 1c */
-  for (size_t idx = 0; idx < count; idx++) {
-    node_t *stmt = stmt_block_node_get_stmt(node, idx);
-    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_VAR ||
-        stmt_var_node_get_decorator_count(stmt) != 0) {
-      continue;
-    }
-    node_t *name_node = stmt_var_node_get_name(stmt);
-    if (!name_node) {
-      continue;
-    }
-    node_t *type_node = stmt_var_node_get_type(stmt);
-    node_t *value_node = stmt_var_node_get_value(stmt);
-    bool is_undefined =
-        value_node && node_get_kind(value_node) == CLUX_NODE_LITERAL_UNDEFINED;
-    /* = undefined 无标注：源码序报 annotation 必填，不在此抢 */
-    if (is_undefined && !type_node) {
-      continue;
-    }
-    clux_type_t *type = NULL;
-    if (type_node) {
-      clux_value_t *type_fail = NULL;
-      type = stmt_var_type_of(ctx, type_node, &type_fail);
-      if (!type) {
-        return type_fail;
-      }
-    } else {
-      /* 无标注：shadow 模式求初值表达式取类型（推断不落存储、函数体
-         不执行、TDZ 读取按变量类型产 shadow）。 */
-      if (!value_node) {
-        continue;
-      }
-      bool prev_mode = clux_context_is_shadow_mode(ctx);
-      clux_context_set_shadow_mode(ctx, true);
-      clux_value_t *probe = exec_operand(ctx, value_node);
-      clux_context_set_shadow_mode(ctx, prev_mode);
-      if (!probe) {
-        return clux_context_create_error_message(
-            ctx,
-            node_get_location(value_node),
-            "variable hoist cannot infer the initializer type");
-      }
-      if (clux_value_is_error(probe)) {
-        return probe;
-      }
-      type = clux_value_get_type(probe);
-    }
-    char *name = location_get(node_get_location(name_node), allocator);
-    clux_value_t *tdz = clux_context_create_tdz_value(
-        ctx, type, name, node_get_location(name_node));
-    allocator_free(allocator, (void **)&name);
-    if (!tdz || clux_value_is_error(tdz)) {
-      return tdz;
-    }
-  }
-  /* pass 1b phase 2：全部提升名字就位后统一做定义点捕获初始化——
-     f 捕获后声明的 g 成立（前向捕获；f/g 互相捕获被类型判等拒绝）；
-     var 此刻是 TDZ，捕获 var 源按 TDZ 拒绝（定义点快照语义）。 */
-  for (size_t idx = 0; idx < hoisted; idx++) {
-    clux_value_t *capture_fail = exec_func_decl_bind_captures(
-        ctx, hoisted_funcs[idx].value, hoisted_funcs[idx].decl);
-    if (capture_fail) {
-      return capture_fail;
-    }
-  }
-  return NULL;
-}
-
-/* 提升预注册 var 的定义处（块 pass 2 专用）：求初值后经
-   clux_context_assign 的 TDZ 通道首赋值——绕过 const 检查、safe_cast
-   后整体覆写并清标记。= undefined 的目标状态就是 TDZ，直接返回。
-   目标必是本块提升 pass 注册的 TDZ（块内重复名已在提升期以 duplicate
-   快速失败），因此与 exec_stmt_var 的源码序声明路径语义不冲突。 */
-static clux_value_t *
-exec_stmt_var_define(clux_context_t *ctx, node_t *node, clux_value_t *target) {
-  node_t *value_node = stmt_var_node_get_value(node);
-  bool is_undefined =
-      value_node && node_get_kind(value_node) == CLUX_NODE_LITERAL_UNDEFINED;
-  if (is_undefined) {
-    return target;
-  }
-  clux_value_t *value = exec_operand(ctx, value_node);
-  if (!value || clux_value_is_error(value)) {
-    return value;
-  }
-  return clux_context_assign(ctx, target, value, node_get_location(value_node));
 }
 
 /* 块出口协议：error / return signal / break/continue signal / 最后
@@ -453,58 +340,22 @@ exec_stmt_var_define(clux_context_t *ctx, node_t *node, clux_value_t *target) {
    本层的 pop，不做跳层递归删。空块产出 NULL（无值），唯一合法消费
    点是调用帧边界（报 missing return）。 */
 clux_value_t *exec_stmt_block(clux_context_t *ctx, node_t *node) {
-  allocator_t *allocator = clux_context_get_allocator(ctx);
   clux_context_push_scope(ctx);
   clux_scope_t *block = clux_context_get_scope(ctx);
   clux_scope_t *outer = clux_scope_get_parent(block);
   clux_value_t *result = NULL;
   size_t count = stmt_block_node_get_stmt_count(node);
-  /* 提升 pass 失败快速失败：走与执行期一致的块出口协议转换 error。 */
-  clux_value_t *hoist_fail = exec_stmt_block_hoist(ctx, node);
-  if (hoist_fail) {
-    result =
-        clux_value_is_error(hoist_fail)
-            ? hoist_fail
-            : clux_context_create_error_message(
-                  ctx, NULL, "block hoist produced a value without an error");
-  } else {
-    for (size_t idx = 0; idx < count; idx++) {
-      node_t *stmt = stmt_block_node_get_stmt(node, idx);
-      if (stmt && node_get_kind(stmt) == CLUX_NODE_STMT_FUNC &&
-          stmt_func_node_get_decorator_count(stmt) == 0) {
-        /* pass 1b 已预执行的无装饰函数声明不再执行（重复执行会撞
-           duplicate declaration）。 */
-        continue;
-      }
-      if (stmt && node_get_kind(stmt) == CLUX_NODE_STMT_VAR &&
-          stmt_var_node_get_decorator_count(stmt) == 0) {
-        /* 提升预注册 var 的定义处：名字命中 TDZ 即本块提升的变量，
-           转首赋值；未命中说明提升 pass 跳过（残缺节点等），交回
-           源码序声明路径报错。 */
-        node_t *name_node = stmt_var_node_get_name(stmt);
-        clux_value_t *target = NULL;
-        if (name_node) {
-          char *probe_name =
-              location_get(node_get_location(name_node), allocator);
-          target = clux_scope_get(clux_context_get_scope(ctx), probe_name);
-          allocator_free(allocator, (void **)&probe_name);
-        }
-        if (target && clux_value_is_tdz(target)) {
-          clux_value_t *value = exec_stmt_var_define(ctx, stmt, target);
-          result = value;
-          if (clux_value_is_error(value)) {
-            break;
-          }
-          continue;
-        }
-      }
-      clux_value_t *value = exec_node(ctx, stmt);
-      result = value;
-      if (clux_value_is_error(value) || clux_value_is_return_signal(value) ||
-          clux_value_is_break_signal(value) ||
-          clux_value_is_continue_signal(value)) {
-        break;
-      }
+  /* 严格源码序执行（L 批，delta-spec 5.14 规则 1）：块级提升废除，
+     语句逐一按源码序经 exec_node 执行——前向引用必须经显式前向声明
+     （无体 func 声明 / var 声明 / 类型前向声明各自的 exec 通道落地）。 */
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *stmt = stmt_block_node_get_stmt(node, idx);
+    clux_value_t *value = exec_node(ctx, stmt);
+    result = value;
+    if (clux_value_is_error(value) || clux_value_is_return_signal(value) ||
+        clux_value_is_break_signal(value) ||
+        clux_value_is_continue_signal(value)) {
+      break;
     }
   }
   clux_scope_t *current = clux_context_get_scope(ctx);

@@ -811,11 +811,14 @@ clux_value_t *exec_func_decl_init_captures(clux_context_t *ctx,
 /* binding_params 非空即实例模式（泛型实例化通道，exec/generic.c 进入）：
    跳过泛型门禁、不按名 define，泛型绑定作为尾随捕获并入签名（interim
    方案——函数体自由名字只解析到形参/捕获/模块级，捕获表是绑定进帧的
-   唯一通道），创建后从实例化 scope 按参名初始化绑定捕获。 */
+   唯一通道），创建后从实例化 scope 按参名初始化绑定捕获。
+   无体语句 = 前向声明（L 批，delta-spec 5.14 规则 3）：只安装签名
+   （形参/返回/捕获类型），AST 挂无体声明节点，捕获快照推迟到定义点；
+   声明后定义前调用由 call 层 body 兜底报错。带体语句遇到同名前向声明
+   态绑定时走「定义补完」：校验签名一致后重挂定义 AST。 */
 static clux_value_t *exec_func_decl_impl(clux_context_t *ctx,
                                          node_t *node,
                                          bool declare_named,
-                                         bool defer_captures,
                                          node_t *binding_params) {
   allocator_t *allocator = clux_context_get_allocator(ctx);
   const location_t *loc = node_get_location(node);
@@ -824,15 +827,17 @@ static clux_value_t *exec_func_decl_impl(clux_context_t *ctx,
     return clux_context_create_error_message(
         ctx, loc, "function definition requires a return type");
   }
-  node_t *body_node = func_decl_node_get_body(node);
-  if (!body_node) {
-    return clux_context_create_error_message(
-        ctx, loc, "function definition requires a body");
-  }
   char *name = NULL;
   node_t *name_node = func_decl_node_get_name(node);
   if (name_node) {
     name = location_get(node_get_location(name_node), allocator);
+  }
+  node_t *body_node = func_decl_node_get_body(node);
+  bool is_declaration = !body_node;
+  if (is_declaration && !name) {
+    allocator_free(allocator, (void **)&name);
+    return clux_context_create_error_message(
+        ctx, loc, "function declaration requires a name");
   }
   /* 泛型定义产 func 模板值（白皮书 §6.1）：data 存声明 AST 本身，
      实例化通道取回后按下标实参在绑定环境内重执行。 */
@@ -1024,6 +1029,42 @@ static clux_value_t *exec_func_decl_impl(clux_context_t *ctx,
     return clux_context_create_error_message(
         ctx, loc, "function type creation failed");
   }
+  /* 定义补完（L 批，delta-spec 5.14 规则 3）：作用域链上已有同名 func
+     值且其挂接 AST 无体（前向声明态）时，本语句是定义——校验签名一致
+     后把定义 AST 重挂到既有值（func_set_ast 每次重建 function 对象并
+     重绑，不撞 duplicate），并在定义点做捕获快照；签名不一致报错。已有
+     绑定带体（真重复定义）则落回 create_func 撞 duplicate（现有行为）。 */
+  if (!is_declaration && declare_named && name) {
+    clux_value_t *bound = clux_scope_get(clux_context_get_scope(ctx), name);
+    if (bound && !clux_value_is_error(bound) &&
+        clux_type_kind_unwrap(clux_value_get_type(bound)) == CLUX_TYPE_FUNC) {
+      node_t *bound_ast = (node_t *)clux_func_get_ast(bound);
+      if (bound_ast && !func_decl_node_get_body(bound_ast)) {
+        if (!clux_type_equal(type, clux_value_get_type(bound))) {
+          clux_value_t *conflict = clux_context_create_error_message(
+              ctx,
+              loc,
+              "function '%s' redeclared with a different signature",
+              name);
+          allocator_free(allocator, (void **)&name);
+          return conflict;
+        }
+        clux_value_t *rebound =
+            clux_context_func_set_ast(ctx, bound, node, name, loc);
+        if (clux_value_is_error(rebound)) {
+          allocator_free(allocator, (void **)&name);
+          return rebound;
+        }
+        clux_value_t *capture_fail = exec_func_decl_init_captures(
+            ctx, bound, func_decl_node_get_captures(node), node);
+        allocator_free(allocator, (void **)&name);
+        if (capture_fail) {
+          return capture_fail;
+        }
+        return bound;
+      }
+    }
+  }
   /* 创建函数零值并按名 define 进当前作用域（重名报 duplicate，
      匿名 name NULL 安全）；随后挂接整个声明节点 AST（借用，不拥有）——
      形参名只存在于 AST 不在类型（类型判等不含名），栈帧绑形参时
@@ -1035,22 +1076,23 @@ static clux_value_t *exec_func_decl_impl(clux_context_t *ctx,
     return value;
   }
   /* 挂接函数体：名字与值命名同源（匿名闭包传 NULL），context 内部
-     驻留后由 function 对象借用。 */
+     驻留后由 function 对象借用。前向声明挂无体节点（body NULL），
+     调用层读 AST 时落 body 兜底报错。 */
   value = clux_context_func_set_ast(
       ctx, value, node, declare_named ? name : NULL, loc);
   allocator_free(allocator, (void **)&name);
   if (clux_value_is_error(value)) {
     return value;
   }
-  /* 定义点捕获快照：函数值就绪后立即按定义点作用域写入捕获初值。
-     defer_captures 时跳过（块提升 phase 1 仅定义——全部函数名字就位后
-     由 phase 2 统一初始化，前向捕获由此成立）。 */
-  if (!defer_captures) {
-    clux_value_t *capture_fail = exec_func_decl_init_captures(
-        ctx, value, func_decl_node_get_captures(node), node);
-    if (capture_fail) {
-      return capture_fail;
-    }
+  /* 前向声明仅安装签名：捕获快照推迟到定义补完点（规则 3/5）。 */
+  if (is_declaration) {
+    return value;
+  }
+  /* 定义点捕获快照：函数值就绪后立即按定义点作用域写入捕获初值。 */
+  clux_value_t *capture_fail = exec_func_decl_init_captures(
+      ctx, value, func_decl_node_get_captures(node), node);
+  if (capture_fail) {
+    return capture_fail;
   }
   /* 实例模式：绑定捕获初值从实例化 scope 按参名取（bind 阶段已
      declare），经捕获 view + assign 以 copy 语义快照进函数值存储——
@@ -1088,39 +1130,21 @@ static clux_value_t *exec_func_decl_impl(clux_context_t *ctx,
 }
 
 clux_value_t *exec_expr_func_decl(clux_context_t *ctx, node_t *node) {
-  return exec_func_decl_impl(ctx, node, true, false, NULL);
+  return exec_func_decl_impl(ctx, node, true, NULL);
 }
 
 /* 泛型函数实例：在绑定环境（实例化 scope）内重执行声明 AST——
    签名（形参/返回类型）此刻可引用泛型参数名。 */
 clux_value_t *exec_func_decl_instance(clux_context_t *ctx, node_t *node) {
   return exec_func_decl_impl(
-      ctx, node, false, false, func_decl_node_get_generics(node));
+      ctx, node, false, func_decl_node_get_generics(node));
 }
 
 /* 匿名函数值求值：仅求值出函数值（带类型与 AST 挂接），不按名 define。
    函数语句装饰器包装路径用——先匿名求值源函数值，包装完成后由
    declare_value 具名化，避开 scope 的重名冲突（scope 无重绑定通道）。 */
 clux_value_t *exec_func_decl_value(clux_context_t *ctx, node_t *node) {
-  return exec_func_decl_impl(ctx, node, false, false, NULL);
-}
-
-/* 块提升两阶段捕获（前向捕获通道）——
-   phase 1 exec_func_decl_define：仅求值签名并按名 define（挂 AST），
-   跳过定义点捕获初始化；phase 2 exec_func_decl_bind_captures：全部
-   提升函数名字就位后统一做定义点捕获快照——f 捕获后声明的 g 成立。
-   注：相互递归（f/g 互相捕获）被类型判等拒绝（func.c signature_equal
-   含捕获表，类型无限回归无法闭式书写，语义决策 2026-11-20）。TDZ 源
-   仍拒绝。phase 2 必须与 phase 1 同作用域执行（lookup 按名取捕获初值）。 */
-clux_value_t *exec_func_decl_define(clux_context_t *ctx, node_t *node) {
-  return exec_func_decl_impl(ctx, node, true, true, NULL);
-}
-
-clux_value_t *exec_func_decl_bind_captures(clux_context_t *ctx,
-                                           clux_value_t *func,
-                                           node_t *node) {
-  return exec_func_decl_init_captures(
-      ctx, func, func_decl_node_get_captures(node), node);
+  return exec_func_decl_impl(ctx, node, false, NULL);
 }
 
 /* union 定义（白皮书 §3.7 tag union、§3.8 C union）：tag union 与
@@ -1133,12 +1157,13 @@ clux_value_t *exec_func_decl_bind_captures(clux_context_t *ctx,
    支持，等泛型推断引擎就绪后接入。declare_named=false 时仅求值出
    不具名的 type value（装饰器包装路径：具名化推迟到包装完成后的
    declare_value）。 */
-/* 块提升空壳查找：具名 union/cunion 在当前作用域链上命中「type value
-   包裹的未定局同 kind 壳」时返回该壳（复用补全），其余情形（未命中、
-   非 type value、kind 不符、已 seal 的外层同名类型）返回 NULL 走常规
-   构造。 */
-static clux_type_t *
-union_shell_lookup(clux_context_t *ctx, const char *name, bool is_cunion) {
+/* 前向声明壳查找：具名 union/cunion 在当前作用域链上命中「type value
+   包裹的未定局同 kind 壳」时返回该绑定值（定义补完复用，语句结果即此
+   值），其余情形（未命中、非 type value、kind 不符、已 seal 的外层同名
+   类型）返回 NULL 走常规构造。 */
+static clux_value_t *union_shell_binding_lookup(clux_context_t *ctx,
+                                                const char *name,
+                                                bool is_cunion) {
   if (!name) {
     return NULL;
   }
@@ -1155,7 +1180,51 @@ union_shell_lookup(clux_context_t *ctx, const char *name, bool is_cunion) {
   if (clux_type_is_seal(inner)) {
     return NULL;
   }
-  return inner;
+  return bound;
+}
+
+/* 深度遍历类型表达式子树，命中 LITERAL_IDENTIFIER 且文本与 name 相同
+   即引用（自引用豁免判定递归体，成员类型表达式深度有界）。 */
+static bool
+node_subtree_refs_name(allocator_t *allocator, node_t *node, const char *name) {
+  if (!node) {
+    return false;
+  }
+  if (node_get_kind(node) == CLUX_NODE_LITERAL_IDENTIFIER) {
+    char *text = location_get(node_get_location(node), allocator);
+    bool match = text && strcmp(text, name) == 0;
+    allocator_free(allocator, (void **)&text);
+    if (match) {
+      return true;
+    }
+  }
+  vec_t *children = node_get_children(node);
+  size_t count = children ? vec_get_size(children) : 0;
+  for (size_t idx = 0; idx < count; idx++) {
+    if (node_subtree_refs_name(
+            allocator, (node_t *)vec_get(children, idx), name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* 成员类型子树是否引用了类型自身名字（L 批，delta-spec 5.14 规则 4
+   单语句自引用豁免判定）。 */
+static bool
+union_body_refs_name(allocator_t *allocator, node_t *body, const char *name) {
+  if (!body || !name) {
+    return false;
+  }
+  size_t count = fields_node_get_field_count(body);
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *field = fields_node_get_field(body, idx);
+    if (node_subtree_refs_name(
+            allocator, field ? field_node_get_type(field) : NULL, name)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 static clux_value_t *
@@ -1184,11 +1253,63 @@ exec_expr_union_impl(clux_context_t *ctx, node_t *node, bool declare_named) {
   }
   node_t *body = union_node_get_body(node);
   size_t count = body ? fields_node_get_field_count(body) : 0;
+  /* 无体 union/cunion = 类型前向声明（L 批，delta-spec 5.14 规则 4）：
+     注册名字 + 未定局壳（size/align 0 未 seal）——声明后定义前指针位置
+     可用（ptr 构造即 seal），值位置被完整性门禁拒绝；定义语句经
+     union_shell_lookup 命中壳补全 + 定局。匿名无体声明无意义，报错。 */
+  if (!body) {
+    clux_value_t *fail = NULL;
+    clux_type_t *shell =
+        (declare_named && name)
+            ? clux_context_create_union_shell(ctx, name, is_cunion)
+            : NULL;
+    if (shell) {
+      clux_value_t *value =
+          clux_context_create_type_value(ctx, shell, name, loc);
+      if (clux_value_is_error(value)) {
+        fail = value;
+      } else {
+        allocator_free(allocator, (void **)&name);
+        return value;
+      }
+    } else {
+      fail = clux_context_create_error_message(
+          ctx, loc, "union declaration requires a name");
+    }
+    allocator_free(allocator, (void **)&name);
+    return fail;
+  }
   if (count == 0) {
     clux_value_t *fail = clux_context_create_error_message(
         ctx, loc, "union '%s' requires at least one member", type_name);
     allocator_free(allocator, (void **)&name);
     return fail;
+  }
+  /* 前向声明补完（规则 4）：作用域链上已有同名未定局壳时本语句是定义，
+     壳即被补全 + 定局的实例，语句结果返回既有绑定值（lookup 恒等）。
+     单语句自引用豁免（规则 4）：无壳具名且成员类型引用了自身名字时，
+     预建壳按名 define 再求值成员——`union U { *U next; }` 求值期间名字
+     已可解析。其余情形走常规一次性构造（保结构去重与「结果即具名绑定」）。 */
+  clux_value_t *shell_value =
+      name ? union_shell_binding_lookup(ctx, name, is_cunion) : NULL;
+  clux_type_t *pre_shell = NULL;
+  if (!shell_value && declare_named && name &&
+      union_body_refs_name(allocator, body, name)) {
+    pre_shell = clux_context_create_union_shell(ctx, name, is_cunion);
+    if (!pre_shell) {
+      clux_value_t *fail = clux_context_create_error_message(
+          ctx, loc, "union '%s' shell creation failed", type_name);
+      allocator_free(allocator, (void **)&name);
+      return fail;
+    }
+    shell_value = clux_context_create_type_value(ctx, pre_shell, name, loc);
+    if (clux_value_is_error(shell_value)) {
+      allocator_free(allocator, (void **)&name);
+      return shell_value;
+    }
+  }
+  if (shell_value) {
+    pre_shell = *(clux_type_t **)clux_value_get_raw(shell_value, 0);
   }
   /* tag union 与 cunion 成员表同构（name+type 各一槽），构造器不同：
      按 KEYWORD 选择填充其中一张（同一时刻只填一张，成员名生命周期
@@ -1269,10 +1390,10 @@ exec_expr_union_impl(clux_context_t *ctx, node_t *node, bool declare_named) {
     filled++;
   }
   clux_type_t *type = NULL;
-  /* 块提升空壳复用：命中本块预注册的未定局壳时逐成员补全 + 定局
-     （壳已随提升 pass 托管进 named_types，不重复注册）；否则走常规
-     context 一次性构造。 */
-  clux_type_t *shell = union_shell_lookup(ctx, name, is_cunion);
+  /* 空壳补全（前向声明补完 / 自引用预注册共用）：命中未定局壳时逐成员
+     补全 + 定局（壳已托管进 named_types，不重复注册）；匿名与既无非壳
+     绑定的定义走常规 context 一次性构造。 */
+  clux_type_t *shell = pre_shell;
   if (!fail && shell) {
     for (size_t idx = 0; idx < filled; idx++) {
       const char *member_name =
@@ -1320,10 +1441,14 @@ exec_expr_union_impl(clux_context_t *ctx, node_t *node, bool declare_named) {
     allocator_free(allocator, (void **)&name);
     return create_fail;
   }
-  /* 空壳已按名绑定在块作用域（提升 pass 的预注册），重复具名会撞
-     duplicate declaration；补全路径产出匿名 type value 作语句值。 */
+  /* 补完/自引用路径：名字已绑定到壳（即定局后的 type 本体），语句结果
+     返回该绑定值（lookup 恒等）；常规路径按名 define 或匿名产出。 */
+  if (shell_value) {
+    allocator_free(allocator, (void **)&name);
+    return shell_value;
+  }
   clux_value_t *value = clux_context_create_type_value(
-      ctx, type, (declare_named && name && !shell) ? name : NULL, loc);
+      ctx, type, (declare_named && name) ? name : NULL, loc);
   allocator_free(allocator, (void **)&name);
   return value;
 }
@@ -1358,6 +1483,28 @@ static bool enum_integer_kind(clux_type_kind_t kind) {
   }
 }
 
+/* 前向声明壳查找（union 同构）：具名 enum 在当前作用域链上命中
+   「type value 包裹的未定局 enum 壳」时返回该绑定值（定义补完复用，
+   语句结果即此值），其余情形（未命中、非 type value、kind 不符、
+   已 seal 的外层同名类型）返回 NULL 走常规构造。 */
+static clux_value_t *enum_shell_binding_lookup(clux_context_t *ctx,
+                                               const char *name) {
+  if (!name) {
+    return NULL;
+  }
+  clux_value_t *bound = clux_scope_get(clux_context_get_scope(ctx), name);
+  if (!bound ||
+      clux_type_kind_unwrap(clux_value_get_type(bound)) != CLUX_TYPE_TYPE) {
+    return NULL;
+  }
+  clux_type_t *inner = *(clux_type_t **)clux_value_get_raw(bound, 0);
+  if (!inner || clux_type_get_kind(inner) != CLUX_TYPE_ENUM ||
+      clux_type_is_seal(inner)) {
+    return NULL;
+  }
+  return bound;
+}
+
 /* enum 定义（白皮书 §3.6）：enum Name: Underlying { Variant = value, ... }，
    底层类型必须是整数或 str 类型（求值 UNDERLYING 为 type value 后交引擎
    构造），variant 值是编译期常量（底层为整数时须整数常量、按值自身宽度
@@ -1366,7 +1513,10 @@ static bool enum_integer_kind(clux_type_kind_t kind) {
    当前作用域（重名报 duplicate），匿名（NAME 缺省）合法——引擎类型名
    用关键字文本回退，不 define。variant 缺名/缺值/重名在引擎校验前拦截
    以携带源位置。declare_named=false 时仅求值出不具名的 type value
-   （装饰器包装路径：具名化推迟到包装完成后的 declare_value）。 */
+   （装饰器包装路径：具名化推迟到包装完成后的 declare_value）。
+   无体（body 缺省）= 类型前向声明（L 批 delta-spec 5.14 规则 4）：
+   底层类型必填，注册未定局壳；定义语句经 enum_shell_binding_lookup
+   命中壳补全（底层类型判等，不一致报错）+ 定局，返回既有绑定值。 */
 static clux_value_t *exec_expr_enum_decl_impl(clux_context_t *ctx,
                                               node_t *node,
                                               bool declare_named) {
@@ -1407,12 +1557,65 @@ static clux_value_t *exec_expr_enum_decl_impl(clux_context_t *ctx,
     return fail;
   }
   node_t *body = enum_decl_node_get_body(node);
-  size_t count = body ? enum_variants_node_get_variant_count(body) : 0;
+  /* 无体 enum = 类型前向声明（L 批 delta-spec 5.14 规则 4）：底层类型
+     必填（上方已校验），注册名字 + 未定局壳（布局即底层布局、未 seal）
+     ——声明后定义前指针位置可用（ptr 构造即 seal），值位置被完整性门禁
+     拒绝；定义语句经 enum_shell_binding_lookup 命中壳补全 + 定局。
+     匿名无体声明无意义，报错。 */
+  if (!body) {
+    clux_value_t *fail = NULL;
+    clux_type_t *shell =
+        (declare_named && name)
+            ? clux_context_create_enum_shell(ctx, name, underlying)
+            : NULL;
+    if (shell) {
+      clux_value_t *value =
+          clux_context_create_type_value(ctx, shell, name, loc);
+      if (clux_value_is_error(value)) {
+        fail = value;
+      } else {
+        allocator_free(allocator, (void **)&name);
+        return value;
+      }
+    } else {
+      fail = clux_context_create_error_message(
+          ctx, loc, "enum declaration requires a name");
+    }
+    allocator_free(allocator, (void **)&name);
+    return fail;
+  }
+  size_t count = enum_variants_node_get_variant_count(body);
   if (count == 0) {
     clux_value_t *fail = clux_context_create_error_message(
         ctx, loc, "enum '%s' requires at least one variant", type_name);
     allocator_free(allocator, (void **)&name);
     return fail;
+  }
+  /* 定义补完（规则 4）：作用域链上已有同名未定局壳时本语句是定义，
+     壳即被补全 + 定局的实例，语句结果返回既有绑定值（lookup 恒等）；
+     底层类型与声明不一致报错。其余情形走常规一次性构造（保结构去重
+     与「结果即具名绑定」）。enum variant 值是编译期常量，不存在
+     union 式自引用豁免。 */
+  clux_value_t *shell_value =
+      (declare_named && name) ? enum_shell_binding_lookup(ctx, name) : NULL;
+  clux_type_t *shell = NULL;
+  if (shell_value) {
+    shell = *(clux_type_t **)clux_value_get_raw(shell_value, 0);
+    if (!clux_type_equal(clux_enum_get_underlying(shell), underlying)) {
+      const char *decl_underlying_name =
+          clux_type_get_name(clux_enum_get_underlying(shell));
+      const char *def_underlying_name = clux_type_get_name(underlying);
+      clux_value_t *fail = clux_context_create_error_message(
+          ctx,
+          loc,
+          "enum '%s' definition underlying type '%s' does not match its "
+          "forward declaration '%s'",
+          type_name,
+          def_underlying_name ? def_underlying_name : "<unknown>",
+          decl_underlying_name ? decl_underlying_name : "<unknown>");
+      allocator_free(allocator, (void **)&name);
+      return fail;
+    }
   }
   clux_enum_variant_t variants[count];
   size_t filled = 0;
@@ -1499,7 +1702,22 @@ static clux_value_t *exec_expr_enum_decl_impl(clux_context_t *ctx,
     filled++;
   }
   clux_type_t *type = NULL;
-  if (!fail) {
+  if (!fail && shell) {
+    /* 补完：命中未定局壳时逐 variant 填充 + 定局（壳已托管进
+       named_types，不重复注册）。 */
+    for (size_t idx = 0; idx < filled; idx++) {
+      if (!clux_enum_type_add_variant(shell, allocator, &variants[idx])) {
+        fail = clux_context_create_error_message(
+            ctx, loc, "enum '%s' shell fill failed", type_name);
+        break;
+      }
+    }
+    if (!fail) {
+      clux_enum_type_seal(shell);
+      type = shell;
+    }
+  }
+  if (!fail && !type) {
     type = clux_context_create_enum_type(
         ctx, type_name, underlying, variants, filled);
   }
@@ -1516,6 +1734,12 @@ static clux_value_t *exec_expr_enum_decl_impl(clux_context_t *ctx,
         ctx, loc, "enum type creation failed");
     allocator_free(allocator, (void **)&name);
     return create_fail;
+  }
+  /* 补完路径：名字已绑定到壳（即定局后的 type 本体），语句结果返回该
+     绑定值（lookup 恒等）；常规路径按名 define 或匿名产出。 */
+  if (shell_value) {
+    allocator_free(allocator, (void **)&name);
+    return shell_value;
   }
   clux_value_t *value = clux_context_create_type_value(
       ctx, type, (declare_named && name) ? name : NULL, loc);
@@ -1960,6 +2184,35 @@ clux_value_t *exec_expr_interface_decl_instance(clux_context_t *ctx,
   return exec_expr_interface_decl_impl(ctx, node, false, true);
 }
 
+/* 前向声明壳查找（struct 版，与 union/enum 同构）：作用域链上命中
+   「type value 包裹的未 seal struct 壳」返回该绑定值（定义补完复用），
+   其余情形（未命中、非 type value、kind 不符、已 seal 的外层同名类型）
+   返回 NULL 走常规构造。 */
+static clux_value_t *struct_shell_binding_lookup(clux_context_t *ctx,
+                                                 const char *name) {
+  if (!name) {
+    return NULL;
+  }
+  clux_value_t *bound = clux_scope_get(clux_context_get_scope(ctx), name);
+  if (!bound ||
+      clux_type_kind_unwrap(clux_value_get_type(bound)) != CLUX_TYPE_TYPE) {
+    return NULL;
+  }
+  clux_type_t *inner = *(clux_type_t **)clux_value_get_raw(bound, 0);
+  if (!inner || clux_type_get_kind(inner) != CLUX_TYPE_STRUCT) {
+    return NULL;
+  }
+  if (clux_type_is_seal(inner)) {
+    return NULL;
+  }
+  /* alias 占位壳（type A;）不是 struct 前向声明——struct 定义不得
+     走 complete 通道消费，交叉组合按重复声明拒绝。 */
+  if (clux_struct_type_is_alias_placeholder(inner)) {
+    return NULL;
+  }
+  return bound;
+}
+
 /* struct 定义（白皮书 §3.5）两阶段构造：func 成员形参类型急切求值
    （self: *User 引用 struct 自身）与"壳按名 define"互为先后——先收集
    字段表并建壳（布局即时 seal），具名时先 define 出壳的 type value
@@ -1988,7 +2241,35 @@ static clux_value_t *exec_expr_struct_decl_impl(clux_context_t *ctx,
     return template_value;
   }
   node_t *body = struct_decl_node_get_body(node);
-  size_t count = body ? struct_members_node_get_member_count(body) : 0;
+  /* 5.14 规则 4：无体声明 = 前向声明——注册 deferred 空壳（size/align
+     0，未 seal，指针位置可用，值位置由 seal 门禁拒绝）并按名 define 返回
+     type value；定义补完由后续定义语句命中壳走 complete 通道。 */
+  if (!body) {
+    clux_value_t *fwd = NULL;
+    if (declare_named && name && !is_instance) {
+      clux_type_t *shell = clux_context_create_struct_shell(ctx, name);
+      if (shell) {
+        fwd = clux_context_create_type_value(ctx, shell, name, loc);
+      }
+    }
+    if (!fwd || clux_value_is_error(fwd)) {
+      clux_value_t *decl_fail =
+          fwd ? fwd
+              : clux_context_create_error_message(
+                    ctx, loc, "struct declaration requires a name");
+      allocator_free(allocator, (void **)&name);
+      return decl_fail;
+    }
+    allocator_free(allocator, (void **)&name);
+    return fwd;
+  }
+  /* 定义补完 probe：作用域链上命中「type value 包裹的未 seal struct 壳」
+     时定义走 complete 通道（字段填充 + seal），名字已在声明时绑定——
+     跳过建壳 define，install 三表照常，语句结果恒等返回既有绑定值。 */
+  clux_value_t *shell_value = (declare_named && name && !is_instance)
+                                  ? struct_shell_binding_lookup(ctx, name)
+                                  : NULL;
+  size_t count = struct_members_node_get_member_count(body);
   /* pass A：embed 类型先行求值（依赖外部类型，不依赖壳——自引用 embed
      此刻名字未就位，undeclared 自然拦截），同时统计字段总数（embed 按
      声明位置就地展开，白皮书 §3.5 嵌入语义）。 */
@@ -2080,6 +2361,21 @@ static clux_value_t *exec_expr_struct_decl_impl(clux_context_t *ctx,
       allocator_free(allocator, (void **)&field_name);
       break;
     }
+    /* 完整性门禁（5.14 规则 4，与 union 成员检查同构）：值位置字段类型
+       必须已定局——指针以前向声明壳为 base 合法（ptr 构造即 seal），
+       直接使用不完整类型（未 seal 的壳）作值字段是布局错误。 */
+    if (!clux_type_is_seal(fields[filled].type)) {
+      const char *field_type_name = clux_type_get_name(fields[filled].type);
+      fail = clux_context_create_error_message(
+          ctx,
+          node_get_location(field_type_node),
+          "struct '%s' field '%s' has an incomplete type '%s'",
+          type_name,
+          field_name,
+          field_type_name ? field_type_name : "<unknown>");
+      allocator_free(allocator, (void **)&field_name);
+      break;
+    }
     /* 字段装饰器（§9.1/§9.6，与 struct 语句三段式同构）：以字段类型的
        type value 为实参逐个 apply（func 类编译期计算，标记类透传），
        包装结果只消费 error——字段类型保持声明本体（§9.6 类型装饰器
@@ -2108,10 +2404,22 @@ static clux_value_t *exec_expr_struct_decl_impl(clux_context_t *ctx,
   }
   clux_type_t *type = NULL;
   if (!fail) {
-    type = clux_context_begin_struct_type(ctx, type_name, fields, filled);
-    if (!type) {
-      fail = clux_context_create_error_message(
-          ctx, loc, "struct '%s' field collection failed", type_name);
+    if (shell_value) {
+      /* 定义补完：字段填充进既有壳并 seal 冻结布局（失败保持壳未 seal，
+         不污染声明）。 */
+      clux_type_t *shell = *(clux_type_t **)clux_value_get_raw(shell_value, 0);
+      if (!clux_context_complete_struct_type(ctx, shell, fields, filled)) {
+        fail = clux_context_create_error_message(
+            ctx, loc, "struct '%s' definition completion failed", type_name);
+      } else {
+        type = shell;
+      }
+    } else {
+      type = clux_context_begin_struct_type(ctx, type_name, fields, filled);
+      if (!type) {
+        fail = clux_context_create_error_message(
+            ctx, loc, "struct '%s' field collection failed", type_name);
+      }
     }
   }
   /* 字段名经 context 路径 strs 驻留（或校验失败），本地拷贝统一释放
@@ -2122,7 +2430,7 @@ static clux_value_t *exec_expr_struct_decl_impl(clux_context_t *ctx,
     }
   }
   clux_value_t *bound = NULL;
-  if (!fail && declare_named && name) {
+  if (!fail && !shell_value && declare_named && name) {
     /* 具名 define 壳：type value 通道自动 scope_define——func 成员形参
        类型求值时 struct 名可解析。 */
     bound = clux_context_create_type_value(ctx, type, name, loc);
@@ -2309,9 +2617,11 @@ static clux_value_t *exec_expr_struct_decl_impl(clux_context_t *ctx,
     allocator_free(allocator, (void **)&name);
     return fail;
   }
-  if (bound) {
+  if (bound || shell_value) {
+    /* 定义补完路径名字已绑定：恒等返回既有绑定值（lookup 结果不变）。 */
+    clux_value_t *result = bound ? bound : shell_value;
     allocator_free(allocator, (void **)&name);
-    return bound;
+    return result;
   }
   /* 匿名/装饰路径：求值出不具名的 type value（不按名 define）。 */
   clux_value_t *value = clux_context_create_type_value(ctx, type, NULL, loc);

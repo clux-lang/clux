@@ -689,6 +689,11 @@ static void up_union_decl(unparse_ctx_t *ctx, node_t *node) {
   if (union_node_get_generics(node)) {
     up_expr(ctx, union_node_get_generics(node));
   }
+  if (!union_node_get_body(node)) {
+    /* 无体 = 类型前向声明（L 批，delta-spec 5.14 规则 4）。 */
+    up_char(ctx, ';');
+    return;
+  }
   up_fields(ctx, union_node_get_body(node));
 }
 
@@ -699,6 +704,11 @@ static void up_enum_decl(unparse_ctx_t *ctx, node_t *node) {
   if (enum_decl_node_get_underlying(node)) {
     up_cstr(ctx, ": ");
     up_expr(ctx, enum_decl_node_get_underlying(node));
+  }
+  if (!enum_decl_node_get_body(node)) {
+    /* 无体 = 类型前向声明（L 批，delta-spec 5.14 规则 4）。 */
+    up_char(ctx, ';');
+    return;
   }
   up_enum_variants(ctx, enum_decl_node_get_body(node));
 }
@@ -713,6 +723,11 @@ static void up_struct_decl(unparse_ctx_t *ctx, node_t *node) {
   if (struct_decl_node_get_implements(node)) {
     up_char(ctx, ' ');
     up_expr(ctx, struct_decl_node_get_implements(node));
+  }
+  if (!struct_decl_node_get_body(node)) {
+    /* 无体 = 类型前向声明（L 批，delta-spec 5.14 规则 4）。 */
+    up_char(ctx, ';');
+    return;
   }
   up_struct_members(ctx, struct_decl_node_get_body(node));
 }
@@ -834,8 +849,11 @@ static void up_stmt(unparse_ctx_t *ctx, node_t *node) {
     if (stmt_type_node_get_generics(node)) {
       up_expr(ctx, stmt_type_node_get_generics(node));
     }
-    up_cstr(ctx, " = ");
-    up_expr(ctx, stmt_type_node_get_value(node));
+    if (stmt_type_node_get_value(node)) {
+      up_cstr(ctx, " = ");
+      up_expr(ctx, stmt_type_node_get_value(node));
+    }
+    /* value 为 NULL = 类型前向声明（L 批，delta-spec 5.14 规则 4）。 */
     up_char(ctx, ';');
     return;
 
