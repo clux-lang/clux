@@ -51,7 +51,9 @@ static node_t *synth_probe_pass(pass_ctx_t *ctx, node_t *tree) {
   int slot = ctx->pass_id - 1; /* 注入 id 1/2 区分两个 pass 语义域 */
   for (int k = 0; k < 2; k++) {
     char *name = pass_synth_name(ctx, "$defer");
-    snprintf(g_synth_names[slot][k], sizeof(g_synth_names[slot][k]), "%s",
+    snprintf(g_synth_names[slot][k],
+             sizeof(g_synth_names[slot][k]),
+             "%s",
              name ? name : "(null)");
   }
   return tree;
@@ -59,32 +61,34 @@ static node_t *synth_probe_pass(pass_ctx_t *ctx, node_t *tree) {
 
 /* ---- runner 协议 ---- */
 
-/* identity 阶段契约：全链返回树即输入树（指针级移交），unparse 恒等。 */
-TEST(PipelineRunTest, IdentityChainHandsOverInputTree) {
+/* T2 起语义期实装契约：phase_a 深克隆产固化新树（out != ast），
+   输入树被链消耗（不可再释放）、产物归 final arena（不逐释）；
+   无 comptime var 时零变换，unparse 文本恒等。 */
+TEST(PipelineRunTest, PhaseAProducesFreshEquiformTree) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast =
-      parse_clux(a, &p, "func main(): void { var x = 1; }\n");
+  node_t *ast = parse_clux(a, &p, "func main(): void { var x = 1; }\n");
   ASSERT_NE(ast, nullptr);
   string_t *before = node_unparse(ast, a, nullptr);
   node_t *out = pipeline_run(sema, ast);
-  EXPECT_EQ(out, ast);
+  ASSERT_NE(out, nullptr);
+  EXPECT_NE(out, ast) << "phase_a must produce a fresh tree";
   EXPECT_FALSE(clux_context_diag_has_error(ctx));
   string_t *after = node_unparse(out, a, nullptr);
   EXPECT_STREQ(string_get_data(before), string_get_data(after));
   delete_string(&after);
   delete_string(&before);
-  delete_node(&ast);
+  /* ast 已被 pass 链消耗，out 归 sema final arena——均不释放 */
   delete_parser(&p);
   sema_destroy(&sema);
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
 
-/* run_upto 截断：last_pass_id=3 只跑 S1..S3（identity 下产物同树，
-   越界 id 全被拒并产生诊断）。 */
+/* run_upto 截断：last_pass_id=3 只跑表位 1..3（phase_a 产新树消耗
+   输入，越界 id 全被拒并产生诊断——越界拒绝不消耗树）。 */
 TEST(PipelineRunTest, RunUptoBounds) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -92,19 +96,24 @@ TEST(PipelineRunTest, RunUptoBounds) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "var x = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_pass_count(), 8);
-  EXPECT_STREQ(pipeline_pass_name(1), "S1 comptime");
-  EXPECT_STREQ(pipeline_pass_name(8), "S8 anon");
+  EXPECT_EQ(pipeline_pass_count(), 7);
+  EXPECT_STREQ(pipeline_pass_name(1), "phase_a");
+  EXPECT_STREQ(pipeline_pass_name(7), "phase_c");
   EXPECT_EQ(pipeline_pass_name(0), nullptr);
-  EXPECT_EQ(pipeline_pass_name(9), nullptr);
+  EXPECT_EQ(pipeline_pass_name(8), nullptr);
   node_t *out = pipeline_run_upto(sema, ast, 3);
-  EXPECT_EQ(out, ast);
+  ASSERT_NE(out, nullptr);
+  EXPECT_NE(out, ast);
   EXPECT_FALSE(clux_context_diag_has_error(ctx));
-  EXPECT_EQ(pipeline_run_upto(sema, ast, 0), nullptr);
-  EXPECT_EQ(pipeline_run_upto(sema, ast, pipeline_pass_count() + 1),
-            nullptr);
+  /* ast 所有权已转移进管线；越界用例用新树（被拒不消耗）。 */
+  parser_t *p2;
+  node_t *ast2 = parse_clux(a, &p2, "var x = 1;\n");
+  ASSERT_NE(ast2, nullptr);
+  EXPECT_EQ(pipeline_run_upto(sema, ast2, 0), nullptr);
+  EXPECT_EQ(pipeline_run_upto(sema, ast2, pipeline_pass_count() + 1), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(ctx));
-  delete_node(&ast);
+  delete_node(&ast2);
+  delete_parser(&p2);
   delete_parser(&p);
   sema_destroy(&sema);
   delete_clux_context(&ctx);
@@ -165,8 +174,8 @@ TEST(PipelineRunTest, ArenaChainAlternation) {
   node_t *ast = parse_clux(a, &p, "var x = 1;\n");
   ASSERT_NE(ast, nullptr);
   int ids[4] = {1, 2, 3, 4};
-  pass_fn fns[4] = {arena_probe_pass, arena_probe_pass, arena_probe_pass,
-                    arena_probe_pass};
+  pass_fn fns[4] = {
+      arena_probe_pass, arena_probe_pass, arena_probe_pass, arena_probe_pass};
   g_arena_probes = 0;
   node_t *out = pipeline_run_seq(sema, ast, ids, fns, 4);
   EXPECT_EQ(out, ast);
@@ -238,10 +247,10 @@ TEST(PassVerifyTest, RootFormContract) {
     EXPECT_EQ(pass_verify(pass_id, child), PASS_VERIFY_BAD_ROOT);
   }
   EXPECT_EQ(pass_verify(0, ast), PASS_VERIFY_BAD_ID);
-  /* S9 在契约表有表位（产物形态在 pipeline_output 内校验），
-     合法 id 上限是表行数 9，非 runner 编排数 8。 */
-  EXPECT_EQ(pass_verify(9, ast), PASS_VERIFY_OK);
-  EXPECT_EQ(pass_verify(10, ast), PASS_VERIFY_BAD_ID);
+  /* 输出期在契约表有表位（产物形态在 pipeline_output 内校验），
+     合法 id 上限是表行数 8，非 runner 编排数 7。 */
+  EXPECT_EQ(pass_verify(8, ast), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(9, ast), PASS_VERIFY_BAD_ID);
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_OK), "ok");
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_NULL_TREE),
                "pipeline produced an empty tree");
@@ -281,13 +290,15 @@ TEST(LocationSyntheticTest, MarkPropagatesByValueCopy) {
 }
 
 /* ---- golden 冒烟（golden_pass 全链路：parse 门禁 + 截断 +
-   identity 指针断言 + unparse 精确比对 + roundtrip 幂等） ---- */
+   产物树断言 + unparse 精确比对 + roundtrip 幂等） ---- */
 
-TEST(PipelineGoldenTest, IdentityGoldenSmoke) {
+TEST(PipelineGoldenTest, PhaseAKeepShapeGoldenSmoke) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env, "func main(): void { var x = 1; }\n",
-              "func main(): void {\n  var x = 1;\n}\n", 8);
+  golden_pass(&env,
+              "func main(): void { var x = 1; }\n",
+              "func main(): void {\n  var x = 1;\n}\n",
+              7);
   golden_pass(&env, "var x = 1;\n", "var x = 1;\n", 3);
   golden_env_destroy(&env);
 }

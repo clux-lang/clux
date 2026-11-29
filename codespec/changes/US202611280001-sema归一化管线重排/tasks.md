@@ -1,136 +1,167 @@
 # US202611280001 任务清单（sema 归一化管线重排）
 
 > 本文档作为 AI Agent 的输入，拆解为可执行的开发任务。
-> 行为契约依据：delta-spec.md（5.10-5.13、6.7 pass 边界形态契约表）。
-> 技术设计依据：delta-design.md（八项设计决策，唯一权威设计输入）。
+> 行为契约依据：delta-spec.md（四段模型 5.10-5.13、6.7 阶段边界形态契约表）。
+> 技术设计依据：delta-design.md（四段模型设计决策，唯一权威设计输入）。
 > 现有 sema（单遍融合 emit 克隆 + ~10 通道）当作不存在完全重写；一次性替换无双轨。
+>
+> **架构修订（2026-11-28 用户裁决）**：原 S1-S9 线性 pass 链推翻，改为四段模型——
+> 语义期（check-1 & exec-1 复合交织至不动点）→ 归一期（N1..N5 纯形态线性
+> per-pass）→ 检查期（check-2 结构检查）→ 输出期（纯克隆）。批次序列相应重排；
+> T1 骨架批成果（runner/pass_ctx/verify/golden/synthetic loc）机制全部保留复用。
 
 ---
 
 ## 通用验收标准（每批必过，下文不重复）
 
-1. 该批 per-pass golden 测试绿（输入/输出双快照，EXPECT_STREC 精确断言）
+1. 该批 golden/语义事实断言测试绿（EXPECT_STREC 精确断言，禁止 loc-text 回退）
 2. 产物无关 gtest 全程保绿：tests/test_parser*.cpp、test_engine*.cpp、test_exec*.cpp
 3. WSL ASAN 零泄漏：`wsl bash -c "cd /mnt/d/projects/clux && ASAN_OPTIONS=external_symbolizer_path=/usr/bin/addr2line:detect_leaks=1 ./build-asan/clux_test"`
-4. 构建：`cmake --build build -j 8`；新增源文件后 `touch src/CMakeLists.txt && cmake -B build`（禁止根目录 `cmake .`）
+4. 构建：`cmake --build build -j 8`；新增源文件后 `touch CMakeLists.txt && cmake -B build`（禁止根目录 `cmake .`）
 5. 每批一次独立提交（提交身份 aserjoker，**提交需用户明示**）——即天然回滚点
 
 ## 通用纪律（每批遵守）
 
-- 全部堆内存经 allocator_t 统一通道；per-pass arena 的块内存同样经 allocator_t 分配
+- 全部堆内存经 allocator_t 统一通道；arena 的块内存同样经 allocator_t 分配
 - 所有权感知 clone：拥有深克隆/借用浅拷贝，禁止 memcpy
-- synth_seq 每 pass 独立计数器从 0 起，pass 内单函数取号
-- pass 返回 NULL = 失败（诊断已报），runner 立即中止并命名 pass
-- 旧产物文本断言不作兼容约束（B9b 全部重写）；中间批次不动 test_sema*/test_purity 既有断言
+- synth_seq 每取号单元独立计数器从 0 起，单元内单函数取号
+- **exec 是唯一编译期求值器**：语义计算复用 exec 函数族，禁止自建表达式求值器
+- 阶段/pass 返回失败 = 诊断已报，runner 立即中止并命名阶段/pass
+- 旧产物文本断言不作兼容约束（切换批全部重写）；中间批次不动 test_sema*/test_purity 既有断言
+- **架构矛盾处置纪律**：实现期发现架构级矛盾（阶段拆分与依赖现实冲突、
+  出现为迁就架构而产生的残缺/重复实现等结构性症状）时，**重新审视整体模型，
+  而非局部重排打补丁**；设计方案可以被推倒，只要论证新方案更准确或更优——
+  推翻须以代码证据论证并经用户裁决，SDD 文档（delta-spec/delta-design/
+  tasks/proposal）同步修订确认后再实施（本 US 四段模型修订即该纪律的实践）
 - 工作流：AI 逐批实现，用户纠正设计（不写原型）；重型命令串行执行
 
 ---
 
-## T1（B0）骨架批：管线 runner + verify 框架 + golden 测试基建
+## T1（B0）骨架批 ✅ 已完成（commit bb0da2b）
 
-**目标**：S1-S9 管线骨架跑通 identity 链，per-pass 测试可直调 pass 内部 API。
+pipeline runner、pass_ctx、pass_arena、verify 契约框架、9 个 identity pass
+占位、synthetic loc 标记、golden helper、test_pipeline.cpp、child sema 销毁
+悬空 module_info 收口。**机制全部保留复用**；g_pipeline 编排表与 pass 文件
+命名按四段模型在后续批重排（identity 占位文件随对应批替换/改名）。
 
-- [ ] 新增 `src/sema/pipeline.c/.h`：pipeline_run（pass 链编排、arena 链管理、失败即返）、pipeline_output（S9 入口占位）
-- [ ] 新增 `src/sema/pass_ctx.h`：pass_ctx_t（arena + synth_seq + engine/diag 借用 + 合成名渲染工具）
-- [ ] 新增 `src/sema/verify.c/.h`：pass_verify(pass_id, tree) 形态契约校验框架（契约表按 delta-spec 6.7 建表，先建 S1-S9 全表框架，各 pass 细则随对应批填入）
-- [ ] 新增 `src/sema/pass_s1_comptime.c` … `pass_s9_output.c` 共 9 个文件：本批全部为 identity 占位（读入树→产树到本 pass arena）
-- [ ] **定夺合成 loc 编码**（delta-design 待解决问题 1）：复用 location_t 加来源标记 vs 最小 flag 位——实现前先向用户汇报方案再落地
-- [ ] child sema 销毁悬空 module_info 陷阱收口（`sema_destroy(child)` 释放 types vec 但 module_info 仍借用的既有 bug）
-- [ ] 新增 `tests/test_pipeline.cpp`：骨架单测——runner 走通 identity 链、arena 链交替/销毁、失败快速失败路径、pass_ctx synth_seq 隔离
-- [ ] 新增 golden 测试 helper（测试 seam）：`golden_pass(S_k, 源码) → EXPECT_STREC(unparse(in)) / EXPECT_STREC(unparse(out))` 双快照
-- [ ] `touch src/CMakeLists.txt && cmake -B build`
+## T2（A1）语义期地基：exec-1 编译期执行环境 + comptime var 求值迁移
 
-**验收**：identity 链全通 golden helper 冒烟 + 产物无关 gtest 绿 + ASAN 零泄漏 + 合成 loc 定夺结果回写 delta-design 3.2（关闭待解决问题 1）。
+**目标**：语义期引擎骨架落地——编译期执行环境 + 模块级安装驱动 + comptime
+var 求值走 exec（替代 ctfe.c 直推域）+ 固化树 AST-to-AST 产出。
 
-## T2（B1）S1 comptime 求值/剪枝
+- [ ] pipeline 编排适配四段模型：g_pipeline 表重排（语义期→N1..N5→检查期→输出期位）；pass 文件按新命名规划（phase_a / pass_n1..n5 / phase_c / output）；runner 支持"段"级编排（语义期/检查期为复合体入口，接口形态实现期定夺，保持失败即返）
+- [ ] 实现 `src/sema/phase_a.c` 骨架：phase_a_ctx_t（编译期执行环境 clux_context_t + 工作队列 + 常量表 + 轮次计数）+ 工作树原地修改 + 收敛后深克隆产固化树
+- [ ] exec-1 编译期执行环境：独立 clux_context_t 实例（与运行期 VM 隔离）；**exec 函数族编译期副作用清单摸底**（IO/全局态，delta-design 待解决问题 6），发现冲突向用户提出
+- [ ] 模块级安装驱动：模块级声明（名字/类型/函数）按源码序逐条安装进编译期环境（comptime 引用/装饰器表达式的求值依赖）
+- [ ] comptime var 求值迁移：exec_operand 求值（支持函数调用/构造/字符串——超数值直推域）→ 常量事实入表 → 引用点折叠（值折叠规则按 delta-design 2.2，不可字面量化报错文案实现期验证）→ 定义标删
+- [ ] verify 契约表按 delta-spec 6.7 重排（语义期出口/N1..N5/检查期/输出期行）；本批填语义期出口契约的 comptime var 部分
+- [ ] sema final arena 槽落地（delta-design 2.5）：产树后不悬空
+- [ ] 新增 `tests/test_phase_a.cpp`：语义期整体 golden（comptime var 折叠：数值/布尔/字符串/构造/函数调用初值）+ 常量事实断言 + 幂等回归
+- [ ] ~~ctfe.c 直推域删除~~ → **挪至 T12 切换批执行**（2026-11-28 修订）：调研证实旧 sema 的
+  const_defs/prune 收集器直接调 sema_ctfe_eval，本批删除将迫使旧链路切 exec-1，其中
+  lookup 失败文案（"use of undeclared identifier"≠旧断言 "'y' is not a comptime
+  value"）与模块级 var 安装边界（普通 var 入 exec-1 环境会让 `comptime var X = y`
+  语义翻转为求值成功）双重违反"中间批次旧 sema 完整可用 + test_sema* 断言保绿"纪律。
+  本批 phase_a 走 exec-1 求值，ctfe.c 原样保留供旧通道，T12 随旧链路整体退役删除。
 
-- [ ] 实现 `src/sema/pass_s1_comptime.c`：comptime var/if/foreach 求值与剪枝（=旧 P1 语义，exec CTFE 复用）
-- [ ] 非泛型装饰器求值落点进 S1（delta-design 2.7 默认方案；实现期若发现与设计冲突，向用户提出纠正）
-- [ ] eval 失败诊断归类验证（delta-design 待解决问题 2）
-- [ ] verify 填入 S1 契约：S1 后无 AST_COMPTIME 系节点
-- [ ] 新增 `tests/test_pass_s1.cpp`：per-pass golden（comptime var 折叠/if 剪枝/foreach 展开/装饰器求值）+ 幂等回归（同 pass 重跑两次 unparse 一致）+ 边界形态断言
+**验收**：comptime var 折叠 golden 绿（含超直推域用例）+ 产物无关 gtest 绿 + ASAN 零泄漏。
 
-## T3（B2）S2 泛型物化
+## T3（A2）语义期：comptime if/foreach 剪枝 + 装饰器求值应用
 
-- [ ] 实现 `src/sema/pass_s2_comptime` 之外的 `pass_s2_materialize.c`：泛型物化，依赖 S1 常量
-- [ ] 泛型按实例计算的装饰器在 S2 随实例构建求值；非泛型装饰器 golden 单独覆盖
-- [ ] verify 填入 S2 契约：S2 后无泛型未物化形态
-- [ ] 新增 `tests/test_pass_s2.cpp`：物化 golden + 泛型实例装饰器专项 golden + 幂等回归
+- [ ] comptime if：exec-1 求条件（任意编译期表达式）→ 剪枝决策（else-if 链递归；假臂无 else 整条摘除；条件求值 error → ERROR diag 中止）
+- [ ] comptime foreach：exec-1 求迭代域（tuple 字面）→ 逐元素展开（迭代变量挂起态替换）；iterable 不可求值/迭代变量形态违约 → ERROR diag（沿用现行诊断文案）
+- [ ] 装饰器求值应用（非泛型）：exec_apply_decorator 协议——求值为 func → clux_context_invoke 包装改写；标记值 → 透传消费；求值 error → ERROR diag 中止
+- [ ] 值折叠规则实现期校正回写 delta-design（关闭待解决问题 5）
+- [ ] tests/test_phase_a.cpp 扩展：if 剪枝/foreach 展开/装饰器应用 整体 golden + 事实断言 + 幂等回归
+- [ ] verify 语义期出口契约补全（无 comptime if/foreach 构造）
 
-## T4（B3）S3 控制流脱糖
+## T4（A3）语义期：泛型单态化 + 不动点循环
 
-- [ ] 实现 `src/sema/pass_s3_desugar.c`：
-  - defer → `func |捕获| $名字$N(): void {...}` 普通局部函数（原位声明，loc 继承 defer 语句；名字实现自选落合成空间）
+- [ ] 泛型调用点物化：check-1 服务演算（实参推断）→ 实例体物化拼接进树 → 实例体回灌工作队列（实例内 comptime/装饰器在实例语境再处理）
+- [ ] 泛型按实例计算的装饰器随实例物化求值（装饰器 exec 通道同 T3）
+- [ ] 不动点循环：轮次扫描收敛判定（无新常量/无新实例/无新决策）+ 轮次上限防御（超限 internal error）
+- [ ] 语义期 synth_seq 独立取号域落地（物化实例名等合成名）
+- [ ] tests/test_phase_a.cpp 扩展：物化 golden（含实例装饰器/实例 comptime/参数包与默认值沿用旧语义）+ 不动点收敛事实断言（实例清单）+ 幂等回归
+- [ ] verify 语义期出口契约补全（无未物化泛型形态）
+
+## T5（A4）语义期：check-1 全树值/表达式检查
+
+- [ ] check.c 算法**搬运**（check_expr/check_call_value 家族：scope 树 + shadow value 演算 + 两类型判等，算法零改写）——编排为不动点收敛后的全树演算
+- [ ] 装饰器签名演算保留（check_decorator 协议：包装后类型供名字登记）
+- [ ] 诊断指向用户源码（源码形态固化树上，loc 天然用户态）
+- [ ] tests/test_phase_a.cpp 扩展：类型不匹配/签名违约/未定义名诊断 golden；既有 check 语义用例（产物形态无关半部）保绿
+- [ ] eval 失败诊断归类验证收尾（delta-design 待解决问题 5/6 关闭状态回写）
+
+## T6（N1）控制流脱糖
+
+- [ ] 实现 `src/sema/pass_n1_desugar.c`：
+  - defer → `func |捕获| $defer$N(): void {...}` 普通局部函数（原位声明，loc 继承 defer 语句 + synthetic 标记）
   - scope defer 栈：一帧 scope 一栈；脱糖对象先放原位置、再登记进当前 scope 的 defer 栈
   - 退出点展开两层循环：大循环沿 scope parent 链到跳转边界（break/continue→循环边界；return→函数边界；块正常结尾→本帧即边界）；小循环逐帧弹栈逆序插入调用；N 由两层循环统计 defer 总数取号
   - 沿用现行 defer exit-point 定位算法经验（退出点静态可达、无需 hoisting）
   - foreach → 索引 for（iterable 求值一次 + var/裸名两形态）
-- [ ] verify 填入 S3 契约：S3 后无 DEFER/FOREACH 节点
-- [ ] 新增 `tests/test_pass_s3.cpp`：defer golden 覆盖全退出路径（正常结尾/break/continue/return/嵌套 scope LIFO）+ foreach golden 两形态 + 幂等回归
+- [ ] verify 填 N1 契约：N1 后无 DEFER/FOREACH 节点
+- [ ] 新增 `tests/test_pass_n1.cpp`：defer golden 覆盖全退出路径（正常结尾/break/continue/return/嵌套 scope LIFO）+ foreach golden 两形态 + 幂等回归
 - [ ] conformance defer 语义用例保绿作安全网
 
-## T5（B4）S4 check：算法沿用、编排重写
+## T7（N2）闭包退化
 
-- [ ] 新增 `src/sema/pass_s4_check.c`：check.c 算法**搬运**（作用域树/shadow 值/DFA/两类型判等），重写编排：
-  - 输入 = S3 产物树（comptime 固化/泛型物化/defer 已是 func）
-  - 物化触发/装饰器求值不在 check（已归 S1/S2），只留装饰器表达式诊断通道
-  - 删除逐块预扫描/frame_body_block/Scan 放行；同名遮蔽由顺序遍历 + 作用域树自然处理
-  - defer func 零特判：唯一豁免是 `$` 检查面向用户源码 loc（合成节点带合成 loc 不触发，用户源码 `$` 禁令不变）
-  - 诊断指向用户源码（合成节点携带原源码 loc 透传）
-- [ ] **F-12 缺口修复（挂靠本批）**：同层同名不同种类、深块同名提升——删预扫描后自然修复，golden 体现修复后形态；既有同名遮蔽用例（语义与形态无关）保留保绿
-- [ ] verify 填入 S4 契约：S4 后无未解析名字形态（按 6.7 表）
-- [ ] 新增 `tests/test_pass_s4.cpp`：check 通过/诊断 golden（含 defer func 视角零特判、`$` 豁免通道）+ F-12 两缺口修复 golden
-- [ ] bail -2/-3/-4 诊断语义保留（达成路径改为后续 S5 结构化判定，本批不动）
-
-## T6（B5）S5 闭包退化
-
-- [ ] 实现 `src/sema/pass_s5_closure.c`：
+- [ ] 实现 `src/sema/pass_n2_closure.c`：
   - 协议沿用：`$closure$f$N`/`$callee$f$N`/`$env` 首参；非零捕获 → env+callee 退化；零捕获 → 协议零捕获形态（模块级 env 恒只含 `$callee`）；含 defer func
-  - 每 pass 独立计数器 + 名字语义域隔离（`$closure$`/`$callee$` 仅 S5 产生）；verify 加合成名重名扫描，重名快速失败
+  - 独立计数器 + 语义域隔离（`$closure$`/`$callee$` 仅 N2 产生）；verify 加合成名重名扫描，重名快速失败
 - [ ] **F-12 缺口修复（挂靠本批）**：struct 方法体内闭包条目
-- [ ] verify 填入 S5 契约：S5 后无嵌套闭包形态（全平面函数）
-- [ ] 新增 `tests/test_pass_s5.cpp`：退化 golden（非零/零捕获/defer func 退化/嵌套跨层捕获）+ F-12 修复 golden + 幂等回归
-- [ ] closure.c 退化算法重写完成后本批**不删**（B9b 统一删除）
+- [ ] verify 填 N2 契约：N2 后无嵌套闭包形态（全平面函数）
+- [ ] 新增 `tests/test_pass_n2.cpp`：退化 golden（非零/零捕获/defer func 退化/嵌套跨层捕获）+ F-12 修复 golden + 幂等回归
+- [ ] closure.c 退化算法重写完成后本批**不删**（切换批统一删除）
 
-## T7（B6）S6 局部提升 + mangling
+## T8（N3）局部提升 + mangling
 
-- [ ] 实现 `src/sema/pass_s6_lift.c`：局部 decl 提升到模块层 + mangling（`原名$N` 独立语义域）；与退化零交互（新架构无 Scan-A/B/C/per-site 表/按名匹配）
-- [ ] verify 填入 S6 契约：S6 后模块外无局部 decl
-- [ ] 新增 `tests/test_pass_s6.cpp`：提升 golden（同层同名消歧/深块同名）+ mangling 稳定性 golden + 幂等回归
+- [ ] 实现 `src/sema/pass_n3_lift.c`：局部 decl 提升到模块层 + mangling（`原名$N` 独立语义域）；与退化零交互（无 Scan-A/B-C/per-site 表/按名匹配）
+- [ ] **F-12 缺口修复（挂靠本批）**：深块同名提升
+- [ ] verify 填 N3 契约：N3 后模块外无局部 decl
+- [ ] 新增 `tests/test_pass_n3.cpp`：提升 golden（同层同名消歧/深块同名）+ mangling 稳定性 golden + 幂等回归
 
-## T8（B7）S7 struct 方法全局化
+## T9（N4）struct 方法全局化
 
-- [ ] 实现 `src/sema/pass_s7_method.c`：member_call → `Type$name` 自由函数全局化
-- [ ] verify 填入 S7 契约：S7 后无 member_call 方法形态（按 6.7 表）
-- [ ] 新增 `tests/test_pass_s7.cpp`：方法全局化 golden（含指针接收者/跨模块方法调用既有语义保绿）
+- [ ] 实现 `src/sema/pass_n4_method.c`：member_call → `Type$name` 自由函数全局化
+- [ ] verify 填 N4 契约：N4 后无 member_call 方法形态
+- [ ] 新增 `tests/test_pass_n4.cpp`：方法全局化 golden（含指针接收者/跨模块方法调用既有语义保绿）
 
-## T9（B8）S8 匿名具名化 + RAII 展开
+## T10（N5）匿名具名化 + RAII 展开
 
-- [ ] 实现 `src/sema/pass_s8_anon_raii.c`：匿名具名化 + RAII dispose/lift/unwind 展开（return 全链水位/break-continue 循环体水位/do-while continue gate/foreach 元素逐轮析构——对照既有 RAII 协议设计决议）
-- [ ] verify 填入 S8 契约：S8 后无匿名形态、RAII 已展开为显式析构序列
-- [ ] 新增 `tests/test_pass_s8.cpp`：RAII golden 覆盖全路径（return/break/continue/do-while gate/foreach 逐轮）+ 匿名具名化 golden + 幂等回归
+- [ ] 实现 `src/sema/pass_n5_anon_raii.c`：匿名具名化 + RAII dispose/lift/unwind 展开（return 全链水位/break-continue 循环体水位/do-while continue gate/foreach 元素逐轮析构——对照既有 RAII 协议设计决议）
+- [ ] verify 填 N5 契约：N5 后无匿名形态、RAII 已展开为显式析构序列
+- [ ] 新增 `tests/test_pass_n5.cpp`：RAII golden 覆盖全路径 + 匿名具名化 golden + 幂等回归
 
-## T10（B9a）S9 纯克隆输出 + 端到端集成
+## T11（C）检查期 check-2 + 输出期 + 端到端集成
 
-- [ ] 实现 `src/sema/pass_s9_output.c`：S9 纯克隆（零变换）final 树 → program_t（内存来自 out_allocator）；完成后销毁最终 arena
-- [ ] verify 填入 S9 契约：产物合 delta-spec 6.5 契约（decls + strings intern）
-- [ ] 新增 `tests/test_pass_s9.cpp`：端到端 golden——源码 → S1..S9 → program_t 形态断言（覆盖 defer/闭包/泛型/RAII 全特性组合样本）
+- [ ] 实现 `src/sema/phase_c.c`：check.c 结构检查半部**搬运**（作用域树构建 + 顺序遍历 + DFA/TDZ/控制流），编排重写：
+  - 输入 = N5 产物树（语义已固化、形态已归一、defer 已是普通 func）
+  - 删除逐块预扫描/frame_body_block/Scan 放行；同名遮蔽由顺序遍历 + 作用域树自然处理（**F-12：同层同名不同种类**随删自然修复，golden 体现）
+  - defer func 零特判：唯一豁免是 `$` 检查面向用户源码 loc（synthetic 标记不触发）
+  - 诊断指向用户源码（合成节点携带原源码 loc 透传）
+- [ ] 实现 `src/sema/pass_output.c`：输出期纯克隆（零变换）final 树 → program_t（内存来自 out_allocator）；完成后按 final arena 槽契约销毁
+- [ ] verify 填检查期/输出期契约（按 6.7 表）
+- [ ] **check-1 ∪ check-2 = 原检查集的并集验证**：端到端用例逐条映射原检查项（delta-design 2.4 防漏检论证落地）
+- [ ] 新增 `tests/test_phase_c.cpp` + `tests/test_output.cpp`：结构检查诊断 golden + 端到端 golden（源码 → 全管线 → program_t 形态断言，覆盖 defer/闭包/泛型/RAII 全特性组合样本）
 - [ ] program_t 数据结构与下游消费协议零变更验证
+- [ ] bail -2/-3/-4 诊断语义保留验证（达成路径为 N2 结构化判定）
 
-## T11（B9b）切换删除批：重接线 + 断言重写 + 删旧通道
+## T12 切换删除批：重接线 + 断言重写 + 删旧通道
 
-**前置**：T1-T10 全部完成。本批一次性切换，破坏性大，严格按序执行。
+**前置**：T1-T11 全部完成。本批一次性切换，破坏性大，严格按序执行。
 
-- [ ] `src/sema/sema.c` 门面重接线：sema_walk → pipeline_run(S1..S8)；sema_emit → pipeline_output(S9)（错误未清返回 NULL 同现状）；sema_create/destroy 不变
-- [ ] 旧产物断言全部移除重写（**以设计为准绳，不移植旧期望**）：tests/test_sema*.cpp、tests/test_purity.cpp 中 expect_sema_text 期望 → 按 S9 产物新形态重写；测试文件按功能内聚重组（不保留庞大单文件）
-- [ ] 删除旧通道文件/结构：src/sema/clone.c 十通道、closure.c 兼容层、check.c（算法已搬入 pass_s4）、lift.c、dispose.c、render.c 按语义归入新 pass 后删除；Scan-A/B/C、per-site 表、逐块预扫描、frame_body_block、bail 按名匹配语义码
-- [ ] `git grep` 零残留验证：clone_env、per-site、Scan-A/B/C、逐块预扫描等旧术语在 src/ 下零命中
+- [ ] `src/sema/sema.c` 门面重接线：sema_walk → pipeline_run(语义期→归一期→检查期)；sema_emit → pipeline_output(输出期)（错误未清返回 NULL 同现状）；sema_create/destroy 不变
+- [ ] 旧产物断言全部移除重写（**以设计为准绳，不移植旧期望**）：tests/test_sema*.cpp、tests/test_purity.cpp 中 expect_sema_text 期望 → 按输出期产物新形态重写；测试文件按功能内聚重组
+- [ ] 运行期 exec 的 decl 装饰器应用通道收编评估：语义期已消费的装饰器通道去留（随融合通道一并评估，发现语义冲突向用户提出）
+- [ ] 删除旧通道文件/结构：src/sema/clone.c 十通道、closure.c 兼容层、check.c（算法已拆入 phase_a/phase_c）、lift.c、dispose.c、render.c 按语义归入新文件后删除；Scan-A/B/C、per-site 表、逐块预扫描、frame_body_block、bail 按名匹配语义码、ctfe.c（A1 已删则验证零残留）
+- [ ] `git grep` 零残留验证：clone_env、per-site、Scan-A/B/C、逐块预扫描、sema_ctfe 等旧术语在 src/ 下零命中
 - [ ] 全量绿：新断言全量 gtest + conformance 语义用例
 - [ ] WSL ASAN 收尾零泄漏（全量）
 
-## T12 文档收尾批
+## T13 文档收尾批
 
-- [ ] docs/sema-design.md 按 S1-S9 管线全面改版（章节结构见 delta-design 待解决问题 4）
+- [ ] docs/sema-design.md 按四段模型全面改版（架构章节 + check-1/check-2 分工 + 语义期交织机制）
 - [ ] 合并 delta-spec.md → 全量 SPEC.md；合并 delta-design.md → 全量 DESIGN.md（合并检查清单逐项打勾）
 - [ ] 旧通道术语在 docs/ 下清理（通道等历史术语退役）
 
@@ -139,42 +170,46 @@
 ## 任务依赖关系
 
 ```text
-T1 (B0 骨架)
+T1 (B0 骨架 ✅)
     ↓
-T2 (B1 S1) → T3 (B2 S2) → T4 (B3 S3) → T5 (B4 S4) → T6 (B5 S5)
-    → T7 (B6 S6) → T8 (B7 S7) → T9 (B8 S8) → T10 (B9a S9)
+T2 (A1 语义期地基) → T3 (A2 剪枝+装饰器) → T4 (A3 物化+不动点) → T5 (A4 check-1)
     ↓
-T11 (B9b 切换删除，前置 T1-T10 全部完成)
+T6 (N1 脱糖) → T7 (N2 闭包退化) → T8 (N3 提升) → T9 (N4 方法) → T10 (N5 匿名+RAII)
     ↓
-T12 (文档收尾)
+T11 (C 检查期 + 输出期 端到端)
+    ↓
+T12 (切换删除，前置 T1-T11 全部完成)
+    ↓
+T13 (文档收尾)
 ```
 
-严格串行，无并行任务。T11 为关键路径唯一破坏性节点。
+严格串行，无并行任务。T12 为关键路径唯一破坏性节点。
 
 ## AI Agent 执行指引
 
-1. **按序执行**：T1→T12 严格串行；每批 = 完整实现 + 该批新写 golden 用例 + ASAN 周期
-2. **参考文档**：行为契约 `delta-spec.md`（尤其 6.7 契约表）；技术设计 `delta-design.md`（唯一权威）；全量基准 `codespec/specs/{spec,design}.md`；语义参考 `docs/sema-design.md` §2
-3. **设计纠正优先**：实现期发现设计与实际冲突（如 2.7 装饰器落点、合成 loc 编码），**向用户提出纠正方案，不自行改设计**
+1. **按序执行**：T2→T13 严格串行；每批 = 完整实现 + 该批新写 golden 用例 + ASAN 周期
+2. **参考文档**：行为契约 `delta-spec.md`（尤其 6.7 契约表 + check-1/check-2 分界）；技术设计 `delta-design.md`（唯一权威，尤其 2.2 语义期交织机制）；全量基准 `codespec/specs/{spec,design}.md`；语义参考 `docs/sema-design.md` §2
+3. **设计纠正优先**：实现期发现设计与实际冲突（如值折叠域、exec 副作用、装饰器运行期通道收编），**向用户提出纠正方案，不自行改设计**
 4. **每批提交**：该批验收三项全过后请求用户明示提交（aserjoker），提交即回滚点
-5. **测试纪律**（delta-spec 5.13）：golden 双快照 + EXPECT_STREC 精确断言（防 unparse fallback 掩盖漏分派）；每 pass 幂等回归；产物无关 gtest 全程保绿
+5. **测试纪律**（delta-spec 5.13）：归一期 per-pass golden 双快照；语义期整体 golden + 语义事实断言；每取号单元幂等回归；产物无关 gtest 全程保绿
+6. **exec 唯一求值器纪律**：任何批中发现"绕开 exec 自建表达式求值"的实现冲动，视为架构违约，停下复核
 
 ## 回滚方案
 
 - 每批一次独立提交：回滚 = `git revert` 单批提交，不影响已完成批次
-- T11 前（T1-T10）旧 sema 完整可用（新管线只新增文件 + identity 占位），随时可放弃
-- T11 切换批若失败：revert T11 提交即回到"新管线完整 + 旧 sema 接线"状态，无半切换态
+- T12 前旧 sema 完整可用（新管线只新增文件 + 占位/独立测试入口），随时可放弃
+- T12 切换批若失败：revert T12 提交即回到"新管线完整 + 旧 sema 接线"状态，无半切换态
 
 ## 验证方法（总）
 
 - 每批：该批 golden 绿 + 产物无关 gtest 绿 + WSL ASAN 零泄漏
-- T10 后：端到端 program_t 契约断言
-- T11 后：git grep 旧通道零残留 + 全量 gtest 绿 + conformance 绿 + ASAN 收尾
+- T11 后：端到端 program_t 契约断言 + check 并集完整性验证
+- T12 后：git grep 旧通道零残留 + 全量 gtest 绿 + conformance 绿 + ASAN 收尾
 - 全程：sema 公开 API 签名与 program_t 下游协议零变更
 
 ## 约束
 
 - 语言语义不变：whitepaper 零变更、conformance 通过
 - 不做新语义功能（captured disposable unwind 等不在范围）
-- 不留兼容开关/双轨（开发期新旧共存仅为 T11 前脚手架）
-- 性能/内存峰值与旧实现同数量级（per-pass arena 链峰值恒 2 树）
+- 不留兼容开关/双轨（开发期新旧共存仅为 T12 前脚手架）
+- 性能/内存峰值与旧实现同数量级（arena 峰值恒 2 树；语义期原地改写+克隆交付）

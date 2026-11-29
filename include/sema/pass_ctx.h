@@ -29,8 +29,17 @@ void *pass_arena_alloc(pass_arena_t *arena, size_t size);
 size_t pass_arena_block_count(const pass_arena_t *arena);
 int pass_arena_serial(const pass_arena_t *arena);
 
+/* arena 分配门面（T2）：create_node/create_vec 等基建按 allocator_t*
+   协议分配，pass 产树须进本 pass arena 时经此门面——alloc 逐块经
+   allocator_t 通道登记进 arena（泄露检测完整性保持），free 为 no-op
+   （arena destroy 批量释放；产物树永不逐节点销毁）。门面本体亦登记
+   进 arena，同生共死；同一时刻仅一个 pass 活跃（runner 串行）。 */
+allocator_t *pass_arena_facade(pass_arena_t *arena);
+
 typedef struct _pass_ctx_t {
-  int pass_id; /* 1..9（S1..S9） */
+  int pass_id; /* 1..7 四段模型表位：1=语义期 phase_a；2..6=归一期
+                  N1..N5；7=检查期 phase_c。输出期独立入口 pass_output
+                  不占表位（产物形态不同，走 pipeline_output）。 */
   /* 本 pass 合成名自增 id：每 pass 从 0 独立起计数（先 ++ 再取号），
      语义域隔离防跨 pass 撞名（delta-spec 5.10.3 场景 3）。 */
   size_t synth_seq;

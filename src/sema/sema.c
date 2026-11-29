@@ -65,6 +65,8 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->dfa_entries = create_vec(allocator);
   sema->dfa_marks = create_vec(allocator);
   sema->dfa_frames = 0;
+  sema->frame_body_block = NULL;
+  sema->final_arena = NULL; /* 管线首次 run 后挂最终 arena（2.5） */
   return sema;
 }
 
@@ -76,6 +78,8 @@ void sema_destroy(clux_sema_t **sema) {
   }
   clux_sema_t *self = *sema;
   allocator_t *allocator = clux_context_get_allocator(self->ctx);
+  /* 管线最终 arena 先销毁：最终固化树归其批量释放（delta-design 2.5）。 */
+  pass_arena_destroy(&self->final_arena);
   for (size_t idx = 0; idx < vec_get_size(self->hoists); idx++) {
     sema_hoist_t *hoist = (sema_hoist_t *)vec_get(self->hoists, idx);
     allocator_free(allocator, (void **)&hoist->name);

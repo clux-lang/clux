@@ -1,9 +1,14 @@
 # US202611280001 Design 增量设计（sema 归一化管线重排）
 
 > 对照基准：codespec/specs/design.md（全量基准）+ 本 US delta-spec.md（行为契约）。
-> 定位：现有 sema（单遍融合 emit 克隆 + ~10 通道）完全重写为 S1-S9 归一化管线；
-> 一次性切换删除，无双轨。本文档是 AI 逐 pass 实现的唯一权威设计输入。
+> 定位：现有 sema（单遍融合 emit 克隆 + ~10 通道）完全重写为四段模型管线；
+> 一次性切换删除，无双轨。本文档是 AI 实现的唯一权威设计输入。
 > 完成后需合并到全量 DESIGN.md 中。
+>
+> **架构修订（2026-11-28 用户裁决）**：原 S1-S9 线性 pass 链模型推翻。理由：
+> check/exec/comptime/物化/装饰器是相互依赖的交织网（exec 执行依赖 engine
+> 上下文、check 依赖 exec 做剪枝、comptime 依赖 exec 求值、泛型单态化依赖
+> exec 结果），无法拆成孤立线性阶段。修正为四段模型（见 2.1）。
 
 ---
 
@@ -11,12 +16,15 @@
 
 ### 1.1 设计目标
 
-1. sema 内部架构整体替换为 S1-S9 逐级归一管线：每 pass 一次克隆、一个变换、
-   一个取号点、一份 golden 快照。
-2. 消除通道耦合：新增语义只触及对应 pass + 其 golden 测试（US-01）。
+1. sema 内部架构整体替换为四段模型管线：语义期（复合交织）→ 归一期
+   （线性 per-pass）→ 检查期（结构检查）→ 输出期（纯克隆）。
+2. 消除通道耦合：新增语义计算只触及语义期；新增形态归一只触及对应 N pass
+   与其 golden 测试（US-01）。
 3. 语言语义不变：whitepaper 零变更；产物形态与下游消费协议（program_t、
    6.5 约束）不变。
 4. 公开 API 签名不变：`sema_create/walk/emit/has_error/destroy` 原样。
+5. **exec 是唯一编译期求值器**：sema 不再有第二套表达式求值器（ctfe.c
+   常量直推域废弃）；编译期=运行期语义一致（CTFE 哲学）。
 
 ### 1.2 设计约束
 
@@ -25,14 +33,14 @@
    （parser/engine/exec/CTFE）全程保绿，作为语言语义不变的安全网。
 2. 内存纪律：全部堆内存经 allocator_t 统一通道；所有权感知 clone 禁 memcpy；
    每批次 WSL ASAN 零泄漏。
-3. pass 边界快速失败；诊断命名失败 pass。
+3. 阶段边界快速失败；诊断命名失败阶段/pass。
 4. 性能/内存峰值与旧实现同数量级。
-5. 每批次 = 一个 pass：完整实现 + 该 pass 新写用例 + ASAN 周期。
+5. 每批次交付完整可验收（该批 golden 绿 + 产物无关 gtest 绿 + ASAN 零泄漏）。
 
 ### 1.3 非目标
 
 - 不改语言语义/语法（whitepaper 零变更）。
-- 不动 parser/engine/exec（仅消费既有 API；check 算法沿用属"搬运"非"改造"）。
+- 不动 parser/exec 模块（仅消费既有 API；check 算法沿用属"搬运"非"改造"）。
 - 不做新语义功能（captured disposable unwind 等不在范围）。
 - 不保留任何兼容开关/双轨（开发期新旧共存仅为切换批之前的脚手架）。
 
@@ -40,172 +48,234 @@
 
 ## 2. 设计决策
 
-### 2.1 批次序列与骨架先行
+### 2.1 四段模型总架构
 
-**决策**：三段式序列——①骨架批 → ②S1..S9 每 pass 一批 → ③切换删除批收尾。
+**决策**：sema 处理序列划分为四个阶段，阶段间 AST-to-AST 交接；归一期内部
+为线性 per-pass 链。
+
+```
+原树（parser 产物）
+  ↓
+Stage A 语义期 —— check-1 & exec-1 复合交织至不动点
+  │   comptime var/if/foreach 求值与剪枝、装饰器求值应用、
+  │   泛型单态化、值/表达式合法性检查（shadow 演算）
+  ↓ 语义固化树（源码形态：defer/闭包未脱糖）
+Stage B 归一期 —— N1..N5 纯形态线性 per-pass（无语义计算）
+  │   N1 defer→普通 func+defer 栈 LIFO 展开；foreach→索引 for
+  │   N2 闭包退化 → env+callee 平面形态
+  │   N3 局部提升 + mangling
+  │   N4 struct 方法全局化
+  │   N5 匿名具名化 + RAII dispose/lift/unwind
+  ↓ 归一树
+Stage C 检查期 —— check-2 全量结构检查
+  │   控制流 / DFA / TDZ / 作用域树遮蔽（含 defer 退化形态全量进检）
+  ↓ 检查通过树
+Stage D 输出期 —— 纯克隆 → program_t(out_allocator)
+```
 
 **方案对比**：
 
 | 方案 | 优点 | 缺点 |
 |------|------|------|
-| A 骨架→逐 pass→切换收尾（采纳） | 每 pass 独立可测（golden）；产物无关 gtest 全程保绿；切换批一次完成断言重写+删除 | 开发期新旧代码短暂共存（仅脚手架） |
-| B 骨架先行立即切换（identity pass） | 无共存期 | 中间批次 test_sema 大面积红、无 check 可用，可测性差 |
-| C 两大段两次切换 | 折中 | 两次断言重写，工作量翻倍 |
+| A 四段模型：语义期复合 + 归一期线性 + 检查期 + 输出期（采纳） | 交织网在语义期得到诚实表达；exec 唯一求值器；归一期保留 per-pass golden 可测性；check 拆层职责清晰 | 语义期内部不可 per-pass golden（以整体 golden + 事实断言补偿） |
+| B S1-S9 线性 pass 链（原设计，推翻） | 全链 per-pass golden | check-1 演算/物化/exec 交织依赖无法线性化——S1 永远缺少 exec 环境，ctfe.c 直推域就是该缺陷的产物 |
+| C 全复合单阶段（一切交织，不设归一期） | 无编排问题 | 形态变换（defer/闭包/提升）无语义依赖却被拖进交织复杂度；失去 golden 可测性 |
 
-**批次定义**：
-
-| 批次 | 交付内容 | 完成标志 |
-|------|----------|----------|
-| B0 骨架 | pipeline runner、pass_ctx、边界校验框架、per-pass 测试基建（golden helper） | runner 走通 identity 链；骨架单测绿 |
-| B1..B8 | S1..S8 各一批：实现 + per-pass golden 用例 + ASAN | 该批 golden 绿 + 产物无关 gtest 绿 |
-| B9a | S9 纯克隆输出 + 全链集成用例（端到端 golden） | 端到端产物符合 6.5 契约 |
-| B9b 切换删除 | sema_walk/emit 内部指向管线；**旧产物断言全部移除重写（以设计为准绳）**；删 clone.c 十通道/closure.c 兼容层/Scan-A/B/C/per-site 表/逐块预扫描 | git grep 零残留 + 全量绿 + ASAN 零泄漏 |
-
-**理由**：用户定调"用例以设计为准绳而非旧用例"——旧断言在切换批统一重写，
-中间批次不背兼容包袱；产物无关 gtest 保证语言语义回归安全网始终在。
-
-### 2.2 管线骨架与文件布局
-
-**决策**：sema 内新增管线目录级文件组，runner + 每 pass 一文件：
-
-| 文件 | 职责 |
-|------|------|
-| pipeline.c/.h | runner：pass 链编排、arena 链管理、边界校验触发、失败即返 |
-| pass_ctx.h | pass 上下文（arena/synth_seq/engine/diag/合成名渲染） |
-| pass_s1_comptime.c … pass_s9_output.c | 每 pass 单一变换（9 个文件） |
-| verify.c | pass 边界形态契约校验（按 delta-spec 6.7） |
-
-- 旧文件处置：check.c 算法搬运进 pass_s4_check.c 后删除；closure.c 退化
-  算法重写进 pass_s5_closure.c 后删除；clone.c/lift.c/dispose.c/render.c
-  按语义归入新 pass 文件后删除。sema.c 保留生命周期 + API 门面。
-- CMake aux_source_directory 自动收集（新增文件须 touch CMakeLists 触发重扫）。
-
-**pass 统一接口**：
-
-```c
-typedef struct pass_ctx {
-    allocator_t *arena;   /* 本 pass 产树 arena（块内存经 allocator_t 通道） */
-    uint32_t synth_seq;   /* 本 pass 独立计数器——唯一的取号点 */
-    engine_t *engine;     /* S1/S2/S4 消费（CTFE/类型判等） */
-    /* diag 经 engine 托管通道；合成名渲染工具内联于此 */
-} pass_ctx_t;
-
-/* 约定：读入树只读，产树全部分配于 ctx->arena；
-   返回 NULL = 该 pass 失败（诊断已报），runner 立即中止 */
-typedef node_t *(*pass_fn)(pass_ctx_t *ctx, node_t *tree_in);
-```
+**关键定性（用户定夺，2026-11-28）**：
+- **check-1**：值与表达式的合法性检查——shadow 类型计算带来的结果（类型
+  演算/签名交验/实参推断/类型判等）。在语义期内执行，输入为源码形态固化树。
+- **check-2**：宏观的上下文合法性检查——控制流、数据流分析（DFA）、TDZ、
+  作用域树遮蔽。在检查期执行，输入为归一期产物树（defer 已成普通 func）。
+- **exec-1**：语义期内的编译期执行体。**"exec 中已包含完整的执行逻辑"**——
+  exec 函数族（`exec_operand`/`exec_apply_decorator`/`clux_context_invoke`）
+  全部以 `clux_context_t *ctx` 为第一参数，语义期持有编译期执行环境即可
+  直接复用，无需自建求值器。
 
 **公开 API 映射**（签名不变，内部重接线）：
 
 | API | 新内部实现 |
 |-----|-----------|
-| sema_walk(program) | pipeline_run 执行 S1-S8；S4 诊断使 has_error=true 且管线中止 |
-| sema_emit() | 错误未清时返回 NULL（同现状）；否则执行 S9 纯克隆输出 program_t |
-| sema_create/destroy | 不变；child sema 销毁悬空 module_info 陷阱一并收口（B0 处理） |
+| sema_walk(program) | pipeline_run 执行 语义期→归一期→检查期；任一阶段产出诊断使 has_error=true 且管线中止 |
+| sema_emit() | 错误未清时返回 NULL（同现状）；否则执行输出期纯克隆输出 program_t |
+| sema_create/destroy | 不变；child sema 销毁悬空 module_info 陷阱已于 B0 收口 |
 
-### 2.3 AST-to-AST 树交接：per-pass arena 链
+### 2.2 语义期（Stage A）：check-1 & exec-1 复合交织
 
-**决策**：每 pass 拥有独立 arena；pass N 从 arena_{N-1} 读树、产树写
-arena_N；pass N 完成且形态校验通过后销毁 arena_{N-1}。内存峰值恒定为
-**2 棵树**。S9 从最终 arena 克隆进 program_t（内存来自 out_allocator），
-管线结束后销毁最终 arena。
+**决策**：语义期是一个复合引擎（单文件组 phase_a），内部两类计算体按需互相
+驱动，迭代至不动点收敛。不拆成多个线性 pass——交织依赖是语义本质，强行
+线性化会重蹈 ctfe.c 直推域覆辙（为线性 S1 残缺求值器）。
 
-**方案对比**：
+**exec-1（编译期执行体）**：
+- 持有**编译期执行环境**（基于 `clux_context_t` 独立实例，与运行期 VM 状态
+  隔离）；
+- **模块级安装**：模块级声明（名字/类型/函数）按源码序逐条安装进编译期环境
+  （等价运行期模块加载的语义子集）——comptime 引用、装饰器表达式、类型
+  位置表达式的求值依赖该名字环境；
+- **求值**：comptime var 初值、comptime if 条件、comptime foreach 迭代域、
+  装饰器表达式——全部走 `exec_operand` 系（任意编译期可计算表达式：函数
+  调用/构造/字符串，不再局限数值直推域）；
+- **装饰器应用**：走 `exec_apply_decorator` 协议（求值为 func → 以被装饰值
+  为唯一实参 `clux_context_invoke` 包装；求值为标记值 → 透传）；
+- 执行产出 error → 转 ERROR diag（loc 指向用户源码）→ 语义期立即中止。
 
-| 方案 | 优点 | 缺点 |
-|------|------|------|
-| A per-pass arena 链（采纳） | 峰值恒定 2 树；批量释放 O(1)；节点分配 bump-pointer 快 | 单树内存略增（对齐/粒度） |
-| B 节点级 node_delete 递归释放 | 精确无放大 | 每节点双遍历开销；大树下性能预算吃紧 |
+**check-1（值/表达式演算）**：
+- 算法**搬运**自现 check.c 的 `check_expr`/`check_call_value` 家族（scope
+  树 + shadow value 演算，算法零改写）；
+- 两种编排：
+  a) **交织期服务演算**：泛型调用点实参推断（驱动物化）、装饰器包装签名
+     （check_decorator 协议）、类型位置表达式演算——按需触发；
+  b) **收敛后全树演算**：不动点收敛后对固化树全量做值/表达式合法性检查
+     （普通函数体内表达式、类型标注、调用签名），替代原 S4 的类型检查半部。
 
-**纪律**：arena 的块内存必须经 allocator_t 分配（统一内存通道，保住 ASAN
-泄露检测完整性）；clone 所有权感知（拥有深克隆/借用浅拷贝），禁 memcpy。
+**交织机制（工作队列 + 不动点）**：
 
-### 2.4 synth_seq：每 pass 独立计数器
+```
+初始化：编译期执行环境 + 空工作队列
+loop:
+  按源码序扫描工作树，逐条处理语义需求：
+    comptime var 定义    → exec-1 求值 → 常量事实入表 → 定义标删
+    comptime if/foreach  → exec-1 求条件/迭代域 → 剪枝决策
+    装饰器               → exec-1 求值+invoke → decl 改写（标记类消费）
+    泛型调用点           → check-1 推断实参 → 物化实例体 →
+                           实例拼接进树 + 实例体回灌工作队列
+                           （实例内 comptime/装饰器在实例语境再处理）
+  本轮无新增事实（无新常量/无新实例/无新决策）→ 收敛
+收敛后：check-1 全树演算 → 固化树深克隆交付（AST-to-AST 交接）
+```
 
-**决策**：每个 pass_ctx 持独立 synth_seq 从 0 起，pass 内单函数取号；
-跨 pass 冲突由**名字语义域隔离**兜底：`$defer$N` 仅 S3 产生、
-`$closure$f$N`/`$callee$f$N` 仅 S5 产生、S6 mangling（`原名$N`）独立域。
+- **收敛性**：每轮产生新事实（常量/实例）严格递增且有限（源码中可物化组合
+  有限，同旧实现的 instance 收敛语义）；实现加轮次上限防御（超限报
+  internal error）。
+- **工作树**：语义期内部对输入树**原地修改**（剪枝摘除/引用折叠/实例拼接），
+  收敛后深克隆产固化树交付、原树销毁——边界保持 AST-to-AST 交接纪律，
+  语义期内部不受"只读输入"约束（交织期反复改写，克隆交付无意义）。
 
-**理由**：golden 序号稳定——上游 pass 取号量变化不漂移本 pass golden；
-全局单调计数器会让 pass 间 golden 级联漂移。
-**验收映射**：delta-spec 5.10.1 规则 3（pass 内幂等、重名快速失败）。
+**值折叠规则（comptime 引用点）**：
+- 值可字面量化（数值/布尔/字符串/元组/构造——构造折叠为 CONSTRUCT 字面量
+  形态）→ 引用点替换为字面量节点；
+- 不可字面量化（func 值等无字面形态）→ ERROR "comptime value is not
+  representable as a literal"（实现期按实际语义域校正）。
 
-### 2.5 S3 控制流脱糖：defer = 普通 func 对象
+**ctfe.c 处置**：常量直推域整体废弃删除（delta-spec REMOVED）——求值全走
+exec-1；诊断语义保留（求值失败=用户源码 ERROR）。
 
-**决策**：clux 中闭包与函数是同一概念（`func` 关键字语言对象），defer
-脱糖直接产出**普通局部函数**，无需任何"合成体伪装"机制。**脱糖后的名字
-不重要**——实现自选合适的合成名（`$defer$N` 仅为下文示意），落合成空间即可：
+### 2.3 归一期（Stage B）：N1..N5 纯形态线性 pass
+
+**决策**：归一期五 pass 线性编排——这些变换全部无 exec 依赖、无类型演算
+依赖（纯形态改写），互相之间是真实的线性顺序依赖；per-pass arena 链、
+synth_seq 隔离、verify 契约、golden 快照纪律全部在此期成立。
+
+**N1 控制流脱糖（defer = 普通 func 对象）**：
+
+clux 中闭包与函数是同一概念（`func` 关键字语言对象），defer 脱糖直接产出
+**普通局部函数**，无需任何"合成体伪装"机制。脱糖后的名字落合成空间
+（`$defer$N` 仅为示意，实现自选）：
 
 ```
 defer |捕获| ...body...
-    ↓ S3
+    ↓ N1
 func |捕获| $defer$N(): void { ...body... }     ← 原位声明，loc 继承 defer 语句
 $defer$N();                                     ← 退出点展开时插入调用
 ```
 
-**defer 栈机制（S3 内部数据结构）**：
-
+defer 栈机制（N1 内部数据结构）：
 1. 脱糖时把 func 对象**先放在 defer 语句原位置**，然后将其登记进**当前
-   scope 的 defer 栈**（scope 上维护 defer 栈，一帧 scope 一栈）。
-2. **退出点展开 = 两层循环**：
-   - **大循环**：从当前作用域沿 scope parent 链一路找到该跳转的边界——
-     break/continue → 对应循环边界；return → 函数边界；块正常结尾 →
-     本帧即边界（最简情形，仅一轮）。
-   - **小循环**：逐帧弹出该 scope 上的 defer 栈，逆序插入调用语句。
-   - LIFO 语义由"栈逆序 + 帧从内到外"自然表达，无需 hoisting（func 定义
-     恒在全部退出点之前）。
-3. **合成名编号 N**：由两层循环统计的 defer 总数确定——展开遍历中计数
-   即取号，天然保证函数内唯一（S3 pass 独立计数器纪律的具象落地）。
+   scope 的 defer 栈**（一帧 scope 一栈）。
+2. **退出点展开 = 两层循环**：大循环沿 scope parent 链找到跳转边界
+   （break/continue→循环边界；return→函数边界；块正常结尾→本帧即边界）；
+   小循环逐帧弹出 defer 栈逆序插入调用。LIFO 语义由"栈逆序+帧从内到外"
+   自然表达，无需 hoisting。
+3. 合成名编号 N：由两层循环统计的 defer 总数确定——展开遍历中计数即取号，
+   天然保证函数内唯一（N1 独立计数器纪律的具象落地）。
 
-- **check 零特判**：S4 视角下 defer func 就是一个普通局部函数，check 不
-  感知 defer 曾存在。唯一豁免：check 的 `$` 报错面向**用户源码 loc**——
-  合成名字节点带管线合成 loc，不触发 `$` 检查；用户源码 `$` 禁令不变。
 - foreach → 索引 for：iterable 求值一次 + var/裸名两形态（沿用现行语义，
   golden 固化）。
-- S5 闭包退化统一处理其捕获：非零捕获 → env+callee 退化；零捕获 → 协议
-  零捕获形态（模块级 env 恒只含 `$callee`）。
+- N2 闭包退化统一处理 defer func 捕获：非零捕获 → env+callee 退化；零捕获
+  → 协议零捕获形态（模块级 env 恒只含 `$callee`）。
 
-### 2.6 S4 check：算法沿用、编排重写
+**N2..N5**：闭包退化（原 S5 协议不变：`$closure$f$N`/`$callee$f$N`/`$env`
+首参、调用点改写、bail -2/-3/-4 语义码保留，达成路径改为结构化判定）→
+局部提升+mangling（原 S6）→ 方法全局化（原 S7）→ 匿名具名化+RAII（原 S8）。
+各 pass 输入/输出形态契约见 delta-spec 6.7。
 
-**决策**：作用域树/shadow 值/DFA/两类型判等（engine 依赖）等**检查算法
-直接搬运沿用**——病根在 emit 通道不在检查算法；重写的是编排：
+### 2.4 检查期（Stage C）：check-2 结构检查
 
-1. 输入 = S3 产物树（comptime 已固化、泛型已物化、defer 已是 func）；
-2. 物化触发/装饰器求值从 check 中拆出，归 S1/S2（见 2.7）；
-3. 删除逐块预扫描/frame_body_block/Scan 放行——同名遮蔽由顺序遍历 +
-   作用域树自然处理（delta-spec 5.2 MODIFIED）；
-4. defer func 零特判（仅 loc 面向的 `$` 豁免通道，见 2.5）；
+**决策**：check.c 算法的**结构检查半部**搬运输用——作用域树构建 + 顺序
+遍历 + DFA/TDZ/控制流；重写的是编排：
+
+1. 输入 = N5 产物树（语义已固化、形态已归一、defer 已是普通 func）；
+2. **无物化/无 CTFE/无类型演算**——语义期已定型，检查期纯结构验证+诊断；
+3. 删除逐块预扫描/frame_body_block/Scan 放行——同名遮蔽由顺序遍历 + 作用域
+   树自然处理（delta-spec 5.2 MODIFIED）；
+4. defer func 零特判：N1 产物就是普通局部函数，check-2 只按结构规则检查；
+   唯一豁免是 `$` 检查面向**用户源码 loc**（synthetic 标记不触发，用户
+   源码 `$` 禁令不变）；
 5. 诊断指向用户源码（合成节点携带原源码 loc 透传；delta-spec 5.11.1 规则 3）。
 
-### 2.7 装饰器求值落点（默认方案，实现期可纠正）
+**check-1 与 check-2 的防漏检论证**：值/表达式错误全部在语义期源码形态树上
+由 check-1 检出；归一期变换为纯形态改写（变换语义正确性由 golden 固化
++conformance 兜底），不引入新的值语义面；check-2 对归一后形态做结构检查，
+两层并集 = 原 S4 检查集。B9a 批端到端集成用例专门验证并集完整性。
 
-**决策**：非泛型装饰器在 S1 求值（comptime 域）；泛型按实例计算的装饰器
-在 S2 求值（物化域，随实例构建）；S4 只保留装饰器表达式诊断通道。
-**理由**：装饰器是编译期计算且改写 decl 形态，必须在 check 之前定型；
-现行"随 check 扫描走"是融合架构的时序倒挂产物。
+### 2.5 per-pass arena 链（归一期 + 输出期）
 
-### 2.8 边界校验与快速失败
+**决策**：归一期每 pass 拥有独立 arena；pass N 从 arena_{N-1} 读树、产树写
+arena_N；pass N 完成且形态校验通过后销毁 arena_{N-1}。内存峰值恒定 2 棵树。
+输出期从最终 arena 克隆进 program_t（内存来自 out_allocator），结束后销毁
+最终 arena。语义期边界同样走独立 arena（固化树 arena；原树由调用方生命周期
+管辖，语义期收敛后销毁）。
 
-**决策**：verify.c 实现 delta-spec 6.7 形态契约表——每 pass 完成后做轻量
-kind 扫描（如 S3 后无 DEFER/FOREACH 节点、S5 后无嵌套闭包形态、S6 后
-模块外无局部 decl）。违约 = internal error，快速失败并命名 pass。
-校验为固定开销 O(树规模)，与 pass 本身同数量级，不构成性能问题。
+- B0 已落地的 pass_arena（登记-逐释）：机制保留；首个产树 pass 批次如需
+  bump 切片加速，在 pass_arena 实现内部替换，接口不变（大块经 allocator_t
+  通道分配并登记、块内 bump 切片、free 为 no-op——产物树永不逐节点销毁，
+  整 arena 批量释放；ASAN 大块级检测）。
+- **final arena 槽**：sema 持管线最终树所在 arena 的所有权槽（管线运行结束
+  不销毁最终 arena，挂 sema；重复运行先释放旧的；sema_emit 消费后/destroy
+  时销毁）——防产树后返回悬空指针。B0 契约"调用返回即链清空"相应修订。
 
-### 2.9 测试基建
+### 2.6 synth_seq：每取号单元独立计数器
+
+**决策**：每个产生合成名的计算单元持独立 synth_seq 从 0 起，单元内单函数
+取号；取号单元 = 语义期（一个）、N1..N5（各一个）。跨单元冲突由**名字语义
+域隔离**兜底：`$defer$N` 仅 N1 产生、`$closure$f$N`/`$callee$f$N` 仅 N2
+产生、N3 mangling（`原名$N`）独立域、语义期合成名（物化实例名等）独立域。
+
+**理由**：golden 序号稳定——上游单元取号量变化不漂移本单元 golden。
+**验收映射**：delta-spec 5.10.1 规则 4。
+
+### 2.7 边界校验与快速失败
+
+**决策**：verify.c 实现 delta-spec 6.7 形态契约表——阶段出口与归一期每
+pass 完成后做轻量 kind 扫描。违约 = internal error，快速失败并命名阶段/pass。
+校验为固定开销 O(树规模)，与 pass 本身同数量级。B0 已落地框架（契约表 +
+根形态谓词）不变，表行按四段模型重排。
+
+### 2.8 测试基建（golden 分层）
 
 **决策**：
 
-1. per-pass golden：`golden_pass(S_k, 源码) → EXPECT_STREC(unparse(in)) /
-   EXPECT_STREC(unparse(out))`——输入输出双快照、精确断言（防 unparse
-   fallback 掩盖漏分派）；测试直调 pass 内部 API（B0 提供 seam）。
-   测试文件按功能内聚组织（用户定夺，validation 后定稿）：per-pass golden
-   各一文件（tests/test_pass_s1.cpp … test_pass_s9.cpp），不建庞大单文件；
-   骨架测试独立 tests/test_pipeline.cpp；B9b 时旧 test_sema*.cpp 按测试
-   目标内聚重组（见 7 待解决问题第 3 条，已提前关闭）。
-2. 幂等回归：同一 pass 重跑两次 unparse 一致（synth_seq 纪律的守卫测试）。
-3. 旧产物断言（test_sema*/test_purity 的 expect_sema_text）在 B9b 全部
-   移除，按 S9 产物新形态全部重写——**以设计为准绳，不移植旧期望**。
-4. 产物无关 gtest（parser/engine/exec）+ conformance 语义用例全程保绿。
+1. **归一期 per-pass golden**：`golden_pass(N_k, 源码) → EXPECT_STREC
+   (unparse(in)) / EXPECT_STREC(unparse(out))`——输入输出双快照、精确断言
+   （防 unparse fallback 掩盖漏分派）；测试文件 tests/test_pass_n1.cpp …
+   test_pass_n5.cpp，骨架测试独立 tests/test_pipeline.cpp。
+2. **语义期整体 golden + 语义事实断言**：语义期为复合体，不设 per-pass
+   golden；以整体 golden（源码 → 固化树 unparse 快照，tests/test_phase_a.cpp）
+   + 语义事实断言（常量折叠值、物化实例清单、装饰器消费结果、剪枝决策）
+   固化行为。
+3. **幂等回归**：同一计算单元重跑两次 unparse 一致（synth_seq 纪律的守卫
+   测试）。
+4. 旧产物断言（test_sema*/test_purity 的 expect_sema_text）在切换批全部
+   移除，按新形态全部重写——**以设计为准绳，不移植旧期望**。
+5. 产物无关 gtest（parser/engine/exec）+ conformance 语义用例全程保绿。
+
+### 2.9 装饰器求值（语义期完成）
+
+**决策**：装饰器是编译期计算（用户定夺：等价于 comptime 展开的语法糖），
+求值与应用在语义期 exec-1 完成——求值走 `exec_operand`（任意编译期表达式），
+应用走 `exec_apply_decorator` 协议（func → invoke 包装；标记 → 透传消费）。
+泛型按实例计算的装饰器随实例物化在实例语境求值（同在语义期内）。
+check-1 保留装饰器表达式的签名演算（包装后类型供名字登记）。
+运行期 exec 的 decl 装饰器应用通道在切换批随融合通道一并评估收编。
 
 ---
 
@@ -215,39 +285,40 @@ kind 扫描（如 S3 后无 DEFER/FOREACH 节点、S5 后无嵌套闭包形态�
 
 | 结构 | 定义要点 | 所有权 |
 |------|----------|--------|
-| pass_ctx_t | arena + synth_seq（每 pass 独立）+ engine/diag 借用 | runner 栈上，随 pass 生灭 |
-| pipeline_t（sema 内部） | pass 链表 + arena 链（cur/next 交替）+ 当前 pass id | sema_t 内嵌，destroy 时全销毁 |
-| pass_fn | `node_t *(*)(pass_ctx_t *, node_t *)` | 函数指针，静态链 |
+| pass_ctx_t（保留，语义微调） | arena + synth_seq + engine 借用 | runner 栈上，随 pass 生灭 |
+| phase_a_ctx_t | 语义期复合体上下文：编译期执行环境（clux_context_t）+ 工作队列 + 常量表 + 实例表 + 轮次计数 | 语义期生灭 |
+| pipeline_t（sema 内部） | 四段编排状态 + arena 链 + final arena 槽 | sema_t 内嵌，destroy 时全销毁 |
+| pass_fn | `node_t *(*)(pass_ctx_t *, node_t *)`（归一期/输出期） | 函数指针，静态链 |
 
 ### 3.2 修改结构
 
 | 结构 | 变更 | 说明 |
 |------|------|------|
 | sema_t | 内部：hoist/site/clone_env 等通道字段删除 → pipeline_t | 公开 API 与对外行为不变 |
-| location_t | 新增 `int synthetic` 来源标记字段 + `location_mark_synthetic`/`location_is_synthetic` API（B0 定夺，2026-11-28） | 0=用户源码（create_node 已 memset loc，默认零无初始化遗漏）；1=编译器合成。值拷贝语义天然传播——`node_set_location(dst, node_get_location(src))` 是全部克隆通道的标准做法，合成标记随之零改动零遗漏流转，无"每个 pass 显式传播 flag 漏一处即 S4 误报"的静默漂移风险。错误消息面向用户源码位置不受影响（filename/begin/end 照旧） |
-| node_t | loc 语义扩展：合成节点 loc 的 synthetic=1（区分用户源码 loc，供 `$` 检查豁免） | 编码载体定夺为 location_t 来源标记（见上行），node_t 零改动 |
+| location_t | `int synthetic` 来源标记（B0 已落地） | 0=用户源码；1=编译器合成；值拷贝语义天然传播 |
+| verify 契约表 | 9 行 → 四段模型行（语义期出口 + N1..N5 + 检查期出口 + 输出期） | B0 框架不变，表行重排 |
 | sema_clone_env | 删除 | 十通道容器整体消亡 |
 
 ### 3.3 删除结构
 
-site 表、per-site 解析表、closure Scan 结构（closure_block_shadows/
-closure_path_shadowed）、frame_body_block 标记、bail 语义码中与通道按名
-匹配相关的部分（bail -2/-3/-4 的**诊断语义保留**，达成路径改为 S5 内
-结构化判定）。
+ctfe.c 直推域全体（sema_const_t/sema_ctfe_*）；site 表、per-site 解析表、
+closure Scan 结构（closure_block_shadows/closure_path_shadowed）、
+frame_body_block 标记、bail 语义码中与通道按名匹配相关的部分（bail
+-2/-3/-4 的**诊断语义保留**，达成路径改为 N2 内结构化判定）。
 
 ---
 
 ## 4. 接口设计变更
 
-### 4.1 新增（全为 sema 内部接口，头文件 sema/internal 或同层）
+### 4.1 新增（全为 sema 内部接口）
 
 ```c
 /* pipeline.h */
-node_t *pipeline_run(sema_t *sema, node_t *program);   /* S1..S8 */
-program_t *pipeline_output(sema_t *sema, node_t *final); /* S9 纯克隆 */
+node_t *pipeline_run(sema_t *sema, node_t *program);   /* 语义期→归一期→检查期 */
+program_t *pipeline_output(sema_t *sema, node_t *final); /* 输出期纯克隆 */
 
-/* pass 边界校验 */
-bool pass_verify(int pass_id, node_t *tree);  /* false = 形态契约违约 */
+/* 阶段边界校验（B0 已落地框架） */
+bool pass_verify(int boundary_id, node_t *tree);  /* false = 形态契约违约 */
 ```
 
 ### 4.2 不变接口（显式声明）
@@ -272,24 +343,24 @@ program_t（decls + strings intern）与下游消费协议零变更。
 sequenceDiagram
     participant API as sema API
     participant R as pipeline runner
-    participant A as arena 链
-    participant PK as pass S_k
-    participant V as verify
+    participant A as 语义期 (check-1 + exec-1)
+    participant B as 归一期 N1..N5
+    participant C as 检查期 (check-2)
+    participant D as 输出期
 
     API->>R: walk(program)
-    R->>A: 惰性创建 arena_k
-    R->>PK: ctx(arena_k, synth_seq=0) + 树(在 arena_{k-1})
-    PK-->>R: 新树(arena_k) / NULL=失败
-    alt 成功
-        R->>V: pass_verify(S_k, 新树)
-        V-->>R: 通过 → 销毁 arena_{k-1}，进入 S_{k+1}
-    else 失败/违约
-        R-->>API: 立即返回（诊断已命名 pass）
-    end
-    Note over R: S1..S8 重复上述循环
+    R->>A: 原树
+    A->>A: 交织循环（求值/剪枝/物化/装饰器）至不动点
+    A->>A: check-1 全树演算
+    A-->>R: 固化树（失败则诊断已报，立即返回）
+    R->>B: N1..N5 逐 pass（每 pass: 产树→verify→销毁上轮 arena）
+    B-->>R: 归一树
+    R->>C: 结构检查（DFA/TDZ/控制流/遮蔽）
+    C-->>R: 通过（失败则诊断已报，立即返回）
+    Note over R: 最终树挂 sema final arena 槽
     API->>R: emit()（has_error=false）
-    R->>PK: S9 纯克隆 final→program_t(out_allocator)
-    R->>A: 销毁最终 arena
+    R->>D: final → program_t(out_allocator)
+    R->>R: 销毁最终 arena
     R-->>API: program_t
 ```
 
@@ -297,13 +368,25 @@ sequenceDiagram
 
 ```mermaid
 graph LR
-    B0[B0 骨架+测试基建] --> B1[B1 S1 comptime] --> B2[B2 S2 泛型物化] --> B3[B3 S3 控制流脱糖] --> B4[B4 S4 check] --> B5[B5 S5 闭包退化] --> B6[B6 S6 局部提升] --> B7[B7 S7 方法全局化] --> B8[B8 S8 匿名+RAII] --> B9a[B9a S9 输出+端到端] --> B9b[B9b 切换删除收尾]
+    B0[B0 骨架 已完成] --> A1[A1 语义期地基] --> A2[A2 剪枝+装饰器] --> A3[A3 泛型物化+不动点] --> A4[A4 check-1 全量] --> N1[N1 脱糖] --> N2[N2 闭包退化] --> N3[N3 提升] --> N4[N4 方法全局化] --> N5[N5 匿名+RAII] --> C[C 检查期+输出期 端到端] --> X[切换删除收尾]
     style B0 fill:#e8f5e9
-    style B9b fill:#ffebee
+    style X fill:#ffebee
 ```
 
+- **A1 语义期地基**：exec-1 编译期执行环境 + 模块级安装驱动 + comptime var
+  求值迁移（exec 替代 ctfe 直推）+ 固化树产出（AST-to-AST）。
+- **A2 剪枝+装饰器**：comptime if/foreach 求值剪枝 + 装饰器求值应用。
+- **A3 泛型物化**：调用点推断驱动物化 + 实例体回灌 + 不动点循环。
+- **A4 check-1 全量**：check_expr/check_call_value 家族搬运 + 全树值/表达式
+  检查 + 装饰器签名演算。
+- **N1..N5**：归一期各批（原 S3/S5-S8 设计平移）。
+- **C 检查期+输出期**：check-2 结构检查半部搬运 + 输出期纯克隆 + 端到端
+  集成 golden（check-1∪check-2 = 原检查集的并集验证）。
+- **切换删除批**：sema_walk/emit 内部指向管线；旧产物断言全部移除重写；删
+  clone.c 十通道/closure.c 兼容层/Scan-A/B-C/per-site 表/逐块预扫描/ctfe.c；
+  grep 零残留；全量绿 + WSL ASAN 收尾。
+
 每批完成标志：该批 golden 绿 + 产物无关 gtest 绿 + WSL ASAN 零泄漏。
-B9b 完成标志：grep 旧通道零残留 + 全量绿（新断言）+ ASAN 收尾。
 
 ---
 
@@ -311,30 +394,37 @@ B9b 完成标志：grep 旧通道零残留 + 全量绿（新断言）+ ASAN 收�
 
 | 风险 | 可能性 | 影响 | 缓解措施 |
 |------|--------|------|----------|
-| 中间批次无完整 check，per-pass golden 可能漏检语义回归 | 高 | 中 | B9a 端到端集成 + 产物无关 gtest 全程保绿；B9b 后全量 conformance 语义用例兜底 |
-| S3 退出点插入遗漏路径（break/continue/error）导致 defer 语义偏差 | 中 | 高 | 沿用现行 defer 脱糖的 exit-point 定位算法（成熟经验）；conformance defer 用例 + 专项 golden 覆盖全退出路径 |
-| check 算法搬运引入回归 | 中 | 高 | 搬运而非改写；同名遮蔽既有用例在 B4 批保留（其语义与形态无关） |
-| per-pass arena 链内存峰值超旧实现 | 低 | 中 | 峰值恒 2 树 + 单树略增，远小于旧实现 clone_env+资源表常驻；B0 加峰值观测 |
-| 装饰器求值前移（2.7 默认方案）与泛型实例耦合踩坑 | 中 | 中 | 标注为实现期可纠正；B2 批先跑通非泛型装饰器，泛型按实例装饰器单独 golden |
-| synth_seq 语义域隔离出现跨域撞名 | 低 | 高 | verify 增加重名扫描（合成名字典）；重名快速失败（delta-spec 5.10.3 场景 3） |
+| 语义期交织不终止（物化组合爆炸/循环实例引用） | 中 | 高 | 事实集合单调有上界的论证 + 轮次上限防御（超限 internal error）；同旧实例收敛语义 |
+| 编译期执行环境与运行期 VM 状态隔离不净（安装态泄漏到运行期） | 中 | 高 | 编译期独立 clux_context 实例；切换批端到端断言运行期行为不变 |
+| check-1/check-2 拆分漏检（两层并集 < 原 S4 检查集） | 中 | 高 | 两层职责表逐条映射原检查项；C 批端到端用例验证并集完整性；conformance 兜底 |
+| 语义期产物不可 per-pass golden，交织回归漏检 | 中 | 中 | 整体 golden + 语义事实断言细化（常量/实例/剪枝/装饰器四类各有专项） |
+| exec 复用的隐含假设（运行期副作用/IO 语义）在编译期不成立 | 中 | 中 | 编译期执行限定语义计算子集（求值/装饰器/物化）；A1 批摸清 exec 函数族的副作用清单，发现冲突向用户提出 |
+| N1 退出点插入遗漏路径（break/continue/error） | 中 | 高 | 沿用现行 defer 脱糖 exit-point 算法经验；conformance defer 用例 + 专项 golden 覆盖全退出路径 |
+| 归一期搬运引入回归 | 中 | 高 | 搬运而非改写；同名遮蔽既有用例保留（语义与形态无关） |
+| per-pass arena 链内存峰值超旧实现 | 低 | 中 | 峰值恒 2 树；语义期原地改写+克隆交付不放大 |
 
 ---
 
 ## 7. 待解决问题
 
-- [x] 合成 loc 的具体编码（复用 location_t 加来源标记 vs 最小 flag 位）——已定夺（2026-11-28）：location_t 加 `int synthetic` 来源标记，见 3.2（理由：值拷贝天然传播，克隆通道零遗漏；create_node 已 memset 默认 0=用户源码）
-- [ ] S1 comptime 剪枝与 exec CTFE 的交互细节（eval 失败的诊断归类）——B1 批实现时验证
-- [x] B9b 断言重写的分文件策略（test_sema*.cpp 重组为 per-pass 测试文件）——已定夺（2.9 第 1 条：按功能内聚，per-pass golden 各一文件）
-- [ ] docs/sema-design.md 按 S1-S9 全面改版的章节结构——M5 收尾批
+- [x] 合成 loc 编码——已定夺（2026-11-28）：location_t 加 `int synthetic`（B0 已落地）
+- [x] S1-S9 线性模型 → 四段模型——已定夺（2026-11-28，本修订）：语义期复合交织 + 归一期线性 + 检查期 + 输出期
+- [x] 装饰器求值落点——已定夺（2026-11-28，用户裁决）：装饰器属编译期计算（等价 comptime 展开的语法糖），语义期 exec-1 完成，exec 为唯一求值器
+- [x] check-1/check-2 分界——已定夺（2026-11-28，用户裁决）：check-1=值/表达式合法性（shadow 类型计算）；check-2=宏观上下文合法性（控制流/DFA/TDZ）
+- [ ] 值折叠规则细节（构造值字面量化域、func 值报错文案）——A1 批实现时验证
+- [ ] exec 函数族的编译期副作用清单（IO/全局态）——A1 批实现时验证，冲突向用户提出
+- [ ] B9b 断言重写分文件策略——已定夺（per-pass golden 各一文件 + 语义期整体 golden 独立文件）
+- [ ] docs/sema-design.md 按四段模型全面改版——收尾批
 
 ---
 
 ## 合并检查清单
 
-- [ ] 设计决策已合并到 DESIGN.md（2.5 sema 模块重写为管线设计）
-- [ ] 数据模型变更已合并（pipeline_t/pass_ctx_t 新增；clone_env 删除）
+- [ ] 设计决策已合并到 DESIGN.md（sema 模块重写为四段模型设计）
+- [ ] 数据模型变更已合并（phase_a_ctx_t 新增；clone_env/ctfe 删除）
 - [ ] 流程设计图已更新（架构图与主链时序）
-- [ ] 术语与 delta-spec 变更一致（通道等历史术语退役）
+- [ ] 术语与 delta-spec 变更一致（四段模型/check-1/check-2/exec-1 归一；
+      通道等历史术语退役）
 - [ ] 风险与缓解纳入实现批次检查表
 
 ## 约束

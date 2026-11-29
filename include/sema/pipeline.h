@@ -7,13 +7,19 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* 归一化管线（codespec US202611280001 delta-design §2）：S1..S8 逐 pass
-   把语言形态压平（一次克隆只做一个变换），S9 纯克隆输出 program_t。
-   B0 骨架批：S1..S8 全为 identity 占位，管线未接线进 sema_walk/emit
-   （T11 切换批重接线）。
+/* 归一化管线（codespec US202611280001 delta-design §2 四段模型）：
+   语义期（check-1 & exec-1 交织至不动点）→ 归一期 N1..N5（纯形态
+   线性 per-pass）→ 检查期（check-2 结构检查）→ 输出期（纯克隆产
+   program_t）。管线表承载前三段（表位 1..7）；输出期产物形态不同
+   （program_t），走 pipeline_output 独立入口。
+   T2（A1）起语义期 phase_a 实装（comptime var 求值迁移 exec-1）；
+   N1..N5/检查期/输出期仍为 identity/占位，随对应批次实装。
+   T11 切换批前管线未接线进 sema_walk/emit，仅供测试驱动。
 
    pass 统一接口：返回 NULL = 失败，runner 立即中止（失败即返）；
    诊断经 ctx->engine 上报，pass 已报错则 runner 不级联补报。
+   pass 消耗输入树（工作树原地修改 + 收敛后深克隆产固化树交付、
+   输入树销毁），调用方对输入树不再负所有权责任。
 
    生命周期契约（收口 child sema 销毁悬空 module_info 陷阱）：
    产物树、arena、pass 间状态全部归单次 pipeline_run 调用私有；
@@ -23,11 +29,12 @@ extern "C" {
    不得借用 sema 私有表。 */
 typedef node_t *(*pass_fn)(pass_ctx_t *ctx, node_t *tree_in);
 
-/* S1..S8 固定表编排（delta-design 2.1 执行序）。 */
+/* 四段固定表编排（delta-design 2.1 执行序）：语义期 → N1..N5 →
+   检查期；输出期经 pipeline_output。 */
 node_t *pipeline_run(clux_sema_t *sema, node_t *program);
 
-/* golden seam：跑到 S_last 为止（last_pass_id 1..8）——T11 前管线
-   未接线，per-pass golden 测试（tests/test_pass_sN.cpp）经此驱动。 */
+/* golden seam：跑到 last_pass_id 为止（1..7）——T11 前管线未接线，
+   per-pass golden 测试（tests/test_pass_*.cpp）经此驱动。 */
 node_t *pipeline_run_upto(clux_sema_t *sema,
                           node_t *program,
                           int last_pass_id);
@@ -40,28 +47,26 @@ node_t *pipeline_run_seq(clux_sema_t *sema,
                          const pass_fn *pass_fns,
                          size_t count);
 
-/* S9 入口：final 树纯克隆输出 program_t（out_allocator）；错误未清
-   返回 NULL（同 sema_emit 现状）。B0 占位（B9a 实装纯克隆 + 销毁
-   最终 arena）。 */
+/* 输出期入口：final 树纯克隆输出 program_t（out_allocator）；错误未清
+   返回 NULL（同 sema_emit 现状）。占位（实装批随 T11 落地纯克隆并
+   在此处销毁管线最终 arena）。 */
 program_t *pipeline_output(clux_sema_t *sema, node_t *final);
 
 /* pass 元信息（诊断文本 / 测试断言用）。 */
 int pipeline_pass_count(void);
 const char *pipeline_pass_name(int pass_id); /* 未知 id 返回 NULL */
 
-/* 各 pass 入口：T2..T10 逐批实装（各 pass 语义锚见 delta-design
-   2.3-2.10 与 delta-spec 6.7 契约表），B0 全为 identity 占位——
-   读入树直接移交（不产树、不消耗 arena），实装后产树分配进
-   ctx->arena。 */
-node_t *pass_s1_comptime(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_s2_materialize(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_s3_desugar(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_s4_check(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_s5_closure(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_s6_hoist(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_s7_method(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_s8_anon(pass_ctx_t *ctx, node_t *tree_in);
-program_t *pass_s9_output(clux_sema_t *sema, node_t *final);
+/* 各段入口：逐批实装（各段语义锚见 delta-design 2.2-2.10 与
+   delta-spec 6.7 契约表），未实装段落 identity 移交（不产树、不消耗
+   arena），实装后产树分配进 ctx->arena（经 pass_arena_facade）。 */
+node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in);
+node_t *pass_n1_desugar(pass_ctx_t *ctx, node_t *tree_in);
+node_t *pass_n2_closure(pass_ctx_t *ctx, node_t *tree_in);
+node_t *pass_n3_lift(pass_ctx_t *ctx, node_t *tree_in);
+node_t *pass_n4_method(pass_ctx_t *ctx, node_t *tree_in);
+node_t *pass_n5_anon_raii(pass_ctx_t *ctx, node_t *tree_in);
+node_t *pass_phase_c(pass_ctx_t *ctx, node_t *tree_in);
+program_t *pass_output(clux_sema_t *sema, node_t *final);
 #ifdef __cplusplus
 }
 #endif

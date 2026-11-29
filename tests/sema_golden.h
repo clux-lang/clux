@@ -3,11 +3,12 @@
    截断驱动到 S_last，unparse 双快照精确断言（EXPECT_STREQ 纪律：
    防 unparse fallback 掩盖漏分派 kind）。
 
-   B0（identity 阶段）语义锚：S1..S8 占位 pass 直接移交输入树，
-   故 golden_pass 断言返回树 == 输入树（指针级）、unparse 输出与
-   手写期望一致；实装批（T2+）起 pass 产新树，指针断言自然失效
-   ——届时删除指针断言、保留文本断言即可（各批 golden 期望文本
-   随 delta-spec 6.7 契约表更新）。 */
+   B0（identity 阶段）语义锚：S1..S8 占位 pass 直接移交输入树。
+   T2 起语义期 phase_a 实装：pass 消耗输入树（无论成败）并经
+   arena 门面产固化新树（返回树 != 输入树），产物生命周期归
+   sema final arena 槽——调用方对输入树与产物树均不再负所有权
+   责任，golden_pass 只做文本断言与 roundtrip；后续批实装的
+   N1..N5/检查期沿用同一所有权协议。 */
 #ifndef CLUX_TESTS_SEMA_GOLDEN_H_
 #define CLUX_TESTS_SEMA_GOLDEN_H_
 
@@ -46,9 +47,11 @@ static void golden_env_destroy(golden_env_t *env) {
 }
 
 /* src → parse（强制零解析错误门禁）→ 跑管线至 S_last →
-   identity 断言（返回树==输入树）→ unparse 精确比对 expect →
-   roundtrip=true 时再解析 + 幂等比对。失败路径附带首条管线
-   diag 文本定位。 */
+   产物树断言（T2 起 phase_a 产新树：out != ast）→ unparse 精确
+   比对 expect → roundtrip=true 时再解析 + 幂等比对。失败路径
+   附带首条管线 diag 文本定位。
+   所有权：phase_a 无论成败消耗输入树（ast 不可再释放），成功
+   产物归 sema final arena（out 不可逐节点释放）。 */
 static void golden_pass(golden_env_t *env,
                         const char *src,
                         const char *expect,
@@ -64,15 +67,14 @@ static void golden_pass(golden_env_t *env,
     ASSERT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
     string_t *diag = clux_diag_to_string(
         (clux_diag_t *)clux_context_get_diag(env->ctx, 0), a);
-    ADD_FAILURE() << "pipeline diag: "
-                  << (diag ? string_get_data(diag) : "?") << "\nsrc=" << src;
+    ADD_FAILURE() << "pipeline diag: " << (diag ? string_get_data(diag) : "?")
+                  << "\nsrc=" << src;
     delete_string(&diag);
-    delete_node(&ast);
     delete_parser(&p);
-    return;
+    return; /* 失败路径：输入树已被 pass 链消耗，不可再释放 */
   }
-  /* identity 阶段：pass 直接移交输入树（B0 契约，实装批起移除）。 */
-  EXPECT_EQ(out, ast) << "identity stage must hand over the input tree";
+  /* T2 起 phase_a 深克隆产固化新树（identity 断言已随实装移除）。 */
+  EXPECT_NE(out, ast) << "pipeline must produce a fresh tree";
   string_t *text = node_unparse(out, a, nullptr);
   ASSERT_NE(text, nullptr) << "src=" << src;
   EXPECT_STREQ(string_get_data(text), expect) << "src=" << src;
@@ -89,10 +91,7 @@ static void golden_pass(golden_env_t *env,
     delete_parser(&rt_p);
   }
   delete_string(&text);
-  /* identity 阶段 out==ast，仅销毁一次；实装批起输入树归 pass 链
-     arena，此处改为只销毁 out。 */
-  delete_node(&ast);
-  delete_parser(&p);
+  delete_parser(&p); /* ast 已被链消耗、out 归 final arena，均不释放 */
 }
 
 #endif /* CLUX_TESTS_SEMA_GOLDEN_H_ */

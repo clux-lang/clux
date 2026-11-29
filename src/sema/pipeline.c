@@ -8,6 +8,10 @@
 
 /* ---- pass arena（pass_ctx.h 声明，delta-design 2.2 链协议的实载体） ---- */
 
+/* arena 分配门面的当前目标（前向声明：destroy 摘空判定先于实现使用；
+   单目标全局指针，runner 串行保证同一时刻仅一个 pass 活跃）。 */
+static pass_arena_t *g_arena_facade_target;
+
 pass_arena_t *pass_arena_create(allocator_t *channel, int serial) {
   if (!channel) {
     return NULL;
@@ -25,6 +29,9 @@ void pass_arena_destroy(pass_arena_t **arena) {
   }
   pass_arena_t *self = *arena;
   *arena = NULL;
+  if (g_arena_facade_target == self) {
+    g_arena_facade_target = NULL; /* 门面目标随 arena 死亡摘空 */
+  }
   allocator_t *channel = self->channel;
   for (size_t idx = 0; idx < vec_get_size(self->blocks); idx++) {
     void *block = vec_get(self->blocks, idx);
@@ -54,6 +61,34 @@ int pass_arena_serial(const pass_arena_t *arena) {
   return arena ? arena->serial : -1;
 }
 
+/* ---- arena 分配门面（pass_ctx.h 声明，T2） ----
+   pass 产树经 create_node/create_vec 等 allocator_t 协议基建分配，
+   门面把该通道重定向进本 pass arena：alloc 逐块登记（销毁权归
+   arena destroy 批量释放），free no-op——产物树永不逐节点销毁。
+   runner 串行驱动 pass，同一时刻仅一个门面目标活跃（全局指针，
+   destroy 时若仍是目标则摘空防悬空）。 */
+
+static void *pass_arena_facade_alloc(size_t size) {
+  if (size == 0) {
+    size = 1; /* allocator_alloc 对 NULL abort；零长请求兜底为 1 字节 */
+  }
+  return pass_arena_alloc(g_arena_facade_target, size);
+}
+
+static void pass_arena_facade_free(void *ptr) {
+  (void)ptr; /* no-op：块销毁权归 arena destroy */
+}
+
+allocator_t *pass_arena_facade(pass_arena_t *arena) {
+  if (!arena) {
+    return NULL;
+  }
+  g_arena_facade_target = arena;
+  /* 门面本体经 alloc 通道登记进同一 arena（同生共死）；其 free 是
+     no-op，destroy 时随块表一并释放。 */
+  return create_allocator(pass_arena_facade_alloc, pass_arena_facade_free);
+}
+
 /* ---- 合成名渲染（pass_ctx.h 声明） ---- */
 
 char *pass_synth_name(pass_ctx_t *ctx, const char *prefix) {
@@ -73,7 +108,9 @@ char *pass_synth_name(pass_ctx_t *ctx, const char *prefix) {
   return name;
 }
 
-/* ---- pass 表（S1..S8 固定执行序；S9 产物形态不同，走独立入口） ---- */
+/* ---- pass 表（四段模型固定执行序，delta-design 2.1：语义期 →
+   归一期 N1..N5 → 检查期；输出期产物形态不同，走 pipeline_output
+   独立入口不占表位） ---- */
 
 typedef struct {
   int id;
@@ -82,14 +119,13 @@ typedef struct {
 } pass_slot_t;
 
 static const pass_slot_t g_pipeline[] = {
-    {1, "S1 comptime", pass_s1_comptime},
-    {2, "S2 materialize", pass_s2_materialize},
-    {3, "S3 desugar", pass_s3_desugar},
-    {4, "S4 check", pass_s4_check},
-    {5, "S5 closure", pass_s5_closure},
-    {6, "S6 hoist", pass_s6_hoist},
-    {7, "S7 method", pass_s7_method},
-    {8, "S8 anon", pass_s8_anon},
+    {1, "phase_a", pass_phase_a},
+    {2, "N1 desugar", pass_n1_desugar},
+    {3, "N2 closure", pass_n2_closure},
+    {4, "N3 lift", pass_n3_lift},
+    {5, "N4 method", pass_n4_method},
+    {6, "N5 anon_raii", pass_n5_anon_raii},
+    {7, "phase_c", pass_phase_c},
 };
 
 int pipeline_pass_count(void) {
@@ -116,12 +152,15 @@ const char *pipeline_pass_name(int pass_id) {
    arena 持最终树，其生命周期延至 pipeline_output 收尾（B9a 接入，
    届时 sema 增挂 final arena 槽）。 */
 
-static node_t *pipeline_diag_first(clux_context_t *engine, clux_sema_t *sema,
-                                   node_t *anchor) {
-  string_t *diag = clux_diag_to_string(
-      (clux_diag_t *)clux_context_get_diag(engine, 0),
-      clux_context_get_allocator(engine));
-  clux_context_diag(engine, CLUX_DIAG_ERROR, node_get_location(anchor),
+static node_t *pipeline_diag_first(clux_context_t *engine,
+                                   clux_sema_t *sema,
+                                   const location_t *anchor) {
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(engine, 0),
+                          clux_context_get_allocator(engine));
+  clux_context_diag(engine,
+                    CLUX_DIAG_ERROR,
+                    anchor,
                     "pipeline aborted before completion: %s",
                     diag ? string_get_data(diag) : "unknown error");
   if (diag) {
@@ -131,15 +170,19 @@ static node_t *pipeline_diag_first(clux_context_t *engine, clux_sema_t *sema,
   return NULL;
 }
 
-node_t *pipeline_run_seq(clux_sema_t *sema, node_t *program,
-                         const int *pass_ids, const pass_fn *pass_fns,
+node_t *pipeline_run_seq(clux_sema_t *sema,
+                         node_t *program,
+                         const int *pass_ids,
+                         const pass_fn *pass_fns,
                          size_t count) {
   if (!sema || !sema->ctx) {
     return NULL;
   }
   clux_context_t *engine = sema->ctx;
   if (!program || node_get_kind(program) != CLUX_NODE_PROGRAM) {
-    clux_context_diag(engine, CLUX_DIAG_ERROR, node_get_location(program),
+    clux_context_diag(engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(program),
                       "pipeline requires a program node");
     return NULL;
   }
@@ -150,8 +193,8 @@ node_t *pipeline_run_seq(clux_sema_t *sema, node_t *program,
   for (size_t idx = 0; idx < count; idx++) {
     pass_arena_t *next = pass_arena_create(channel, serial++);
     if (!next) {
-      clux_context_diag(engine, CLUX_DIAG_ERROR, NULL,
-                        "pipeline out of memory");
+      clux_context_diag(
+          engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
       if (prev) {
         pass_arena_destroy(&prev);
       }
@@ -162,16 +205,22 @@ node_t *pipeline_run_seq(clux_sema_t *sema, node_t *program,
     ctx.synth_seq = 0;
     ctx.arena = next;
     ctx.engine = engine;
+    /* 输入根 loc 先行按值快照：实装 pass 无论成败消耗输入树，失败
+       路径锚点不可再解引用 cur（UAF）。 */
+    location_t in_loc = *node_get_location(cur);
     node_t *out = pass_fns[idx](&ctx, cur);
     const char *name = pipeline_pass_name(ctx.pass_id);
     if (!out) {
       /* pass 未自报错误时补一条管线级诊断（anchor 取该 pass 的输入
          树根——面向用户源码），已报则不级联。 */
       if (!clux_context_diag_has_error(engine)) {
-        clux_context_diag(engine, CLUX_DIAG_ERROR, node_get_location(cur),
-                          "pipeline pass %s failed", name ? name : "?");
+        clux_context_diag(engine,
+                          CLUX_DIAG_ERROR,
+                          &in_loc,
+                          "pipeline pass %s failed",
+                          name ? name : "?");
       } else {
-        pipeline_diag_first(engine, sema, cur);
+        pipeline_diag_first(engine, sema, &in_loc);
       }
       pass_arena_destroy(&next);
       if (prev) {
@@ -181,39 +230,53 @@ node_t *pipeline_run_seq(clux_sema_t *sema, node_t *program,
     }
     int verdict = pass_verify(ctx.pass_id, out);
     if (verdict != PASS_VERIFY_OK) {
-      clux_context_diag(engine, CLUX_DIAG_ERROR, node_get_location(out),
+      clux_context_diag(engine,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(out),
                         "%s at pass %s boundary",
-                        pass_verify_message(verdict), name ? name : "?");
+                        pass_verify_message(verdict),
+                        name ? name : "?");
       pass_arena_destroy(&next);
       if (prev) {
         pass_arena_destroy(&prev);
       }
       return NULL;
     }
-    /* arena 链交替：前一 pass 的树已被 out 取代（identity 移交时
-       next 为空壳），销毁 prev、接管 next。 */
-    if (prev) {
-      pass_arena_destroy(&prev);
+    /* arena 链交替（按产物所有权实况分流）：pass 产新树（out != cur）
+       → 输入树已被消耗，销毁旧 arena、接管新 arena；identity 移交
+       （out == cur）→ 树仍归旧 arena，新 arena 为空壳即弃——直接销毁
+       旧 arena 会释放还在链上的产物树（T2 起 phase_a 实装，N1..N5/
+       检查期仍是 identity 占位，移交是常态路径）。 */
+    if (out != cur) {
+      if (prev) {
+        pass_arena_destroy(&prev);
+      }
+      prev = next;
+    } else {
+      pass_arena_destroy(&next);
     }
-    prev = next;
     cur = out;
   }
-  /* S1..Sk 完成。B0 identity 阶段 prev 恒空壳（pass 未产树），直接
-     销毁；返回树的所有权不因管线调用改变。实装批起 prev 持链上
-     最终树：移交时机与销毁责任由 pipeline_output / sema 门面收口
-     （B9a），此处保持"调用返回即链清空"的 B0 契约。 */
-  if (prev) {
-    pass_arena_destroy(&prev);
+  /* 表位 1..7 完成。链上最后 arena 挂 sema final arena 槽（delta-design
+     2.5）：实装批起其持最终固化树，生命周期延至 sema_destroy（重复
+     run 先释放旧槽防泄漏）；identity 占位阶段 pass 不产树，挂上的恒
+     为空壳，同样无害。 */
+  if (sema->final_arena) {
+    pass_arena_destroy(&sema->final_arena);
   }
+  sema->final_arena = prev;
   return cur;
 }
 
-node_t *pipeline_run_upto(clux_sema_t *sema, node_t *program,
-                          int last_pass_id) {
+node_t *
+pipeline_run_upto(clux_sema_t *sema, node_t *program, int last_pass_id) {
   if (last_pass_id < 1 || last_pass_id > pipeline_pass_count()) {
     if (sema && sema->ctx) {
-      clux_context_diag(sema->ctx, CLUX_DIAG_ERROR, NULL,
-                        "pipeline pass id %d out of range", last_pass_id);
+      clux_context_diag(sema->ctx,
+                        CLUX_DIAG_ERROR,
+                        NULL,
+                        "pipeline pass id %d out of range",
+                        last_pass_id);
     }
     return NULL;
   }
@@ -222,8 +285,8 @@ node_t *pipeline_run_upto(clux_sema_t *sema, node_t *program,
   int ids[16];
   pass_fn fns[16];
   size_t used = 0;
-  for (size_t idx = 0;
-       idx < (size_t)pipeline_pass_count() && used < sizeof(ids) / sizeof(ids[0]);
+  for (size_t idx = 0; idx < (size_t)pipeline_pass_count() &&
+                       used < sizeof(ids) / sizeof(ids[0]);
        idx++) {
     if (g_pipeline[idx].id <= last_pass_id) {
       ids[used] = g_pipeline[idx].id;
@@ -242,9 +305,9 @@ program_t *pipeline_output(clux_sema_t *sema, node_t *final) {
   if (!sema || sema_has_error(sema)) {
     return NULL;
   }
-  /* B0 占位：S9 纯克隆（final 树零变换 → program_t，内存来自
-     out_allocator，decls + strings intern 合 delta-spec 6.5）在 B9a
-     实装；实装完成后此处销毁最终 arena 并返回产物。T11 前管线未
-     接线，本入口仅供形态占位与测试。 */
-  return pass_s9_output(sema, final);
+  /* 输出期占位：final 树纯克隆（零变换 → program_t，内存来自
+     out_allocator，decls + strings intern 合 delta-spec 6.5）在 T11
+     实装；最终 arena 归 sema_destroy 销毁（T2 起 final 树生命周期
+     延至 sema 销毁）。T11 前管线未接线，本入口仅供形态占位与测试。 */
+  return pass_output(sema, final);
 }

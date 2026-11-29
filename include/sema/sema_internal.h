@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "sema/pass_ctx.h"
 #include "sema/sema.h"
 
 /* sema 本体定义（主文件生命周期 + check.c 共享）。字段语义见
@@ -62,6 +63,10 @@ struct _clux_sema_t {
                                器求值随扫描走，重复扫描即重复诊断）；check_
                                func_decl 进体前置位、出体恢复，嵌套函数
                                天然各归各帧 */
+  pass_arena_t *final_arena; /* 管线最终 arena（delta-design 2.5）：链上
+                                最后一个 pass arena 持最终固化树，生命
+                                周期延至 sema_destroy；identity 占位阶段
+                                恒为空壳。重复 run 先释放旧槽。 */
 };
 
 /* §8.6 DFA 条目：局部 var 的赋值状态。name 归 ctx allocator（条目
