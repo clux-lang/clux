@@ -15,15 +15,21 @@ static int verify_root_form(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* 语义期出口细则（T2）：全树无 comptime var 残留——phase_a 已把
-   comptime var 语句定义摘除、引用点折叠为字面量，边界上任意
-   STMT_VAR 的 COMPTIME 槽应不再出现非 NULL 残留。 */
+/* 语义期出口细则（T2+T3）：全树无 comptime 构造残留——phase_a 已把
+   comptime var 语句定义摘除、引用点折叠为字面量（T2），comptime if
+   剪枝、comptime foreach 展开、var 装饰器消费（T3）。边界上任意
+   STMT_VAR 的 COMPTIME 槽非 NULL / COMPTIME_IF / COMPTIME_FOREACH
+   节点均为契约违约。 */
 static int scan_comptime_residue(node_t *node) {
   if (!node) {
     return 0;
   }
-  if (node_get_kind(node) == CLUX_NODE_STMT_VAR &&
-      stmt_var_node_get_comptime(node)) {
+  node_kind_t kind = node_get_kind(node);
+  if (kind == CLUX_NODE_STMT_COMPTIME_IF ||
+      kind == CLUX_NODE_STMT_COMPTIME_FOREACH) {
+    return 1;
+  }
+  if (kind == CLUX_NODE_STMT_VAR && stmt_var_node_get_comptime(node)) {
     return 1;
   }
   size_t count = vec_get_size(node_get_children(node));
@@ -52,8 +58,8 @@ static int verify_phase_a_exit(node_t *tree) {
    批次叠加专属谓词（先根形态后细则，或谓词内部叠加）。 */
 typedef int (*pass_verify_fn)(node_t *tree);
 static const pass_verify_fn g_pass_verify[] = {
-    verify_phase_a_exit, /* 语义期: 无 comptime var 残留（T2）；后续批
-                            叠加泛型物化/if/foreach 出口 */
+    verify_phase_a_exit, /* 语义期: 无 comptime var/if/foreach 残留
+                            （T2/T3）；后续批叠加泛型物化出口 */
     verify_root_form,    /* N1: +无 DEFER/FOREACH 语法节点（T6） */
     verify_root_form,    /* N2: +闭包仅存 env+callee 平面形态（T7） */
     verify_root_form,    /* N3: +模块作用域外无局部类型/函数声明（T8） */

@@ -1,8 +1,12 @@
-/* 语义期 phase_a 专属单测（US202611280001 T2，delta-design 2.2）。
-   覆盖：comptime var 定义摘除 + 引用点折叠（数值/布尔/字符串/函数
-   调用初值）/ 普通 var 引用报错语义保持 / 构造值不可字面量化报错 /
-   无初值 comptime var 报错 / 折叠节点 synthetic 来源标记 / 定义
-   摘除后 verify 边界契约（pass_verify(1) 无 comptime 残留）。
+/* 语义期 phase_a 专属单测（US202611280001 T2+T3，delta-design 2.2）。
+   T2 覆盖：comptime var 定义摘除 + 引用点折叠（数值/布尔/字符串/
+   函数调用初值）/ 普通 var 引用报错语义保持 / 构造值不可字面量化
+   报错 / 无初值 comptime var 报错 / 折叠节点 synthetic 来源标记。
+   T3 覆盖：comptime if 剪枝（顶层拼接/嵌套臂块/else-if 链/假臂
+   摘除/条件不可判真）/ comptime foreach 展开（顶层单块/嵌套兄弟
+   块/元素引用折叠/tuple 校验）/ 普通 var 装饰器材质化（func 包装/
+   标记透传/链式/局部/TDZ 静默消费/求值失败报错）/ verify 出口
+   契约（pass_verify(1) 无 comptime 构造残留）。
    文本→文本 golden 走 sema_golden.h（roundtrip 幂等内建）。 */
 #include "sema_golden.h"
 
@@ -194,5 +198,306 @@ TEST(PhaseAProductTest, FoldedNumericHasTypeSuffix) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env, "comptime var x = 1;\nvar y = x;\n", "var y = 1i32;\n", 1);
+  golden_env_destroy(&env);
+}
+
+/* ---- T3：comptime if 剪枝 ---- */
+
+/* 顶层真臂：臂块语句拼接升模块级（无块壳），队列接续处理。 */
+TEST(PhaseAComptimeIfTest, SplicesTrueArmAtTopLevel) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "comptime if (true) {\n  var a = 1;\n}\nvar b = 2;\n",
+              "var a = 1;\nvar b = 2;\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 顶层假臂无 else：整条摘除。 */
+TEST(PhaseAComptimeIfTest, RemovesFalseArmWithoutElse) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "comptime if (false) {\n  var a = 1;\n}\nvar b = 2;\n",
+              "var b = 2;\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 顶层假臂有 else 块：else 臂语句拼接升模块级。 */
+TEST(PhaseAComptimeIfTest, SplicesElseArmAtTopLevel) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(
+      &env,
+      "comptime if (false) {\n  var a = 1;\n} else {\n  var b = 2;\n}\n",
+      "var b = 2;\n",
+      1);
+  golden_env_destroy(&env);
+}
+
+/* else-if 链（嵌套同为 COMPTIME_IF）：追到内层选中臂。 */
+TEST(PhaseAComptimeIfTest, ResolvesElseIfChain) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "comptime if (false) {\n  var a = 1;\n} else if (true) {\n"
+              "  var b = 2;\n} else {\n  var c = 3;\n}\n",
+              "var b = 2;\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 顶层交织：臂内 func 安装 + 臂内 comptime var 求值后接续折叠。 */
+TEST(PhaseAComptimeIfTest, InterleavesArmDeclsAndComptimeVars) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "comptime if (true) {\n  func f(): i32 { return 1; }\n"
+              "  comptime var v = f();\n}\nvar w = v;\n",
+              "func f(): i32 {\n  return 1;\n}\nvar w = 1i32;\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 条件引用 comptime var：exec-1 环境内按名命中。 */
+TEST(PhaseAComptimeIfTest, ResolvesConditionFromComptimeVar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "comptime var enable = false;\ncomptime if (enable) {\n"
+              "  var a = 1;\n}\nvar b = 2;\n",
+              "var b = 2;\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 嵌套位（函数体内）真臂：臂块直接占语句位。 */
+TEST(PhaseAComptimeIfTest, KeepsArmBlockInFunctionBody) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func g(): i32 {\n  comptime if (true) {\n    return 1;\n  }\n"
+              "  return 2;\n}\n",
+              "func g(): i32 {\n  {\n    return 1;\n  }\n  return 2;\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 嵌套位假臂无 else：整条摘除，后续语句前移。 */
+TEST(PhaseAComptimeIfTest, RemovesNestedFalseArm) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func g(): i32 {\n  comptime if (false) {\n    return 1;\n  }\n"
+              "  return 2;\n}\n",
+              "func g(): i32 {\n  return 2;\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 嵌套位 else-if 链：内层选中臂块占语句位。 */
+TEST(PhaseAComptimeIfTest, ResolvesNestedElseIfChain) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func g(): i32 {\n  comptime if (1 > 2) {\n    return 1;\n"
+              "  } else if (2 > 1) {\n    return 2;\n  } else {\n"
+              "    return 3;\n  }\n}\n",
+              "func g(): i32 {\n  {\n    return 2;\n  }\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* ---- T3：comptime foreach 展开 ---- */
+
+/* 顶层：展开为单个 STMT_BLOCK 占位（沿旧 generic clone 包块形态），
+   逐元素 body 克隆拼进块内，迭代变量替换为元素源子树。 */
+TEST(PhaseAComptimeForeachTest, WrapsTopLevelExpansionInBlock) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "comptime foreach (var x of <1, 2>) {\n  var y = x;\n}\n",
+              "{\n  {\n    var y = 1;\n  }\n  {\n    var y = 2;\n  }\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 嵌套位（函数体内）：body 块各份占兄弟语句位（不包外块）。 */
+TEST(PhaseAComptimeForeachTest, ExpandsNestedIntoSiblingBlocks) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func g(): i32 {\n  comptime foreach (var x of <1, 2>) {\n"
+              "    var y = x;\n  }\n  return 3;\n}\n",
+              "func g(): i32 {\n  {\n    var y = 1;\n  }\n  {\n"
+              "    var y = 2;\n  }\n  return 3;\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 元素引用 comptime var：展开后按名折叠为字面量。 */
+TEST(PhaseAComptimeForeachTest, FoldsComptimeVarElement) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "comptime var t = 2;\ncomptime foreach (var x of <1, t>) {\n"
+              "  var y = x;\n}\n",
+              "{\n  {\n    var y = 1;\n  }\n  {\n    var y = 2i32;\n  }\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 迭代域非 tuple 字面：沿用旧 walk 文案报错。 */
+TEST(PhaseAComptimeForeachTest, RejectsNonTupleIterable) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a, "e.clux", "comptime foreach (var x of 1) {\n  var y = x;\n}\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "tuple literal iterable"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* ---- T3：comptime if/foreach 条件与契约（错误 + verify） ---- */
+
+/* 条件值不可判真（字符串）：新文案（实现期校正，delta-design 回写）。 */
+TEST(PhaseAComptimeIfTest, RejectsNonTruthyCondition) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p =
+      create_parser(a, "e.clux", "comptime if (\"str\") {\n  var a = 1;\n}\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(
+        strstr(string_get_data(diag), "not a compile-time bool, int, or float"),
+        nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 剪枝+展开+装饰器混合后的产物：语义期出口契约（无任何 comptime
+   构造残留）verify 直接过。 */
+TEST(PhaseAProductTest, ContractCleanAfterSweep) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a,
+      "p.clux",
+      "comptime if (true) {\n  var a = 1;\n}\n"
+      "func g(): i32 {\n  comptime foreach (var x of <1, 2>) {\n    var y = "
+      "x;\n"
+      "  }\n  comptime if (false) {\n    return 9;\n  }\n  return 3;\n}\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  node_t *out = pipeline_run_upto(env.sema, ast, 1);
+  ASSERT_NE(out, nullptr);
+  EXPECT_EQ(pass_verify(1, out), PASS_VERIFY_OK); /* 无 comptime 残留 */
+  delete_parser(&p); /* ast 已消耗、out 归 final arena */
+  golden_env_destroy(&env);
+}
+
+/* ---- T3：普通 var 装饰器材质化 ---- */
+
+/* func 值装饰器：value 槽改写为 CALL(装饰器表达式, 原值)。 */
+TEST(PhaseADecoratorTest, RewritesValueWithFuncDecorator) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(
+      &env,
+      "func twice(n: i32): i32 { return n * 2; }\n[[twice]] var x = 21;\n",
+      "func twice(n: i32): i32 {\n  return n * 2;\n}\n"
+      "var x = twice(21);\n",
+      1);
+  golden_env_destroy(&env);
+}
+
+/* 非 func 值（编译期标记）：透传，树无变化（装饰器消费）。 */
+TEST(PhaseADecoratorTest, PassesThroughMarkerValue) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env, "[[7]] var x = 1;\n", "var x = 1;\n", 1);
+  golden_env_destroy(&env);
+}
+
+/* 链式装饰器按源码序包装：[[d1]] [[d2]] v → d2(d1(v))。 */
+TEST(PhaseADecoratorTest, ChainsDecoratorsInSourceOrder) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func inc(n: i32): i32 { return n + 1; }\n"
+              "func dbl(n: i32): i32 { return n * 2; }\n"
+              "[[inc]] [[dbl]] var x = 1;\n",
+              "func inc(n: i32): i32 {\n  return n + 1;\n}\n"
+              "func dbl(n: i32): i32 {\n  return n * 2;\n}\n"
+              "var x = dbl(inc(1));\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 局部 var 装饰器：函数体内同样材质化（exec-1 模块作用域可见）。 */
+TEST(PhaseADecoratorTest, DecoratesLocalVar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func twice(n: i32): i32 { return n * 2; }\n"
+              "func g(): i32 {\n  [[twice]] var x = 5;\n  return x;\n}\n",
+              "func twice(n: i32): i32 {\n  return n * 2;\n}\n"
+              "func g(): i32 {\n  var x = twice(5);\n  return x;\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* TDZ（= undefined）/无初值：不求值不包装，装饰器静默消费。 */
+TEST(PhaseADecoratorTest, SkipsDecoratorOnTdzValue) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "[[missing]] var t: i32 = undefined;\n",
+              "var t: i32 = undefined;\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 装饰器表达式求值失败（未声明名）：exec-1 diag 转发中止。 */
+TEST(PhaseADecoratorTest, RejectsUndeclaredDecorator) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "e.clux", "[[missing]] var x = 21;\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "missing"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
   golden_env_destroy(&env);
 }
