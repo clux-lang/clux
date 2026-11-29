@@ -971,10 +971,10 @@ TEST(SemaCheckTest, ModuleVarAnnotatedOrdinaryReferenceIsRejected) {
   delete_allocator(&a);
 }
 
-/* 指针模式前向引用（§8.15）：b.& 是地址常量——不读 b 的值、只取符号
-   地址（C 的 int *a = &b; int b = 1; 对应物），var a = b.&; var b = 1;
-   合法。两遍定型：b 第一遍定型 i32，a 第二遍演算回填指针类型。 */
-TEST(SemaCheckTest, ModuleVarAddrOfForwardReferenceIsAccepted) {
+/* §8.15 单遍收窄（L 批）：无声明前向引用拒收——var pa = b.&;
+   var b = 1; 中 b 未声明即报 "undefined name"（C 的 int *a = &b; 须
+   b 先声明），pa 不定型（占位留 error）；b 定义照常定型 i32。 */
+TEST(SemaCheckTest, ModuleVarAddrOfForwardRefWithoutDeclIsRejected) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
@@ -982,13 +982,43 @@ TEST(SemaCheckTest, ModuleVarAddrOfForwardReferenceIsAccepted) {
   node_t *ast = parse_clux(a, &p, "var pa = b.&;\nvar b = 1;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  expect_diag_count(ctx, 1u, 0, "undefined name 'b'");
   node_t *vars[2];
   ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 2), 2u);
-  clux_type_t *pa_type = sema_get_node_type(sema, vars[0]);
+  EXPECT_EQ(sema_get_node_type(sema, vars[0]), nullptr);
+  clux_type_t *b_type = sema_get_node_type(sema, vars[1]);
+  ASSERT_NE(b_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(b_type), "i32");
+  sema_destroy(&sema);
+  delete_node(&ast);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §8.15 单遍收窄：补显式声明 var b: i32; 后通过——带标注声明即定型
+   （TDZ 占位），pa 单遍演算回填 *i32（C 的 int b; int *pa = &b;
+   int b = 1; 对应物）。声明/定义对同层同名静默沿用占位（dup 通道不
+   报）。 */
+TEST(SemaCheckTest, ModuleVarAddrOfForwardRefWithDeclIsAccepted) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "var b: i32;\n"
+                           "var pa = b.&;\n"
+                           "var b = 1;\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[3];
+  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 3), 3u);
+  clux_type_t *pa_type = sema_get_node_type(sema, vars[1]);
   ASSERT_NE(pa_type, nullptr);
   EXPECT_EQ(clux_type_get_kind(pa_type), CLUX_TYPE_PTR);
-  clux_type_t *b_type = sema_get_node_type(sema, vars[1]);
+  clux_type_t *b_type = sema_get_node_type(sema, vars[2]);
   ASSERT_NE(b_type, nullptr);
   EXPECT_STREQ(clux_type_get_name(b_type), "i32");
   sema_destroy(&sema);
@@ -1025,11 +1055,11 @@ TEST(SemaCheckTest, ModuleVarAddrOfFormsAreAccepted) {
   delete_allocator(&a);
 }
 
-/* 现状固化（§8.15）：指针模式的自引用（var a = a.&）与互引用
-   （var c = d.&; var d = c.&）类型无穷回归不可解——类型 *typeof(对方)
-   互相依赖，C 靠显式类型标注兜底。当前行为：0 diag、不定型（占位留
-   error），待白皮书定夺（仿 const-receiver 语义缺口先例）。 */
-TEST(SemaCheckTest, ModuleVarAddrOfCyclesStayUntyped) {
+/* §8.15 单遍收窄：指针模式的自引用（var sa = sa.&）与互引用
+   （var c = d.&; var d = c.&）类型无穷回归不可解——按未声明名字拒收
+   （各报 "undefined name"，操作数未就绪），三者均不定型。C 靠显式
+   类型标注兜底（见下一测试）。 */
+TEST(SemaCheckTest, ModuleVarAddrOfCyclesReportUndefined) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
@@ -1041,12 +1071,39 @@ TEST(SemaCheckTest, ModuleVarAddrOfCyclesStayUntyped) {
                            "var d = c.&;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  ASSERT_EQ(clux_context_diag_count(ctx), 3u);
+  expect_diag_count(ctx, 3u, 0, "undefined name 'sa'");
+  expect_diag_count(ctx, 3u, 1, "undefined name 'd'");
+  expect_diag_count(ctx, 3u, 2, "undefined name 'c'");
   node_t *vars[3];
   ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 3), 3u);
   EXPECT_EQ(sema_get_node_type(sema, vars[0]), nullptr);
   EXPECT_EQ(sema_get_node_type(sema, vars[1]), nullptr);
   EXPECT_EQ(sema_get_node_type(sema, vars[2]), nullptr);
+  sema_destroy(&sema);
+  delete_node(&ast);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §8.15 单遍收窄：带标注自引用维持合法——var sa: *i32 = sa.&; 中
+   register 循环按标注先行定型（*i32），取址操作数就绪，0 diag；
+   演算回填地址类型（占位非 error 不再 retype，scope 条目保持标注
+   类型 *i32）。 */
+TEST(SemaCheckTest, ModuleVarAddrOfAnnotatedSelfReferenceIsAccepted) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a, &p, "var sa: *i32 = sa.&;\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[1];
+  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  clux_type_t *sa_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(sa_type, nullptr);
   sema_destroy(&sema);
   delete_node(&ast);
   delete_parser(&p);

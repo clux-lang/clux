@@ -56,13 +56,7 @@ struct _clux_sema_t {
                           函数体帧内活动（dfa_frames>0），帧进出整体换栈 */
   size_t dfa_frames; /* 函数体帧嵌套层数：>0 时 DFA 消费点生效（模块级
                           语句与预扫描不启用，§8.6 只管函数体局部 var） */
-  vec_t *dfa_marks; /* size_t 水位标记栈：scope 进出配对截断 entries */
-  node_t *frame_body_block; /* 借用：当前函数体块（§2.12 批次 2）——帧入口
-                               check_local_scan_block 已把直接子级登记进帧
-                               scope，walk 进入该块时跳过块级预扫描（装饰
-                               器求值随扫描走，重复扫描即重复诊断）；check_
-                               func_decl 进体前置位、出体恢复，嵌套函数
-                               天然各归各帧 */
+  vec_t *dfa_marks;          /* size_t 水位标记栈：scope 进出配对截断 entries */
   pass_arena_t *final_arena; /* 管线最终 arena（delta-design 2.5）：链上
                                 最后一个 pass arena 持最终固化树，生命
                                 周期延至 sema_destroy；identity 占位阶段

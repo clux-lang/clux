@@ -1404,121 +1404,6 @@ static void check_captures(clux_sema_t *sema, node_t *captures) {
   }
 }
 
-/* 块级预扫描：体内 hoistable 声明按原名预登记进函数 scope（前向引用
-   天然成立）。重复静默跳过（ambiguous 已由 walk 报过）。闭包体与
-   comptime 块不进（各有自己的检查通道/整树跳过）。非泛型 STMT_TYPE
-   急切求值——否则 `var x: Foo` 引用局部类型别名会假阳性。非泛型
-   STMT_FUNC 静默构建签名升级占位（与模块级同通道）。 */
-static void check_local_scan(clux_sema_t *sema, node_t *node) {
-  if (!node) {
-    return;
-  }
-  switch (node_get_kind(node)) {
-  case CLUX_NODE_STMT_FUNC: {
-    node_t *decl = stmt_func_node_get_func_decl(node);
-    node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
-    if (decl && func_decl_node_get_generics(decl)) {
-      check_define_template(sema, name, decl, 1);
-    } else if (decl) {
-      clux_type_t *signature = check_func_signature(sema, decl, 0);
-      check_define_value_name(sema, name, signature, 0);
-    } else {
-      check_define_value_name(sema, name, NULL, 0);
-    }
-    return; /* 嵌套函数体由自身检查通道扫描 */
-  }
-  case CLUX_NODE_EXPR_FUNC_DECL:
-    return; /* 闭包体同理：进入闭包检查（check_expr）时自建帧 */
-  case CLUX_NODE_STMT_TYPE: {
-    node_t *name = stmt_type_node_get_name(node);
-    if (stmt_type_node_get_generics(node)) {
-      check_define_template(sema, name, node, 0);
-    } else {
-      clux_type_t *type =
-          check_type_eval(sema, stmt_type_node_get_value(node), 0);
-      /* §8.13 P16：类型位置装饰器 eval-only，与模块级 STMT_TYPE 同构。 */
-      for (size_t didx = 0; didx < stmt_type_node_get_decorator_count(node);
-           didx++) {
-        check_decorator(sema, stmt_type_node_get_decorator(node, didx), NULL);
-      }
-      check_define_type_name(sema, name, type, 0);
-    }
-    return;
-  }
-  case CLUX_NODE_STMT_STRUCT: {
-    node_t *decl = stmt_struct_node_get_struct_decl(node);
-    node_t *name = decl ? struct_decl_node_get_name(decl) : NULL;
-    if (decl && struct_decl_node_get_generics(decl)) {
-      check_define_template(sema, name, node, 0);
-    } else {
-      check_define_type_name(sema, name, check_build_struct(sema, node), 0);
-    }
-    return;
-  }
-  case CLUX_NODE_STMT_ENUM: {
-    node_t *decl = stmt_enum_node_get_enum_decl(node);
-    node_t *name = decl ? enum_decl_node_get_name(decl) : NULL;
-    check_define_type_name(sema, name, check_build_enum(sema, node), 0);
-    return;
-  }
-  case CLUX_NODE_STMT_UNION: {
-    node_t *decl = stmt_union_node_get_union_decl(node);
-    node_t *name = decl ? union_node_get_name(decl) : NULL;
-    if (decl && union_node_get_generics(decl)) {
-      check_define_template(sema, name, node, 0);
-    } else {
-      check_define_type_name(sema, name, check_build_union(sema, node), 0);
-    }
-    return;
-  }
-  case CLUX_NODE_STMT_BITFIELD: {
-    node_t *decl = stmt_bitfield_node_get_bitfield_decl(node);
-    node_t *name = decl ? bitfield_decl_node_get_name(decl) : NULL;
-    check_define_type_name(sema, name, check_build_bitfield(sema, node), 0);
-    return;
-  }
-  case CLUX_NODE_STMT_INTERFACE: {
-    node_t *decl = stmt_interface_node_get_interface_decl(node);
-    node_t *name = decl ? interface_decl_node_get_name(decl) : NULL;
-    if (decl && interface_decl_node_get_generics(decl)) {
-      check_define_template(sema, name, node, 0); /* §8.14 P17 同模块级 */
-    } else {
-      check_define_type_name(sema, name, check_build_interface(sema, node), 0);
-    }
-    return;
-  }
-  case CLUX_NODE_STMT_COMPTIME_IF:
-  case CLUX_NODE_STMT_COMPTIME_FOREACH:
-    return; /* comptime 块整树跳过（与 check_stmt 一致） */
-  case CLUX_NODE_STMT_BLOCK:
-    /* §2.12 批次 2：块边界截断——嵌套块声明不再平铺提升进函数帧
-       scope，由 walk 进入该块时（check_stmt 的 STMT_BLOCK 分支压入
-       块 scope 后）自扫登记。兄弟块同名遮蔽由此合法：各块 scope
-       各自可见域，scope 链就近命中。 */
-    return;
-  default:
-    break;
-  }
-  vec_t *children = node_get_children(node);
-  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-    check_local_scan(sema, vec_get(children, idx));
-  }
-}
-
-/* 块级预扫描入口（§2.12 批次 2）：登记块直接子级提升声明进当前
-   scope。函数帧入口调用时登记进帧 scope（形参/返回类型前向引用
-   体内直接子级声明仍成立）；walk 进入块时登记进块 scope（嵌套块
-   声明仅块内可见，与词法作用域一致）。 */
-static void check_local_scan_block(clux_sema_t *sema, node_t *block) {
-  if (!block) {
-    return;
-  }
-  vec_t *children = node_get_children(block);
-  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-    check_local_scan(sema, vec_get(children, idx));
-  }
-}
-
 /* ---- §8.8 P10：DFA 确定性赋值（§8.6） ---- */
 
 /* 局部 var 赋值状态栈：栈顶向下首个同名即内层遮蔽（与作用域链同构）。
@@ -1691,8 +1576,8 @@ static void check_dfa_capture_consumes(clux_sema_t *sema, node_t *captures) {
   }
 }
 
-/* 函数体帧：push scope → 块级预扫描 → 捕获 → 形参（先全部登记再查
-   默认值——默认值可引用任意形参）→ 返回类型 → 逐语句检查 → pop。
+/* 函数体帧：push scope → 捕获 → 形参（先全部登记再查默认值——默认
+   值可引用任意形参）→ 返回类型 → 逐语句检查 → pop。
    STMT_FUNC 与闭包 EXPR_FUNC_DECL 共用本通道。泛型定义体不检查
    （实例体的检查随实例化通道，P8+）。P10：帧换栈——捕获名先按外层
    条目做消费点检查，再换空白帧进体（嵌套帧不查外层自由名，首版
@@ -1708,9 +1593,6 @@ static void check_func_decl(clux_sema_t *sema, node_t *decl) {
   sema->dfa_frames++;
   clux_context_push_scope(ctx);
   node_t *body = func_decl_node_get_body(decl);
-  if (body) {
-    check_local_scan_block(sema, body);
-  }
   check_captures(sema, func_decl_node_get_captures(decl));
   node_t *params = func_decl_node_get_params(decl);
   size_t count = params ? func_params_node_get_param_count(params) : 0;
@@ -1728,12 +1610,9 @@ static void check_func_decl(clux_sema_t *sema, node_t *decl) {
      出体恢复外层（嵌套函数互不串扰）。 */
   clux_type_t *saved_return = sema->return_type;
   sema->return_type = check_type_eval(sema, func_decl_node_get_return(decl), 1);
-  node_t *saved_body_block = sema->frame_body_block;
-  sema->frame_body_block = body;
   if (body) {
     check_stmt(sema, body);
   }
-  sema->frame_body_block = saved_body_block;
   sema->return_type = saved_return;
   clux_context_pop_scope(ctx);
   /* P10：帧收尾——清空本帧 entries（vec 不持所有权，条目手工释放）
@@ -1817,15 +1696,6 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
   case CLUX_NODE_STMT_BLOCK: {
     clux_context_push_scope(ctx);
     check_dfa_mark_push(sema);
-    /* §2.12 批次 2：块级预扫描——本块提升声明登记进块 scope（兄弟块
-       同名遮蔽各归各 scope，scope 链就近命中）。函数体直下声明在
-       check_func_decl 帧入口已进帧 scope，跳过重复扫描（装饰器求值
-       随扫描走，重复扫描即重复诊断）。 */
-    if (sema->frame_body_block == stmt) {
-      sema->frame_body_block = NULL;
-    } else {
-      check_local_scan_block(sema, stmt);
-    }
     size_t count = stmt_block_node_get_stmt_count(stmt);
     for (size_t idx = 0; idx < count; idx++) {
       check_stmt(sema, stmt_block_node_get_stmt(stmt, idx));
@@ -2060,16 +1930,25 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
     check_expr_checked(sema, stmt_expr_node_get_expr(stmt));
     return;
   case CLUX_NODE_STMT_FUNC: {
-    /* 嵌套函数：声明名（含签名）已由预扫描登记。§8.12 P15：装饰器
-       对预扫描登记的 shadow 签名就地 retype（链式包装）；error 类型
-       占位（签名构建失败）不 retype，防二次误报。随后照常进体。 */
+    /* L 批（US202611280001）：块级预扫描废除——嵌套函数在定义点按
+       源码序登记（前向引用由显式无体声明表达）。无体 = 前向声明：
+       只静默登记签名（声明后定义前调用按签名交验），不进体检查。
+       泛型走模板登记（定义体随实例化通道）。§8.12 P15：装饰器对
+       登记的 shadow 签名就地 retype（链式包装）；error 类型占位
+       （签名构建失败）不 retype，防二次误报。 */
     node_t *decl = stmt_func_node_get_func_decl(stmt);
-    if (decl && !func_decl_node_get_generics(decl)) {
+    node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
+    if (decl && func_decl_node_get_generics(decl)) {
+      check_define_template(sema, name, decl, 1);
+    } else if (decl) {
+      clux_type_t *signature = check_func_signature(sema, decl, 0);
+      check_define_value_name(sema, name, signature, 0);
       if (stmt_func_node_get_decorator_count(stmt) > 0) {
         allocator_t *allocator = clux_context_get_allocator(ctx);
-        char *name = check_name_of(allocator, func_decl_node_get_name(decl));
+        char *entry_name = check_name_of(allocator, name);
         clux_value_t *entry =
-            name ? clux_scope_get(clux_context_get_scope(ctx), name) : NULL;
+            entry_name ? clux_scope_get(clux_context_get_scope(ctx), entry_name)
+                       : NULL;
         if (entry && clux_value_is_shadow(entry) &&
             clux_type_get_kind(clux_value_get_type(entry)) != CLUX_TYPE_ERROR) {
           clux_type_t *subject = clux_value_get_type(entry);
@@ -2083,9 +1962,31 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
             }
           }
         }
-        allocator_free(allocator, (void **)&name);
+        allocator_free(allocator, (void **)&entry_name);
       }
-      check_func_decl(sema, decl);
+      if (func_decl_node_get_body(decl)) {
+        check_func_decl(sema, decl);
+      }
+    } else {
+      check_define_value_name(sema, name, NULL, 0);
+    }
+    return;
+  }
+  case CLUX_NODE_STMT_TYPE: {
+    /* L 批：类型别名在定义点登记（源码序）。非泛型急切求值（体内
+       `var x: Foo` 引用局部别名须先行入库）；泛型走模板；类型位置
+       装饰器 eval-only（§8.13 P16，与模块级同构）。 */
+    node_t *name = stmt_type_node_get_name(stmt);
+    if (stmt_type_node_get_generics(stmt)) {
+      check_define_template(sema, name, stmt, 0);
+    } else {
+      clux_type_t *type =
+          check_type_eval(sema, stmt_type_node_get_value(stmt), 0);
+      for (size_t didx = 0; didx < stmt_type_node_get_decorator_count(stmt);
+           didx++) {
+        check_decorator(sema, stmt_type_node_get_decorator(stmt, didx), NULL);
+      }
+      check_define_type_name(sema, name, type, 0);
     }
     return;
   }
@@ -2094,37 +1995,69 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
   case CLUX_NODE_STMT_UNION:
   case CLUX_NODE_STMT_BITFIELD:
   case CLUX_NODE_STMT_INTERFACE: {
-    /* §8.12 P15：局部类型族语句——顶层装饰器 eval-only（exec 同构丢弃
-       类型改写，仅求值表达式）；类型名与成员已由预扫描登记，这里不
-       重复 define。 */
+    /* L 批（US202611280001）：块级预扫描废除——局部类型族语句在定义
+       点登记（源码序；泛型走模板，§8.14 P17 同模块级）。§8.12 P15：
+       顶层装饰器 eval-only（exec 同构丢弃类型改写，仅求值表达式）。 */
     switch (node_get_kind(stmt)) {
-    case CLUX_NODE_STMT_STRUCT:
+    case CLUX_NODE_STMT_STRUCT: {
+      node_t *decl = stmt_struct_node_get_struct_decl(stmt);
+      node_t *name = decl ? struct_decl_node_get_name(decl) : NULL;
+      if (decl && struct_decl_node_get_generics(decl)) {
+        check_define_template(sema, name, stmt, 0);
+      } else {
+        check_define_type_name(sema, name, check_build_struct(sema, stmt), 0);
+      }
       for (size_t didx = 0; didx < stmt_struct_node_get_decorator_count(stmt);
            didx++) {
         check_decorator(sema, stmt_struct_node_get_decorator(stmt, didx), NULL);
       }
       check_struct_attr_decorators(sema, stmt);
       break;
-    case CLUX_NODE_STMT_ENUM:
+    }
+    case CLUX_NODE_STMT_ENUM: {
+      node_t *decl = stmt_enum_node_get_enum_decl(stmt);
+      node_t *name = decl ? enum_decl_node_get_name(decl) : NULL;
+      check_define_type_name(sema, name, check_build_enum(sema, stmt), 0);
       for (size_t didx = 0; didx < stmt_enum_node_get_decorator_count(stmt);
            didx++) {
         check_decorator(sema, stmt_enum_node_get_decorator(stmt, didx), NULL);
       }
       break;
-    case CLUX_NODE_STMT_UNION:
+    }
+    case CLUX_NODE_STMT_UNION: {
+      node_t *decl = stmt_union_node_get_union_decl(stmt);
+      node_t *name = decl ? union_node_get_name(decl) : NULL;
+      if (decl && union_node_get_generics(decl)) {
+        check_define_template(sema, name, stmt, 0);
+      } else {
+        check_define_type_name(sema, name, check_build_union(sema, stmt), 0);
+      }
       for (size_t didx = 0; didx < stmt_union_node_get_decorator_count(stmt);
            didx++) {
         check_decorator(sema, stmt_union_node_get_decorator(stmt, didx), NULL);
       }
       break;
-    case CLUX_NODE_STMT_BITFIELD:
+    }
+    case CLUX_NODE_STMT_BITFIELD: {
+      node_t *decl = stmt_bitfield_node_get_bitfield_decl(stmt);
+      node_t *name = decl ? bitfield_decl_node_get_name(decl) : NULL;
+      check_define_type_name(sema, name, check_build_bitfield(sema, stmt), 0);
       for (size_t didx = 0; didx < stmt_bitfield_node_get_decorator_count(stmt);
            didx++) {
         check_decorator(
             sema, stmt_bitfield_node_get_decorator(stmt, didx), NULL);
       }
       break;
-    default: /* STMT_INTERFACE */
+    }
+    default: { /* STMT_INTERFACE */
+      node_t *decl = stmt_interface_node_get_interface_decl(stmt);
+      node_t *name = decl ? interface_decl_node_get_name(decl) : NULL;
+      if (decl && interface_decl_node_get_generics(decl)) {
+        check_define_template(sema, name, stmt, 0);
+      } else {
+        check_define_type_name(
+            sema, name, check_build_interface(sema, stmt), 0);
+      }
       for (size_t didx = 0;
            didx < stmt_interface_node_get_decorator_count(stmt);
            didx++) {
@@ -2133,10 +2066,11 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
       }
       break;
     }
+    }
     return;
   }
   default:
-    return; /* 声明类已由预扫描处理；import/extern/test/…跳过 */
+    return; /* import/extern/test/comptime 块等跳过 */
   }
 }
 
@@ -3151,59 +3085,15 @@ static int check_modvar_name_typed(clux_sema_t *sema, const char *name) {
          clux_type_get_kind(clux_value_get_type(found)) != CLUX_TYPE_ERROR;
 }
 
-/* 地址常量形态（§8.15）：初始化器任意深度出现后缀 ".&"。地址不读操作
-   数的值、只取符号地址，C 常量表达式规则（&b 是地址常量）下放行且支持
-   前向引用（指针模式）；其定型依赖操作数先行定型，主循环分两遍处理
-   （值型先、地址型后）。 */
-static int check_modvar_contains_addr(clux_sema_t *sema, node_t *expr) {
-  if (!expr) {
-    return 0;
-  }
-  if (node_get_kind(expr) == CLUX_NODE_EXPR_BINARY) {
-    if (!binary_node_get_right(expr)) {
-      allocator_t *allocator = clux_context_get_allocator(sema->ctx);
-      char *op = check_name_of(allocator, binary_node_get_symbol(expr));
-      int is_addr = op && strcmp(op, ".&") == 0;
-      allocator_free(allocator, (void **)&op);
-      if (is_addr) {
-        return 1;
-      }
-    }
-    return check_modvar_contains_addr(sema, binary_node_get_left(expr)) ||
-           check_modvar_contains_addr(sema, binary_node_get_right(expr));
-  }
-  if (node_get_kind(expr) == CLUX_NODE_EXPR_TUPLE) {
-    vec_t *children = node_get_children(expr);
-    for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-      if (check_modvar_contains_addr(sema, (node_t *)vec_get(children, idx))) {
-        return 1;
-      }
-    }
-    return 0;
-  }
-  if (node_get_kind(expr) == CLUX_NODE_EXPR_CONSTRUCT) {
-    size_t elem_count = construct_node_get_elem_count(expr);
-    for (size_t idx = 0; idx < elem_count; idx++) {
-      if (check_modvar_contains_addr(sema,
-                                     construct_node_get_elem(expr, idx))) {
-        return 1;
-      }
-    }
-    return 0;
-  }
-  if (node_get_kind(expr) == CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
-    return check_modvar_contains_addr(sema,
-                                      construct_field_node_get_value(expr));
-  }
-  return 0;
-}
-
-/* 地址型操作数就绪判定（§8.15 第二遍前置条件）：".&" 的名字操作数已
-   解析到非 error 类型（普通 var 已由第一遍定型回填 / 函数注册即定）或
-   命中 comptime 常量表（check 演算物化 shadow）。互引用/自引用的指针
-   模式类型无穷回归不可解（C 靠显式类型标注兜底）——未就绪者本轮跳过
-   定型（0 diag，不定型，现状固化待白皮书定夺）。 */
-static int check_modvar_addr_is_ready(clux_sema_t *sema, node_t *expr) {
+/* 地址常量操作数就绪走查（§8.15 单遍收窄）：递归收集初始化器中的
+   ".&" 纯名字操作数，逐一判定就绪——comptime 常量表命中，或名字在
+   scope 中已定型（非 error 占位：源码序在前的已定义 var / 带标注
+   声明 var / 函数注册签名）。未就绪者报 "undefined name"（与名字
+   解析通道文案一致）后由调用方跳过定型（占位留 error 防级联）：
+   无声明前向引用 / 互引用 / 无标注自引用的指针模式类型无穷回归
+   不可解，一律按未声明名字拒收（C 靠显式声明+标注兜底）。纯名字
+   形态以外的 ".&" 操作数已由 init_is_const 拒收，不会到达本函数。 */
+static int check_modvar_addr_operands_ready(clux_sema_t *sema, node_t *expr) {
   if (!expr) {
     return 1;
   }
@@ -3214,27 +3104,34 @@ static int check_modvar_addr_is_ready(clux_sema_t *sema, node_t *expr) {
       int is_addr = op && strcmp(op, ".&") == 0;
       allocator_free(allocator, (void **)&op);
       if (is_addr) {
-        /* 白名单只放行纯名字操作数（check_modvar_init_is_const），
-           其他形态不会出现在合法地址型初始化器中。 */
         node_t *operand = binary_node_get_left(expr);
-        if (node_get_kind(operand) != CLUX_NODE_LITERAL_IDENTIFIER ||
+        if (!operand ||
+            node_get_kind(operand) != CLUX_NODE_LITERAL_IDENTIFIER ||
             vec_get_size(node_get_children(operand)) != 0) {
-          return 0;
+          return 1; /* 非纯名字：init_is_const 已报，不重复诊断 */
         }
         char *name = check_name_of(allocator, operand);
         int ready = name && (check_modvar_name_is_const(sema, name) ||
                              check_modvar_name_typed(sema, name));
+        if (!ready) {
+          clux_context_diag(sema->ctx,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(operand),
+                            "undefined name '%s'",
+                            name ? name : "<unknown>");
+        }
         allocator_free(allocator, (void **)&name);
         return ready;
       }
     }
-    return check_modvar_addr_is_ready(sema, binary_node_get_left(expr)) &&
-           check_modvar_addr_is_ready(sema, binary_node_get_right(expr));
+    return check_modvar_addr_operands_ready(sema, binary_node_get_left(expr)) &&
+           check_modvar_addr_operands_ready(sema, binary_node_get_right(expr));
   }
   if (node_get_kind(expr) == CLUX_NODE_EXPR_TUPLE) {
     vec_t *children = node_get_children(expr);
     for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-      if (!check_modvar_addr_is_ready(sema, (node_t *)vec_get(children, idx))) {
+      if (!check_modvar_addr_operands_ready(sema,
+                                            (node_t *)vec_get(children, idx))) {
         return 0;
       }
     }
@@ -3243,16 +3140,16 @@ static int check_modvar_addr_is_ready(clux_sema_t *sema, node_t *expr) {
   if (node_get_kind(expr) == CLUX_NODE_EXPR_CONSTRUCT) {
     size_t elem_count = construct_node_get_elem_count(expr);
     for (size_t idx = 0; idx < elem_count; idx++) {
-      if (!check_modvar_addr_is_ready(sema,
-                                      construct_node_get_elem(expr, idx))) {
+      if (!check_modvar_addr_operands_ready(
+              sema, construct_node_get_elem(expr, idx))) {
         return 0;
       }
     }
     return 1;
   }
   if (node_get_kind(expr) == CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
-    return check_modvar_addr_is_ready(sema,
-                                      construct_field_node_get_value(expr));
+    return check_modvar_addr_operands_ready(
+        sema, construct_field_node_get_value(expr));
   }
   return 1;
 }
@@ -3287,21 +3184,15 @@ static int check_modvar_init_is_const(clux_sema_t *sema, node_t *expr) {
     allocator_t *allocator = clux_context_get_allocator(sema->ctx);
     char *op = check_name_of(allocator, binary_node_get_symbol(expr));
     if (op && !binary_node_get_right(expr) && strcmp(op, ".&") == 0) {
-      /* 地址常量（§8.15）：&b 不读 b 的值、只取符号地址——C 常量表达
-         式。操作数放宽为任意模块级已声明名字（普通 var 占位亦含——前
-         向引用以指针模式回归：var a = b.&; var b = 1; 合法）；非纯名
-         字操作数（字面量/成员取址等）拒收（C 中字面量非对象）。 */
+      /* 地址常量（§8.15 单遍收窄）：&b 不读 b 的值、只取符号地址——C
+         常量表达式。本层只验纯名字操作数形态（字面量/成员取址等拒收
+         ——C 中字面量非对象）；名字就绪（源码序在前的已声明/已定型
+         名字）由 check_modvar_addr_operands_ready 统一裁决并报
+         "undefined name"。 */
       node_t *operand = binary_node_get_left(expr);
       int ok = operand &&
                node_get_kind(operand) == CLUX_NODE_LITERAL_IDENTIFIER &&
                vec_get_size(node_get_children(operand)) == 0;
-      if (ok) {
-        char *name = check_name_of(allocator, operand);
-        ok = name &&
-             (check_modvar_name_is_const(sema, name) ||
-              clux_scope_get(clux_context_get_scope(sema->ctx), name) != NULL);
-        allocator_free(allocator, (void **)&name);
-      }
       allocator_free(allocator, (void **)&op);
       return ok;
     }
@@ -3591,7 +3482,10 @@ int sema_check_pass(clux_sema_t *sema) {
       continue;
     }
     node_t *decl = stmt_func_node_get_func_decl(stmt);
-    if (decl && !func_decl_node_get_generics(decl)) {
+    /* L 批：无体 func = 前向声明——签名已由 register 循环登记，体内
+       检查随定义到达。 */
+    if (decl && !func_decl_node_get_generics(decl) &&
+        func_decl_node_get_body(decl)) {
       check_func_decl(sema, decl);
     }
   }
@@ -3622,49 +3516,42 @@ int sema_check_pass(clux_sema_t *sema) {
       }
     }
   }
-  /* 模块级 var 值检查（C 常量初始化器规则）：初值必须是编译期可知
-     表达式（字面量 / comptime 常量 / 函数名地址常量 / 聚合构造的递归
-     组合），引用普通模块 var（值形态）与函数调用等运行期求值形态一律
-     拒绝——§8.5 的"前向引用顺序无关"特性随严格 C 规则收窄为"值引用
-     不可、指针模式可"：".&" 取址是地址常量，不读操作数的值，普通 var
-     名可作操作数（var a = b.&; var b = 1; 合法，§8.15）。名字已由
-     register 循环登记占位；comptime var 跳过（初值合法性由 walk 期
-     CTFE 通道独占校验，防双报）。两遍处理：第一遍合法性判定 + 值型
-     定型（含 ".&" 的地址型暂跳）；第二遍地址型定型（此时被引用 var
-     已定型回填，".&" 影子演算产 *T；操作数未就绪——互引用/自引用
-     指针模式的类型无穷回归——跳过不定型，0 diag）。违规者报 ERROR
-     后跳过定型（占位留 error，防下游连锁假诊断）。 */
-  for (size_t pass = 0; pass < 2; pass++) {
-    for (size_t idx = 0; idx < count; idx++) {
-      node_t *stmt = vec_get(tops, idx);
-      if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_VAR ||
-          stmt_var_node_get_comptime(stmt)) {
-        continue;
-      }
-      node_t *value_node = stmt_var_node_get_value(stmt);
-      if (!value_node) {
-        continue;
-      }
-      int is_addr = check_modvar_contains_addr(sema, value_node);
-      if (pass == 0) {
-        if (!check_modvar_init_is_const(sema, value_node)) {
-          char *name = check_name_of(allocator, stmt_var_node_get_name(stmt));
-          clux_context_diag(sema->ctx,
-                            CLUX_DIAG_ERROR,
-                            node_get_location(value_node),
-                            "initializer of module-level var '%s' is not a "
-                            "compile-time constant",
-                            name ? name : "<unknown>");
-          allocator_free(allocator, (void **)&name);
-          continue;
-        }
-        if (!is_addr) {
-          check_modvar_resolve(sema, stmt);
-        }
-      } else if (is_addr && check_modvar_addr_is_ready(sema, value_node)) {
-        check_modvar_resolve(sema, stmt);
-      }
+  /* 模块级 var 值检查（C 常量初始化器规则，§8.15 单遍收窄）：初值必须
+     是编译期可知表达式（字面量 / comptime 常量 / 函数名地址常量 / 聚合
+     构造的递归组合），引用普通模块 var（值形态）与函数调用等运行期求
+     值形态一律拒绝。".&" 取址是地址常量不读操作数的值，但收窄为单遍
+     源码序：操作数须为在前已就绪名字（comptime 常量 / 已定型 var /
+     函数签名）——var a = b.&; var b = 1; 中 b 未声明即报 "undefined
+     name"，补 var b: i32; 声明后通过（带标注声明即定型，a 单遍演算
+     回填 *i32）。互引用/无标注自引用（类型无穷回归不可解）同报
+     undefined name；带标注自引用 var a: *i32 = a.&; 合法。comptime
+     var 跳过（初值合法性由 walk 期 CTFE 通道独占校验，防双报）。违规
+     者报 ERROR 后跳过定型（占位留 error，防下游连锁假诊断）。 */
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *stmt = vec_get(tops, idx);
+    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_VAR ||
+        stmt_var_node_get_comptime(stmt)) {
+      continue;
     }
+    node_t *value_node = stmt_var_node_get_value(stmt);
+    if (!value_node) {
+      continue;
+    }
+    if (!check_modvar_init_is_const(sema, value_node)) {
+      char *name = check_name_of(allocator, stmt_var_node_get_name(stmt));
+      clux_context_diag(sema->ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(value_node),
+                        "initializer of module-level var '%s' is not a "
+                        "compile-time constant",
+                        name ? name : "<unknown>");
+      allocator_free(allocator, (void **)&name);
+      continue;
+    }
+    if (!check_modvar_addr_operands_ready(sema, value_node)) {
+      continue;
+    }
+    check_modvar_resolve(sema, stmt);
   }
   delete_vec(&tops); /* 只借原树/物化体指针，释放外壳 */
   return 0;

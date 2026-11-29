@@ -65,7 +65,6 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->dfa_entries = create_vec(allocator);
   sema->dfa_marks = create_vec(allocator);
   sema->dfa_frames = 0;
-  sema->frame_body_block = NULL;
   sema->final_arena = NULL; /* 管线首次 run 后挂最终 arena（2.5） */
   return sema;
 }
@@ -323,6 +322,45 @@ static node_t *sema_stmt_name_node(node_t *stmt) {
 static int sema_stmt_is_hoistable(node_t *stmt) {
   const sema_decl_meta_t *meta = sema_decl_meta_of(stmt);
   return meta ? meta->hoistable : 0;
+}
+
+/* 声明/定义分离（§5.14）：decl-only 形态 = var 无初值 / func 无体 /
+   其余具名类型声明无体（struct/enum/union/bitfield/interface）。
+   type 别名无声明形态（别名必有值）。泛型不参与（泛型定义必有体）。 */
+static int sema_stmt_is_decl_only(node_t *stmt) {
+  if (!stmt) {
+    return 0;
+  }
+  switch (node_get_kind(stmt)) {
+  case CLUX_NODE_STMT_VAR:
+    return stmt_var_node_get_value(stmt) == NULL;
+  case CLUX_NODE_STMT_FUNC: {
+    node_t *decl = stmt_func_node_get_func_decl(stmt);
+    return decl && func_decl_node_get_body(decl) == NULL;
+  }
+  case CLUX_NODE_STMT_STRUCT: {
+    node_t *decl = stmt_struct_node_get_struct_decl(stmt);
+    return decl && struct_decl_node_get_body(decl) == NULL;
+  }
+  case CLUX_NODE_STMT_ENUM: {
+    node_t *decl = stmt_enum_node_get_enum_decl(stmt);
+    return decl && enum_decl_node_get_body(decl) == NULL;
+  }
+  case CLUX_NODE_STMT_UNION: {
+    node_t *decl = stmt_union_node_get_union_decl(stmt);
+    return decl && union_node_get_body(decl) == NULL;
+  }
+  case CLUX_NODE_STMT_BITFIELD: {
+    node_t *decl = stmt_bitfield_node_get_bitfield_decl(stmt);
+    return decl && bitfield_decl_node_get_body(decl) == NULL;
+  }
+  case CLUX_NODE_STMT_INTERFACE: {
+    node_t *decl = stmt_interface_node_get_interface_decl(stmt);
+    return decl && interface_decl_node_get_body(decl) == NULL;
+  }
+  default:
+    return 0;
+  }
 }
 
 /* 声明语句是否为名为 name 的提升声明（§2.12 批次 2 同名放行判定）：
@@ -1070,14 +1108,33 @@ int sema_walk(clux_sema_t *sema, node_t *program) {
     if (!name) {
       continue;
     }
-    /* 逐 stmt 收集：重复登记报 diag 后从下一个 stmt 继续，不快速失败。 */
+    /* 逐 stmt 收集：重复登记按声明/定义分离（§5.14）裁决——同名二登仅当
+       「已有=声明（decl-only）且 新=定义」时合法（定义补完声明，walk 层
+       沿用首次登记，类型一致性由 check 层定义点通道裁决）；双声明/双定义
+       仍报 diag 后从下一个 stmt 继续，不快速失败。 */
     if (!clux_module_declare(module, name, false)) {
-      clux_context_diag(sema->ctx,
-                        CLUX_DIAG_ERROR,
-                        node_get_location(name_node),
-                        "duplicate declaration '%s' in module '%s'",
-                        name,
-                        clux_module_get_name(module));
+      int decl_def_pair = 0;
+      if (!sema_stmt_is_decl_only(stmt)) {
+        for (size_t prev = 0; prev < idx; prev++) {
+          node_t *prev_stmt = program_node_get_stmt(program, prev);
+          node_t *prev_name = sema_stmt_name_node(prev_stmt);
+          const location_t *prev_loc =
+              prev_name ? node_get_location(prev_name) : NULL;
+          if (prev_loc && location_is(prev_loc, name) &&
+              sema_stmt_is_decl_only(prev_stmt)) {
+            decl_def_pair = 1;
+            break;
+          }
+        }
+      }
+      if (!decl_def_pair) {
+        clux_context_diag(sema->ctx,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(name_node),
+                          "duplicate declaration '%s' in module '%s'",
+                          name,
+                          clux_module_get_name(module));
+      }
     }
     /* 提升（§2.2）：顶层函数体内的局部类型/函数在 walk 阶段收集，
        emit 时重编排（enclosing 链即函数名）。顶层函数自身是模块级
