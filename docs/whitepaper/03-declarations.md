@@ -13,6 +13,22 @@ test "Suite.Case" { assert(1 + 1 == 2); }
 
 顶层声明之间不需要分隔符；声明末尾的 `;` 由各自语法决定。
 
+### 3.1.1 声明与定义：严格源码序
+
+任何名字（`var` / `func` / `struct` / `union` / `enum` / `type` 等）只在
+**声明点或定义点之后**可见——clux 没有块级提升，也没有任何跨语句的隐式
+前向可见机制。前向引用必须经**显式前向声明**表达：
+
+- 变量：`var a: T;`（§3.4）；
+- 函数：无体形态 `func g(p: T): R;`（§3.3）；
+- 类型：无体类型语句，如 `struct B;` / `union U;` / `enum E: i32;` /
+  `type A;`，可携带泛型参数表（§3.5–§3.11）。
+
+无前向声明的前向引用一律报 `undeclared`（check / exec / comptime 三层
+行为一致）。模块级 `func` 相互递归天然成立（§3.3）；块级相互递归必须
+显式前向声明。
+
+
 ## 3.2 装饰器
 
 声明前可以有一个或多个装饰器：
@@ -44,13 +60,22 @@ func name(a: i32, b: str): bool {
 语法：
 
 ```text
-func <name> [<generic-params>] ( <params> ) : <return-type> { <block> }
+func <name> [<generic-params>] ( <params> ) : <return-type> { <block> }   // 定义
+func <name> [<generic-params>] ( <params> ) : <return-type> ;             // 前向声明
 ```
 
 - 参数写作 `name: type`；函数参数**没有默认值**（闭包的捕获列表可以写
   `name: type = expr`，见下）。
 - 返回类型必须显式写出；无返回值写 `void`。
 - 函数体是块。
+- **前向声明** = 无体形态 `func g(p: T): R;`：只声明名字与签名，不定义
+  体；同名定义补完（签名不一致报错，重复定义报错）。声明后、定义前
+  **调用合法**——静态层只交验签名，体执行延迟到运行期调用点；前向声明
+  后全编译单元无定义由检查期报错。局部/嵌套 `func` 同理：块级相互递归
+  由显式前向声明表达。
+- **模块级相互递归天然成立**：模块级 `func` 定义 = 签名安装 + 体延迟
+  执行，后定义的函数在运行期调用点可达——`func a() { b(); }` 与
+  `func b() { a(); }` 无需前向声明。
 - 函数值/匿名函数：
 
 ```clux
@@ -79,6 +104,11 @@ var g = func |(offset: i32 = 10)| add(x: i32): i32 {
     return x + offset;
 };
 ```
+
+- 闭包的前向引用经 var 声明形态表达：先 `var f: func |捕获表|(): R;`
+  声明，后文 `var f = func |...| ...;` 定义。捕获保持**定义点快照**语义：
+  捕获的名字必须在闭包定义点已定义——单向后向捕获（引用源码序后文才
+  定义的名字）报错，需要时先写 var 前向声明；相互捕获被签名判等拒绝。
 
 - 泛型函数：
 
@@ -124,20 +154,34 @@ var u: i32 = undefined; // 未初始化
 var counter: i32 = 0;
 ```
 
-语法：
+语法（定义 / 声明）：
 
 ```text
-var <name> [':' <type>] '=' <expr> ';'
+var <name> [':' <type>] '=' <expr> ';'   // 定义
+var <name> ':' <type> ';'                // 声明
 ```
 
-变量必须有初始化器；未初始化状态使用 `undefined` 显式表达。
+变量声明与定义分离（§3.1.1）：
+
+- **声明** `var a: T;`：必须有类型标注（`var a;` 报错）；注册名字与类型，
+  值处于 TDZ（未定义态）；同名重复声明报错。
+- **定义** `var a: T = init;` / `var a = init;`：定义时类型可省略（按初值
+  推断）；对已声明的名字，首个定义即首赋值，推断类型须与声明类型一致，
+  重复定义报错；声明后从未定义由检查期 definite-assignment 报错。
+- **TDZ 边界**：声明到定义之间的引用是 TDZ 违约——检查期 DFA 报
+  `use of undefined value`，漏网处由运行期消费检查兜底。
+- 显式 `undefined` 初始化（`var u: i32 = undefined;`）同样产生 TDZ 值。
 
 **全局（模块级）`var` 的初始化器必须是编译期可知表达式**（C 静态存储期
 初始化规则，`initializer element is not constant` 的对应物）：允许字面量、
 `comptime` 常量引用、函数名（C 地址常量 `int (*f)(void) = g;` 的对应物）、
 算术/位/比较运算（含一元负号）、取地址 `.&`（C 地址常量——不读操作数的
-值、只取符号地址，操作数可为任意已声明名字，故 `var a = b.&; var b = 1;`
-合法，等价 C `int *a = &b; int b = 1;`；前向引用以指针模式支持）与
+值、只取符号地址；操作数必须是**源码序在前的已声明/已定义名字**：
+`var a = b.&; var b = 1;` 中 `b` 未声明报 `undeclared`，补 `var b: i32;`
+前向声明后通过——等价 C `int *a = &b; int b = 1;` 里的合法写法是先写
+`int b;` 再取址；互引用指针模式 `var a = b.&; var b = a.&;` 不可表达，
+报 `undeclared`。单语句自引用合法：`var a: *i32 = a.&;`（C
+`int *a = &a;` 的对应物，须带类型标注））与
 元组/构造聚合；**值形态**引用普通模块 `var`、函数调用、下标、成员访问、
 三元、内置函数等运行期求值形态一律拒绝（`var a = b; var b = 1;` 直接
 报错——需要按值引用他名时用 `comptime` 常量）。`comptime var` 不适用此
@@ -148,6 +192,12 @@ var <name> [':' <type>] '=' <expr> ';'
 ```clux
 comptime var LIMIT: const u32 = 32;
 ```
+
+`comptime var` 同样支持声明/定义分离：`comptime var a: T;` 声明（登记
+类型、不折叠），后文 `comptime var a = init;` 定义（求值后折叠进引用
+点）。声明后、定义前引用是**编译期 TDZ**，语义期直接报错——
+`comptime var a: i32; comptime var b = a; comptime var a = 1;` 中 `b`
+的初值引用在 `a` 定义点之前，报错。
 
 ### 3.4.1 编译期求值范围
 
@@ -212,6 +262,15 @@ struct User {
 - 嵌入：`...Base;`
 - 实现接口：`struct S implements I[S] & J[S] { ... }`
 - 泛型：`struct Box[T] { value: T; }`
+- **类型前向声明**：无体形态 `struct B;` / `struct B[T];` /
+  `struct Array[N: usize];`（无体 + 可选泛型参数表）注册不完整类型，
+  定义补完；声明后、定义前**指针位置可用**，值位置报 `incomplete
+  type`；声明与定义的泛型签名（元数/参数名/约束）必须一致，不一致报错；
+  前向声明后全编译单元无定义由检查期报错。
+- **自引用豁免（单语句内）**：struct 声明进入时先注册本名字的类型壳
+  （不完整态）供成员引用——`struct S { next: *S; }` 指针自引用合法；
+  值位置自引用（`s: S;` 成员）报 `incomplete type`。这是单条声明语句
+  内的注册前探，不是跨语句提升。
 
 字段可以带装饰器：
 
@@ -258,6 +317,10 @@ enum Name : Underlying { Variant = value, ... }
 
 `Underlying` 必须是整数类型或 `str`；variant 值是编译期常量（整数或字符串），类型须与 `Underlying` 一致。
 
+无体形态 `enum E: i32;` 是类型前向声明（§3.5 同构）——**必须携带底层
+类型**（底层类型是签名一部分）；定义补完，声明与定义的底层类型必须一致，
+前向声明后无定义由检查期报错。
+
 ## 3.7 tag union
 
 ```clux
@@ -268,6 +331,10 @@ union Shape {
 ```
 
 `union` 是带 tag 的联合体：同一时刻只有一个 member 有效。
+
+无体形态 `union U;` 是类型前向声明（§3.5 同构：声明后定义前指针位置
+可用、值位置报 `incomplete type`）；单语句内自引用豁免同样成立，如
+`union U { A *U; }`。
 
 ## 3.8 C union
 
@@ -314,6 +381,10 @@ type Callback = func(i32) -> void;
 ```
 
 别名透明；泛型别名按实参实例化。
+
+无体形态 `type A;` 是别名前向声明：注册占位壳（不完整类型，指针位置
+可用、值位置报 `incomplete type`），定义 `type A = T;` 原地补完
+（补完后 `A` 即目标类型本身）；前向声明后无定义由检查期报错。
 
 ## 3.12 import / export / reexport
 
