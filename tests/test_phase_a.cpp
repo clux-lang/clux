@@ -610,3 +610,196 @@ TEST(PhaseADecoratorTest, RejectsUndeclaredDecorator) {
   delete_parser(&p);
   golden_env_destroy(&env);
 }
+
+/* ---- T4：泛型单态化物化 ---- */
+
+/* 下标使用点物化：实例名 Box$i32 定义尾插（GENERICS 摘除、T 逐形参
+   代换）、使用点折为实例名叶、被消费模板定义摘除；roundtrip 内建
+   （lexer 允许 $ 作标识符后续字符）。 */
+TEST(PhaseAGenericTest, MaterializesSubscriptUse) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Box[T] { value: T; }\nvar b: Box[i32];\n",
+              "var b: Box$i32;\nstruct Box$i32 {\n  value: i32;\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 自引用模板：定义体内 Node[T] 经 self_instant 折为实例名叶
+   （实参先逐形参代换再拼名）。 */
+TEST(PhaseAGenericTest, MaterializesSelfRecursiveTemplate) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Node[T] { next: *Node[T]; }\nvar n: Node[i32];\n",
+              "var n: Node$i32;\nstruct Node$i32 {\n  next: *Node$i32;\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 调用点推导（值形参类型标注 = 裸类型参数名）：实参经 exec-1 求值
+   取类型名绑定 → 实例 id$i32 物化 + callee 叶折叠（实参保持）。 */
+TEST(PhaseAGenericTest, InfersAndMaterializesCall) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(
+      &env,
+      "func id[T](x: T): T { return x; }\nvar r = id(1);\n",
+      "var r = id$i32(1);\nfunc id$i32(x: i32): i32 {\n  return x;\n}\n",
+      1);
+  golden_env_destroy(&env);
+}
+
+/* 省略槽默认值：T = i32 从右省略，E[bool] 与显式 E[bool, i32] 折叠
+   同一实例名 E$bool$i32。 */
+TEST(PhaseAGenericTest, FoldsDefaultArgIntoSameInstance) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct E[T, U = i32] { a: T; b: U; }\n"
+              "var d: E[bool];\nvar e: E[bool, i32];\n",
+              "var d: E$bool$i32;\nvar e: E$bool$i32;\n"
+              "struct E$bool$i32 {\n  a: bool;\n  b: i32;\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 参数包（...Ts）：包吸收剩余实参逐个拼名，实例名 P$i32$bool$f64；
+   物化体内 T 正常代换。 */
+TEST(PhaseAGenericTest, MaterializesParameterPackArgs) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct P[T, ...Ts] { v: T; }\nvar p: P[i32, bool, f64];\n",
+              "var p: P$i32$bool$f64;\n"
+              "struct P$i32$bool$f64 {\n  v: i32;\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 嵌套泛型收敛（不动点第二轮）：Wrap$i32 物化体内 Pair[T] 经形参
+   代换显形为 Pair[i32]，下一轮收集登记 Pair$i32 再物化。 */
+TEST(PhaseAGenericTest, ConvergesNestedGenericInSecondRound) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Pair[T] { a: T; }\nstruct Wrap[T] { p: Pair[T]; }\n"
+              "var w: Wrap[i32];\n",
+              "var w: Wrap$i32;\nstruct Wrap$i32 {\n  p: Pair$i32;\n}\n"
+              "struct Pair$i32 {\n  a: i32;\n}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 无使用点模板：不物化不摘除（保留供复合实参运行期兜底）。 */
+TEST(PhaseAGenericTest, KeepsUnusedTemplate) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Unused[T] { v: T; }\nvar keep = 1;\n",
+              "struct Unused[T] {\n  v: T;\n}\nvar keep = 1;\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 复合实参（W[*i32]）：非全名字形态不登记不物化，原样保留
+   （运行期实例化兜底通道）。 */
+TEST(PhaseAGenericTest, SkipsCompositeArgUse) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Box[T] { value: T; }\nvar b: Box[*i32];\n",
+              "struct Box[T] {\n  value: T;\n}\nvar b: Box[*i32];\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 物化产物 verify 直接过：无 comptime 残留 + 无未物化泛型使用点
+   （T4 出口契约）；定义摘除后顶层语句数正确。 */
+TEST(PhaseAGenericTest, VerifyContractAfterMaterialization) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a, "g.clux", "struct Box[T] { value: T; }\nvar b: Box[i32];\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  node_t *out = pipeline_run_upto(env.sema, ast, 1);
+  ASSERT_NE(out, nullptr);
+  EXPECT_EQ(pass_verify(1, out), PASS_VERIFY_OK);
+  EXPECT_EQ(program_node_get_stmt_count(out), 2u); /* var b + 实例 */
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 超数实参：沿用旧管线文案 fail-fast。 */
+TEST(PhaseAGenericErrorTest, RejectsTooManyTypeArgs) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a, "e.clux", "struct B[T] { v: T; }\nvar q: B[i32, bool];\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "expects 1 type arguments, got 2"),
+              nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 缺参且无默认值：missing generic argument。 */
+TEST(PhaseAGenericErrorTest, RejectsMissingGenericArg) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p =
+      create_parser(a, "e.clux", "struct C[T, U] { v: T; }\nvar q: C[i32];\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "missing generic argument 'U'"),
+              nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 推导冲突：同参数两处实参类型不同报冲突。 */
+TEST(PhaseAGenericErrorTest, RejectsConflictingInference) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a,
+                              "e.clux",
+                              "func pick[T](x: T, y: T): T { return x; }\n"
+                              "var r = pick(1, true);\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "conflicting argument types"),
+              nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}

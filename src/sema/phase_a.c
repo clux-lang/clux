@@ -9,11 +9,24 @@
 #include "exec/exec.h"
 #include "parser/node_call.h"
 #include "parser/node_decorator.h"
+#include "parser/node_func_decl.h"
+#include "parser/node_func_param.h"
+#include "parser/node_generic_param.h"
+#include "parser/node_interface_decl.h"
 #include "parser/node_program.h"
+#include "parser/node_rest.h"
 #include "parser/node_stmt_block.h"
 #include "parser/node_stmt_foreach.h"
+#include "parser/node_stmt_func.h"
 #include "parser/node_stmt_if.h"
+#include "parser/node_stmt_interface.h"
+#include "parser/node_stmt_struct.h"
+#include "parser/node_stmt_type.h"
+#include "parser/node_stmt_union.h"
 #include "parser/node_stmt_var.h"
+#include "parser/node_struct_decl.h"
+#include "parser/node_tuple.h"
+#include "parser/node_union.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,6 +42,16 @@
    逐条拼接升为模块级后按序接续处理（臂内声明安装/臂内 comptime var
    求值/嵌套 comptime 递归，交织语义）；顶层 comptime foreach 校验+
    展开为单个 STMT_BLOCK 占位（沿旧 generic clone 形态）。
+   ②b 泛型单态化不动点（T4，§2.3 复合交织形态）：② 的安装循环
+   外包不动点外层——每轮 = 安装段（游标续跑 prog 尾）→ 顶层泛型
+   定义收集 → 全树使用点收集（下标显实参 + 泛型函数调用推导，泛型
+   定义语句本身跳过——体内自引用由物化克隆器自引用折叠钩子消费）
+   → pending 实例体物化拼接 prog 尾（合成名 base$arg1$...，去重键
+   = 合成名；拼了体则再来一轮，实例体内引用其他泛型的使用点经形参
+   代换后成显形下标，靠下一轮登记驱动收敛）。收敛后使用点折叠为
+   实例名 identifier（推导 CALL 只换 callee 叶）、被消费泛型定义
+   摘除（无实例模板保留，复合实参 W[*i32] 运行期实例化兜底）。
+   实例上限 1024 / 轮次上限 64 防发散，超限 internal error。
    ③ comptime var 定义从顶层摘除；④ 全树清扫——函数体内等嵌套位的
    comptime if 剪枝（exec-1 环境完整后统一求条件，匹配旧收集时序）/
    comptime foreach 逐元素展开（迭代变量源子树克隆替换）/ 普通 var
@@ -663,6 +686,1023 @@ static node_t *phase_a_clone_tree(allocator_t *facade, node_t *src) {
   return phase_a_clone_pending(facade, src, NULL, NULL);
 }
 
+/* ---- 步骤②b：泛型单态化 + 不动点循环（T4，delta-design §2.3） ---- */
+
+#define PA_MAX_ROUNDS 64       /* 不动点迭代轮次上限（防发散） */
+#define PA_MAX_INSTANCES 1024  /* 实例总数上限（防发散） */
+#define PA_INFER_MAX_PARAMS 16 /* CALL 推导类型参数上限（静态数组定长） */
+
+/* 顶层泛型定义条目：name = 声明名（比较用文本，channel 分配）。 */
+typedef struct pa_generic_def_s {
+  char *name;
+  node_t *stmt; /* 工作树借用（物化源，不持有） */
+  int consumed; /* 有实例消费（收敛后摘除）；无实例模板保留 */
+} pa_generic_def_t;
+
+/* 实例条目：name = 合成实例名（进树文本，pass arena——fold 出口借它
+   建 identifier，永不单独释放）。args 元素混合借用（树上实参 / DEFAULT
+   借用）与 owned（包 TUPLE、推导绑定叶）——owned_args 置位区分，
+   destroy 时逐个 delete。去重键 = 合成名字符串（替代旧
+   module_declare 通道）。 */
+typedef struct pa_instance_s {
+  char *name;
+  pa_generic_def_t *def;
+  vec_t *param_names; /* char*：泛型形参名（channel，无名条目 NULL） */
+  vec_t *args;        /* node_t*：对位实参（借用/owned 混合） */
+  int owned_args;     /* args 全 owned（推导首登形态），destroy 递删 */
+  node_t *owned_pack; /* 下标形态包段 TUPLE（复制新叶，destroy 时单独删） */
+  int materialized;   /* 物化体已拼接 prog 尾 */
+} pa_instance_t;
+
+/* 使用点条目（fold 按节点指针匹配）：SUBSCRIPT=整棵折叠；CALL=只换
+   callee 叶。base loc fold 时从树上现取（指针即真相）。 */
+typedef struct pa_site_s {
+  node_t *node;
+  pa_instance_t *inst;
+  int is_call;
+} pa_site_t;
+
+typedef struct pa_generic_env_s {
+  pass_ctx_t *ctx;
+  clux_context_t *exec1;
+  allocator_t *channel; /* 比较文本/表容器通道（env 销毁统一释放） */
+  vec_t *defs;
+  vec_t *instances;
+  vec_t *sites;
+  size_t round;
+} pa_generic_env_t;
+
+static char *pa_dup_text(allocator_t *channel, const char *text) {
+  size_t len = strlen(text);
+  char *out = allocator_alloc(channel, len + 1);
+  if (out) {
+    memcpy(out, text, len + 1);
+  }
+  return out;
+}
+
+/* 实例名/合成名字叶（进树终态）：文本经 pass_arena_alloc（与固化树
+   同生灭，永不 free）；loc 借 ref 的 line/col/filename + synthetic
+   标记（unparse 按区间原文输出 roundtrip 成立，check '$' 检查豁免，
+   对齐 render_literal 先例）。节点本体走调用方通道。 */
+static node_t *pa_ident_leaf(pass_ctx_t *ctx,
+                             allocator_t *channel,
+                             const char *text,
+                             const location_t *ref) {
+  size_t len = strlen(text);
+  char *owned = pass_arena_alloc(ctx->arena, len + 1);
+  node_t *node =
+      owned ? create_node(channel, CLUX_NODE_LITERAL_IDENTIFIER) : NULL;
+  if (!owned || !node) {
+    if (node) {
+      delete_node(&node);
+    }
+    return NULL;
+  }
+  memcpy(owned, text, len + 1);
+  location_t loc = *ref;
+  loc.begin.offset = owned;
+  loc.end.offset = owned + len;
+  location_mark_synthetic(&loc);
+  node_set_location(node, &loc);
+  return node;
+}
+
+/* 语句 → 泛型参数表节点（TYPE/FUNC/STRUCT/UNION/INTERFACE 五 kind，
+   旧 sema_stmt_generics_node 同分派）。 */
+static node_t *pa_stmt_generics_node(node_t *stmt) {
+  switch (node_get_kind(stmt)) {
+  case CLUX_NODE_STMT_TYPE:
+    return stmt_type_node_get_generics(stmt);
+  case CLUX_NODE_STMT_FUNC: {
+    node_t *decl = stmt_func_node_get_func_decl(stmt);
+    return decl ? func_decl_node_get_generics(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_STRUCT: {
+    node_t *decl = stmt_struct_node_get_struct_decl(stmt);
+    return decl ? struct_decl_node_get_generics(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_UNION: {
+    node_t *decl = stmt_union_node_get_union_decl(stmt);
+    return decl ? union_node_get_generics(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_INTERFACE: {
+    node_t *decl = stmt_interface_node_get_interface_decl(stmt);
+    return decl ? interface_decl_node_get_generics(decl) : NULL;
+  }
+  default:
+    return NULL;
+  }
+}
+
+/* 语句 → 声明名节点（同上五 kind）。 */
+static node_t *pa_stmt_name_node(node_t *stmt) {
+  switch (node_get_kind(stmt)) {
+  case CLUX_NODE_STMT_TYPE:
+    return stmt_type_node_get_name(stmt);
+  case CLUX_NODE_STMT_FUNC: {
+    node_t *decl = stmt_func_node_get_func_decl(stmt);
+    return decl ? func_decl_node_get_name(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_STRUCT: {
+    node_t *decl = stmt_struct_node_get_struct_decl(stmt);
+    return decl ? struct_decl_node_get_name(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_UNION: {
+    node_t *decl = stmt_union_node_get_union_decl(stmt);
+    return decl ? union_node_get_name(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_INTERFACE: {
+    node_t *decl = stmt_interface_node_get_interface_decl(stmt);
+    return decl ? interface_decl_node_get_name(decl) : NULL;
+  }
+  default:
+    return NULL;
+  }
+}
+
+/* 带非空泛型参数表的声明语句 = 泛型定义。 */
+static int pa_stmt_is_generic_def(node_t *stmt) {
+  node_t *generics = pa_stmt_generics_node(stmt);
+  return generics && vec_get_size(node_get_children(generics)) > 0;
+}
+
+/* 泛型形参名字文本：GENERIC_PARAM 取 NAME 槽；尾部 rest（...Args）
+   取操作数名。无名/非名字形态返回 NULL（不参与代换）。 */
+static char *pa_generic_param_name(allocator_t *channel, node_t *param) {
+  node_t *name = NULL;
+  if (node_get_kind(param) == CLUX_NODE_GENERIC_PARAM) {
+    name = generic_param_node_get_name(param);
+  } else if (node_get_kind(param) == CLUX_NODE_EXPR_REST) {
+    name = rest_node_get_expr(param);
+  }
+  return phase_a_is_name_form(name)
+             ? location_get(node_get_location(name), channel)
+             : NULL;
+}
+
+/* 拼名文本段：名字形态取源文本（省略槽与显式同文本折叠为同一实例
+   名），复合形态记 '?'。 */
+static void
+pa_append_arg_name(string_t *joined, allocator_t *channel, node_t *node) {
+  string_append_cstr(joined, "$");
+  char *text = phase_a_is_name_form(node)
+                   ? location_get(node_get_location(node), channel)
+                   : NULL;
+  if (text) {
+    string_append_cstr(joined, text);
+    allocator_free(channel, (void **)&text);
+  } else {
+    string_append_cstr(joined, "?");
+  }
+}
+
+static pa_generic_def_t *pa_def_find(pa_generic_env_t *env, const char *name) {
+  for (size_t idx = 0; idx < vec_get_size(env->defs); idx++) {
+    pa_generic_def_t *def = (pa_generic_def_t *)vec_get(env->defs, idx);
+    if (def->name && strcmp(def->name, name) == 0) {
+      return def;
+    }
+  }
+  return NULL;
+}
+
+static pa_generic_def_t *pa_def_find_by_stmt(pa_generic_env_t *env,
+                                             node_t *stmt) {
+  for (size_t idx = 0; idx < vec_get_size(env->defs); idx++) {
+    pa_generic_def_t *def = (pa_generic_def_t *)vec_get(env->defs, idx);
+    if (def->stmt == stmt) {
+      return def;
+    }
+  }
+  return NULL;
+}
+
+static pa_instance_t *pa_instance_find(pa_generic_env_t *env,
+                                       const char *name) {
+  for (size_t idx = 0; idx < vec_get_size(env->instances); idx++) {
+    pa_instance_t *inst = (pa_instance_t *)vec_get(env->instances, idx);
+    if (inst->name && strcmp(inst->name, name) == 0) {
+      return inst;
+    }
+  }
+  return NULL;
+}
+
+static pa_site_t *pa_site_find(pa_generic_env_t *env, node_t *node) {
+  for (size_t idx = 0; idx < vec_get_size(env->sites); idx++) {
+    pa_site_t *site = (pa_site_t *)vec_get(env->sites, idx);
+    if (site->node == node) {
+      return site;
+    }
+  }
+  return NULL;
+}
+
+/* site 登记（node 指针判重幂等，跨轮重收集安全）。
+   返回 0 成功 / -1 OOM。 */
+static int pa_site_push(pa_generic_env_t *env,
+                        node_t *node,
+                        pa_instance_t *inst,
+                        int is_call) {
+  if (pa_site_find(env, node)) {
+    return 0;
+  }
+  pa_site_t *site = allocator_alloc(env->channel, sizeof(pa_site_t));
+  if (!site) {
+    return -1;
+  }
+  site->node = node;
+  site->inst = inst;
+  site->is_call = is_call;
+  vec_push(env->sites, site);
+  return 0;
+}
+
+/* 实例条目销毁：name 归 pass arena 永不释放；param_names 逐 free；
+   owned_args 置位时 args 递删（借用形态全不删）。 */
+static void pa_instance_destroy(pa_generic_env_t *env, pa_instance_t *inst) {
+  if (!inst) {
+    return;
+  }
+  if (inst->param_names) {
+    for (size_t idx = 0; idx < vec_get_size(inst->param_names); idx++) {
+      char *name = (char *)vec_get(inst->param_names, idx);
+      if (name) {
+        allocator_free(env->channel, (void **)&name);
+      }
+    }
+    delete_vec(&inst->param_names);
+  }
+  if (inst->args) {
+    if (inst->owned_args) {
+      for (size_t idx = 0; idx < vec_get_size(inst->args); idx++) {
+        node_t *arg = (node_t *)vec_get(inst->args, idx);
+        delete_node(&arg);
+      }
+    } else if (inst->owned_pack) {
+      /* 下标形态：args 全借用原树，唯包段 TUPLE 是复制新叶（owned）。 */
+      delete_node(&inst->owned_pack);
+    }
+    delete_vec(&inst->args);
+  }
+  allocator_free(env->channel, (void **)&inst);
+}
+
+static void pa_generic_env_destroy(pa_generic_env_t *env) {
+  if (!env) {
+    return;
+  }
+  if (env->instances) {
+    for (size_t idx = 0; idx < vec_get_size(env->instances); idx++) {
+      pa_instance_destroy(env, (pa_instance_t *)vec_get(env->instances, idx));
+    }
+    delete_vec(&env->instances);
+  }
+  if (env->sites) {
+    for (size_t idx = 0; idx < vec_get_size(env->sites); idx++) {
+      pa_site_t *site = (pa_site_t *)vec_get(env->sites, idx);
+      allocator_free(env->channel, (void **)&site);
+    }
+    delete_vec(&env->sites);
+  }
+  if (env->defs) {
+    for (size_t idx = 0; idx < vec_get_size(env->defs); idx++) {
+      pa_generic_def_t *def = (pa_generic_def_t *)vec_get(env->defs, idx);
+      if (def->name) {
+        allocator_free(env->channel, (void **)&def->name);
+      }
+      allocator_free(env->channel, (void **)&def);
+    }
+    delete_vec(&env->defs);
+  }
+}
+
+static int pa_generic_env_init(pa_generic_env_t *env,
+                               pass_ctx_t *ctx,
+                               clux_context_t *exec1,
+                               allocator_t *channel) {
+  memset(env, 0, sizeof(*env));
+  env->ctx = ctx;
+  env->exec1 = exec1;
+  env->channel = channel;
+  env->defs = create_vec(channel);
+  env->instances = create_vec(channel);
+  env->sites = create_vec(channel);
+  if (!env->defs || !env->instances || !env->sites) {
+    pa_generic_env_destroy(env);
+    return -1;
+  }
+  return 0;
+}
+
+/* 顶层泛型定义收集（按名去重，幂等——不动点每轮全量重跑）。
+   返回 0 成功 / -1 OOM。 */
+static int pa_def_collect(pa_generic_env_t *env, node_t *stmt) {
+  node_t *generics = pa_stmt_generics_node(stmt);
+  node_t *name_node = pa_stmt_name_node(stmt);
+  if (!generics || vec_get_size(node_get_children(generics)) == 0 ||
+      !phase_a_is_name_form(name_node)) {
+    return 0;
+  }
+  char *name = location_get(node_get_location(name_node), env->channel);
+  if (!name) {
+    return -1;
+  }
+  if (pa_def_find(env, name)) {
+    allocator_free(env->channel, (void **)&name);
+    return 0;
+  }
+  pa_generic_def_t *def =
+      allocator_alloc(env->channel, sizeof(pa_generic_def_t));
+  if (!def) {
+    allocator_free(env->channel, (void **)&name);
+    return -1;
+  }
+  def->name = name;
+  def->stmt = stmt;
+  def->consumed = 0;
+  vec_push(env->defs, def);
+  return 0;
+}
+
+/* 下标显实参使用点登记：拼实例名 base$arg1$...（省略槽并入 DEFAULT
+   默认值文本——与显式同文本折叠同一实例；尾部 EXPR_REST 参数包吸收
+   剩余实参逐个拼接，TUPLE 聚合挂 args 尾）→ 按名查重（同组合二次
+   命中仅补 site）→ 首登建实例条目（args=树上借用，owned_args=0）。
+   对齐校验违约（无包超数 / 缺参无默认）= 用户错误，diag 后返回 -1
+   （phase_a fail-fast）。use 已由调用方验证 base+实参全名字形态。
+   返回 0 成功 / -1 失败（diag 已报）。 */
+static int
+pa_instant_register(pa_generic_env_t *env, node_t *use, const char *base_name) {
+  pass_ctx_t *ctx = env->ctx;
+  pa_generic_def_t *def = pa_def_find(env, base_name);
+  if (!def) {
+    return 0; /* 防御：收集时已验证泛型名 */
+  }
+  node_t *generics = pa_stmt_generics_node(def->stmt);
+  vec_t *params = generics ? node_get_children(generics) : NULL;
+  size_t param_count = params ? vec_get_size(params) : 0;
+  /* 尾部 rest = 参数包：吸收剩余实参（§6.4）。 */
+  size_t pack_pos = (size_t)-1;
+  if (param_count && node_get_kind((node_t *)vec_get(
+                         params, param_count - 1)) == CLUX_NODE_EXPR_REST) {
+    pack_pos = param_count - 1;
+  }
+  size_t positional = pack_pos != (size_t)-1 ? pack_pos : param_count;
+  vec_t *children = node_get_children(use);
+  size_t arg_count = vec_get_size(children) - 1;
+  if (arg_count > positional && pack_pos == (size_t)-1) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(use),
+                      "generic '%s' expects %zu type arguments, got %zu",
+                      base_name,
+                      param_count,
+                      arg_count);
+    return -1;
+  }
+  if (arg_count < positional) {
+    /* 缺参逐尾部查 DEFAULT 槽（默认值从右向左省略，§6.2）。 */
+    for (size_t idx = arg_count; idx < positional; idx++) {
+      node_t *param = (node_t *)vec_get(params, idx);
+      if (node_get_kind(param) != CLUX_NODE_GENERIC_PARAM ||
+          !generic_param_node_get_default(param)) {
+        char *pname = pa_generic_param_name(env->channel, param);
+        clux_context_diag(ctx->engine,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(use),
+                          "missing generic argument '%s'",
+                          pname ? pname : base_name);
+        if (pname) {
+          allocator_free(env->channel, (void **)&pname);
+        }
+        return -1;
+      }
+    }
+  }
+  /* 拼名：positional 段（显式实参 / 省略槽默认值文本）+ 包段。 */
+  string_t *joined = create_string(env->channel);
+  if (!joined) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return -1;
+  }
+  string_append_cstr(joined, base_name);
+  for (size_t idx = 0; idx < positional; idx++) {
+    node_t *arg =
+        idx < arg_count
+            ? (node_t *)vec_get(children, idx + 1)
+            : generic_param_node_get_default((node_t *)vec_get(params, idx));
+    pa_append_arg_name(joined, env->channel, arg);
+  }
+  for (size_t idx = positional; idx < arg_count; idx++) {
+    pa_append_arg_name(
+        joined, env->channel, (node_t *)vec_get(children, idx + 1));
+  }
+  pa_instance_t *inst = pa_instance_find(env, string_get_data(joined));
+  if (!inst) {
+    inst = allocator_alloc(env->channel, sizeof(pa_instance_t));
+    if (inst) {
+      memset(inst, 0, sizeof(*inst));
+      size_t len = string_get_size(joined);
+      inst->name = pass_arena_alloc(ctx->arena, len + 1);
+    }
+    if (inst && inst->name) {
+      memcpy(inst->name, string_get_data(joined), string_get_size(joined) + 1);
+      inst->def = def;
+      inst->param_names = create_vec(env->channel);
+      inst->args = create_vec(env->channel);
+      inst->owned_args = 0;
+      inst->materialized = 0;
+    }
+    if (inst && inst->name && inst->param_names && inst->args) {
+      for (size_t idx = 0; idx < positional; idx++) {
+        node_t *param = (node_t *)vec_get(params, idx);
+        vec_push(inst->param_names, pa_generic_param_name(env->channel, param));
+        vec_push(inst->args,
+                 idx < arg_count ? (node_t *)vec_get(children, idx + 1)
+                                 : generic_param_node_get_default(param));
+      }
+      if (pack_pos != (size_t)-1) {
+        vec_push(inst->param_names,
+                 pa_generic_param_name(env->channel,
+                                       (node_t *)vec_get(params, pack_pos)));
+        node_t *pack = create_tuple_node(env->channel);
+        if (pack) {
+          for (size_t idx = positional; idx < arg_count; idx++) {
+            /* 实参收口为名字形态叶子（收集期已验证）：按 kind+location
+               复制新叶挂入 TUPLE——delete_node 递归释放子节点，不可借
+               原树（旧 sema_instant_register 同协议）。 */
+            node_t *arg = (node_t *)vec_get(children, idx + 1);
+            node_t *elem = create_node(env->channel, node_get_kind(arg));
+            if (elem) {
+              node_set_location(elem, node_get_location(arg));
+              tuple_node_add_elem(pack, elem);
+            }
+          }
+          vec_push(inst->args, pack);
+          inst->owned_pack = pack;
+        } else {
+          vec_push(inst->args, NULL); /* 占位对齐（OOM 路径统一失败） */
+        }
+      }
+      def->consumed = 1;
+      vec_push(env->instances, inst);
+    } else {
+      pa_instance_destroy(env, inst);
+      inst = NULL;
+    }
+  }
+  delete_string(&joined);
+  if (!inst || pa_site_push(env, use, inst, 0) != 0) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return -1;
+  }
+  return 0;
+}
+
+/* 使用点递归收集（下标形态）：SUBSCRIPT 的 base 是泛型名且全部实参
+   名字形态 → 登记后整棵子树不再递归（fold 命中即整棵替换）；否则正常
+   递归——嵌套使用点（List[List[i32]]）与复合实参（W[*i32]）的内层
+   继续收集（外层非全名字形态不登记，运行期实例化兜底）。已登记 site
+   跨轮幂等跳过。返回 0 成功 / -1 失败（diag 已报）。 */
+static int pa_collect_subscript(pa_generic_env_t *env, node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (pa_site_find(env, node)) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_SUBSCRIPT) {
+    vec_t *children = node_get_children(node);
+    node_t *sub_base =
+        vec_get_size(children) > 0 ? (node_t *)vec_get(children, 0) : NULL;
+    char *base_name =
+        phase_a_is_name_form(sub_base)
+            ? location_get(node_get_location(sub_base), env->channel)
+            : NULL;
+    if (base_name && pa_def_find(env, base_name)) {
+      size_t count = vec_get_size(children);
+      size_t idx = 1;
+      for (; idx < count; idx++) {
+        if (!phase_a_is_name_form((node_t *)vec_get(children, idx))) {
+          break;
+        }
+      }
+      if (idx == count) {
+        int failed = pa_instant_register(env, node, base_name);
+        allocator_free(env->channel, (void **)&base_name);
+        return failed;
+      }
+    }
+    if (base_name) {
+      allocator_free(env->channel, (void **)&base_name);
+    }
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    if (pa_collect_subscript(env, (node_t *)vec_get(children, idx)) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+/* CALL 推导最小版（仅泛型 func 定义；值参数（N: usize）/泛型参数包/
+   类型参数超 16 个跳过——运行期 exec 推导兜底，同旧管线 g(1) 行为）：
+   泛型形参须全为裸类型参数（TYPE 槽 NULL）；从值形参类型标注为裸
+   类型参数名的对位实参推断——实参经 exec_operand 求值 →
+   clux_type_get_name 绑定（求值失败/diag 静默 clear 跳过）；同参数
+   两处推断不同类型报冲突。推断全齐 → 拼名 base$T1$... 按名去重登记
+   实例（args=owned 绑定叶）+ CALL site（fold 只换 callee 叶）。
+   返回 0 成功或跳过 / -1 失败（diag 已报）。 */
+static int
+pa_infer_call(pa_generic_env_t *env, node_t *call, pa_generic_def_t *def) {
+  pass_ctx_t *ctx = env->ctx;
+  node_t *decl = stmt_func_node_get_func_decl(def->stmt);
+  node_t *generics = decl ? func_decl_node_get_generics(decl) : NULL;
+  vec_t *gparams = generics ? node_get_children(generics) : NULL;
+  size_t gcount = gparams ? vec_get_size(gparams) : 0;
+  if (gcount == 0 || gcount > PA_INFER_MAX_PARAMS) {
+    return 0;
+  }
+  for (size_t idx = 0; idx < gcount; idx++) {
+    node_t *param = (node_t *)vec_get(gparams, idx);
+    if (node_get_kind(param) == CLUX_NODE_EXPR_REST ||
+        generic_param_node_get_type(param)) {
+      return 0; /* 值参数/参数包容纳不下值域绑定，交运行期 */
+    }
+  }
+  char *tp[PA_INFER_MAX_PARAMS] = {0};
+  char *bound[PA_INFER_MAX_PARAMS] = {0};
+  for (size_t idx = 0; idx < gcount; idx++) {
+    tp[idx] =
+        pa_generic_param_name(env->channel, (node_t *)vec_get(gparams, idx));
+    if (!tp[idx]) {
+      goto done; /* 无名泛型参数无法匹配：跳过 */
+    }
+  }
+  {
+    node_t *fparams = func_decl_node_get_params(decl);
+    vec_t *fchildren = fparams ? node_get_children(fparams) : NULL;
+    size_t fp_count = fchildren ? vec_get_size(fchildren) : 0;
+    vec_t *call_children = node_get_children(call);
+    size_t arg_count = vec_get_size(call_children) - 1;
+    for (size_t f = 0; f < fp_count; f++) {
+      node_t *fparam = (node_t *)vec_get(fchildren, f);
+      if (node_get_kind(fparam) == CLUX_NODE_EXPR_REST) {
+        break; /* 值包：对位推导止步 */
+      }
+      node_t *type = func_param_node_get_type(fparam);
+      if (!type || node_get_kind(type) != CLUX_NODE_LITERAL_IDENTIFIER) {
+        continue;
+      }
+      char *ttext = location_get(node_get_location(type), env->channel);
+      if (!ttext) {
+        goto oom;
+      }
+      size_t slot = (size_t)-1;
+      for (size_t j = 0; j < gcount; j++) {
+        if (tp[j] && strcmp(tp[j], ttext) == 0) {
+          slot = j;
+          break;
+        }
+      }
+      allocator_free(env->channel, (void **)&ttext);
+      if (slot == (size_t)-1 || f >= arg_count) {
+        continue; /* 非泛型参数标注 / 实参缺位 */
+      }
+      clux_value_t *value =
+          exec_operand(env->exec1, (node_t *)vec_get(call_children, f + 1));
+      clux_context_clear_diags(env->exec1);
+      clux_type_t *vtype = value ? clux_value_get_type(value) : NULL;
+      const char *tname = vtype ? clux_type_get_name(vtype) : NULL;
+      if (!tname) {
+        continue; /* 求值失败/无名类型：静默跳过（运行期兜底） */
+      }
+      if (bound[slot]) {
+        if (strcmp(bound[slot], tname) != 0) {
+          clux_context_diag(ctx->engine,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(call),
+                            "cannot infer generic parameter '%s': "
+                            "conflicting argument types",
+                            tp[slot]);
+          goto fail;
+        }
+        continue;
+      }
+      bound[slot] = pa_dup_text(env->channel, tname);
+      if (!bound[slot]) {
+        goto oom;
+      }
+    }
+    int complete = 1;
+    for (size_t j = 0; j < gcount; j++) {
+      if (!bound[j]) {
+        complete = 0;
+        break;
+      }
+    }
+    if (!complete) {
+      goto done; /* 推断不全：运行期推导兜底 */
+    }
+  }
+  {
+    string_t *joined = create_string(env->channel);
+    if (!joined) {
+      goto oom;
+    }
+    string_append_cstr(joined, def->name);
+    for (size_t j = 0; j < gcount; j++) {
+      string_append_cstr(joined, "$");
+      string_append_cstr(joined, bound[j]);
+    }
+    pa_instance_t *inst = pa_instance_find(env, string_get_data(joined));
+    if (inst) {
+      delete_string(&joined);
+      if (pa_site_push(env, call, inst, 1) != 0) {
+        goto oom;
+      }
+      goto done;
+    }
+    inst = allocator_alloc(env->channel, sizeof(pa_instance_t));
+    if (!inst) {
+      delete_string(&joined);
+      goto oom;
+    }
+    memset(inst, 0, sizeof(*inst));
+    size_t len = string_get_size(joined);
+    inst->name = pass_arena_alloc(ctx->arena, len + 1);
+    if (!inst->name) {
+      delete_string(&joined);
+      pa_instance_destroy(env, inst);
+      goto oom;
+    }
+    memcpy(inst->name, string_get_data(joined), len + 1);
+    delete_string(&joined);
+    inst->def = def;
+    inst->param_names = create_vec(env->channel);
+    inst->args = create_vec(env->channel);
+    if (!inst->param_names || !inst->args) {
+      pa_instance_destroy(env, inst);
+      goto oom;
+    }
+    inst->owned_args = 1; /* 建参前置位：半成品由 destroy 清 owned 实参 */
+    node_t *callee = call_node_get_callee(call);
+    int oom_args = 0;
+    for (size_t j = 0; j < gcount && !oom_args; j++) {
+      char *pname = pa_dup_text(env->channel, tp[j]);
+      node_t *arg = pa_ident_leaf(ctx,
+                                  env->channel,
+                                  bound[j],
+                                  callee ? node_get_location(callee)
+                                         : node_get_location(call));
+      if (pname && arg) {
+        vec_push(inst->param_names, pname);
+        vec_push(inst->args, arg);
+      } else {
+        if (pname) {
+          allocator_free(env->channel, (void **)&pname);
+        }
+        if (arg) {
+          delete_node(&arg);
+        }
+        oom_args = 1;
+      }
+    }
+    if (oom_args) {
+      pa_instance_destroy(env, inst);
+      goto oom;
+    }
+    inst->materialized = 0;
+    def->consumed = 1;
+    vec_push(env->instances, inst);
+    if (pa_site_push(env, call, inst, 1) != 0) {
+      goto oom;
+    }
+  }
+  goto done;
+oom:
+  clux_context_diag(
+      ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+  goto fail;
+fail:
+  for (size_t j = 0; j < gcount; j++) {
+    if (tp[j]) {
+      allocator_free(env->channel, (void **)&tp[j]);
+    }
+    if (bound[j]) {
+      allocator_free(env->channel, (void **)&bound[j]);
+    }
+  }
+  return -1;
+done:
+  for (size_t j = 0; j < gcount; j++) {
+    if (tp[j]) {
+      allocator_free(env->channel, (void **)&tp[j]);
+    }
+    if (bound[j]) {
+      allocator_free(env->channel, (void **)&bound[j]);
+    }
+  }
+  return 0;
+}
+
+/* CALL 推导收集：callee 名字形态命中泛型 STMT_FUNC 定义 → 尝试推导
+   登记推导实例（fold 只换 callee 叶，实参保持递归）；已登记 site 的
+   子树（SUBSCRIPT 将被整棵替换）不再下钻。
+   返回 0 成功 / -1 失败（diag 已报）。 */
+static int pa_collect_call(pa_generic_env_t *env, node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (pa_site_find(env, node)) {
+    return 0; /* 已登记子树：等待替换，不再下钻 */
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_CALL) {
+    node_t *callee = call_node_get_callee(node);
+    if (phase_a_is_name_form(callee)) {
+      char *name = location_get(node_get_location(callee), env->channel);
+      pa_generic_def_t *def = name ? pa_def_find(env, name) : NULL;
+      if (name) {
+        allocator_free(env->channel, (void **)&name);
+      }
+      if (def && node_get_kind(def->stmt) == CLUX_NODE_STMT_FUNC &&
+          pa_infer_call(env, node, def) != 0) {
+        return -1;
+      }
+    }
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    if (pa_collect_call(env, (node_t *)vec_get(children, idx)) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+/* ---- 物化克隆（instantiate 态，旧 clone.c 四钩子搬运） ---- */
+
+typedef struct pa_mat_env_s {
+  pa_generic_env_t *genv;
+  pa_instance_t *inst;   /* 当前物化实例（param_names/args 只读借用） */
+  const char *base_name; /* 被物化泛型名（= inst->def->name） */
+} pa_mat_env_t;
+
+static node_t *pa_mat_clone(pa_mat_env_t *menv, node_t *src);
+
+/* 形参代换：identifier 文本命中形参名表 → 实参子树克隆。args 借用
+   （SUBSCRIPT 首登）与 owned（推导首登）统一只读。 */
+static node_t *pa_mat_param_subst(pa_mat_env_t *menv, node_t *node) {
+  pa_generic_env_t *env = menv->genv;
+  char *text = location_get(node_get_location(node), env->channel);
+  if (!text) {
+    return NULL;
+  }
+  node_t *replacement = NULL;
+  size_t count = vec_get_size(menv->inst->param_names);
+  for (size_t idx = 0; idx < count; idx++) {
+    const char *param = (const char *)vec_get(menv->inst->param_names, idx);
+    if (!param || strcmp(param, text) != 0) {
+      continue;
+    }
+    node_t *arg = (node_t *)vec_get(menv->inst->args, idx);
+    if (arg) {
+      replacement = pa_mat_clone(menv, arg);
+    }
+    break;
+  }
+  allocator_free(env->channel, (void **)&text);
+  return replacement;
+}
+
+/* 自引用折叠：SUBSCRIPT base 命中被物化泛型名（location_is 精确
+   匹配）→ base$代换实参1$...（实参文本先经形参代换）。任一实参非
+   identifier 叶不折叠（交通用克隆，运行期兜底）。合成名经
+   pa_ident_leaf 进树。 */
+static node_t *pa_mat_self_instant(pa_mat_env_t *menv, node_t *node) {
+  pa_generic_env_t *env = menv->genv;
+  vec_t *children = node_get_children(node);
+  node_t *base =
+      vec_get_size(children) > 0 ? (node_t *)vec_get(children, 0) : NULL;
+  if (!base || node_get_kind(base) != CLUX_NODE_LITERAL_IDENTIFIER ||
+      vec_get_size(node_get_children(base)) != 0 ||
+      !location_is(node_get_location(base), menv->base_name)) {
+    return NULL;
+  }
+  string_t *joined = create_string(env->channel);
+  if (!joined) {
+    return NULL;
+  }
+  string_append_cstr(joined, menv->base_name);
+  for (size_t idx = 1; idx < vec_get_size(children); idx++) {
+    node_t *arg = (node_t *)vec_get(children, idx);
+    if (!arg || node_get_kind(arg) != CLUX_NODE_LITERAL_IDENTIFIER ||
+        vec_get_size(node_get_children(arg)) != 0) {
+      delete_string(&joined);
+      return NULL;
+    }
+    char *text = location_get(node_get_location(arg), env->channel);
+    if (!text) {
+      delete_string(&joined);
+      return NULL;
+    }
+    /* 实参是泛型形参 → 换成实例实参的文本（对位查形参名表）。 */
+    size_t count = vec_get_size(menv->inst->param_names);
+    for (size_t p = 0; p < count; p++) {
+      const char *param = (const char *)vec_get(menv->inst->param_names, p);
+      if (param && strcmp(param, text) == 0) {
+        node_t *real_arg = (node_t *)vec_get(menv->inst->args, p);
+        if (real_arg &&
+            node_get_kind(real_arg) == CLUX_NODE_LITERAL_IDENTIFIER &&
+            vec_get_size(node_get_children(real_arg)) == 0) {
+          allocator_free(env->channel, (void **)&text);
+          text = location_get(node_get_location(real_arg), env->channel);
+        }
+        break;
+      }
+    }
+    if (!text) {
+      delete_string(&joined);
+      return NULL;
+    }
+    string_append_cstr(joined, "$");
+    string_append_cstr(joined, text);
+    allocator_free(env->channel, (void **)&text);
+  }
+  node_t *leaf = pa_ident_leaf(
+      env->ctx, env->channel, string_get_data(joined), node_get_location(base));
+  delete_string(&joined);
+  return leaf;
+}
+
+/* 物化克隆（instantiate 态四钩子）：GENERIC_PARAMS → NULL 槽（实例
+   非泛型）；LITERAL_IDENTIFIER 形参代换；EXPR_SUBSCRIPT 自引用折叠；
+   base 名叶子（SYMBOL/LITERAL_IDENTIFIER 无孩子）通用改名
+   （location_is 精确匹配 → loc 改指实例名 + synthetic，line/col/
+   filename 保留）。其余走通用深克隆（工作树 channel——物化体随后续
+   轮安装段安装、最终经步骤⑥克隆进 arena）。 */
+static node_t *pa_mat_clone(pa_mat_env_t *menv, node_t *src) {
+  if (!src) {
+    return NULL;
+  }
+  node_kind_t kind = node_get_kind(src);
+  if (kind == CLUX_NODE_GENERIC_PARAMS) {
+    return NULL; /* GENERICS 槽置 NULL：实例体非泛型 */
+  }
+  if (kind == CLUX_NODE_LITERAL_IDENTIFIER) {
+    node_t *substituted = pa_mat_param_subst(menv, src);
+    if (substituted) {
+      return substituted;
+    }
+  }
+  if (kind == CLUX_NODE_EXPR_SUBSCRIPT) {
+    node_t *folded = pa_mat_self_instant(menv, src);
+    if (folded) {
+      return folded;
+    }
+  }
+  node_t *out = create_node(menv->genv->channel, kind);
+  if (!out) {
+    return NULL;
+  }
+  location_t loc = *node_get_location(src);
+  vec_t *children = node_get_children(src);
+  if (vec_get_size(children) == 0 &&
+      (kind == CLUX_NODE_SYMBOL || kind == CLUX_NODE_LITERAL_IDENTIFIER) &&
+      location_is(node_get_location(src), menv->base_name)) {
+    /* 定义名名叶通用改名 → 实例名（旧 clone renames 钩子语义）。 */
+    size_t len = strlen(menv->inst->name);
+    loc.begin.offset = menv->inst->name;
+    loc.end.offset = menv->inst->name + len;
+    location_mark_synthetic(&loc);
+  }
+  node_set_location(out, &loc);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    node_t *child = (node_t *)vec_get(children, idx);
+    if (!child) {
+      node_add_child(out, NULL); /* NULL 槽保留下标 */
+      continue;
+    }
+    node_t *copy = pa_mat_clone(menv, child);
+    if (!copy) {
+      node_add_child(out, NULL); /* GENERICS 摘除 / 克隆失败：槽 NULL */
+      continue;
+    }
+    node_add_child(out, copy);
+  }
+  return out;
+}
+
+/* pending 实例物化：遍历实例表，未物化条目经 instantiate 态克隆定义
+   语句拼接 prog 尾（下一轮安装段 exec_node 安装、使用点收集驱动
+   收敛——实例体内引用其他泛型经形参代换后成显形下标，靠下一轮登记
+   驱动物化）。拼了体置 *again 再循环。
+   返回 0 成功 / -1 失败（OOM diag 已报）。 */
+static int pa_materialize(pa_generic_env_t *env, node_t *tree_in, int *again) {
+  for (size_t idx = 0; idx < vec_get_size(env->instances); idx++) {
+    pa_instance_t *inst = (pa_instance_t *)vec_get(env->instances, idx);
+    if (inst->materialized) {
+      continue;
+    }
+    pa_mat_env_t menv;
+    menv.genv = env;
+    menv.inst = inst;
+    menv.base_name = inst->def->name;
+    node_t *body = pa_mat_clone(&menv, inst->def->stmt);
+    if (!body) {
+      clux_context_diag(
+          env->ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+      return -1;
+    }
+    node_add_child(tree_in, body);
+    inst->materialized = 1;
+    *again = 1;
+  }
+  return 0;
+}
+
+/* 收敛后使用点折叠（fold）：SUBSCRIPT site 整棵换实例名 identifier
+   （loc 借 base 叶）；CALL site 只换 callee 叶（实参继续下钻）。
+   收集后树无结构变动（安装游标已越过前缀、物化只尾插），节点指针
+   即真相。返回 0 成功 / -1 失败（OOM diag 已报）。 */
+static int pa_fold_sites(pa_generic_env_t *env, node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    node_t *child = (node_t *)vec_get(children, idx);
+    if (!child) {
+      continue;
+    }
+    pa_site_t *hit = pa_site_find(env, child);
+    if (hit && !hit->is_call) {
+      vec_t *sub = node_get_children(child);
+      node_t *sub_base =
+          vec_get_size(sub) > 0 ? (node_t *)vec_get(sub, 0) : NULL;
+      node_t *leaf = pa_ident_leaf(env->ctx,
+                                   env->channel,
+                                   hit->inst->name,
+                                   sub_base ? node_get_location(sub_base)
+                                            : node_get_location(child));
+      if (!leaf) {
+        clux_context_diag(
+            env->ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+        return -1;
+      }
+      node_set_child(node, idx, leaf);
+      delete_node(&child);
+      continue; /* 整棵已替换，不再下钻 */
+    }
+    if (hit && hit->is_call) {
+      node_t *callee = call_node_get_callee(child);
+      node_t *leaf = pa_ident_leaf(env->ctx,
+                                   env->channel,
+                                   hit->inst->name,
+                                   callee ? node_get_location(callee)
+                                          : node_get_location(child));
+      if (!leaf) {
+        clux_context_diag(
+            env->ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+        return -1;
+      }
+      call_node_set_callee(child, leaf);
+      if (callee) {
+        delete_node(&callee);
+      }
+      /* 实参继续下钻（callee 已换新叶） */
+    }
+    if (pa_fold_sites(env, child) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+/* 被消费泛型定义摘除（收敛后、克隆输出前）：有实例的消费体从 prog
+   倒序摘除即删（对齐旧 emit sema_emit_generic_replaced 语义）；无
+   实例模板保留（复合实参 W[*i32] 运行期实例化兜底）。 */
+static void pa_remove_consumed_defs(pa_generic_env_t *env, node_t *tree_in) {
+  vec_t *children = node_get_children(tree_in);
+  for (size_t idx = vec_get_size(children); idx-- > 0;) {
+    node_t *stmt = (node_t *)vec_get(children, idx);
+    if (!stmt || !pa_stmt_is_generic_def(stmt)) {
+      continue;
+    }
+    pa_generic_def_t *def = pa_def_find_by_stmt(env, stmt);
+    if (!def || !def->consumed) {
+      continue;
+    }
+    node_t *removed = (node_t *)vec_erase(children, idx);
+    delete_node(&removed);
+  }
+}
+
 /* ---- 步骤④：全树按名折叠 ---- */
 
 /* names 命中判定 + 折叠替换：identifier 命中常量表 → lookup 取值
@@ -743,6 +1783,8 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
   vec_t *names = create_vec(channel); /* comptime var 名表（借用顺序表） */
   clux_context_t *exec1 = NULL;
   node_t *out = NULL;
+  pa_generic_env_t genv;
+  int genv_active = 0;
   if (!names) {
     clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
     goto fail;
@@ -763,85 +1805,156 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
   {
     vec_t *prog = node_get_children(tree_in);
     size_t idx = 0;
-    while (idx < vec_get_size(prog)) {
-      node_t *stmt = (node_t *)vec_get(prog, idx);
-      if (!stmt) {
-        idx++;
-        continue;
+    /* ②b 泛型不动点外壳：安装段游标 idx 跨轮续跑（持久游标），每轮
+       收集→物化→拼体即再循环；收敛后折叠使用点+摘除被消费定义。 */
+    if (pa_generic_env_init(&genv, ctx, exec1, channel) != 0) {
+      clux_context_diag(
+          engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+      goto fail;
+    }
+    genv_active = 1;
+    int again = 1;
+    while (again) {
+      again = 0;
+      genv.round++;
+      if (genv.round > (size_t)PA_MAX_ROUNDS) {
+        clux_context_diag(
+            engine,
+            CLUX_DIAG_ERROR,
+            NULL,
+            "generic materialization did not converge within %d rounds",
+            (int)PA_MAX_ROUNDS);
+        goto fail;
       }
-      node_kind_t kind = node_get_kind(stmt);
-      if (kind == CLUX_NODE_STMT_COMPTIME_IF) {
-        node_t *arm = NULL;
-        if (phase_a_resolve_if(ctx, exec1, stmt, &arm) != 0) {
-          goto fail;
+      /* 安装段仅第一轮跑源前缀：物化实例体是编译器合成语句，不进
+       安装段——exec-1 的实例求值走模板运行期通道（var n: Node[i32]
+       已在源前缀经 exec 实例化登记），再 exec 单态化体会撞自引用
+       命名（struct 定义通道字段求值先于具名登记）；其内 comptime
+       构件/装饰器/引用折叠由收敛后的 ③④⑤ 全树处理覆盖。 */
+      while (genv.round == 1 && idx < vec_get_size(prog)) {
+        node_t *stmt = (node_t *)vec_get(prog, idx);
+        if (!stmt) {
+          idx++;
+          continue;
         }
-        vec_erase(prog, idx); /* 先摘本节点再拼臂内容，idx 不动接续处理 */
-        if (arm) {
-          vec_t *arm_children = node_get_children(arm);
-          size_t arm_count = vec_get_size(arm_children);
-          for (size_t a = 0; a < arm_count; a++) {
-            vec_insert(prog, idx + a, vec_get(arm_children, a));
+        node_kind_t kind = node_get_kind(stmt);
+        if (kind == CLUX_NODE_STMT_COMPTIME_IF) {
+          node_t *arm = NULL;
+          if (phase_a_resolve_if(ctx, exec1, stmt, &arm) != 0) {
+            goto fail;
           }
-          node_resize_children(arm, 0); /* 借出后脱钩，壳槽位随壳释放 */
-          delete_node(&arm);
+          vec_erase(prog, idx); /* 先摘本节点再拼臂内容，idx 不动接续处理 */
+          if (arm) {
+            vec_t *arm_children = node_get_children(arm);
+            size_t arm_count = vec_get_size(arm_children);
+            for (size_t a = 0; a < arm_count; a++) {
+              vec_insert(prog, idx + a, vec_get(arm_children, a));
+            }
+            node_resize_children(arm, 0); /* 借出后脱钩，壳槽位随壳释放 */
+            delete_node(&arm);
+          }
+          delete_node(&stmt);
+          continue;
         }
-        delete_node(&stmt);
-        continue;
-      }
-      if (kind == CLUX_NODE_STMT_COMPTIME_FOREACH) {
-        node_t *block = create_stmt_block_node(channel);
-        if (!block) {
-          clux_context_diag(
-              engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
-          goto fail;
+        if (kind == CLUX_NODE_STMT_COMPTIME_FOREACH) {
+          node_t *block = create_stmt_block_node(channel);
+          if (!block) {
+            clux_context_diag(
+                engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+            goto fail;
+          }
+          node_set_location(block, node_get_location(stmt));
+          if (phase_a_expand_foreach_into(
+                  ctx, channel, stmt, node_get_children(block), 0) != 0) {
+            delete_node(&block);
+            goto fail;
+          }
+          vec_erase(prog, idx);
+          vec_insert(prog, idx, block);
+          delete_node(&stmt);
+          idx++; /* 展开块为普通语句占位，队列不进入块内部 */
+          continue;
         }
-        node_set_location(block, node_get_location(stmt));
-        if (phase_a_expand_foreach_into(
-                ctx, channel, stmt, node_get_children(block), 0) != 0) {
-          delete_node(&block);
-          goto fail;
+        int is_comptime = phase_a_is_comptime_var(stmt);
+        if (!is_comptime && !phase_a_is_decl_stmt(kind)) {
+          idx++; /* 普通 var/import/extern：不安装（引用即报错语义保持） */
+          continue;
         }
-        vec_erase(prog, idx);
-        vec_insert(prog, idx, block);
-        delete_node(&stmt);
-        idx++; /* 展开块为普通语句占位，队列不进入块内部 */
-        continue;
-      }
-      int is_comptime = phase_a_is_comptime_var(stmt);
-      if (!is_comptime && !phase_a_is_decl_stmt(kind)) {
-        idx++; /* 普通 var/import/extern：不安装（引用即报错语义保持） */
-        continue;
-      }
-      /* comptime var 声明形态（comptime var a: T;，5.14 规则 5）：放行
+        /* comptime var 声明形态（comptime var a: T;，5.14 规则 5）：放行
          经 exec_node 走 exec 声明通道（TDZ 注册进 exec-1），不报错；
          编译期 TDZ 检查由 exec 求值通道的消费检查报错后经下方转发。 */
-      clux_value_t *value = exec_node(exec1, stmt);
-      if (phase_a_fwd_exec1_diag(ctx, exec1, stmt)) {
-        goto fail;
-      }
-      if (phase_a_is_real_error(value)) {
-        phase_a_value_diag(ctx, stmt, value);
-        goto fail;
-      }
-      /* names 表只收定义形态（有初值）：声明（TDZ）不折叠——引用在
-         定义前经消费检查报编译期 TDZ，定义后正常折叠。 */
-      if (is_comptime && stmt_var_node_get_value(stmt)) {
-        node_t *name_node = stmt_var_node_get_name(stmt);
-        char *name = location_get(node_get_location(name_node), channel);
-        if (!name || !value) {
-          if (name) {
-            allocator_free(channel, (void **)&name);
-          }
-          clux_context_diag(engine,
-                            CLUX_DIAG_ERROR,
-                            node_get_location(stmt),
-                            "comptime variable declaration failed");
+        clux_value_t *value = exec_node(exec1, stmt);
+        if (phase_a_fwd_exec1_diag(ctx, exec1, stmt)) {
           goto fail;
         }
-        vec_push(names, name);
+        if (phase_a_is_real_error(value)) {
+          phase_a_value_diag(ctx, stmt, value);
+          goto fail;
+        }
+        /* names 表只收定义形态（有初值）：声明（TDZ）不折叠——引用在
+         定义前经消费检查报编译期 TDZ，定义后正常折叠。 */
+        if (is_comptime && stmt_var_node_get_value(stmt)) {
+          node_t *name_node = stmt_var_node_get_name(stmt);
+          char *name = location_get(node_get_location(name_node), channel);
+          if (!name || !value) {
+            if (name) {
+              allocator_free(channel, (void **)&name);
+            }
+            clux_context_diag(engine,
+                              CLUX_DIAG_ERROR,
+                              node_get_location(stmt),
+                              "comptime variable declaration failed");
+            goto fail;
+          }
+          vec_push(names, name);
+        }
+        idx++;
       }
-      idx++;
+      /* ②b 收集段：定义收集（幂等）→ 使用点收集（跳过泛型定义——
+         体内自引用由物化克隆器消费，对齐旧管线规则）→ 物化（拼了体
+         则置 again 再循环，嵌套泛型靠下一轮登记驱动收敛）。 */
+      {
+        size_t total = vec_get_size(prog);
+        for (size_t d = 0; d < total; d++) {
+          if (pa_def_collect(&genv, (node_t *)vec_get(prog, d)) != 0) {
+            clux_context_diag(
+                engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+            goto fail;
+          }
+        }
+        for (size_t d = 0; d < total; d++) {
+          node_t *stmt = (node_t *)vec_get(prog, d);
+          if (!stmt || pa_stmt_is_generic_def(stmt)) {
+            continue;
+          }
+          if (pa_collect_subscript(&genv, stmt) != 0) {
+            goto fail;
+          }
+          if (pa_collect_call(&genv, stmt) != 0) {
+            goto fail;
+          }
+        }
+        if (pa_materialize(&genv, tree_in, &again) != 0) {
+          goto fail;
+        }
+        if (vec_get_size(genv.instances) > (size_t)PA_MAX_INSTANCES) {
+          clux_context_diag(engine,
+                            CLUX_DIAG_ERROR,
+                            NULL,
+                            "generic materialization exceeded %d instances",
+                            (int)PA_MAX_INSTANCES);
+          goto fail;
+        }
+      }
     }
+    /* 收敛后：使用点折叠（sites 指针即真相——收集后至折叠前树无结构
+       变动）+ 被消费泛型定义摘除（无实例模板保留供运行期兜底）。 */
+    if (pa_fold_sites(&genv, tree_in) != 0) {
+      goto fail;
+    }
+    pa_remove_consumed_defs(&genv, tree_in);
+    pa_generic_env_destroy(&genv);
+    genv_active = 0;
   }
 
   /* ③ comptime var 定义摘除：倒序 vec_erase（迭代器安全），语句
@@ -898,6 +2011,9 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
   return out;
 
 fail:
+  if (genv_active) {
+    pa_generic_env_destroy(&genv);
+  }
   if (tree_in) {
     delete_node(&tree_in);
   }

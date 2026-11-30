@@ -1,6 +1,16 @@
 #include "sema/verify.h"
+#include <string.h>
 #include "parser/node.h"
 #include "parser/node_stmt_var.h"
+#include "parser/node_stmt_type.h"
+#include "parser/node_stmt_func.h"
+#include "parser/node_func_decl.h"
+#include "parser/node_stmt_struct.h"
+#include "parser/node_struct_decl.h"
+#include "parser/node_stmt_union.h"
+#include "parser/node_union.h"
+#include "parser/node_stmt_interface.h"
+#include "parser/node_interface_decl.h"
 
 /* 通用根形态：pass 边界树非空且根保持 PROGRAM（phase_a/N1..N5/检查期
    全体 pass 的公共契约；输出期行作用于 pipeline_output 前的 final
@@ -41,12 +51,171 @@ static int scan_comptime_residue(node_t *node) {
   return 0;
 }
 
+/* ---- 泛型物化出口（T4）：无分配器环境的零分配谓词 ----
+   location 即源码序区间（offset 指针 + 长度），文本比较走区间
+   memcmp（长度相等 + 内容相等），全程零分配。 */
+
+/* 两 location 区间文本相等判定（长短不等/内容不等均假）。 */
+static int verify_loc_eq(const location_t *a, const location_t *b) {
+  if (!a || !b || !a->begin.offset || !b->begin.offset || !a->end.offset ||
+      !b->end.offset) {
+    return 0;
+  }
+  size_t len_a = (size_t)(a->end.offset - a->begin.offset);
+  size_t len_b = (size_t)(b->end.offset - b->begin.offset);
+  if (len_a != len_b) {
+    return 0;
+  }
+  return memcmp(a->begin.offset, b->begin.offset, len_a) == 0;
+}
+
+/* 名字形态：无孩子 SYMBOL / LITERAL_IDENTIFIER 叶。 */
+static int verify_is_name_form(node_t *node) {
+  return node && vec_get_size(node_get_children(node)) == 0 &&
+         (node_get_kind(node) == CLUX_NODE_SYMBOL ||
+          node_get_kind(node) == CLUX_NODE_LITERAL_IDENTIFIER);
+}
+
+/* 语句 → 泛型参数表节点（TYPE/FUNC/STRUCT/UNION/INTERFACE 五 kind）。 */
+static node_t *verify_stmt_generics_node(node_t *stmt) {
+  switch (node_get_kind(stmt)) {
+  case CLUX_NODE_STMT_TYPE:
+    return stmt_type_node_get_generics(stmt);
+  case CLUX_NODE_STMT_FUNC: {
+    node_t *decl = stmt_func_node_get_func_decl(stmt);
+    return decl ? func_decl_node_get_generics(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_STRUCT: {
+    node_t *decl = stmt_struct_node_get_struct_decl(stmt);
+    return decl ? struct_decl_node_get_generics(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_UNION: {
+    node_t *decl = stmt_union_node_get_union_decl(stmt);
+    return decl ? union_node_get_generics(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_INTERFACE: {
+    node_t *decl = stmt_interface_node_get_interface_decl(stmt);
+    return decl ? interface_decl_node_get_generics(decl) : NULL;
+  }
+  default:
+    return NULL;
+  }
+}
+
+/* 语句 → 声明名节点（同上五 kind）。 */
+static node_t *verify_stmt_name_node(node_t *stmt) {
+  switch (node_get_kind(stmt)) {
+  case CLUX_NODE_STMT_TYPE:
+    return stmt_type_node_get_name(stmt);
+  case CLUX_NODE_STMT_FUNC: {
+    node_t *decl = stmt_func_node_get_func_decl(stmt);
+    return decl ? func_decl_node_get_name(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_STRUCT: {
+    node_t *decl = stmt_struct_node_get_struct_decl(stmt);
+    return decl ? struct_decl_node_get_name(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_UNION: {
+    node_t *decl = stmt_union_node_get_union_decl(stmt);
+    return decl ? union_node_get_name(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_INTERFACE: {
+    node_t *decl = stmt_interface_node_get_interface_decl(stmt);
+    return decl ? interface_decl_node_get_name(decl) : NULL;
+  }
+  default:
+    return NULL;
+  }
+}
+
+/* 带非空泛型参数表的声明语句 = 泛型定义。 */
+static int verify_stmt_is_generic_def(node_t *stmt) {
+  node_t *generics = verify_stmt_generics_node(stmt);
+  return generics && vec_get_size(node_get_children(generics)) > 0;
+}
+
+/* 未物化泛型使用点扫描：SUBSCRIPT base 命中残留泛型定义名（loc 区间
+   文本相等）且全实参名字形态 = 违约（名字形态实参本应已被折为实例名
+   叶）；复合实参（W[*i32]）不违约——运行期实例化兜底通道；扫描跳过
+   残留泛型定义语句本身（体内自引用合法，物化器已按实例代换）。 */
+static int scan_unmaterialized(node_t *node,
+                               const location_t **def_locs,
+                               size_t def_count) {
+  if (!node) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_SUBSCRIPT) {
+    vec_t *children = node_get_children(node);
+    node_t *base =
+        vec_get_size(children) > 0 ? (node_t *)vec_get(children, 0) : NULL;
+    int all_names = verify_is_name_form(base);
+    for (size_t idx = 1; all_names && idx < vec_get_size(children); idx++) {
+      if (!verify_is_name_form((node_t *)vec_get(children, idx))) {
+        all_names = 0;
+      }
+    }
+    if (all_names && base) {
+      const location_t *base_loc = node_get_location(base);
+      for (size_t d = 0; d < def_count; d++) {
+        if (verify_loc_eq(base_loc, def_locs[d])) {
+          return 1;
+        }
+      }
+    }
+  }
+  size_t count = vec_get_size(node_get_children(node));
+  for (size_t idx = 0; idx < count; idx++) {
+    if (scan_unmaterialized(node_get_child(node, idx), def_locs, def_count)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* 泛型残留出口细则（T4）：收集顶层残留泛型定义名 loc（被消费定义已
+   摘除，残留即无名字形态使用点的模板），全树扫描未物化使用点。
+   def_locs 上限 64——超限直接放行（防数组漏写，物化实例数另有
+   PA_MAX_INSTANCES 上限兜底）。 */
+static int scan_generic_residue(node_t *tree) {
+  const location_t *def_locs[64];
+  size_t def_count = 0;
+  vec_t *prog = node_get_children(tree);
+  for (size_t idx = 0; idx < vec_get_size(prog); idx++) {
+    node_t *stmt = (node_t *)vec_get(prog, idx);
+    if (!stmt || !verify_stmt_is_generic_def(stmt)) {
+      continue;
+    }
+    node_t *name = verify_stmt_name_node(stmt);
+    if (!name) {
+      continue;
+    }
+    if (def_count < 64) {
+      def_locs[def_count++] = node_get_location(name);
+    } else {
+      return 0; /* 超限放行：静态数组边界保护优先 */
+    }
+  }
+  for (size_t idx = 0; idx < vec_get_size(prog); idx++) {
+    node_t *stmt = (node_t *)vec_get(prog, idx);
+    if (!stmt || verify_stmt_is_generic_def(stmt)) {
+      continue;
+    }
+    if (scan_unmaterialized(stmt, def_locs, def_count)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int verify_phase_a_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
   }
   if (scan_comptime_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  if (scan_generic_residue(tree)) {
     return PASS_VERIFY_CONTRACT;
   }
   return PASS_VERIFY_OK;
@@ -59,7 +228,7 @@ static int verify_phase_a_exit(node_t *tree) {
 typedef int (*pass_verify_fn)(node_t *tree);
 static const pass_verify_fn g_pass_verify[] = {
     verify_phase_a_exit, /* 语义期: 无 comptime var/if/foreach 残留
-                            （T2/T3）；后续批叠加泛型物化出口 */
+                            （T2/T3）+ 无未物化泛型使用点（T4）*/
     verify_root_form,    /* N1: +无 DEFER/FOREACH 语法节点（T6） */
     verify_root_form,    /* N2: +闭包仅存 env+callee 平面形态（T7） */
     verify_root_form,    /* N3: +模块作用域外无局部类型/函数声明（T8） */
