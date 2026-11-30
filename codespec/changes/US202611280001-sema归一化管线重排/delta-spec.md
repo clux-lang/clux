@@ -272,22 +272,27 @@ sequenceDiagram
      （不完整态）供成员引用——`struct S { next: *S; }` / `union U { A *U; }`
      指针自引用合法；值位置自引用（`s: S` 成员）报 incomplete type。
      这是单条声明语句内的注册前探，不是跨语句提升。
-   - **类型前向声明（2026-11-29 补充裁决）**：无体类型语句即类型前向声明，
-     **可携带泛型参数**——`struct B;` / `union U;` /
+   - **类型前向声明（2026-11-29 补充裁决；泛型部分 2026-11-30 修订）**：
+     无体类型语句即类型前向声明——`struct B;` / `union U;` /
      `enum E: i32;`（enum 前向声明必须携带底层类型，底层类型是签名
-     一部分，2026-11-29 定夺）/ `type A;`
-     以及 `struct B[T];` / `struct Array[N: usize];`（泛型参数形态与
-     定义一致，含约束标注）。声明注册名字 + 泛型元数（arity）/参数壳的
+     一部分，2026-11-29 定夺）/ `type A;`。声明注册名字 + 未定局壳的
      不完整类型；定义补完类型。声明后定义前：**指针位置可用**，值位置
-     报 incomplete type。声明与定义的泛型签名（元数/参数名/约束）必须
-     一致，不一致报错；前向声明后无定义 → 检查期报 no definition
+     报 incomplete type；前向声明后无定义 → 检查期报 no definition
      （与规则 3 无体 func 同构）。
+   - **泛型不可前向声明（2026-11-30 用户裁决修订）**：前向声明的可消费性
+     依赖「实体有运行时地址可被取用」——func 声明可被调用消费（签名
+     就位）、type 声明可被标注消费（type value 就位）；泛型模板没有
+     运行时地址，唯一消费方式是实例化，而实例化必须有体。故无体泛型
+     声明（`struct B[T];` / `func g[T](...): R;` / `interface I[T];` /
+     `type A[T];`）一律在语义层报错 "generic '%s' cannot be forward
+     declared: a generic can only be consumed by instantiation, which
+     requires a body"，不做定义点补完。
    - **验收条件**：指针自引用 struct/union → 编译通过
    - **验收条件**：值位置直接自引用 → incomplete type 报错
    - **验收条件**：`struct A { b: *B; } struct B { a: *A; }`（B 无声明）
      → a 体内 B 报 undeclared；加 `struct B;` 前向声明 → 编译通过
-   - **验收条件**：`struct B[T]; struct B[T] { ... }` → 通过；
-     声明 `[T]` 定义 `[T, U]` → 元数不一致报错
+   - **验收条件**：`struct B[T];`（无体泛型）→ 语义层报
+     cannot be forward declared
    - **验收条件**：`struct B;`（模块级，无定义）→ 检查期报 no definition
 
 5. **闭包前向声明与捕获收紧**：闭包经 var 声明形态前向声明——

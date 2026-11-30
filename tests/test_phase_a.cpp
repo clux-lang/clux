@@ -200,6 +200,60 @@ TEST(PhaseAGoldenTest, KeepsFuncAndTypeDeclDefPairs) {
   golden_env_destroy(&env);
 }
 
+/* 泛型不可前向声明（5.14 规则 4 修订）：模板无运行时地址，唯一消费
+   通道是实例化而实例化需要体——无体泛型声明在 exec 语义层直接拒绝。
+   struct/func/type 三个通道逐一断言同一语义化错误。 */
+TEST(PhaseAErrorTest, GenericForwardDeclWithoutBodyReports) {
+  const char *sources[] = {
+      "struct B[T];\n",
+      "func g[T](x: T): T;\n",
+      "type A[T];\n",
+  };
+  for (size_t idx = 0; idx < sizeof(sources) / sizeof(sources[0]); idx++) {
+    golden_env_t env;
+    golden_env_create(&env);
+    allocator_t *a = env.a;
+    parser_t *p = create_parser(a, "g.clux", sources[idx]);
+    node_t *ast = parser_read_program(a, p);
+    ASSERT_NE(ast, nullptr);
+    EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr) << sources[idx];
+    EXPECT_TRUE(clux_context_diag_has_error(env.ctx)) << sources[idx];
+    clux_diag_t *diag = (clux_diag_t *)clux_context_get_diag(env.ctx, 0);
+    ASSERT_NE(diag, nullptr);
+    string_t *text = clux_diag_to_string(diag, a);
+    ASSERT_NE(text, nullptr);
+    EXPECT_NE(strstr(string_get_data(text), "cannot be forward declared"),
+              nullptr)
+        << sources[idx];
+    delete_string(&text);
+    delete_parser(&p);
+    golden_env_destroy(&env);
+  }
+}
+
+/* R1（5.14 规则 1）：comptime if 条件引用臂内 comptime var——臂内
+   声明不提升到条件位置，严格源码序按 undeclared 拒绝。 */
+TEST(PhaseAErrorTest, ComptimeIfConditionCannotUseArmVar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a, "r1.clux", "comptime if (a > 0) {\n  comptime var a = 1;\n}\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  clux_diag_t *diag = (clux_diag_t *)clux_context_get_diag(env.ctx, 0);
+  ASSERT_NE(diag, nullptr);
+  string_t *text = clux_diag_to_string(diag, a);
+  ASSERT_NE(text, nullptr);
+  EXPECT_NE(strstr(string_get_data(text), "use of undeclared identifier 'a'"),
+            nullptr);
+  delete_string(&text);
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
 /* ---- 产物结构（synthetic 标记 + verify 契约 + 父指针） ---- */
 
 /* 折叠产的字面量节点：synthetic 标记 + loc 区间指向 arena 文本

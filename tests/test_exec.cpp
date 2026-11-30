@@ -10047,6 +10047,173 @@ TEST_F(ExecLiteralTest, BlockForwardCaptureMutualRecursionRejected) {
   delete_node(&block);
 }
 
+/* 场景: 闭包前向声明的通过形态（delta-spec 5.14 规则 5）——
+        var f 标注类型带 g 捕获项（类型层 FUNC_CAPTURE），TDZ 注册在先；
+        g 定义于后；f 首赋值捕获快照时 g 已声明，f(3) 经捕获调用 g
+   预期: 块值 = f(3) 返回 3（前向声明 + 后文闭包字面量赋值成立） */
+TEST_F(ExecLiteralTest, BlockClosureForwardDeclVarThenAssignExecutes) {
+  /* var f: func |g: func(i32)->i32| (i32) -> i32;（undefined 右值 = TDZ） */
+  node_t *f_captures = create_func_captures_node(a);
+  func_captures_node_add_capture(
+      f_captures,
+      make_capture_of(a,
+                      make_node(CLUX_NODE_LITERAL_IDENTIFIER, "g"),
+                      make_i32_to_i32_type(a)));
+  node_t *f_type_params = create_func_params_node(a);
+  func_params_node_add_param(f_type_params,
+                             make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32"));
+  node_t *f_type =
+      make_func_type_of(a,
+                        f_captures,
+                        f_type_params,
+                        make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32"));
+  node_t *f_var = create_stmt_var_node(a);
+  stmt_var_node_set_keyword(f_var, make_node(CLUX_NODE_SYMBOL, "var"));
+  stmt_var_node_set_name(f_var, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "f"));
+  stmt_var_node_set_type(f_var, f_type);
+  stmt_var_node_set_value(f_var,
+                          make_node(CLUX_NODE_LITERAL_UNDEFINED, "undefined"));
+
+  /* f = func |g| (x: i32): i32 { return g(x); };——匿名闭包字面量首赋值，
+     捕获表用声明层 FUNC_PARAMS 包装（与类型层 FUNC_CAPTURE 判等兼容） */
+  node_t *cl_params = create_func_params_node(a);
+  func_params_node_add_param(
+      cl_params,
+      make_named_param_of(a,
+                          make_node(CLUX_NODE_LITERAL_IDENTIFIER, "x"),
+                          make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *g_arg = make_node(CLUX_NODE_LITERAL_IDENTIFIER, "x");
+  node_t *g_call =
+      make_call_of(a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "g"), 1, &g_arg);
+  node_t *cl_ret = create_stmt_return_node(a);
+  stmt_return_node_set_value(cl_ret, g_call);
+  node_t *cl_body = create_stmt_block_node(a);
+  stmt_block_node_add_stmt(cl_body, cl_ret);
+  node_t *cl_captures = create_func_captures_node(a);
+  node_t *cl_cap_params = create_func_params_node(a);
+  func_params_node_add_param(
+      cl_cap_params,
+      make_named_param_of(a,
+                          make_node(CLUX_NODE_LITERAL_IDENTIFIER, "g"),
+                          make_i32_to_i32_type(a)));
+  func_captures_node_add_capture(cl_captures, cl_cap_params);
+  node_t *cl_decl =
+      make_func_decl_of(a,
+                        cl_captures,
+                        NULL,
+                        cl_params,
+                        NULL, /* 匿名闭包 */
+                        make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+                        cl_body);
+  node_t *assign = create_assign_node(a);
+  assign_node_set_left(assign, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "f"));
+  assign_node_set_symbol(assign, make_node(CLUX_NODE_SYMBOL, "="));
+  assign_node_set_value(assign, cl_decl);
+  node_t *assign_stmt = create_stmt_expr_node(a);
+  stmt_expr_node_set_expr(assign_stmt, assign);
+
+  node_t *block = create_stmt_block_node(a);
+  stmt_block_node_add_stmt(block, f_var);
+  stmt_block_node_add_stmt(
+      block, make_stmt_func_of(a, make_i32_identity_decl(a, "g")));
+  stmt_block_node_add_stmt(block, assign_stmt);
+  node_t *call_arg = make_node(CLUX_NODE_LITERAL_NUMERIC, "3");
+  node_t *f_call_node = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "f"), 1, &call_arg);
+  node_t *call_stmt = create_stmt_expr_node(a);
+  stmt_expr_node_set_expr(call_stmt, f_call_node);
+  stmt_block_node_add_stmt(block, call_stmt);
+
+  clux_value_t *result = exec_stmt_block(ctx, block);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(read_i32(result), 3);
+  delete_node(&block);
+}
+
+/* 场景: 模块级 func 相互递归天然成立（delta-spec 5.14 规则 6）——
+        顶层 f 先定义（体内自由名 g），g 后定义（体内自由名 f）；
+        无闭包捕获快照约束，调用期名字解析到模块级
+   预期: f(3) 经 g 的 ternary 递归折叠终止于 0 */
+TEST_F(ExecLiteralTest, ModuleLevelMutualRecursionWorksNaturally) {
+  /* func f(x: i32): i32 { return g(x); } */
+  node_t *f_params = create_func_params_node(a);
+  func_params_node_add_param(
+      f_params,
+      make_named_param_of(a,
+                          make_node(CLUX_NODE_LITERAL_IDENTIFIER, "x"),
+                          make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *g_arg = make_node(CLUX_NODE_LITERAL_IDENTIFIER, "x");
+  node_t *g_call =
+      make_call_of(a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "g"), 1, &g_arg);
+  node_t *f_ret = create_stmt_return_node(a);
+  stmt_return_node_set_value(f_ret, g_call);
+  node_t *f_body = create_stmt_block_node(a);
+  stmt_block_node_add_stmt(f_body, f_ret);
+  node_t *f_decl =
+      make_func_decl_of(a,
+                        NULL,
+                        NULL,
+                        f_params,
+                        make_node(CLUX_NODE_LITERAL_IDENTIFIER, "f"),
+                        make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+                        f_body);
+  /* func g(x: i32): i32 { return x > 0 ? f(x - 1) : x; } */
+  node_t *g_params = create_func_params_node(a);
+  func_params_node_add_param(
+      g_params,
+      make_named_param_of(a,
+                          make_node(CLUX_NODE_LITERAL_IDENTIFIER, "x"),
+                          make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *dec_arg = make_binary_of(a,
+                                   make_node(CLUX_NODE_LITERAL_IDENTIFIER, "x"),
+                                   make_node(CLUX_NODE_SYMBOL, "-"),
+                                   make_node(CLUX_NODE_LITERAL_NUMERIC, "1"));
+  node_t *f_call = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "f"), 1, &dec_arg);
+  node_t *cond = make_binary_of(a,
+                                make_node(CLUX_NODE_LITERAL_IDENTIFIER, "x"),
+                                make_node(CLUX_NODE_SYMBOL, ">"),
+                                make_node(CLUX_NODE_LITERAL_NUMERIC, "0"));
+  node_t *ternary = make_ternary_of(
+      a, cond, f_call, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "x"));
+  node_t *g_ret = create_stmt_return_node(a);
+  stmt_return_node_set_value(g_ret, ternary);
+  node_t *g_body = create_stmt_block_node(a);
+  stmt_block_node_add_stmt(g_body, g_ret);
+  node_t *g_decl =
+      make_func_decl_of(a,
+                        NULL,
+                        NULL,
+                        g_params,
+                        make_node(CLUX_NODE_LITERAL_IDENTIFIER, "g"),
+                        make_node(CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+                        g_body);
+
+  /* 模块级源码序：f 定义时 g 尚未声明——体内自由名不在此刻解析 */
+  node_t *f_stmt = make_stmt_func_of(a, f_decl);
+  clux_value_t *defined = exec_node(ctx, f_stmt);
+  ASSERT_NE(defined, nullptr);
+  ASSERT_FALSE(clux_value_is_error(defined)) << error_message_of(defined);
+  node_t *g_stmt = make_stmt_func_of(a, g_decl);
+  defined = exec_node(ctx, g_stmt);
+  ASSERT_NE(defined, nullptr);
+  ASSERT_FALSE(clux_value_is_error(defined)) << error_message_of(defined);
+
+  node_t *call_arg = make_node(CLUX_NODE_LITERAL_NUMERIC, "3");
+  node_t *f_call_node = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "f"), 1, &call_arg);
+  node_t *call_stmt = create_stmt_expr_node(a);
+  stmt_expr_node_set_expr(call_stmt, f_call_node);
+  clux_value_t *result = exec_node(ctx, call_stmt);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(read_i32(result), 0);
+  delete_node(&call_stmt);
+  delete_node(&g_stmt);
+  delete_node(&f_stmt);
+}
+
 /* 场景: 块内无体 func 语句 = 前向声明（delta-spec 5.14 规则 3）——
         仅安装签名，不报错；定义可在后续语句补完
    预期: 块成功执行，lookup f 得到 func 值（签名已就位） */

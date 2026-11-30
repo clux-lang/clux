@@ -22,7 +22,9 @@ test "Suite.Case" { assert(1 + 1 == 2); }
 - 变量：`var a: T;`（§3.4）；
 - 函数：无体形态 `func g(p: T): R;`（§3.3）；
 - 类型：无体类型语句，如 `struct B;` / `union U;` / `enum E: i32;` /
-  `type A;`，可携带泛型参数表（§3.5–§3.11）。
+  `type A;`（非泛型形态，§3.5–§3.11）。**泛型不可前向声明**：泛型模板
+  没有运行时地址，唯一消费通道是实例化，而实例化必须有体——无体泛型
+  声明（struct/func/interface/type 四通道）一律报错。
 
 无前向声明的前向引用一律报 `undeclared`（check / exec / comptime 三层
 行为一致）。模块级 `func` 相互递归天然成立（§3.3）；块级相互递归必须
@@ -61,7 +63,7 @@ func name(a: i32, b: str): bool {
 
 ```text
 func <name> [<generic-params>] ( <params> ) : <return-type> { <block> }   // 定义
-func <name> [<generic-params>] ( <params> ) : <return-type> ;             // 前向声明
+func <name> ( <params> ) : <return-type> ;                                // 前向声明（非泛型）
 ```
 
 - 参数写作 `name: type`；函数参数**没有默认值**（闭包的捕获列表可以写
@@ -72,7 +74,9 @@ func <name> [<generic-params>] ( <params> ) : <return-type> ;             // 前
   体；同名定义补完（签名不一致报错，重复定义报错）。声明后、定义前
   **调用合法**——静态层只交验签名，体执行延迟到运行期调用点；前向声明
   后全编译单元无定义由检查期报错。局部/嵌套 `func` 同理：块级相互递归
-  由显式前向声明表达。
+  由显式前向声明表达。**泛型函数不可前向声明**：泛型模板没有运行时
+  地址，唯一消费通道是实例化，而实例化必须有体——无体泛型声明
+  （`func g[T](x: T): T;`）报 "cannot be forward declared"。
 - **模块级相互递归天然成立**：模块级 `func` 定义 = 签名安装 + 体延迟
   执行，后定义的函数在运行期调用点可达——`func a() { b(); }` 与
   `func b() { a(); }` 无需前向声明。
@@ -262,11 +266,13 @@ struct User {
 - 嵌入：`...Base;`
 - 实现接口：`struct S implements I[S] & J[S] { ... }`
 - 泛型：`struct Box[T] { value: T; }`
-- **类型前向声明**：无体形态 `struct B;` / `struct B[T];` /
-  `struct Array[N: usize];`（无体 + 可选泛型参数表）注册不完整类型，
-  定义补完；声明后、定义前**指针位置可用**，值位置报 `incomplete
-  type`；声明与定义的泛型签名（元数/参数名/约束）必须一致，不一致报错；
+- **类型前向声明**：无体形态 `struct B;` 注册不完整类型，定义补完；
+  声明后、定义前**指针位置可用**，值位置报 `incomplete type`；
   前向声明后全编译单元无定义由检查期报错。
+- **泛型不可前向声明**：泛型模板没有运行时地址，唯一消费通道是
+  实例化，而实例化必须有体——无体泛型声明（`struct B[T];` /
+  `struct Array[N: usize];` 等）报 "cannot be forward declared"，
+  func/interface/type 泛型通道同此规则。
 - **自引用豁免（单语句内）**：struct 声明进入时先注册本名字的类型壳
   （不完整态）供成员引用——`struct S { next: *S; }` 指针自引用合法；
   值位置自引用（`s: S;` 成员）报 `incomplete type`。这是单条声明语句

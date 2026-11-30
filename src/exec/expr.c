@@ -42,6 +42,7 @@
 #include "parser/node_stmt_var.h"
 #include "parser/node_struct_decl.h"
 #include "parser/node_struct_member.h"
+#include "parser/node_stmt_type.h"
 #include "parser/node_subscript.h"
 #include "parser/node_rest.h"
 #include "parser/node_ternary.h"
@@ -814,8 +815,8 @@ clux_value_t *exec_func_decl_init_captures(clux_context_t *ctx,
    唯一通道），创建后从实例化 scope 按参名初始化绑定捕获。
    无体语句 = 前向声明（L 批，delta-spec 5.14 规则 3）：只安装签名
    （形参/返回/捕获类型），AST 挂无体声明节点，捕获快照推迟到定义点；
-   声明后定义前调用由 call 层 body 兜底报错。带体语句遇到同名前向声明
-   态绑定时走「定义补完」：校验签名一致后重挂定义 AST。 */
+   声明后定义前调用由 call 层 body 兜底报错。泛型不可前向声明（5.14
+   规则 4）：模板无运行时地址，唯一消费通道是实例化而实例化需要体。 */
 static clux_value_t *exec_func_decl_impl(clux_context_t *ctx,
                                          node_t *node,
                                          bool declare_named,
@@ -840,8 +841,20 @@ static clux_value_t *exec_func_decl_impl(clux_context_t *ctx,
         ctx, loc, "function declaration requires a name");
   }
   /* 泛型定义产 func 模板值（白皮书 §6.1）：data 存声明 AST 本身，
-     实例化通道取回后按下标实参在绑定环境内重执行。 */
+     实例化通道取回后按下标实参在绑定环境内重执行。泛型不可前向声明
+     （5.14 规则 4）：模板无运行时地址，唯一消费通道是实例化而实例化
+     需要体，无体声明无法被事实消费——语义层直接拒绝。 */
   if (func_decl_node_get_generics(node) && !binding_params) {
+    if (is_declaration) {
+      clux_value_t *fwd_fail = clux_context_create_error_message(
+          ctx,
+          node_get_location(name_node),
+          "generic '%s' cannot be forward declared: a generic can only be "
+          "consumed by instantiation, which requires a body",
+          name);
+      allocator_free(allocator, (void **)&name);
+      return fwd_fail;
+    }
     clux_value_t *template_value = clux_context_create_func_template(
         ctx, node, declare_named ? name : NULL, loc);
     allocator_free(allocator, (void **)&name);
@@ -1971,7 +1984,19 @@ static clux_value_t *exec_expr_interface_decl_impl(clux_context_t *ctx,
   }
   if (interface_decl_node_get_generics(node) && !is_instance) {
     /* 泛型定义产 type 模板值（白皮书 §6.1）：data 存声明 AST 本身，
-       实例化通道（generic.c）按下标实参在绑定环境内重执行。 */
+       实例化通道（generic.c）按下标实参在绑定环境内重执行。泛型不可
+       前向声明（5.14 规则 4）：模板无运行时地址，唯一消费通道是实例化
+       而实例化需要体，无体声明无法被事实消费——语义层直接拒绝。 */
+    if (!interface_decl_node_get_body(node)) {
+      clux_value_t *fwd_fail = clux_context_create_error_message(
+          ctx,
+          name_node ? node_get_location(name_node) : loc,
+          "generic '%s' cannot be forward declared: a generic can only be "
+          "consumed by instantiation, which requires a body",
+          type_name);
+      allocator_free(allocator, (void **)&name);
+      return fwd_fail;
+    }
     clux_value_t *template_value = clux_context_create_type_template(
         ctx, node, declare_named ? name : NULL, loc);
     allocator_free(allocator, (void **)&name);
@@ -2234,7 +2259,20 @@ static clux_value_t *exec_expr_struct_decl_impl(clux_context_t *ctx,
   /* 匿名 struct 合法：错误消息与引擎构造用关键字文本回退类型名。 */
   const char *type_name = name ? name : "struct";
   if (struct_decl_node_get_generics(node) && !is_instance) {
-    /* 泛型定义产 type 模板值（白皮书 §6.1）：data 存声明 AST 本身。 */
+    /* 泛型定义产 type 模板值（白皮书 §6.1）：data 存声明 AST 本身。
+       泛型不可前向声明（5.14 规则 4）：模板无运行时地址，唯一消费
+       通道是实例化而实例化需要体，无体声明无法被事实消费——语义层
+       直接拒绝。 */
+    if (!struct_decl_node_get_body(node)) {
+      clux_value_t *fwd_fail = clux_context_create_error_message(
+          ctx,
+          name_node ? node_get_location(name_node) : loc,
+          "generic '%s' cannot be forward declared: a generic can only be "
+          "consumed by instantiation, which requires a body",
+          type_name);
+      allocator_free(allocator, (void **)&name);
+      return fwd_fail;
+    }
     clux_value_t *template_value = clux_context_create_type_template(
         ctx, node, declare_named ? name : NULL, loc);
     allocator_free(allocator, (void **)&name);

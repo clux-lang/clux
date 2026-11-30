@@ -249,15 +249,20 @@ clux_value_t *exec_stmt_type(clux_context_t *ctx, node_t *node) {
        未 seal，指针位置可用，值位置由 seal 门禁拒绝）+ alias 占位标记；
        定义语句 type A = S; 经 alias_placeholder_lookup 命中占位原地补完。
        create_type_value 内部 define（重复名报 duplicate declaration）。
-       泛型无体声明仍走下方模板通道（名字 + 元数即注册形态）。 */
+       泛型不可前向声明：模板无运行时地址，唯一消费通道是实例化而
+       实例化需要体，无体声明无法被事实消费——语义层直接拒绝。 */
     if (stmt_type_node_get_generics(node)) {
       allocator_t *generic_allocator = clux_context_get_allocator(ctx);
       char *generic_name =
           location_get(node_get_location(name_node), generic_allocator);
-      clux_value_t *template_value = clux_context_create_type_template(
-          ctx, node, generic_name, node_get_location(node));
+      clux_value_t *fwd_fail = clux_context_create_error_message(
+          ctx,
+          node_get_location(node),
+          "generic '%s' cannot be forward declared: a generic can only be "
+          "consumed by instantiation, which requires a body",
+          generic_name);
       allocator_free(generic_allocator, (void **)&generic_name);
-      return template_value;
+      return fwd_fail;
     }
     allocator_t *allocator = clux_context_get_allocator(ctx);
     char *name = location_get(node_get_location(name_node), allocator);

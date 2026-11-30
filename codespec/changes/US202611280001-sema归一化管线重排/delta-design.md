@@ -295,13 +295,20 @@ check-1 保留装饰器表达式的签名演算（包装后类型供名字登记
   改报 undeclared；单语句自引用（`var a: *i32 = a.&;`，须带类型标注，
   C `int *a = &a;` 对应物）名字注册先行维持合法；
 - **类型自引用**：struct/union/enum 声明语句内名字壳预注册（非跨语句提升）；
-- **类型前向声明（2026-11-29 补充裁决）**：无体类型语句即类型前向声明，
-  **可携带泛型参数**——`struct B;` / `struct B[T];` / `struct Array
-  [N: usize];` / `union U;` / `enum E: i32;`（enum 前向声明必须携带
-  底层类型，2026-11-29 定夺）/ `type A;`。声明注册名字 +
-  泛型元数/参数壳的不完整类型（声明后定义前仅指针位置可用，值位置报
-  incomplete type）；声明与定义的泛型签名（元数/参数名/约束）必须一致；
-  声明后无定义由检查期报 no definition（与无体 func 同构）。
+- **类型前向声明（2026-11-29 补充裁决；泛型部分 2026-11-30 修订推翻）**：
+  无体类型语句即类型前向声明——`struct B;` / `union U;` /
+  `enum E: i32;`（enum 前向声明必须携带底层类型，2026-11-29 定夺）/
+  `type A;`。声明注册名字 + 未定局壳的不完整类型（声明后定义前仅指针
+  位置可用，值位置报 incomplete type）；声明后无定义由检查期报
+  no definition（与无体 func 同构）。
+- **泛型不可前向声明（2026-11-30 用户裁决，推翻同日的"定义补完"初版）**：
+  前向声明的可消费性依赖实体有运行时地址——func 声明可被调用消费、
+  type 声明可被标注消费；泛型模板没有地址，唯一消费方式是实例化而
+  实例化必须有体。无体泛型声明（struct/func/interface/type 四通道）
+  在 exec 语义层直接报 "generic '%s' cannot be forward declared: a
+  generic can only be consumed by instantiation, which requires a
+  body"；初版实现的 probe 补完链路（exec_template_completion_probe +
+  clux_template_set_ast）已拆除。
 
 **类型递归是前向声明需求的另一半（补充裁决动因）**：递归不只发生在函数
 （相互递归 func），更大量发生在类型层——跨语句类型相互递归
@@ -352,14 +359,15 @@ comptime if/foreach 不产生作用域（臂拼接升模块级），提升预注
    声明安装不完整类型；comptime var 声明形态（登记类型不折叠）与定义
    形态求值分离；编译期 TDZ 检查（声明后定义前引用报错）；
 5. **whitepaper**：声明/作用域章节改版（声明定义分离、严格源码序、
-   前向声明含类型前向声明与泛型参数形态、块级提升废除）；
+   前向声明含类型前向声明形态、块级提升废除；泛型不可前向声明）；
 6. **测试面**：依赖隐式前向可见的 test_exec 用例补显式声明；§8.15
    用例改写（`ModuleVarAddrOfForwardReferenceIsAccepted` → 无声明报
    undeclared + 补 `var b: i32;` 声明后通过两形态；
    `ModuleVarAddrOfCyclesStayUntyped` → 互引用指针模式报 undeclared）；
    新增
    5.14 全部验收条件用例（含类型前向声明四条：B 无声明 undeclared /
-   声明后通过 / 泛型签名不一致报错 / 声明无定义报错）；全量绿 +
+   声明后通过 / 泛型无体声明报 cannot be forward declared /
+   声明无定义报错）；全量绿 +
    ASAN 纪律不变。
 
 **风险与缓解**：
@@ -369,7 +377,7 @@ comptime if/foreach 不产生作用域（臂拼接升模块级），提升预注
 | 隐式前向可见依赖面摸底不全（测试大面积红） | L 批第一步 grep 摸底块提升行为依赖用例清单，逐类改写非一刀切 |
 | union/struct 自引用断裂 | 类型壳注册（声明进入时）先行实装验证，再删 pass 1a |
 | 无体语句与 parser 残缺容错节点 AST 同形混淆 | 语义按"块语句位无体 func/类型 = 声明"定界；残缺节点防御报错路径保留 |
-| 类型前向声明与泛型定义的签名校验遗漏（元数/参数名/约束） | 声明-定义签名一致性单独用例钉死（含参数包与默认值边界——与 T4 泛型物化协议对齐，冲突提出） |
+| 泛型前向声明误开通用消费通道（实例化缺体崩溃） | 2026-11-30 修订：无体泛型四通道（struct/func/interface/type）语义层直接报错，不做定义补完（消费依赖地址原理见 2.10）；报错文案单测钉死 |
 | 声明/定义分离后 old 链与 exec 行为短暂不一致 | L 批内 exec 与旧 sema/check 同步改（旧链自洽保持到 T12 切换） |
 
 ---
