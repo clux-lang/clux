@@ -298,11 +298,18 @@ TEST(LocationSyntheticTest, MarkPropagatesByValueCopy) {
 TEST(PipelineGoldenTest, PhaseAKeepShapeGoldenSmoke) {
   golden_env_t env;
   golden_env_create(&env);
-  /* T7a 起取挂载形态：函数名 $f$N + 字面量 var 显式化（$ 合成名
-     不可再解析，func 用例关 roundtrip）。 */
+  /* T7 起取 N2 退化形态：模块级零捕获函数同退化（var + struct +
+     callee 三件套，$callee 首字段）；$ 合成名不可再解析，关
+     roundtrip。 */
   golden_pass(&env,
               "func main(): void { var x = 1; }\n",
-              "func $f$1(): void {\n  var x: i32 = 1i32;\n}\n",
+              "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> void;\n"
+              "}\n"
+              "func $f$1($env: *$closure$1): void {\n"
+              "  var x: i32 = 1i32;\n"
+              "}\n",
               7,
               /*roundtrip=*/false);
   golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", 3);

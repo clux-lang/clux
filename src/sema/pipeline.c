@@ -100,7 +100,12 @@ char *pass_synth_name(pass_ctx_t *ctx, const char *prefix) {
   if (written <= 0 || (size_t)written >= sizeof(buf)) {
     return NULL;
   }
-  char *name = pass_arena_alloc(ctx->arena, (size_t)written + 1);
+  /* 合成名文本被树上 loc 跨 pass 借用（N1 产物叶等），pass arena 在
+     链交替中被销毁 → 须投 mount_arena 跨 pass 存活至输出期消解
+     （pa_ident_leaf 同款通道协议；ctx->sema 缺席时兜底本 pass arena）。 */
+  pass_arena_t *text_arena =
+      (ctx->sema && ctx->sema->mount_arena) ? ctx->sema->mount_arena : ctx->arena;
+  char *name = pass_arena_alloc(text_arena, (size_t)written + 1);
   if (!name) {
     return NULL;
   }

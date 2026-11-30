@@ -60,7 +60,13 @@ static node_t *n1_text_node(n1_env_t *env,
                             const char *text,
                             const location_t *ref) {
   size_t len = strlen(text);
-  char *owned = (char *)pass_arena_alloc(env->ctx->arena, len + 1);
+  /* 文本投 sema mount_arena：树上 loc offset 是文本指针，pass arena
+     在链交替中被销毁，挂载文本须跨 pass 存活至输出期（pa_ident_leaf
+     同款通道协议；ctx->sema 缺席时兜底本 pass arena）。 */
+  pass_arena_t *text_arena = (env->ctx->sema && env->ctx->sema->mount_arena)
+                                 ? env->ctx->sema->mount_arena
+                                 : env->ctx->arena;
+  char *owned = (char *)pass_arena_alloc(text_arena, len + 1);
   if (!owned) {
     return NULL;
   }

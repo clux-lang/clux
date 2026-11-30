@@ -24,7 +24,9 @@
 
 #include "parser/node_call.h"
 #include "parser/node_construct.h"
+#include "parser/node_func_capture.h"
 #include "parser/node_func_decl.h"
+#include "parser/node_func_param.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_var.h"
 
@@ -371,6 +373,49 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
      表达式不改写），嵌套函数键由此逐层累积。 */
   if (mnt_push_frame(m, key) != 0) {
     return -1;
+  }
+  /* 捕获名/形参名登记为体帧遮蔽绑定——同名函数被内层形参/捕获遮蔽时
+     callee 不改写（N2 条目/捕获文本匹配正确性的前置）。仅用户源码名。 */
+  node_t *captures = func_decl_node_get_captures(decl);
+  for (size_t idx = 0;
+       captures && idx < func_captures_node_get_capture_count(captures);
+       idx++) {
+    node_t *cap = func_captures_node_get_capture(captures, idx);
+    node_t *cap_name = cap ? func_capture_node_get_name(cap) : NULL;
+    if (cap_name && mnt_is_name_form(cap_name)) {
+      text = mnt_leaf_text(m, cap_name);
+      if (!text) {
+        mnt_pop_frame(m);
+        return -1;
+      }
+      int plain = strchr(text, '$') == NULL;
+      if (plain && mnt_register(m, text, NULL) != 0) {
+        allocator_free(m->scratch, (void **)&text);
+        mnt_pop_frame(m);
+        return -1;
+      }
+      allocator_free(m->scratch, (void **)&text);
+    }
+  }
+  node_t *params = func_decl_node_get_params(decl);
+  for (size_t idx = 0; params && idx < func_params_node_get_param_count(params);
+       idx++) {
+    node_t *param = func_params_node_get_param(params, idx);
+    node_t *param_name = param ? func_param_node_get_name(param) : NULL;
+    if (param_name && mnt_is_name_form(param_name)) {
+      text = mnt_leaf_text(m, param_name);
+      if (!text) {
+        mnt_pop_frame(m);
+        return -1;
+      }
+      int plain = strchr(text, '$') == NULL;
+      if (plain && mnt_register(m, text, NULL) != 0) {
+        allocator_free(m->scratch, (void **)&text);
+        mnt_pop_frame(m);
+        return -1;
+      }
+      allocator_free(m->scratch, (void **)&text);
+    }
   }
   rc = mnt_visit_children(m, node);
   mnt_pop_frame(m);

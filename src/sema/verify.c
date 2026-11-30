@@ -5,6 +5,7 @@
 #include "parser/node_stmt_type.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_func_decl.h"
+#include "parser/node_func_capture.h"
 #include "parser/node_stmt_struct.h"
 #include "parser/node_struct_decl.h"
 #include "parser/node_stmt_union.h"
@@ -237,6 +238,40 @@ static int verify_n1_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
+/* N2 出口细则（T7，delta-spec 5.15）：全树任意 STMT_FUNC 的
+   FUNC_DECL 不再携带捕获表——闭包已退化为 env+callee 平面形态
+   （$closure 协议吸收为 id 体系，capture_count>0 即违约）。 */
+static int scan_capture_residue(node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_STMT_FUNC) {
+    node_t *decl = stmt_func_node_get_func_decl(node);
+    node_t *captures = decl ? func_decl_node_get_captures(decl) : NULL;
+    if (captures && func_captures_node_get_capture_count(captures) > 0) {
+      return 1;
+    }
+  }
+  size_t count = vec_get_size(node_get_children(node));
+  for (size_t idx = 0; idx < count; idx++) {
+    if (scan_capture_residue(node_get_child(node, idx))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int verify_n2_exit(node_t *tree) {
+  int root = verify_root_form(tree);
+  if (root != PASS_VERIFY_OK) {
+    return root;
+  }
+  if (scan_capture_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  return PASS_VERIFY_OK;
+}
+
 /* 显式化出口细则（T7a，delta-spec 5.15）：STMT_VAR 的 VALUE 为
    布尔/数值字面量 ⇒ TYPE 槽非空（挂载器已回填；字面量后缀补齐只在
    推断路径发生——显式类型 + 无后缀数值是合法输入，后缀完整性不是
@@ -295,7 +330,7 @@ static const pass_verify_fn g_pass_verify[] = {
                             （T2/T3）+ 无未物化泛型使用点（T4）+
                             字面量初值 var 全显式化（T7a）*/
     verify_n1_exit,      /* N1: 无 DEFER/FOREACH 语法节点（T6） */
-    verify_root_form,    /* N2: +闭包仅存 env+callee 平面形态（T7） */
+    verify_n2_exit,      /* N2: +闭包仅存 env+callee 平面形态（T7） */
     verify_root_form,    /* N3: +模块作用域外无局部类型/函数声明（T8） */
     verify_root_form,    /* N4: +无 member_call（T9） */
     verify_root_form,    /* N5: +无匿名构造（T9） */
