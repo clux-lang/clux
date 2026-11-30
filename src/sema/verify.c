@@ -303,6 +303,44 @@ static int scan_var_unexplicit(node_t *node) {
   return 0;
 }
 
+/* N3 出口细则（T8，delta-spec 6.7/5.12）：模块作用域外无局部类型/
+   函数声明——函数体内（含模块级 struct 方法体，in_func=1）出现
+   STMT_FUNC 或类型声明（struct/union/enum/bitfield/interface/type）
+   即违约（提升项已孤立移动至模块级，方法本体随 struct 留原地；扫描
+   判定与 N3 收集器对偶：STMT_FUNC 切换体内域）。局部 var 不在列。 */
+static int scan_local_decl(node_t *node, int in_func) {
+  if (!node) {
+    return 0;
+  }
+  node_kind_t kind = node_get_kind(node);
+  if (in_func &&
+      (kind == CLUX_NODE_STMT_FUNC || kind == CLUX_NODE_STMT_STRUCT ||
+       kind == CLUX_NODE_STMT_UNION || kind == CLUX_NODE_STMT_ENUM ||
+       kind == CLUX_NODE_STMT_BITFIELD || kind == CLUX_NODE_STMT_INTERFACE ||
+       kind == CLUX_NODE_STMT_TYPE)) {
+    return 1;
+  }
+  int child_in_func = in_func || kind == CLUX_NODE_STMT_FUNC;
+  size_t count = vec_get_size(node_get_children(node));
+  for (size_t idx = 0; idx < count; idx++) {
+    if (scan_local_decl(node_get_child(node, idx), child_in_func)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int verify_n3_exit(node_t *tree) {
+  int root = verify_root_form(tree);
+  if (root != PASS_VERIFY_OK) {
+    return root;
+  }
+  if (scan_local_decl(tree, 0)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  return PASS_VERIFY_OK;
+}
+
 static int verify_phase_a_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
@@ -331,7 +369,7 @@ static const pass_verify_fn g_pass_verify[] = {
                             字面量初值 var 全显式化（T7a）*/
     verify_n1_exit,      /* N1: 无 DEFER/FOREACH 语法节点（T6） */
     verify_n2_exit,      /* N2: +闭包仅存 env+callee 平面形态（T7） */
-    verify_root_form,    /* N3: +模块作用域外无局部类型/函数声明（T8） */
+    verify_n3_exit,      /* N3: +模块作用域外无局部类型/函数声明（T8） */
     verify_root_form,    /* N4: +无 member_call（T9） */
     verify_root_form,    /* N5: +无匿名构造（T9） */
     verify_root_form,    /* 检查期: +名字/类型/DFA 检查零错误（T5/T11） */

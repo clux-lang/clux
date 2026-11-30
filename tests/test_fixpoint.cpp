@@ -47,6 +47,51 @@ TEST(FixpointTableTest, NamedTypeUsesNameAsId) {
   golden_env_destroy(&env);
 }
 
+/* 深块同名按序定夺（N3 通道，delta-spec 5.12.1 规则 2）：同 id 多条目
+   时 set_display 只命中首个，set_type_display_nth 按表序第 nth 次出现
+   定夺；越界/未命中返回 -1 不动表。 */
+TEST(FixpointTableTest, SetTypeDisplayNthDisambiguates) {
+  golden_env_t env;
+  golden_env_create(&env);
+  clux_type_t *s1 =
+      create_clux_type(env.a, CLUX_TYPE_STRUCT, "S", 8, 8, nullptr);
+  clux_type_t *s2 =
+      create_clux_type(env.a, CLUX_TYPE_STRUCT, "S", 8, 8, nullptr);
+  ASSERT_NE(s1, nullptr);
+  ASSERT_NE(s2, nullptr);
+  /* 两对象两登记：同 id "S" 两条目，表序 = 登记序。 */
+  sema_fixpoint_t *fp = sema_get_fixpoint(env.sema);
+  ASSERT_NE(fp, nullptr);
+  EXPECT_STREQ(sema_fixpoint_type_id(fp, s1), "S");
+  EXPECT_STREQ(sema_fixpoint_type_id(fp, s2), "S");
+  sema_fixpoint_type_t *first[2] = {nullptr, nullptr};
+  size_t count = 0;
+  for (size_t idx = 0; idx < vec_get_size(fp->types) && count < 2; idx++) {
+    sema_fixpoint_type_t *entry =
+        (sema_fixpoint_type_t *)vec_get(fp->types, idx);
+    if (entry && strcmp(entry->id, "S") == 0) {
+      first[count++] = entry;
+    }
+  }
+  ASSERT_EQ(count, 2u);
+  /* 按序定夺：nth=0 命中首个，nth=1 命中第二个，find 恒首个。 */
+  EXPECT_EQ(sema_fixpoint_set_type_display_nth(fp, "S", 0, "S$1"), 0);
+  EXPECT_EQ(sema_fixpoint_set_type_display_nth(fp, "S", 1, "S$2"), 0);
+  EXPECT_STREQ(first[0]->display, "S$1");
+  EXPECT_STREQ(first[1]->display, "S$2");
+  sema_fixpoint_type_t *found = sema_fixpoint_find_type(fp, "S");
+  ASSERT_NE(found, nullptr);
+  EXPECT_STREQ(found->display, "S$1");
+  /* 越界 nth / 未命中 id 返回 -1 不动表。 */
+  EXPECT_EQ(sema_fixpoint_set_type_display_nth(fp, "S", 2, "S$3"), -1);
+  EXPECT_EQ(sema_fixpoint_set_type_display_nth(fp, "nope", 0, "X"), -1);
+  EXPECT_STREQ(first[1]->display, "S$2");
+
+  delete_clux_type(&s1);
+  delete_clux_type(&s2);
+  golden_env_destroy(&env);
+}
+
 TEST(FixpointTableTest, UnnamedTypeTakesSequenceId) {
   golden_env_t env;
   golden_env_create(&env);

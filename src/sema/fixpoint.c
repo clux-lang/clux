@@ -175,6 +175,33 @@ int sema_fixpoint_set_display(sema_fixpoint_t *fp,
   return -1;
 }
 
+int sema_fixpoint_set_type_display_nth(sema_fixpoint_t *fp,
+                                       const char *id,
+                                       size_t nth,
+                                       const char *display) {
+  if (!fp->allocator || !id || !display) {
+    return -1;
+  }
+  size_t seen = 0;
+  for (size_t idx = 0; idx < vec_get_size(fp->types); idx++) {
+    sema_fixpoint_type_t *entry =
+        (sema_fixpoint_type_t *)vec_get(fp->types, idx);
+    if (strcmp(entry->id, id) == 0) {
+      if (seen == nth) {
+        char *owned = fp_dup(fp->allocator, display);
+        if (!owned) {
+          return -1;
+        }
+        allocator_free(fp->allocator, (void **)&entry->display);
+        entry->display = owned;
+        return 0;
+      }
+      seen++;
+    }
+  }
+  return -1;
+}
+
 const char *sema_fixpoint_display(const sema_fixpoint_t *fp, const char *id) {
   if (!fp->allocator || !id) {
     return NULL;

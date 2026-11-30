@@ -65,6 +65,14 @@ int sema_fixpoint_set_display(sema_fixpoint_t *fp,
                               const char *id,
                               const char *display);
 const char *sema_fixpoint_display(const sema_fixpoint_t *fp, const char *id);
+
+/* 按 id 第 nth 次出现（0 基，表序 = 登记序 = 树先序）定夺类型条目展示
+   名：深块同名提升的按序消歧通道（N3，delta-spec 5.12.1——同 id 多
+   条目时按 id 的 set_display 只能命中首个）。未命中返回 -1。 */
+int sema_fixpoint_set_type_display_nth(sema_fixpoint_t *fp,
+                                       const char *id,
+                                       size_t nth,
+                                       const char *display);
 #ifdef __cplusplus
 }
 #endif
