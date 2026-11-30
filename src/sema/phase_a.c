@@ -748,16 +748,21 @@ static char *pa_dup_text(allocator_t *channel, const char *text) {
   return out;
 }
 
-/* 实例名/合成名字叶（进树终态）：文本经 pass_arena_alloc（与固化树
-   同生灭，永不 free）；loc 借 ref 的 line/col/filename + synthetic
+/* 实例名/合成名字叶（进树终态）：文本投 sema mount_arena（树上 loc
+   offset 是文本指针，pass arena 在链交替中被销毁，挂载文本须跨 pass
+   存活至输出期；ctx->sema 缺席时兜底本 pass arena，永不 free）；loc
+   借 ref 的 line/col/filename + offset 指向 arena 文本 + synthetic
    标记（unparse 按区间原文输出 roundtrip 成立，check '$' 检查豁免，
    对齐 render_literal 先例）。节点本体走调用方通道。 */
-static node_t *pa_ident_leaf(pass_ctx_t *ctx,
-                             allocator_t *channel,
-                             const char *text,
-                             const location_t *ref) {
+node_t *pa_ident_leaf(pass_ctx_t *ctx,
+                      allocator_t *channel,
+                      const char *text,
+                      const location_t *ref) {
   size_t len = strlen(text);
-  char *owned = pass_arena_alloc(ctx->arena, len + 1);
+  pass_arena_t *text_arena = (ctx->sema && ctx->sema->mount_arena)
+                                 ? ctx->sema->mount_arena
+                                 : ctx->arena;
+  char *owned = pass_arena_alloc(text_arena, len + 1);
   node_t *node =
       owned ? create_node(channel, CLUX_NODE_LITERAL_IDENTIFIER) : NULL;
   if (!owned || !node) {
@@ -2014,6 +2019,13 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
      即失败——固化树内存归本 pass arena（门面 free no-op），失败路径
      不逐节点销毁，由 runner 销毁 arena 接管。 */
   if (check1_run(ctx->sema, out) != 0 || clux_context_diag_has_error(engine)) {
+    goto fail;
+  }
+
+  /* ⑧ T7a 收尾挂载（2.11）：check-1 成功后对固化树先序遍历——TYPE 槽
+     回填显式化（§2.8）、函数定义名挂 $f$N、CALL callee 命中解析换 id
+     叶。失败即 fail（固化树随 arena 销毁，同上）。 */
+  if (phase_a_mount_ids(ctx, out) != 0) {
     goto fail;
   }
 

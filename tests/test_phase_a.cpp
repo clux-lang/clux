@@ -7,7 +7,10 @@
    块/元素引用折叠/tuple 校验）/ 普通 var 装饰器材质化（func 包装/
    标记透传/链式/局部/TDZ 静默消费/求值失败报错）/ verify 出口
    契约（pass_verify(1) 无 comptime 构造残留）。
-   文本→文本 golden 走 sema_golden.h（roundtrip 幂等内建）。 */
+   文本→文本 golden 走 sema_golden.h（roundtrip 幂等内建）。
+   T7a 起 golden 取挂载后形态（§2.8/2.11）：var TYPE 槽回填 + 无后缀
+   整数补 i32 后缀 + 具名函数定义名 $f$N + callee 命中改写；期望含
+   $f$N（lexer 禁 $ 首字符）的用例 roundtrip=false。 */
 #include "sema_golden.h"
 
 #include "core/location.h"
@@ -21,7 +24,7 @@ TEST(PhaseAGoldenTest, FoldsNumericComptimeVar) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(
-      &env, "comptime var x = 1 + 2;\nvar y = x;\n", "var y = 3i32;\n", 1);
+      &env, "comptime var x = 1 + 2;\nvar y = x;\n", "var y: i32 = 3i32;\n", 1);
   golden_env_destroy(&env);
 }
 
@@ -30,7 +33,7 @@ TEST(PhaseAGoldenTest, FoldsBooleanComptimeVar) {
   golden_env_create(&env);
   golden_pass(&env,
               "comptime var b = true;\nvar z = b;\nvar w = false;\n",
-              "var z = true;\nvar w = false;\n",
+              "var z: bool = true;\nvar w: bool = false;\n",
               1);
   golden_env_destroy(&env);
 }
@@ -38,8 +41,10 @@ TEST(PhaseAGoldenTest, FoldsBooleanComptimeVar) {
 TEST(PhaseAGoldenTest, FoldsStringComptimeVar) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(
-      &env, "comptime var s = \"hi\";\nvar t = s;\n", "var t = \"hi\";\n", 1);
+  golden_pass(&env,
+              "comptime var s = \"hi\";\nvar t = s;\n",
+              "var t: str = \"hi\";\n",
+              1);
   golden_env_destroy(&env);
 }
 
@@ -49,8 +54,9 @@ TEST(PhaseAGoldenTest, FoldsFuncCallComptimeVar) {
   golden_pass(&env,
               "func two(): i32 { return 2; }\ncomptime var v = two();\n"
               "var w = v;\n",
-              "func two(): i32 {\n  return 2;\n}\nvar w = 2i32;\n",
-              1);
+              "func $f$1(): i32 {\n  return 2;\n}\nvar w: i32 = 2i32;\n",
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -60,7 +66,7 @@ TEST(PhaseAGoldenTest, FoldsChainedComptimeVars) {
   golden_env_create(&env);
   golden_pass(&env,
               "comptime var a = 2;\ncomptime var b = a * 3;\nvar c = b;\n",
-              "var c = 6i32;\n",
+              "var c: i32 = 6i32;\n",
               1);
   golden_env_destroy(&env);
 }
@@ -71,8 +77,10 @@ TEST(PhaseAGoldenTest, KeepsNonComptimeNames) {
   golden_env_create(&env);
   golden_pass(&env,
               "var keep = 1;\nfunc f(p: i32): i32 { return p; }\n",
-              "var keep = 1;\nfunc f(p: i32): i32 {\n  return p;\n}\n",
-              1);
+              "var keep: i32 = 1i32;\nfunc $f$1(p: i32): i32 {\n"
+              "  return p;\n}\n",
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -180,7 +188,7 @@ TEST(PhaseAGoldenTest, FoldsComptimeVarDeclDefPair) {
   golden_env_create(&env);
   golden_pass(&env,
               "comptime var a: i32;\ncomptime var a = 41 + 1;\nvar u = a;\n",
-              "var u = 42i32;\n",
+              "var u: i32 = 42i32;\n",
               1);
   golden_env_destroy(&env);
 }
@@ -191,12 +199,15 @@ TEST(PhaseAGoldenTest, FoldsComptimeVarDeclDefPair) {
 TEST(PhaseAGoldenTest, KeepsFuncAndTypeDeclDefPairs) {
   golden_env_t env;
   golden_env_create(&env);
+  /* 声明壳不挂载（名保 f），定义挂 $f$1（§2.11）。 */
   golden_pass(&env,
               "func f(x: i32): i32;\nfunc f(x: i32): i32 { return x; }\n"
               "type T;\ntype T = i32;\n",
-              "func f(x: i32): i32;\nfunc f(x: i32): i32 {\n  return x;\n}\n"
+              "func f(x: i32): i32;\nfunc $f$1(x: i32): i32 {\n"
+              "  return x;\n}\n"
               "type T;\ntype T = i32;\n",
-              1);
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -302,11 +313,12 @@ TEST(PhaseAProductTest, FoldedLiteralIsSyntheticAndContractClean) {
   golden_env_destroy(&env);
 }
 
-/* 折叠期望：var y = 1i32;（数值字面量带类型后缀，render 算法） */
+/* 折叠期望：var y: i32 = 1i32;（数值字面量带类型后缀 + TYPE 槽回填） */
 TEST(PhaseAProductTest, FoldedNumericHasTypeSuffix) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env, "comptime var x = 1;\nvar y = x;\n", "var y = 1i32;\n", 1);
+  golden_pass(
+      &env, "comptime var x = 1;\nvar y = x;\n", "var y: i32 = 1i32;\n", 1);
   golden_env_destroy(&env);
 }
 
@@ -318,7 +330,7 @@ TEST(PhaseAComptimeIfTest, SplicesTrueArmAtTopLevel) {
   golden_env_create(&env);
   golden_pass(&env,
               "comptime if (true) {\n  var a = 1;\n}\nvar b = 2;\n",
-              "var a = 1;\nvar b = 2;\n",
+              "var a: i32 = 1i32;\nvar b: i32 = 2i32;\n",
               1);
   golden_env_destroy(&env);
 }
@@ -329,7 +341,7 @@ TEST(PhaseAComptimeIfTest, RemovesFalseArmWithoutElse) {
   golden_env_create(&env);
   golden_pass(&env,
               "comptime if (false) {\n  var a = 1;\n}\nvar b = 2;\n",
-              "var b = 2;\n",
+              "var b: i32 = 2i32;\n",
               1);
   golden_env_destroy(&env);
 }
@@ -341,7 +353,7 @@ TEST(PhaseAComptimeIfTest, SplicesElseArmAtTopLevel) {
   golden_pass(
       &env,
       "comptime if (false) {\n  var a = 1;\n} else {\n  var b = 2;\n}\n",
-      "var b = 2;\n",
+      "var b: i32 = 2i32;\n",
       1);
   golden_env_destroy(&env);
 }
@@ -353,7 +365,7 @@ TEST(PhaseAComptimeIfTest, ResolvesElseIfChain) {
   golden_pass(&env,
               "comptime if (false) {\n  var a = 1;\n} else if (true) {\n"
               "  var b = 2;\n} else {\n  var c = 3;\n}\n",
-              "var b = 2;\n",
+              "var b: i32 = 2i32;\n",
               1);
   golden_env_destroy(&env);
 }
@@ -365,8 +377,9 @@ TEST(PhaseAComptimeIfTest, InterleavesArmDeclsAndComptimeVars) {
   golden_pass(&env,
               "comptime if (true) {\n  func f(): i32 { return 1; }\n"
               "  comptime var v = f();\n}\nvar w = v;\n",
-              "func f(): i32 {\n  return 1;\n}\nvar w = 1i32;\n",
-              1);
+              "func $f$1(): i32 {\n  return 1;\n}\nvar w: i32 = 1i32;\n",
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -377,7 +390,7 @@ TEST(PhaseAComptimeIfTest, ResolvesConditionFromComptimeVar) {
   golden_pass(&env,
               "comptime var enable = false;\ncomptime if (enable) {\n"
               "  var a = 1;\n}\nvar b = 2;\n",
-              "var b = 2;\n",
+              "var b: i32 = 2i32;\n",
               1);
   golden_env_destroy(&env);
 }
@@ -389,8 +402,9 @@ TEST(PhaseAComptimeIfTest, KeepsArmBlockInFunctionBody) {
   golden_pass(&env,
               "func g(): i32 {\n  comptime if (true) {\n    return 1;\n  }\n"
               "  return 2;\n}\n",
-              "func g(): i32 {\n  {\n    return 1;\n  }\n  return 2;\n}\n",
-              1);
+              "func $f$1(): i32 {\n  {\n    return 1;\n  }\n  return 2;\n}\n",
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -401,8 +415,9 @@ TEST(PhaseAComptimeIfTest, RemovesNestedFalseArm) {
   golden_pass(&env,
               "func g(): i32 {\n  comptime if (false) {\n    return 1;\n  }\n"
               "  return 2;\n}\n",
-              "func g(): i32 {\n  return 2;\n}\n",
-              1);
+              "func $f$1(): i32 {\n  return 2;\n}\n",
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -414,8 +429,9 @@ TEST(PhaseAComptimeIfTest, ResolvesNestedElseIfChain) {
               "func g(): i32 {\n  comptime if (1 > 2) {\n    return 1;\n"
               "  } else if (2 > 1) {\n    return 2;\n  } else {\n"
               "    return 3;\n  }\n}\n",
-              "func g(): i32 {\n  {\n    return 2;\n  }\n}\n",
-              1);
+              "func $f$1(): i32 {\n  {\n    return 2;\n  }\n}\n",
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -428,7 +444,8 @@ TEST(PhaseAComptimeForeachTest, WrapsTopLevelExpansionInBlock) {
   golden_env_create(&env);
   golden_pass(&env,
               "comptime foreach (var x of <1, 2>) {\n  var y = x;\n}\n",
-              "{\n  {\n    var y = 1;\n  }\n  {\n    var y = 2;\n  }\n}\n",
+              "{\n  {\n    var y: i32 = 1i32;\n  }\n  {\n"
+              "    var y: i32 = 2i32;\n  }\n}\n",
               1);
   golden_env_destroy(&env);
 }
@@ -440,9 +457,10 @@ TEST(PhaseAComptimeForeachTest, ExpandsNestedIntoSiblingBlocks) {
   golden_pass(&env,
               "func g(): i32 {\n  comptime foreach (var x of <1, 2>) {\n"
               "    var y = x;\n  }\n  return 3;\n}\n",
-              "func g(): i32 {\n  {\n    var y = 1;\n  }\n  {\n"
-              "    var y = 2;\n  }\n  return 3;\n}\n",
-              1);
+              "func $f$1(): i32 {\n  {\n    var y: i32 = 1i32;\n  }\n  {\n"
+              "    var y: i32 = 2i32;\n  }\n  return 3;\n}\n",
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -453,7 +471,8 @@ TEST(PhaseAComptimeForeachTest, FoldsComptimeVarElement) {
   golden_pass(&env,
               "comptime var t = 2;\ncomptime foreach (var x of <1, t>) {\n"
               "  var y = x;\n}\n",
-              "{\n  {\n    var y = 1;\n  }\n  {\n    var y = 2i32;\n  }\n}\n",
+              "{\n  {\n    var y: i32 = 1i32;\n  }\n  {\n"
+              "    var y: i32 = 2i32;\n  }\n}\n",
               1);
   golden_env_destroy(&env);
 }
@@ -537,9 +556,10 @@ TEST(PhaseADecoratorTest, RewritesValueWithFuncDecorator) {
   golden_pass(
       &env,
       "func twice(n: i32): i32 { return n * 2; }\n[[twice]] var x = 21;\n",
-      "func twice(n: i32): i32 {\n  return n * 2;\n}\n"
-      "var x = twice(21);\n",
-      1);
+      "func $f$1(n: i32): i32 {\n  return n * 2;\n}\n"
+      "var x: i32 = $f$1(21);\n",
+      1,
+      /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -547,7 +567,7 @@ TEST(PhaseADecoratorTest, RewritesValueWithFuncDecorator) {
 TEST(PhaseADecoratorTest, PassesThroughMarkerValue) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env, "[[7]] var x = 1;\n", "var x = 1;\n", 1);
+  golden_pass(&env, "[[7]] var x = 1;\n", "var x: i32 = 1i32;\n", 1);
   golden_env_destroy(&env);
 }
 
@@ -559,10 +579,11 @@ TEST(PhaseADecoratorTest, ChainsDecoratorsInSourceOrder) {
               "func inc(n: i32): i32 { return n + 1; }\n"
               "func dbl(n: i32): i32 { return n * 2; }\n"
               "[[inc]] [[dbl]] var x = 1;\n",
-              "func inc(n: i32): i32 {\n  return n + 1;\n}\n"
-              "func dbl(n: i32): i32 {\n  return n * 2;\n}\n"
-              "var x = dbl(inc(1));\n",
-              1);
+              "func $f$1(n: i32): i32 {\n  return n + 1;\n}\n"
+              "func $f$2(n: i32): i32 {\n  return n * 2;\n}\n"
+              "var x: i32 = $f$2($f$1(1));\n",
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -573,9 +594,10 @@ TEST(PhaseADecoratorTest, DecoratesLocalVar) {
   golden_pass(&env,
               "func twice(n: i32): i32 { return n * 2; }\n"
               "func g(): i32 {\n  [[twice]] var x = 5;\n  return x;\n}\n",
-              "func twice(n: i32): i32 {\n  return n * 2;\n}\n"
-              "func g(): i32 {\n  var x = twice(5);\n  return x;\n}\n",
-              1);
+              "func $f$1(n: i32): i32 {\n  return n * 2;\n}\n"
+              "func $f$2(): i32 {\n  var x: i32 = $f$1(5);\n  return x;\n}\n",
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -649,9 +671,10 @@ TEST(PhaseAGenericTest, InfersAndMaterializesCall) {
   golden_pass(&env,
               "func id[T](x: T): T { return x; }\n"
               "func main(): i32 { var r = id(1); return r; }\n",
-              "func main(): i32 {\n  var r = id$i32(1);\n  return r;\n}\n"
+              "func $f$1(): i32 {\n  var r: i32 = id$i32(1);\n  return r;\n}\n"
               "func id$i32(x: i32): i32 {\n  return x;\n}\n",
-              1);
+              1,
+              /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -702,7 +725,7 @@ TEST(PhaseAGenericTest, KeepsUnusedTemplate) {
   golden_env_create(&env);
   golden_pass(&env,
               "struct Unused[T] { v: T; }\nvar keep = 1;\n",
-              "struct Unused[T] {\n  v: T;\n}\nvar keep = 1;\n",
+              "struct Unused[T] {\n  v: T;\n}\nvar keep: i32 = 1i32;\n",
               1);
   golden_env_destroy(&env);
 }

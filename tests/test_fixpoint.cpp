@@ -1,0 +1,233 @@
+/* 不动点表 + phase_a 收尾挂载器单测（US202611280001 T7a，delta-design
+   2.11 / delta-spec 5.15）。覆盖：
+   - 表直测：具名类型原名即 id、无名类型 $t$N 序号、同对象指针幂等、
+     同键同 id、find/set_display/display、未命中路径；
+   - 挂载面 golden：函数定义名挂 $f$N、callee 命中改写 / 变量遮蔽不改
+     写、嵌套函数、无体前向声明壳不挂载、var TYPE 槽回填显式化（布尔
+     →bool、带后缀数值取后缀、无后缀整数补 i32、显式类型 var 不动）；
+   - 幂等回归：同 env 两次 run 同键同 id 同 expect；
+   - verify 出口契约：字面量初值 var 缺 TYPE 槽即拒收。
+   golden 文本→文本断言走 sema_golden.h（EXPECT_STREC 精确纪律）。 */
+#include "sema_golden.h"
+
+#include "engine/interface.h"
+#include "engine/type.h"
+#include "sema/fixpoint.h"
+#include "sema/sema.h"
+#include "sema/verify.h"
+#include <gtest/gtest.h>
+
+/* ---- 表直测（不经过管线，create_clux_type 造类型对象） ---- */
+
+TEST(FixpointTableTest, NamedTypeUsesNameAsId) {
+  golden_env_t env;
+  golden_env_create(&env);
+  clux_type_t *i32 =
+      create_clux_type(env.a, CLUX_TYPE_I32, "i32", 4, 4, nullptr);
+  ASSERT_NE(i32, nullptr);
+  clux_type_t *box =
+      create_clux_type(env.a, CLUX_TYPE_STRUCT, "Box", 8, 8, nullptr);
+  ASSERT_NE(box, nullptr);
+
+  sema_fixpoint_t *fp = sema_get_fixpoint(env.sema);
+  ASSERT_NE(fp, nullptr);
+
+  EXPECT_STREQ(sema_fixpoint_type_id(fp, i32), "i32");
+  EXPECT_STREQ(sema_fixpoint_type_id(fp, box), "Box");
+  /* 同对象指针幂等：再取恒同串；find 按 id 命中。 */
+  EXPECT_STREQ(sema_fixpoint_type_id(fp, i32), "i32");
+  sema_fixpoint_type_t *ent = sema_fixpoint_find_type(fp, "i32");
+  ASSERT_NE(ent, nullptr);
+  EXPECT_EQ(ent->type, i32);
+  EXPECT_EQ(sema_fixpoint_find_type(fp, "nope"), nullptr);
+
+  /* 手工类型对象测试内回收（fixpoint 表只存指针，销毁不解引用）。 */
+  delete_clux_type(&i32);
+  delete_clux_type(&box);
+  golden_env_destroy(&env);
+}
+
+TEST(FixpointTableTest, UnnamedTypeTakesSequenceId) {
+  golden_env_t env;
+  golden_env_create(&env);
+  /* create_clux_type 对 name 无 NULL 防护（strlen 拷贝持有）——"无名"
+     语义经空串名构造，fixpoint 的 name&&name[0] 判空走 $t$N 兜底。 */
+  clux_type_t *t1 =
+      create_clux_type(env.a, CLUX_TYPE_STRUCT, "", 8, 8, nullptr);
+  clux_type_t *t2 = create_clux_type(env.a, CLUX_TYPE_PTR, "", 8, 8, nullptr);
+  ASSERT_NE(t1, nullptr);
+  ASSERT_NE(t2, nullptr);
+
+  sema_fixpoint_t *fp = sema_get_fixpoint(env.sema);
+  ASSERT_NE(fp, nullptr);
+
+  EXPECT_STREQ(sema_fixpoint_type_id(fp, t1), "$t$1");
+  EXPECT_STREQ(sema_fixpoint_type_id(fp, t2), "$t$2");
+  /* 幂等：同对象回到同号。 */
+  EXPECT_STREQ(sema_fixpoint_type_id(fp, t1), "$t$1");
+
+  /* 手工类型对象测试内回收（同上：表存裸指针，销毁不解引用）。 */
+  delete_clux_type(&t1);
+  delete_clux_type(&t2);
+  golden_env_destroy(&env);
+}
+
+TEST(FixpointTableTest, FuncKeyStableAndFindDisplay) {
+  golden_env_t env;
+  golden_env_create(&env);
+  sema_fixpoint_t *fp = sema_get_fixpoint(env.sema);
+  ASSERT_NE(fp, nullptr);
+
+  EXPECT_STREQ(sema_fixpoint_func_id(fp, "f"), "$f$1");
+  EXPECT_STREQ(sema_fixpoint_func_id(fp, "g"), "$f$2");
+  /* 同键恒同 id——幂等回归锚点。 */
+  EXPECT_STREQ(sema_fixpoint_func_id(fp, "f"), "$f$1");
+
+  /* find 命中/未命中。 */
+  sema_fixpoint_func_t *ent = sema_fixpoint_find_func(fp, "$f$1");
+  ASSERT_NE(ent, nullptr);
+  EXPECT_STREQ(ent->key, "f");
+  EXPECT_EQ(sema_fixpoint_find_func(fp, "$f$9"), nullptr);
+
+  /* display：未定夺 NULL，set 后可查，覆盖旧值。 */
+  EXPECT_EQ(sema_fixpoint_display(fp, "$f$1"), nullptr);
+  EXPECT_EQ(sema_fixpoint_set_display(fp, "$f$1", "f"), 0);
+  EXPECT_STREQ(sema_fixpoint_display(fp, "$f$1"), "f");
+  EXPECT_EQ(sema_fixpoint_set_display(fp, "$f$1", "f$hoist$0"), 0);
+  EXPECT_STREQ(sema_fixpoint_display(fp, "$f$1"), "f$hoist$0");
+  /* 未命中 id：set 拒收、display 为 NULL。 */
+  EXPECT_EQ(sema_fixpoint_set_display(fp, "$f$9", "x"), -1);
+  EXPECT_EQ(sema_fixpoint_display(fp, "$f$9"), nullptr);
+
+  golden_env_destroy(&env);
+}
+
+/* ---- 挂载面 golden（golden_pass，last_pass_id=1 即 check-1 收尾） ---- */
+
+/* 基础挂载：两函数先序取号 $f$1/$f$2，callee 命中函数绑定换 id 叶。
+   $ 首字符不可再解析——含 $f$N 的 golden 一律 roundtrip=false（T4
+   Box$i32 中缀名先例相反：中缀可 roundtrip）。 */
+TEST(FixpointMountTest, MountsFuncIdsAndRewritesCallee) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func f(): i32 { return 1; }\nfunc g(): i32 { return f(); }\n",
+              "func $f$1(): i32 {\n  return 1;\n}\n"
+              "func $f$2(): i32 {\n  return $f$1();\n}\n",
+              1,
+              false);
+  golden_env_destroy(&env);
+}
+
+/* 嵌套函数：outer 先序取 $f$1，inner 次之 $f$2；体内 callee 命中
+   最近帧绑定。 */
+TEST(FixpointMountTest, MountsNestedFunc) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func outer(): i32 {\n"
+              "  func inner(): i32 { return 1; }\n"
+              "  return inner();\n"
+              "}\n",
+              "func $f$1(): i32 {\n"
+              "  func $f$2(): i32 {\n    return 1;\n  }\n"
+              "  return $f$2();\n"
+              "}\n",
+              1,
+              false);
+  golden_env_destroy(&env);
+}
+
+/* 变量遮蔽：var f 注册 func_id=NULL 绑定，callee f() 命中遮蔽绑定
+   不改写（保持原名=输出期展示名）。 */
+TEST(FixpointMountTest, ShadowedCalleeNotRewritten) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func f(): i32 { return 1; }\n"
+              "func main(): i32 {\n"
+              "  var f = 2;\n"
+              "  return f();\n"
+              "}\n",
+              "func $f$1(): i32 {\n  return 1;\n}\n"
+              "func $f$2(): i32 {\n"
+              "  var f: i32 = 2i32;\n"
+              "  return f();\n"
+              "}\n",
+              1,
+              false);
+  golden_env_destroy(&env);
+}
+
+/* 无体前向声明壳：不挂载不取号不注册——定义名保持原名，引用点
+   callee 未命中绑定保持原名（树文本自洽，输出期展示名兜底）。 */
+TEST(FixpointMountTest, ForwardDeclNotMounted) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func cb(): i32;\n"
+              "func run(): i32 { return cb(); }\n",
+              "func cb(): i32;\n"
+              "func $f$1(): i32 {\n  return cb();\n}\n",
+              1,
+              false);
+  golden_env_destroy(&env);
+}
+
+/* var 显式化四形态：布尔→bool、带后缀数值取后缀名、无后缀整数补
+   i32 后缀、显式类型 var 原样（后缀完整性不是 phase_a 不变量）。 */
+TEST(FixpointMountTest, VarExplicitFourForms) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "var a = 1;\nvar b = true;\nvar c = 2u8;\nvar d: i64 = 3;\n",
+              "var a: i32 = 1i32;\n"
+              "var b: bool = true;\n"
+              "var c: u8 = 2u8;\n"
+              "var d: i64 = 3;\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 幂等回归：同 env 两次 run——结构化路径键同键同 id，第二次输出与
+   第一次完全一致（函数条目表持久、跨 run 复用号段）。 */
+TEST(FixpointMountTest, IdempotentAcrossRuns) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "func f(): i32 { return 1; }\n"
+                    "func g(): i32 { return f(); }\n";
+  const char *expect = "func $f$1(): i32 {\n  return 1;\n}\n"
+                       "func $f$2(): i32 {\n  return $f$1();\n}\n";
+  golden_pass(&env, src, expect, 1, false);
+  golden_pass(&env, src, expect, 1, false);
+  golden_env_destroy(&env);
+}
+
+/* ---- verify 出口契约（scan_var_unexplicit） ---- */
+
+/* 字面量初值 var 缺 TYPE 槽：裸解析树（未经挂载）在 pass 1 边界被
+   契约拒收。 */
+TEST(FixpointVerifyTest, RejectsUnexplicitLiteralVar) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p = create_parser(a, "verify.clux", "var x = 1;\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  EXPECT_EQ(pass_verify(1, ast), PASS_VERIFY_CONTRACT);
+  delete_node(&ast);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 显式形态可通过：挂载器回填产物满足契约。 */
+TEST(FixpointVerifyTest, AcceptsExplicitVar) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p = create_parser(a, "verify.clux", "var x: i32 = 1i32;\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  EXPECT_EQ(pass_verify(1, ast), PASS_VERIFY_OK);
+  delete_node(&ast);
+  delete_parser(&p);
+  delete_allocator(&a);
+}

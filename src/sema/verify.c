@@ -237,6 +237,37 @@ static int verify_n1_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
+/* 显式化出口细则（T7a，delta-spec 5.15）：STMT_VAR 的 VALUE 为
+   布尔/数值字面量 ⇒ TYPE 槽非空（挂载器已回填；字面量后缀补齐只在
+   推断路径发生——显式类型 + 无后缀数值是合法输入，后缀完整性不是
+   phase_a 不变量，不检查）。 */
+static int scan_var_unexplicit(node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_STMT_VAR) {
+    vec_t *children = node_get_children(node);
+    if (vec_get_size(children) >= (size_t)CLUX_STMT_VAR_FIRST_DECORATOR) {
+      node_t *type_child = (node_t *)vec_get(children, CLUX_STMT_VAR_TYPE);
+      node_t *value_child = (node_t *)vec_get(children, CLUX_STMT_VAR_VALUE);
+      if (value_child && !type_child) {
+        node_kind_t kind = node_get_kind(value_child);
+        if (kind == CLUX_NODE_LITERAL_NUMERIC ||
+            kind == CLUX_NODE_LITERAL_BOOLEAN) {
+          return 1;
+        }
+      }
+    }
+  }
+  size_t count = vec_get_size(node_get_children(node));
+  for (size_t idx = 0; idx < count; idx++) {
+    if (scan_var_unexplicit(node_get_child(node, idx))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int verify_phase_a_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
@@ -246,6 +277,9 @@ static int verify_phase_a_exit(node_t *tree) {
     return PASS_VERIFY_CONTRACT;
   }
   if (scan_generic_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  if (scan_var_unexplicit(tree)) {
     return PASS_VERIFY_CONTRACT;
   }
   return PASS_VERIFY_OK;
@@ -258,7 +292,8 @@ static int verify_phase_a_exit(node_t *tree) {
 typedef int (*pass_verify_fn)(node_t *tree);
 static const pass_verify_fn g_pass_verify[] = {
     verify_phase_a_exit, /* 语义期: 无 comptime var/if/foreach 残留
-                            （T2/T3）+ 无未物化泛型使用点（T4）*/
+                            （T2/T3）+ 无未物化泛型使用点（T4）+
+                            字面量初值 var 全显式化（T7a）*/
     verify_n1_exit,      /* N1: 无 DEFER/FOREACH 语法节点（T6） */
     verify_root_form,    /* N2: +闭包仅存 env+callee 平面形态（T7） */
     verify_root_form,    /* N3: +模块作用域外无局部类型/函数声明（T8） */

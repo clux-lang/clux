@@ -63,13 +63,14 @@ static node_t *synth_probe_pass(pass_ctx_t *ctx, node_t *tree) {
 
 /* T2 起语义期实装契约：phase_a 深克隆产固化新树（out != ast），
    输入树被链消耗（不可再释放）、产物归 final arena（不逐释）；
-   无 comptime var 时零变换，unparse 文本恒等。 */
+   零变换时 unparse 文本恒等。T7a 起挂载器改写函数名/显式化 var，
+   故 fixture 取挂载中性形态（无函数 + 已显式 var）。 */
 TEST(PipelineRunTest, PhaseAProducesFreshEquiformTree) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast = parse_clux(a, &p, "func main(): void { var x = 1; }\n");
+  node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
   ASSERT_NE(ast, nullptr);
   string_t *before = node_unparse(ast, a, nullptr);
   node_t *out = pipeline_run(sema, ast);
@@ -147,7 +148,7 @@ TEST(PipelineRunTest, SeqFastFailStopsChain) {
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast = parse_clux(a, &p, "var x = 1;\n");
+  node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
   ASSERT_NE(ast, nullptr);
   int ids[3] = {1, 2, 3};
   pass_fn fns[3] = {seq_counting_pass, seq_failing_pass, seq_counting_pass};
@@ -171,7 +172,7 @@ TEST(PipelineRunTest, ArenaChainAlternation) {
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast = parse_clux(a, &p, "var x = 1;\n");
+  node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
   ASSERT_NE(ast, nullptr);
   int ids[4] = {1, 2, 3, 4};
   pass_fn fns[4] = {
@@ -198,7 +199,7 @@ TEST(PipelineRunTest, SynthSeqIsolatedPerPass) {
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast = parse_clux(a, &p, "var x = 1;\n");
+  node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
   ASSERT_NE(ast, nullptr);
   int ids[2] = {1, 2};
   pass_fn fns[2] = {synth_probe_pass, synth_probe_pass};
@@ -237,7 +238,9 @@ TEST(PipelineOutputTest, PlaceholderReturnsNull) {
 TEST(PassVerifyTest, RootFormContract) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
-  node_t *ast = parse_clux(a, &p, "var x = 1;\n");
+  /* T7a 起 pass 1 出口契约含字面量初值 var 全显式化——fixture 取已
+     显式形态，全部 pass 边界均为 OK。 */
+  node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
   ASSERT_NE(ast, nullptr);
   node_t *child = (node_t *)vec_get(node_get_children(ast), 0);
   ASSERT_NE(child, nullptr);
@@ -295,10 +298,13 @@ TEST(LocationSyntheticTest, MarkPropagatesByValueCopy) {
 TEST(PipelineGoldenTest, PhaseAKeepShapeGoldenSmoke) {
   golden_env_t env;
   golden_env_create(&env);
+  /* T7a 起取挂载形态：函数名 $f$N + 字面量 var 显式化（$ 合成名
+     不可再解析，func 用例关 roundtrip）。 */
   golden_pass(&env,
               "func main(): void { var x = 1; }\n",
-              "func main(): void {\n  var x = 1;\n}\n",
-              7);
-  golden_pass(&env, "var x = 1;\n", "var x = 1;\n", 3);
+              "func $f$1(): void {\n  var x: i32 = 1i32;\n}\n",
+              7,
+              /*roundtrip=*/false);
+  golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", 3);
   golden_env_destroy(&env);
 }

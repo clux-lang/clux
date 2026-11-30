@@ -60,12 +60,19 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->anons = create_vec(allocator);
   sema->methods = create_vec(allocator);
   sema->type_results = create_vec(allocator);
+  sema_fixpoint_init(&sema->fixpoint, allocator); /* 不动点表（2.11） */
   sema->ast = NULL;
   sema->return_type = NULL;
   sema->dfa_entries = create_vec(allocator);
   sema->dfa_marks = create_vec(allocator);
   sema->dfa_frames = 0;
   sema->final_arena = NULL; /* 管线首次 run 后挂最终 arena（2.5） */
+  sema->mount_arena = pass_arena_create(allocator, -1); /* 挂载文本通道
+                                    （2.11）：串号 -1 不占 pass 建/销序 */
+  if (!sema->mount_arena) {
+    sema_destroy(&sema);
+    return NULL;
+  }
   return sema;
 }
 
@@ -77,8 +84,10 @@ void sema_destroy(clux_sema_t **sema) {
   }
   clux_sema_t *self = *sema;
   allocator_t *allocator = clux_context_get_allocator(self->ctx);
-  /* 管线最终 arena 先销毁：最终固化树归其批量释放（delta-design 2.5）。 */
+  /* 管线最终 arena 先销毁：最终固化树归其批量释放（delta-design 2.5）。
+     挂载文本 arena 同批销毁（树上 loc 文本至此失去引用）。 */
   pass_arena_destroy(&self->final_arena);
+  pass_arena_destroy(&self->mount_arena);
   for (size_t idx = 0; idx < vec_get_size(self->hoists); idx++) {
     sema_hoist_t *hoist = (sema_hoist_t *)vec_get(self->hoists, idx);
     allocator_free(allocator, (void **)&hoist->name);
@@ -169,6 +178,7 @@ void sema_destroy(clux_sema_t **sema) {
     allocator_free(allocator, (void **)&entry);
   }
   delete_vec(&self->type_results);
+  sema_fixpoint_destroy(&self->fixpoint); /* 不动点表（2.11） */
   /* DFA 条目（§8.6）：帧正常配对时已随帧清空，防御性兜底释放 */
   for (size_t idx = 0; idx < vec_get_size(self->dfa_entries); idx++) {
     sema_dfa_entry_t *entry =
@@ -183,6 +193,13 @@ void sema_destroy(clux_sema_t **sema) {
 
 bool sema_has_error(const clux_sema_t *sema) {
   return sema ? clux_context_diag_has_error(sema->ctx) : false;
+}
+
+/* 不动点表访问器（2.11）：表内嵌 sema 生命周期，借用指针归 sema；
+   语义期（check-1 收尾挂载器）写入，N2/N3/N4 与输出期消费。单测
+   直测表 API 走此通道（可测试性接口授权）。 */
+sema_fixpoint_t *sema_get_fixpoint(clux_sema_t *sema) {
+  return sema ? &sema->fixpoint : NULL;
 }
 
 void sema_record_node_type(clux_sema_t *sema, node_t *node, clux_type_t *type) {

@@ -385,6 +385,96 @@ comptime if/foreach 不产生作用域（臂拼接升模块级），提升预注
 | 泛型前向声明误开通用消费通道（实例化缺体崩溃） | 2026-11-30 修订：无体泛型四通道（struct/func/interface/type）语义层直接报错，不做定义补完（消费依赖地址原理见 2.10）；报错文案单测钉死 |
 | 声明/定义分离后 old 链与 exec 行为短暂不一致 | L 批内 exec 与旧 sema/check 同步改（旧链自洽保持到 T12 切换） |
 
+### 2.11 不动点内部 id 协议（2026-11-30 用户裁决）
+
+**决策**：类型对象与函数对象是语义期演算的编译期不动点，语义期收尾建立
+**不动点表**并树上引用固化为**内部 id**；归一期提升类 pass 孤立移动对象
+（改表内展示名，树上 id 叶零改写）；输出期消解 id→最终展示名写回（行为
+契约 delta-spec 5.15）。内部 id 与展示名分离：id 是对象身份（解析结果
+固化），展示名是产物最终用名。
+
+**动因**（用户论证）：各 pass 虽输入输出都是 AST 树，但实际是带状态重新
+walk（shadow 值/作用域 push-pop/var 生死）；`Identifier("i32")` 的解析
+"指 type 表中 i32 对象"本是不动点事实，却要每 pass 重建作用域重解析——
+id 把"名字→对象"解析固化进树，后续 pass 零语境直查。提升场景（N2 退化/
+N3 局部转全局/N4 方法全局化）展示名必变（遮罩/容器去重），id 永不变，
+调用点改写问题架构性消失——closure.c 1942 行中 Scan-A/B-C/敏感名扫描/
+per-site 表全是"文本名引用税"，id 化后收敛为语义性判定。既有
+`$closure$M`/`$callee$M`/`List$i32` 已是 id 化雏形（内部名=展示名合一），
+本决策将两者分离。不动点表为单调累积元数据（type_results 先例），非
+5.10.1 所禁的流状态；反射未来也消费此表。
+
+**协议设计（三决策均 2026-11-30 用户定夺）**：
+
+| 决策 | 采纳方案 | 理由 |
+|------|----------|------|
+| id 编码形态 | **混合**：原生/具名类型原名即 id（注册表已唯一，零分配零 mangling）；复合类型 `$t$N` 序号；函数 `$f$N` 序号 | 工程量最小、树可读性最好（大部分位置即真名）；全 mangling 需 30 kind 编码表且嵌套名极长；全序号使树全失自描述 |
+| $closure 协议 | **吸收为 id 体系实例**：退化函数 `$f$N`，`$env`/`$callee` 字段协议保留，展示名推迟输出期合成 | N2 是最大受益者；并行保留则函数引用双体系、N3 仍需文本匹配 |
+| 批次形态 | **T7a 显式化与 id 挂载合并一批**：TYPE 槽回填即填 id 形态，字面量后缀同批 | 钩子同在 phase_a check-1 收尾、TYPE 槽是最大挂载面；避免显式化 golden 二次校准 |
+
+**实装组件**：
+
+1. **不动点表 `sema_fixpoint_t`**（pipeline_t 内嵌，destroy 全销毁）：
+   条目 `{id 字符串（strs 驻留借用）, 对象指针（clux_type_t* /
+   clux_function_t* 联合），display_name（可变）}` + id→条目查找。对象
+   指针在管线全程稳定（engine 对象由 context 托管，各 pass 共用同一
+   context），故值端直存指针；键端 id 字符串树载、克隆天然存活——一并
+   替代 type_results 的指针键脆性。类型表与函数表分立（取号各自
+   `$t$N`/`$f$N`）。取号单点：phase_a 收尾分配器（纪律同 2.6）。
+2. **phase_a 收尾挂载器**：钩子在 check1_run 成功后（固化树已定型，
+   type_results 已按固化树指针记录 STMT_VAR/CALL/CONSTRUCT 锚点类型）；
+   遍历固化树：TYPE 槽缺失 → `sema_get_node_type` 查类型对象 →
+   原名（具名/原生）或新分配 `$t$N` → 建 LITERAL_IDENTIFIER id 叶
+   （synthetic loc；pa_ident_leaf 前例）回填；字面量后缀按绑定整数 kind
+   拼类型名（旧 §2.8 语义，sema_clone_var_fixup/sema_render_strip_suffix
+   为移植源）；函数定义名/CALL callee → `$f$N` 挂接。前向声明壳未 seal
+   不挂载（值位置已被 incomplete type 拦截）。
+3. **id 叶树载形态**：LITERAL_IDENTIFIER + synthetic loc，文本 = id。
+   与用户源码 `$` 名区分沿用 T5 豁免通道：synthetic loc 的 `$` 豁免、
+   用户源码 `$` 照报 reserved；check-2 `$ 检查面向用户源码 loc 不触发。
+4. **N2 协议修订**：退化条目 = 函数对象孤立移动——表内 display_name
+   改写、调用点 id 零改写；Scan-A/B-C/敏感名扫描/per-site 消歧收敛为
+   id 直查；嵌套资格判定保留 AST 包含判定（结构化）。`$env` struct
+   先行/callee 后随协议形态不变。
+5. **N3 协议修订**：局部→全局提升仅定夺 display_name（mangling 消歧），
+   树上调用点零改写。
+6. **输出期消解器**（pass_output 内）：纯克隆时 id 叶 → display_name
+   文本；verify 输出边界加 id 前缀残留扫描（`$t$`/`$f$` 逃逸报形态
+   违约）。exec tree-walking 零感知（类型表达式按名现算，id 不进
+   program_t）。
+
+**风险与缓解**：
+
+| 风险 | 缓解 |
+|------|------|
+| 挂载点清单遗漏（新 TYPE 槽形态未固化） | 语义期出口 verify 契约加"可推断位 TYPE 槽非空"扫描；遗漏即快速失败 |
+| id 叶与用户 `$` 名歧义 | synthetic loc 通道区分（T5 豁免先例）；verify 输出边界残留扫描兜底 |
+| 对象指针稳定性前提被破坏（未来 pass 重建 context） | 不变量写入设计文档：管线全程共用同一 context；违反即架构违约 |
+| $closure 吸收后旧 golden 大面积变化 | 预期内：N2 golden 按新形态一次写就（T7a 合并批的动因）；切换批旧断言按新形态重写不移植 |
+
+**实况修订（T7a 实施批落地回写，2026-11-30）**：
+
+1. **函数条目键 = 结构化路径键**（非平坦名）：同名函数嵌套/遮蔽下
+   "名字"不唯一，函数表条目键为定义点结构化路径（块帧串联），id 取号
+   与查找均按键做；`sema_fixpoint_func_id(fp, key)` 收结构化键。
+2. **块帧 `#b` 键空间隔离**：块级嵌套函数的路径键以 `#b` 帧标记串联，
+   与用户名空间天然不冲突（`$`/`#` 均为用户不可写出首字符）。
+3. **表载体实况 = `clux_sema_t`**（非 pipeline_t 内嵌）：fixpoint 表
+   挂 `sema_fixpoint_t *fixpoint`（`sema_get_fixpoint` 取用），与
+   mount_arena 同生命周期；pipeline_run 复用同 sema 时表跨 run 持久
+   （幂等回归锚点：同键同 id）。
+4. **verify 契约收窄**：pass 1 出口契约新增"字面量初值 var 的 TYPE 槽
+   非空"扫描（`scan_var_unexplicit`）——裸解析树在 pass 1 边界即被
+   拒收；后缀完整性不是 phase_a 不变量（显式类型 var 原样过界）。
+5. **无体前向声明壳不挂载**：壳名保持原名（不取号不注册），其 callee
+   引用点未命中绑定不改写——树文本自洽，输出期展示名兜底。
+6. **挂载文本通道 = sema mount_arena**（对 2.11 组件 3 的实况修订）：
+   id 叶/数值后缀文本的 loc.offset 指向文本缓冲，而 pass arena 在
+   链交替中被销毁——挂载文本若投 pass 1 arena，pass 2 产树后即成
+   悬空指针（实测 \xDD 垃圾输出）。故 sema 增挂 `mount_arena`
+   （串号 -1 不占 pass 建/销序，sema 生命周期），phase_a/mount 的
+   挂载文本一律投此通道；帧/绑定/键是 pass 内 scratch 无需迁移。
+
 ---
 
 ## 3. 数据模型变更
@@ -395,7 +485,8 @@ comptime if/foreach 不产生作用域（臂拼接升模块级），提升预注
 |------|----------|--------|
 | pass_ctx_t（保留，语义微调） | arena + synth_seq + engine 借用 | runner 栈上，随 pass 生灭 |
 | phase_a_ctx_t | 语义期复合体上下文：编译期执行环境（clux_context_t）+ 工作队列 + 常量表 + 实例表 + 轮次计数 | 语义期生灭 |
-| pipeline_t（sema 内部） | 四段编排状态 + arena 链 + final arena 槽 | sema_t 内嵌，destroy 时全销毁 |
+| pipeline_t（sema 内部） | 四段编排状态 + arena 链 + final arena 槽 + 不动点表 | sema_t 内嵌，destroy 时全销毁 |
+| sema_fixpoint_t | 不动点表（2.11）：id（strs 驻留）→ {对象指针, display_name}，类型/函数两表分立 | pipeline_t 内嵌，随管线销毁 |
 | pass_fn | `node_t *(*)(pass_ctx_t *, node_t *)`（归一期/输出期） | 函数指针，静态链 |
 
 ### 3.2 修改结构
@@ -427,6 +518,16 @@ program_t *pipeline_output(sema_t *sema, node_t *final); /* 输出期纯克隆 *
 
 /* 阶段边界校验（B0 已落地框架） */
 bool pass_verify(int boundary_id, node_t *tree);  /* false = 形态契约违约 */
+
+/* fixpoint.h（sema 内部，2.11 不动点表） */
+/* 类型对象取 id：原生/具名原名直用，复合按固化序分配 $t$N（单点取号） */
+const char *sema_fixpoint_type_id(sema_t *, clux_type_t *);
+/* 函数对象取 id：$f$N（单点取号） */
+const char *sema_fixpoint_func_id(sema_t *, clux_function_t *);
+/* id → 展示名（提升类 pass 改写此映射，树上 id 叶零改写） */
+void sema_fixpoint_set_display(sema_t *, const char *id, const char *name);
+/* 输出期消解：id 叶 → 最终展示名文本（verify 含残留扫描） */
+const char *sema_fixpoint_display(const sema_t *, const char *id);
 ```
 
 ### 4.2 不变接口（显式声明）
@@ -476,7 +577,7 @@ sequenceDiagram
 
 ```mermaid
 graph LR
-    B0[B0 骨架 已完成] --> A1[A1 语义期地基] --> A2[A2 剪枝+装饰器] --> L[L 语言变更 声明/定义分离+废块级提升] --> A3[A3 泛型物化+不动点] --> A4[A4 check-1 全量] --> N1[N1 脱糖] --> N2[N2 闭包退化] --> N3[N3 提升] --> N4[N4 方法全局化] --> N5[N5 匿名+RAII] --> C[C 检查期+输出期 端到端] --> X[切换删除收尾]
+    B0[B0 骨架 已完成] --> A1[A1 语义期地基] --> A2[A2 剪枝+装饰器] --> L[L 语言变更 声明/定义分离+废块级提升] --> A3[A3 泛型物化+不动点] --> A4[A4 check-1 全量] --> N1[N1 脱糖] --> IDX[T7a 显式化+id 固化] --> N2[N2 闭包退化] --> N3[N3 提升] --> N4[N4 方法全局化] --> N5[N5 匿名+RAII] --> C[C 检查期+输出期 端到端] --> X[切换删除收尾]
     style B0 fill:#e8f5e9
     style L fill:#fff3e0
     style X fill:#ffebee
@@ -493,6 +594,12 @@ graph LR
 - **A4 check-1 全量**：check_expr/check_call_value 家族搬运 + 全树值/表达式
   检查 + 装饰器签名演算。
 - **N1..N5**：归一期各批（原 S3/S5-S8 设计平移）。
+- **T7a 显式化+id 固化批（2026-11-30 用户裁决，插在 N1 与 N2 之间）**：
+  显式化回填与不动点 id 挂载**合并一批**（钩子同在 phase_a check-1 收尾，
+  TYPE 槽是最大挂载面，避免 golden 二次校准）：不动点表基建 + TYPE 槽
+  回填 id 叶 + 字面量后缀补齐 + 函数 id 挂接 + 语义期出口 verify 扩
+  （可推断位 TYPE 槽非空 + 后缀完整性）（delta-spec 5.15 / 本文档 2.11）。
+  N2/N3/N4 的协议（调用点零改写）以此为前提。
 - **C 检查期+输出期**：check-2 结构检查半部搬运 + 输出期纯克隆 + 端到端
   集成 golden（check-1∪check-2 = 原检查集的并集验证）。
 - **切换删除批**：sema_walk/emit 内部指向管线；旧产物断言全部移除重写；删
@@ -559,6 +666,13 @@ graph LR
       动因：comptime if 不产生作用域，提升使"条件读 undefined"成为合法
       异常构造；check/exec 对 var 前向引用行为分裂早已存在。语义期
       phase_a 源码序模型与裁决天然对齐
+- [x] 不动点内部 id 协议——已定夺（2026-11-30，用户裁决，本修订）：混合
+      编码（原生/具名类型原名即 id + 复合 `$t$N` + 函数 `$f$N`，单点取号）；
+      `$closure`/`$callee` 协议吸收为 id 体系实例（`$env` 形态保留，展示名
+      推迟输出期合成）；T7a 显式化与 id 挂载合并一批（TYPE 槽回填即填 id）；
+      与 5.10.1 的界定——id 是对象身份固化（引用解析结果），非按名行为匹配；
+      不动点表随管线销毁，输出期消解写回展示名，program_t/exec 零感知
+      （行为契约 delta-spec 5.15 / 本文档 2.11）
 - [ ] B9b 断言重写分文件策略——已定夺（per-pass golden 各一文件 + 语义期整体 golden 独立文件）
 - [ ] docs/sema-design.md 按四段模型全面改版——收尾批
 

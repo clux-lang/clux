@@ -4,6 +4,7 @@
 #include "core/vec.h"
 #include "engine/context.h"
 #include "parser/node.h"
+#include "sema/fixpoint.h"
 #include <stdbool.h>
 #ifdef __cplusplus
 extern "C" {
@@ -38,6 +39,11 @@ vec_t *sema_emit(clux_sema_t *sema);
    返回借用指针（类型归 engine context 托管）；未入表或类型不可得
    返回 NULL。emit 侧渲染回填在 P10 接入。 */
 clux_type_t *sema_get_node_type(clux_sema_t *sema, node_t *node);
+
+/* 不动点表（delta-design 2.11）：语义期 check-1 收尾挂载 id 之后，
+   类型/函数对象即不变点。借用指针（表随 sema 生灭）：挂载器写入，
+   N2/N3/N4 提升 pass 与输出期 id 消解消费。 */
+sema_fixpoint_t *sema_get_fixpoint(clux_sema_t *sema);
 #ifdef __cplusplus
 }
 #endif

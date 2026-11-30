@@ -6,7 +6,9 @@
    DEFER/FOREACH 残留）。文本→文本 golden 走 sema_golden.h
    （last_pass_id=2：phase_a + N1）。roundtrip=false：$ 合成名 lexer
    禁首字符（§1.3 三分法——合成名用户不可写出），N1 产物含 $defer$N/
-   $iter/$i 永不再解析，往返校验不适用。 */
+   $iter/$i/$f$N 永不再解析，往返校验不适用。
+   T7a 起 golden 取挂载后形态：函数定义名 $f$N + 无后缀整数字面量
+   var 补 ": i32 = 1i32" 显式化（§2.8/2.11）。 */
 #include "sema_golden.h"
 
 #include "core/location.h"
@@ -23,9 +25,9 @@ TEST(PassN1GoldenTest, DeferDesugarsToNamedFunc) {
   golden_env_create(&env);
   golden_pass(&env,
               "func f(): void {\n  defer { var a = 1; }\n}\n",
-              "func f(): void {\n"
+              "func $f$1(): void {\n"
               "  func $defer$1(): void {\n"
-              "    var a = 1;\n"
+              "    var a: i32 = 1i32;\n"
               "  }\n"
               "  $defer$1();\n"
               "}\n",
@@ -42,12 +44,12 @@ TEST(PassN1GoldenTest, DeferLifoAtBlockTail) {
               "  defer { var a = 1; }\n"
               "  defer { var b = 2; }\n"
               "}\n",
-              "func f(): void {\n"
+              "func $f$1(): void {\n"
               "  func $defer$1(): void {\n"
-              "    var a = 1;\n"
+              "    var a: i32 = 1i32;\n"
               "  }\n"
               "  func $defer$2(): void {\n"
-              "    var b = 2;\n"
+              "    var b: i32 = 2i32;\n"
               "  }\n"
               "  $defer$2();\n"
               "  $defer$1();\n"
@@ -65,9 +67,9 @@ TEST(PassN1GoldenTest, DeferUnwindsBeforeReturn) {
               "  defer { var a = 1; }\n"
               "  return;\n"
               "}\n",
-              "func f(): void {\n"
+              "func $f$1(): void {\n"
               "  func $defer$1(): void {\n"
-              "    var a = 1;\n"
+              "    var a: i32 = 1i32;\n"
               "  }\n"
               "  $defer$1();\n"
               "  return;\n"
@@ -92,11 +94,11 @@ TEST(PassN1GoldenTest, DeferBreakContinuesAtLoopBoundary) {
               "    break;\n"
               "  }\n"
               "}\n",
-              "func f(): void {\n"
+              "func $f$1(): void {\n"
               "  func $defer$1(): void {\n"
-              "    var a = 1;\n"
+              "    var a: i32 = 1i32;\n"
               "  }\n"
-              "  var i = 0;\n"
+              "  var i: i32 = 0i32;\n"
               "  while (i < 3) {\n"
               "    i = i + 1;\n"
               "    if (i == 1) {\n"
@@ -125,11 +127,11 @@ TEST(PassN1GoldenTest, LoopBodyDeferUnwindsBeforeBreakContinue) {
               "    continue;\n"
               "  }\n"
               "}\n",
-              "func f(): void {\n"
-              "  var i = 0;\n"
+              "func $f$1(): void {\n"
+              "  var i: i32 = 0i32;\n"
               "  while (i < 3) {\n"
               "    func $defer$1(): void {\n"
-              "      var a = 1;\n"
+              "      var a: i32 = 1i32;\n"
               "    }\n"
               "    i = i + 1;\n"
               "    if (i == 2) {\n"
@@ -155,13 +157,13 @@ TEST(PassN1GoldenTest, NestedBlockDeferScopes) {
               "    defer { var b = 2; }\n"
               "  }\n"
               "}\n",
-              "func f(): void {\n"
+              "func $f$1(): void {\n"
               "  func $defer$1(): void {\n"
-              "    var a = 1;\n"
+              "    var a: i32 = 1i32;\n"
               "  }\n"
               "  {\n"
               "    func $defer$2(): void {\n"
-              "      var b = 2;\n"
+              "      var b: i32 = 2i32;\n"
               "    }\n"
               "    $defer$2();\n"
               "  }\n"
@@ -185,12 +187,12 @@ TEST(PassN1GoldenTest, DeferBodyExitStaysInside) {
               "  defer { var b = 2; }\n"
               "  return;\n"
               "}\n",
-              "func f(): void {\n"
+              "func $f$1(): void {\n"
               "  func $defer$1(): void {\n"
               "    return;\n"
               "  }\n"
               "  func $defer$2(): void {\n"
-              "    var b = 2;\n"
+              "    var b: i32 = 2i32;\n"
               "  }\n"
               "  $defer$2();\n"
               "  $defer$1();\n"
@@ -212,13 +214,13 @@ TEST(PassN1GoldenTest, ForeachVarFormDesugars) {
               "  foreach (var x of items) { var y = x; }\n"
               "}\n",
               "var items: [3]i32;\n"
-              "func f(): void {\n"
+              "func $f$1(): void {\n"
               "  {\n"
               "    var $iter: [3]i32 = items;\n"
               "    var $i: i32 = 0i32;\n"
               "    for (; $i < #len($iter); $i = $i + 1) {\n"
               "      var x: i32 = $iter[$i];\n"
-              "      var y = x;\n"
+              "      var y: i32 = x;\n"
               "    }\n"
               "  }\n"
               "}\n",
@@ -237,14 +239,14 @@ TEST(PassN1GoldenTest, ForeachBareNameFormDesugars) {
               "  foreach (x of items) { var y = x; }\n"
               "}\n",
               "var items: [3]i32;\n"
-              "func f(): void {\n"
+              "func $f$1(): void {\n"
               "  var x: i32 = 0;\n"
               "  {\n"
               "    var $iter: [3]i32 = items;\n"
               "    var $i: i32 = 0i32;\n"
               "    for (; $i < #len($iter); $i = $i + 1) {\n"
               "      x = $iter[$i];\n"
-              "      var y = x;\n"
+              "      var y: i32 = x;\n"
               "    }\n"
               "  }\n"
               "}\n",
@@ -266,14 +268,14 @@ TEST(PassN1GoldenTest, ForeachBodyDeferUnwindsAtLoopWater) {
               "  }\n"
               "}\n",
               "var items: [3]i32;\n"
-              "func f(): void {\n"
+              "func $f$1(): void {\n"
               "  {\n"
               "    var $iter: [3]i32 = items;\n"
               "    var $i: i32 = 0i32;\n"
               "    for (; $i < #len($iter); $i = $i + 1) {\n"
               "      var x: i32 = $iter[$i];\n"
               "      func $defer$1(): void {\n"
-              "        var a = 1;\n"
+              "        var a: i32 = 1i32;\n"
               "      }\n"
               "      $defer$1();\n"
               "      break;\n"

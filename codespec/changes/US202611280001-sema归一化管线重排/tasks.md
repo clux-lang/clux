@@ -155,11 +155,21 @@ var 求值走 exec（替代 ctfe.c 直推域）+ 固化树 AST-to-AST 产出。
 - [ ] 新增 `tests/test_pass_n1.cpp`：defer golden 覆盖全退出路径（正常结尾/break/continue/return/嵌套 scope LIFO）+ foreach golden 两形态 + 幂等回归
 - [ ] conformance defer 语义用例保绿作安全网
 
+## T7a 显式化 + 不动点 id 固化批（2026-11-30 用户裁决，先于 T7）
+
+行为契约 delta-spec 5.15 / 设计 delta-design 2.11。钩子在 phase_a check-1 成功后（固化树已定型，type_results 锚点已就位）。
+
+- [ ] 实现 `src/sema/fixpoint.c`（+ `include/sema/fixpoint.h`）：不动点表基建——类型/函数两表分立、单点取号（`$t$N`/`$f$N`，原生/具名类型原名直用零分配）、id→{对象指针, display_name}、set_display 改写通道；挂 pipeline_t，destroy 全销毁
+- [ ] phase_a 收尾挂载器：遍历固化树——var/形参/捕获/返回/CONSTRUCT 根的 TYPE 槽缺失时按 `sema_get_node_type` 查类型对象 → id 叶（LITERAL_IDENTIFIER + synthetic loc，pa_ident_leaf 前例）回填；函数定义名/CALL callee 挂 `$f$N`；字面量后缀补齐（无后缀整数字面量按绑定类型拼类型名，旧 §2.8/sema_clone_var_fixup/sema_render_strip_suffix 为移植源）；前向声明壳未 seal 不挂载
+- [ ] verify 扩语义期出口契约：可推断位 TYPE 槽非空 + 无后缀整数字面量补齐 + id 单调唯一（同一对象恒同一 id）
+- [ ] 新增 `tests/test_fixpoint.cpp`：id 分配/原名直用/同对象同 id/克隆存活断言 + 语义期出口 golden（TYPE 槽 id 叶 + 字面量后缀形态）
+- [ ] 幂等回归：重复运行管线 id 稳定
+
 ## T7（N2）闭包退化
 
 - [ ] 实现 `src/sema/pass_n2_closure.c`：
-  - 协议沿用：`$closure$f$N`/`$callee$f$N`/`$env` 首参；非零捕获 → env+callee 退化；零捕获 → 协议零捕获形态（模块级 env 恒只含 `$callee`）；含 defer func
-  - 独立计数器 + 语义域隔离（`$closure$`/`$callee$` 仅 N2 产生）；verify 加合成名重名扫描，重名快速失败
+  - 协议吸收为 id 体系实例（delta-spec 5.15 规则 4）：退化函数走 `$f$N`（孤立移动，只改表内 display_name，调用点 id 零改写）；`$env` 首参与 `$callee` 字段协议形态保留；非零捕获 → env+callee 退化；零捕获 → 协议零捕获形态（模块级 env 恒只含 `$callee`）；含 defer func
+  - Scan-A/B-C/敏感名扫描/per-site 消歧收敛为 id 直查；嵌套资格判定保留 AST 包含判定（结构化）
 - [ ] **F-12 缺口修复（挂靠本批）**：struct 方法体内闭包条目
 - [ ] verify 填 N2 契约：N2 后无嵌套闭包形态（全平面函数）
 - [ ] 新增 `tests/test_pass_n2.cpp`：退化 golden（非零/零捕获/defer func 退化/嵌套跨层捕获）+ F-12 修复 golden + 幂等回归
@@ -191,8 +201,8 @@ var 求值走 exec（替代 ctfe.c 直推域）+ 固化树 AST-to-AST 产出。
   - 删除逐块预扫描/frame_body_block/Scan 放行；同名遮蔽由顺序遍历 + 作用域树自然处理（**F-12：同层同名不同种类**随删自然修复，golden 体现）
   - defer func 零特判：唯一豁免是 `$` 检查面向用户源码 loc（synthetic 标记不触发）
   - 诊断指向用户源码（合成节点携带原源码 loc 透传）
-- [ ] 实现 `src/sema/pass_output.c`：输出期纯克隆（零变换）final 树 → program_t（内存来自 out_allocator）；完成后按 final arena 槽契约销毁
-- [ ] verify 填检查期/输出期契约（按 6.7 表）
+- [ ] 实现 `src/sema/pass_output.c`：输出期纯克隆 final 树 → program_t（内存来自 out_allocator）+ **id 消解器**（id 叶 → 不动点表最终展示名写回，delta-spec 5.15 规则 6）；完成后按 final arena 槽契约销毁
+- [ ] verify 填检查期/输出期契约（按 6.7 表）+ 输出边界 id 前缀残留扫描（`$t$`/`$f$` 叶逃逸报形态违约）
 - [ ] **check-1 ∪ check-2 = 原检查集的并集验证**：端到端用例逐条映射原检查项（delta-design 2.4 防漏检论证落地）
 - [ ] 新增 `tests/test_phase_c.cpp` + `tests/test_output.cpp`：结构检查诊断 golden + 端到端 golden（源码 → 全管线 → program_t 形态断言，覆盖 defer/闭包/泛型/RAII 全特性组合样本）
 - [ ] program_t 数据结构与下游消费协议零变更验证
@@ -206,7 +216,7 @@ var 求值走 exec（替代 ctfe.c 直推域）+ 固化树 AST-to-AST 产出。
 - [ ] 旧产物断言全部移除重写（**以设计为准绳，不移植旧期望**）：tests/test_sema*.cpp、tests/test_purity.cpp 中 expect_sema_text 期望 → 按输出期产物新形态重写；测试文件按功能内聚重组
 - [ ] 运行期 exec 的 decl 装饰器应用通道收编评估：语义期已消费的装饰器通道去留（随融合通道一并评估，发现语义冲突向用户提出）
 - [ ] 删除旧通道文件/结构：src/sema/clone.c 十通道、closure.c 兼容层、check.c（算法已拆入 phase_a/phase_c）、lift.c、dispose.c、render.c 按语义归入新文件后删除；Scan-A/B/C、per-site 表、逐块预扫描、frame_body_block、bail 按名匹配语义码、ctfe.c（A1 已删则验证零残留）
-- [ ] `git grep` 零残留验证：clone_env、per-site、Scan-A/B/C、逐块预扫描、sema_ctfe 等旧术语在 src/ 下零命中
+- [ ] `git grep` 零残留验证：clone_env、per-site、Scan-A/B/C、逐块预扫描、sema_ctfe、`$closure$`/`$callee$` 旧协议名（已被 `$f$N` 内部 id 吸收）等旧术语在 src/ 下零命中
 - [ ] 全量绿：新断言全量 gtest + conformance 语义用例
 - [ ] WSL ASAN 收尾零泄漏（全量）
 
@@ -225,7 +235,7 @@ T1 (B0 骨架 ✅)
     ↓
 T2 (A1 语义期地基) → T3 (A2 剪枝+装饰器) → L (语言变更 声明/定义分离+废块级提升) → T4 (A3 物化+不动点) → T5 (A4 check-1)
     ↓
-T6 (N1 脱糖) → T7 (N2 闭包退化) → T8 (N3 提升) → T9 (N4 方法) → T10 (N5 匿名+RAII)
+T6 (N1 脱糖) → T7a (显式化+id 固化) → T7 (N2 闭包退化) → T8 (N3 提升) → T9 (N4 方法) → T10 (N5 匿名+RAII)
     ↓
 T11 (C 检查期 + 输出期 端到端)
     ↓

@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "sema/fixpoint.h"
 #include "sema/pass_ctx.h"
 #include "sema/sema.h"
 
@@ -56,11 +57,19 @@ struct _clux_sema_t {
                           函数体帧内活动（dfa_frames>0），帧进出整体换栈 */
   size_t dfa_frames; /* 函数体帧嵌套层数：>0 时 DFA 消费点生效（模块级
                           语句与预扫描不启用，§8.6 只管函数体局部 var） */
-  vec_t *dfa_marks;          /* size_t 水位标记栈：scope 进出配对截断 entries */
+  vec_t *dfa_marks;         /* size_t 水位标记栈：scope 进出配对截断 entries */
+  sema_fixpoint_t fixpoint; /* 不动点表（2.11）：语义期 id/展示名分离的
+                               元数据侧，check-1 收尾挂载器写入，N2/N3/N4
+                               消费（display 改写），输出期消解。 */
   pass_arena_t *final_arena; /* 管线最终 arena（delta-design 2.5）：链上
                                 最后一个 pass arena 持最终固化树，生命
                                 周期延至 sema_destroy；identity 占位阶段
                                 恒为空壳。重复 run 先释放旧槽。 */
+  pass_arena_t *mount_arena; /* 挂载文本 arena（2.11 实况修订）：树上
+                                id 叶/数值后缀等 loc 文本指针的分配通道。
+                                pass arena 在链交替中被销毁，而挂载文本
+                                随固化树存活至输出期，故投本 arena
+                                （sema 生命周期，覆盖归一期全程）。 */
 };
 
 /* §8.6 DFA 条目：局部 var 的赋值状态。name 归 ctx allocator（条目
@@ -121,6 +130,20 @@ int sema_check_pass(clux_sema_t *sema);
    module scope，diag 直达）。返回 0 = 演算完成（诊断经 diag 表另行
    查询，与旧 pass 同协议），非 0 = 输入坏。 */
 int check1_run(clux_sema_t *sema, node_t *tree);
+
+/* phase_a.c：id/合成名字叶（进树终态）——文本 pass_arena_alloc、节点
+   经 channel、loc 借 ref 的 line/col/filename + offset 指向 arena 文本
+   + synthetic 标记（unparse 按区间原文输出，check '$' 豁免）。 */
+node_t *pa_ident_leaf(pass_ctx_t *ctx,
+                      allocator_t *channel,
+                      const char *text,
+                      const location_t *ref);
+
+/* mount.c（T7a，2.11 收尾挂载器）：check-1 成功后对固化树先序遍历——
+   STMT_VAR TYPE 槽缺失回填（§2.8 分层 + check-1 类型结果表兜底）、
+   函数定义名挂 $f$N（结构化路径键）、CALL callee 裸名按作用域栈解析
+   命中函数绑定换 id 叶。0 = 完成，非 0 = 失败（diag 已报）。 */
+int phase_a_mount_ids(pass_ctx_t *ctx, node_t *tree);
 
 /* sema.c：按 node kind 分派取声明的泛型参数表（GENERIC_PARAMS），非泛型
    声明返回 NULL。check.c 的 §8.9 约束检查按它对齐原树形参与实例实参。 */
