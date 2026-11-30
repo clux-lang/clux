@@ -1,3 +1,4 @@
+#include "sema/sema_internal.h"
 #include "sema/pass_ctx.h"
 #include "core/string.h"
 #include "engine/diag.h"
@@ -357,7 +358,13 @@ static int phase_a_decorate_var(pass_ctx_t *ctx,
             ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
         return -1;
       }
-      node_set_location(call, node_get_location(expr));
+      /* CALL loc 借装饰器表达式 + 标 synthetic（line/col 留原值供诊断
+         定位）：check-1 据此区分材质化形态与用户源码 CALL（delta-design
+         问题 5——材质化为 CALL 节点留待 check 期解析，modvar 常量收窄
+         对 synthetic CALL 放行）。 */
+      location_t call_loc = *node_get_location(expr);
+      location_mark_synthetic(&call_loc);
+      node_set_location(call, &call_loc);
       call_node_set_callee(call, callee);
       call_node_add_arg(call, value);
       stmt_var_node_set_value(var, call);
@@ -1997,6 +2004,17 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
           engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
       goto fail;
     }
+  }
+
+  /* ⑦ check-1 全树值/表达式检查（T5，克隆后演算——用户裁决 2026-11-30：
+     type_results 按节点指针记录，对固化树演算使 N2/N3 的
+     sema_get_node_type 查询天然命中）。算法 = check.c 值/表达式半部
+     零改写副本（check1.c），演算环境为主 engine（runner 入口已建
+     "main" 模块，名字登记进 module scope、diag 直达）；诊断已收集
+     即失败——固化树内存归本 pass arena（门面 free no-op），失败路径
+     不逐节点销毁，由 runner 销毁 arena 接管。 */
+  if (check1_run(ctx->sema, out) != 0 || clux_context_diag_has_error(engine)) {
+    goto fail;
   }
 
   /* 收尾：工作树销毁 + 名表/exec-1 释放。arena 替换节点（字面量）

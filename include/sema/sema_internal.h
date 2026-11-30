@@ -114,6 +114,14 @@ typedef struct {
    只读 AST、只产 diag，不改节点不阻断后续 emit。 */
 int sema_check_pass(clux_sema_t *sema);
 
+/* check1.c（T5）：check-1 值/表达式检查——check.c 值/表达式半部的管线
+   内副本（算法零改写，编排差异见 check1.c 头注释）。phase_a ⑥ 深克隆
+   之后对固化树全树演算（type_results 记固化树节点指针，N2/N3
+   sema_get_node_type 直接命中）；演算环境为主 engine（名字登记进
+   module scope，diag 直达）。返回 0 = 演算完成（诊断经 diag 表另行
+   查询，与旧 pass 同协议），非 0 = 输入坏。 */
+int check1_run(clux_sema_t *sema, node_t *tree);
+
 /* sema.c：按 node kind 分派取声明的泛型参数表（GENERIC_PARAMS），非泛型
    声明返回 NULL。check.c 的 §8.9 约束检查按它对齐原树形参与实例实参。 */
 node_t *sema_stmt_generics_node(node_t *stmt);

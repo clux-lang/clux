@@ -639,15 +639,19 @@ TEST(PhaseAGenericTest, MaterializesSelfRecursiveTemplate) {
 }
 
 /* 调用点推导（值形参类型标注 = 裸类型参数名）：实参经 exec-1 求值
-   取类型名绑定 → 实例 id$i32 物化 + callee 叶折叠（实参保持）。 */
+   取类型名绑定 → 实例 id$i32 物化 + callee 叶折叠（实参保持）。
+   调用点放函数体内（T5 起 check-1 接线：模块级 var 初值的 CALL 属
+   运行期求值形态，§8.15 编译期可知性校验拒收——同旧管道语义，故
+   模块级裸调用形不得再作合法样例）。 */
 TEST(PhaseAGenericTest, InfersAndMaterializesCall) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(
-      &env,
-      "func id[T](x: T): T { return x; }\nvar r = id(1);\n",
-      "var r = id$i32(1);\nfunc id$i32(x: i32): i32 {\n  return x;\n}\n",
-      1);
+  golden_pass(&env,
+              "func id[T](x: T): T { return x; }\n"
+              "func main(): i32 { var r = id(1); return r; }\n",
+              "func main(): i32 {\n  var r = id$i32(1);\n  return r;\n}\n"
+              "func id$i32(x: i32): i32 {\n  return x;\n}\n",
+              1);
   golden_env_destroy(&env);
 }
 
@@ -797,6 +801,124 @@ TEST(PhaseAGenericErrorTest, RejectsConflictingInference) {
   EXPECT_NE(diag, nullptr);
   if (diag) {
     EXPECT_NE(strstr(string_get_data(diag), "conflicting argument types"),
+              nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* ---- ⑦ check-1 诊断通道（T5：克隆后对固化树演算的值/表达式检查） ---- */
+
+/* 函数体内未定义名：check-1 名字解析报错（固化树上检查，诊断直达）。 */
+TEST(PhaseACheck1Test, RejectsUndefinedNameInFuncBody) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p =
+      create_parser(a, "e.clux", "func main(): void { var a = nope; }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "undefined name"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 调用参数类型不匹配：check_call_value 签名交验报类型违约。 */
+TEST(PhaseACheck1Test, RejectsCallArgumentTypeMismatch) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a,
+      "e.clux",
+      "func f(n: i32): void { }\nfunc main(): void { f(true); }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "requires type"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 调用参数个数不匹配：check_call_value 签名交验报元数违约。 */
+TEST(PhaseACheck1Test, RejectsCallArityMismatch) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a,
+      "e.clux",
+      "func f(a: i32): void { }\nfunc main(): void { f(1, 2); }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "expects 1 argument"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* §8.15 豁免边界：用户源码 CALL（真实 loc）作模块级 var 初值仍拒——
+   synthetic CALL 放行不得放宽用户运行期求值形态。 */
+TEST(PhaseACheck1Test, RejectsUserCallAsModuleVarInit) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p =
+      create_parser(a, "e.clux", "func f(): i32 { return 1; }\nvar x = f();\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "compile-time constant"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* §1.3 '$' 保留豁免边界：用户源码声明名含 '$' 仍报 reserved（synthetic
+   loc 通道只豁免管线物化名 id$i32，不放宽用户命名空间）。 */
+TEST(PhaseACheck1Test, RejectsUserDollarDeclarationName) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "e.clux", "var id$x = 1;\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "reserved for compiler-generated"),
               nullptr);
     delete_string(&diag);
   }

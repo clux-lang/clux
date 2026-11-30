@@ -36,6 +36,10 @@ int pass_arena_serial(const pass_arena_t *arena);
    进 arena，同生共死；同一时刻仅一个 pass 活跃（runner 串行）。 */
 allocator_t *pass_arena_facade(pass_arena_t *arena);
 
+/* 前向声明：pass 实现借主 sema 状态作演算环境（check-1 的
+   type_results/dfa 栈/return_type 字段），定义在 sema_internal.h。 */
+struct _clux_sema_t;
+
 typedef struct _pass_ctx_t {
   int pass_id; /* 1..7 四段模型表位：1=语义期 phase_a；2..6=归一期
                   N1..N5；7=检查期 phase_c。输出期独立入口 pass_output
@@ -46,6 +50,9 @@ typedef struct _pass_ctx_t {
   pass_arena_t *arena;    /* 本 pass 产树 arena（runner 建/销） */
   clux_context_t *engine; /* ctx 借用：diag/类型表只读通道，错误经
                              clux_context_diag 上报 */
+  struct _clux_sema_t *sema; /* 主 sema 借用（T5）：check-1 演算载体——
+                                type_results/dfa 栈/return_type 字段
+                                与 ctx=engine 同旧管线环境。 */
 } pass_ctx_t;
 
 /* 合成名渲染：prefix$N（'$' 中缀连接，名字合成三分法 §1.3）。N 走

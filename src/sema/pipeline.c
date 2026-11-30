@@ -186,6 +186,25 @@ node_t *pipeline_run_seq(clux_sema_t *sema,
                       "pipeline requires a program node");
     return NULL;
   }
+  /* 入口主模块（旧 sema_walk 入口同构）：名字 Phase 1 固定 "main"；AST
+     载荷传 NULL（管线树归 arena，所有权不随 module）。check-1（phase_a
+     ⑥ 后）的名字登记演算依赖 current scope == module scope，故在 runner
+     入口统一建模块并 set_current_module——与旧管线 check pass 的环境
+     前提（walk 尾部、模块摘除前）逐字对齐。已有模块（同 sema 复跑，
+     golden helper 复用 env 的合法形态）复用不重建，只重挂 current。
+     出口不摘模块：检查期 phase_c（T11）仍需模块态，且 sema 生命周期内
+     "main" 模块即演算环境本体。 */
+  clux_module_t *module = sema->module;
+  if (!module) {
+    module = clux_context_create_module(engine, "main", NULL);
+    if (!module) {
+      clux_context_diag(
+          engine, CLUX_DIAG_ERROR, NULL, "failed to register the main module");
+      return NULL;
+    }
+    sema->module = module;
+  }
+  clux_context_set_current_module(engine, module);
   allocator_t *channel = clux_context_get_allocator(engine);
   pass_arena_t *prev = NULL;
   node_t *cur = program;
@@ -205,6 +224,7 @@ node_t *pipeline_run_seq(clux_sema_t *sema,
     ctx.synth_seq = 0;
     ctx.arena = next;
     ctx.engine = engine;
+    ctx.sema = sema;
     /* 输入根 loc 先行按值快照：实装 pass 无论成败消耗输入树，失败
        路径锚点不可再解引用 cur（UAF）。 */
     location_t in_loc = *node_get_location(cur);
