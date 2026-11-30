@@ -207,6 +207,36 @@ static int scan_generic_residue(node_t *tree) {
   return 0;
 }
 
+/* N1 出口细则（T6）：全树无 DEFER/FOREACH 语法节点残留——defer 已
+   改写为普通 func + 退出点调用，foreach 已改写为索引 for。 */
+static int scan_defer_foreach_residue(node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  node_kind_t kind = node_get_kind(node);
+  if (kind == CLUX_NODE_STMT_DEFER || kind == CLUX_NODE_STMT_FOREACH) {
+    return 1;
+  }
+  size_t count = vec_get_size(node_get_children(node));
+  for (size_t idx = 0; idx < count; idx++) {
+    if (scan_defer_foreach_residue(node_get_child(node, idx))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int verify_n1_exit(node_t *tree) {
+  int root = verify_root_form(tree);
+  if (root != PASS_VERIFY_OK) {
+    return root;
+  }
+  if (scan_defer_foreach_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  return PASS_VERIFY_OK;
+}
+
 static int verify_phase_a_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
@@ -229,7 +259,7 @@ typedef int (*pass_verify_fn)(node_t *tree);
 static const pass_verify_fn g_pass_verify[] = {
     verify_phase_a_exit, /* 语义期: 无 comptime var/if/foreach 残留
                             （T2/T3）+ 无未物化泛型使用点（T4）*/
-    verify_root_form,    /* N1: +无 DEFER/FOREACH 语法节点（T6） */
+    verify_n1_exit,      /* N1: 无 DEFER/FOREACH 语法节点（T6） */
     verify_root_form,    /* N2: +闭包仅存 env+callee 平面形态（T7） */
     verify_root_form,    /* N3: +模块作用域外无局部类型/函数声明（T8） */
     verify_root_form,    /* N4: +无 member_call（T9） */
