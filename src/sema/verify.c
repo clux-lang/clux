@@ -1,6 +1,7 @@
 #include "sema/verify.h"
 #include <string.h>
 #include "parser/node.h"
+#include "parser/node_construct.h"
 #include "parser/node_stmt_var.h"
 #include "parser/node_stmt_type.h"
 #include "parser/node_stmt_func.h"
@@ -12,6 +13,7 @@
 #include "parser/node_union.h"
 #include "parser/node_stmt_interface.h"
 #include "parser/node_interface_decl.h"
+#include "parser/node_builtin.h"
 
 /* 通用根形态：pass 边界树非空且根保持 PROGRAM（phase_a/N1..N5/检查期
    全体 pass 的公共契约；输出期行作用于 pipeline_output 前的 final
@@ -382,6 +384,53 @@ static int verify_n4_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
+/* N5 出口细则（T10a/T10b，delta-spec 6.7 表行 6）：全树无匿名构造
+   ——EXPR_CONSTRUCT 的 TYPE 槽非 NULL（nonamed$N 已回填 + struct
+   定义已追加 PROGRAM 末尾）；且无 #dispose builtin 残留——单实参
+   的 #dispose(x) 已全部脱糖为 $dispose$T(x[.&]) 或按谓词退化为裸
+   实参（判定与 n5_is_dispose_builtin 镜像：名字区间文本 "dispose"
+   + 实参恰 1；零分配区间比较，与 verify_loc_eq 同风格）。 */
+static int scan_anon_residue(node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_CONSTRUCT) {
+    vec_t *children = node_get_children(node);
+    if (vec_get_size(children) <= (size_t)CLUX_EXPR_CONSTRUCT_TYPE ||
+        !vec_get(children, CLUX_EXPR_CONSTRUCT_TYPE)) {
+      return 1;
+    }
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_BUILTIN &&
+      builtin_node_get_arg_count(node) == 1) {
+    node_t *name = builtin_node_get_name(node);
+    const location_t *loc = name ? node_get_location(name) : NULL;
+    if (loc && loc->begin.offset && loc->end.offset &&
+        (size_t)(loc->end.offset - loc->begin.offset) == 7 &&
+        memcmp(loc->begin.offset, "dispose", 7) == 0) {
+      return 1;
+    }
+  }
+  size_t count = vec_get_size(node_get_children(node));
+  for (size_t idx = 0; idx < count; idx++) {
+    if (scan_anon_residue(node_get_child(node, idx))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int verify_n5_exit(node_t *tree) {
+  int root = verify_root_form(tree);
+  if (root != PASS_VERIFY_OK) {
+    return root;
+  }
+  if (scan_anon_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  return PASS_VERIFY_OK;
+}
+
 static int verify_phase_a_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
@@ -412,7 +461,8 @@ static const pass_verify_fn g_pass_verify[] = {
     verify_n2_exit,      /* N2: +闭包仅存 env+callee 平面形态（T7） */
     verify_n3_exit,      /* N3: +模块作用域外无局部类型/函数声明（T8） */
     verify_n4_exit,      /* N4: +STRUCT_MEMBERS 内无 STMT_FUNC（T9） */
-    verify_root_form,    /* N5: +无匿名构造（T9） */
+    verify_n5_exit,      /* N5: +无匿名构造（T10a）+无 #dispose 残留
+                            （T10b） */
     verify_root_form,    /* 检查期: +名字/类型/DFA 检查零错误（T5/T11） */
     verify_root_form,    /* 输出期: program_t 产物契约（6.5）在
                             pipeline_output 内校验（T11） */

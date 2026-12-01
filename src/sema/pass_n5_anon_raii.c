@@ -1,9 +1,3008 @@
+/* N5 anon_raii（US202611280001 T10a/T10b，delta-design 2.1/2.9、
+   delta-spec 6.7 表行 6）：匿名具名化 + RAII dispose/lift/unwind 展开
+   收口。
+   - 匿名具名化：全树预扫描 TYPE 槽 NULL 的 EXPR_CONSTRUCT →
+     nonamed$N（pass 独立计数，收集序编号）；克隆期 TYPE 槽回填
+     名字叶；收尾按收集序合成 struct nonamed$N { ... } 追加 PROGRAM
+     末尾（字段名取 CONSTRUCT_FIELD NAME，类型按 VALUE 字面量推断：
+     bool / 带后缀数值以后缀定类型 / 无后缀整数默认 i32，非字面量
+     置 NULL 等检查期分期——类型锚点经 N1..N4 克隆链交替已失效，
+     树上类型解析只能走 TYPE 槽）；
+   - disposable 识别：STMT_VAR TYPE 槽经 n5_type_eval（check-1 同款
+     树上求值：scope 按名查 TYPE 值 + 前缀七操作符 + 元组）解出引擎
+     类型，n5_type_needs_dispose 谓词（钩子判定走本 pass 预扫描的
+     fixpoint 方法表——phase_a 不填充 sema->methods，N5 自建
+     __dispose__ 钩子表：模块级方法名叶 $f$N → fixpoint key
+     "S.__dispose__" 尾段反解）；
+   - unwind 统一栈：defer 条目（N2 产物原位 `var $defer$N: $closure$M`
+     识别）与 dispose 条目（局部 disposable var）同栈登记，登记序即
+     执行逆序；块尾 / return / break / continue 按双水位（func_mark /
+     loop_mark）+ 块级 base LIFO 展开——defer 先声明则析构后执行；
+     N1 已插的 defer 退出点调用（$defer$N.$callee(...) 形态）摘除，
+     展开点统一重发（与 dispose 调用交错）；
+   - $dispose$T 合成函数：pass 内按引擎类型指针去重登记（成分递归
+     登记保证被引用成分必然同批存在），收尾按登记序追加 PROGRAM
+     末尾；五种展开体（struct 钩子+逆声明序字段 / ?T 载荷 / [N]T
+     逆序循环 / tag union is 判定链 / 元组逆序下标）+ 类型表达式按
+     kind 递归重建；mangling：类型名中 [A-Za-z0-9_$] 保留，其余字节
+     转 $xHH；
+   - #dispose 脱糖：裸名字实参查 binds 类型、非裸叶实参经类型重放
+     器（n5_expr_type）——指针实参取基类型直传、disposable 实参自
+     动 .&；谓词假 / 类型不可解析返回裸实参克隆（不留 exec 无法执行
+     的 builtin）；
+   - 树上类型重放器（T10b）：delta-design 2026-11-30 裁决下
+     type_results 按固化树节点指针记录，N5 输入是 N4 克隆产物、指针
+     全变，sema_get_node_type 查询失效——n5_expr_type 在输入树上重
+     放表达式类型（CALL→顶级函数表返回类型/闭包实例 $callee 字段
+     func 返回类型、CONSTRUCT→TYPE 槽 n5_type_eval、名字→binds/
+     scope、.&→PTR、.*→解基类型、成员访问→struct 字段）。覆盖三用
+     途：lift 临时根判定、#dispose 非裸叶实参、$ret 物化 return 值
+     根类型；
+   - lift 临时提升（T10b，§4.17 P3，lift.c 同构平移）：语句槽克隆
+     武装（lift_active）/惰性父（&&/||/?:）整棵解除/函数定义子树解
+     除/var/return VALUE 槽顶层直通（skip_top）——临时根（disposable
+     的 CALL/CONSTRUCT）先克隆（子树解除武装）再捕获为 $tmp$N 替身；
+     flush 在槽边界：var 提升到语句前、$dispose$T($tmp.&) 逆序追加语
+     句后；
+   - $ret 物化（§4.17.3）：return 捕获非空或值子树引用本 unwind 区
+     间待析构绑定 → var $ret$N: T = <expr> → [$tmp 析构] → [unwind]
+     → return $ret$N；类型取值根重放类型，缺失退 unwind 条目登记类
+     型，皆无不物化（泄漏保守正确）；
+   - 循环降维零 flag（§4.17 P3）：cond/update（for 另含 init）含临
+     时根的 while/do-while/for 统一降为 for(;;) + 段内 gate 块（临时
+     每轮声明每轮析构）；do-while 体内直接层 continue 前同构前插独
+     立 gate；for 的 update gate 入 UPDATE 槽。
+   模块级（top_level）var 不做 dispose 登记、无块尾 unwind（模块级
+   disposable var 由检查期拒绝）；#dispose 模块级边缘仍可查 binds。
+   模块级（top_level）var 不做 dispose 登记、无块尾 unwind（模块级
+   disposable var 由检查期拒绝）；#dispose 模块级边缘仍可查 binds。
+   合成文本/名字经 n5_text_node 投 sema->mount_arena（树上 loc offset
+   是文本指针，pass arena 链交替中被销毁，挂载文本须跨 pass 存活至
+   输出期）；瞬态 scratch（栈条目/binds/登记表）走 engine 主
+   allocator，块边界截断 / 收尾时释放。幂等性：匿名构造复跑已回填
+   （零收集）、$dispose$T 合成复跑经既有顶级函数名预扫描去重；
+   块尾 unwind 调用复跑会重复展开（与旧管线 emit 同性质，dispose
+   调用与源级 #dispose 脱糖产物树上不可区分，不做摘除重发）。 */
 #include "sema/pass_ctx.h"
+#include "sema/sema_internal.h"
 
-/* N5 anon_raii（identity 占位；delta-design 2.1 / delta-spec 6.7）
-   实装批（T9）：匿名具名化 + RAII dispose/lift/unwind。产树写入
-   ctx->arena。 */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/allocator.h"
+#include "core/location.h"
+#include "core/vec.h"
+#include "engine/array.h"
+#include "engine/context.h"
+#include "engine/optional.h"
+#include "engine/ptr.h"
+#include "engine/qualifier.h"
+#include "engine/scope.h"
+#include "engine/slice.h"
+#include "engine/struct.h"
+#include "engine/tuple.h"
+#include "engine/type.h"
+#include "engine/union.h"
+#include "engine/value.h"
+#include "parser/node.h"
+#include "parser/node_assign.h"
+#include "parser/node_binary.h"
+#include "parser/node_builtin.h"
+#include "parser/node_call.h"
+#include "parser/node_construct.h"
+#include "parser/node_construct_field.h"
+#include "parser/node_field.h"
+#include "parser/node_func_decl.h"
+#include "parser/node_func_param.h"
+#include "parser/node_group.h"
+#include "parser/node_program.h"
+#include "parser/node_stmt_block.h"
+#include "parser/node_stmt_do_while.h"
+#include "parser/node_stmt_expr.h"
+#include "parser/node_stmt_for.h"
+#include "parser/node_stmt_func.h"
+#include "parser/node_stmt_if.h"
+#include "parser/node_stmt_jump.h"
+#include "parser/node_stmt_return.h"
+#include "parser/node_stmt_switch.h"
+#include "parser/node_stmt_var.h"
+#include "parser/node_stmt_while.h"
+#include "parser/node_struct_decl.h"
+#include "parser/node_stmt_struct.h"
+#include "parser/node_struct_member.h"
+#include "parser/node_subscript.h"
+#include "parser/node_switch_branch.h"
+#include "parser/node_ternary.h"
+#include "parser/node_tuple.h"
+#include "sema/fixpoint.h"
+
+/* ---- 数据结构 ---- */
+
+/* __dispose__ 钩子（模块级方法，N4 全局化产物）：struct 名 +
+   方法 id 叶文本（$f$N，合成体钩子调用的 callee）+ self 形参形态。 */
+typedef struct {
+  char *struct_name; /* channel：fixpoint key 头段 */
+  char *id_name;     /* channel：方法名叶 $f$N 文本 */
+  int self_ptr;      /* self 形参类型为指针形态 → self 直传 */
+} n5_hook_t;
+
+/* 匿名构造条目（预扫描收集，输入树借用）。 */
+typedef struct {
+  node_t *node; /* 输入树 TYPE 槽 NULL 的 EXPR_CONSTRUCT */
+  char *name;   /* channel：nonamed$N */
+} n5_anon_t;
+
+/* 块级名字绑定（#dispose 裸名字实参 / disposable 判定的查名面）。 */
+typedef struct {
+  char *name;        /* channel */
+  clux_type_t *type; /* 引擎类型（借用，可 NULL=未解析） */
+} n5_bind_t;
+
+/* unwind 统一栈条目：defer（重发 $defer$N.$callee 调用）或
+   dispose（$dispose$T(varname.&) 调用），登记序即执行逆序。 */
+typedef struct {
+  int is_defer;
+  const location_t *loc; /* 借用输入树（var 语句位） */
+  char *name;            /* channel：defer=$defer$N；dispose=目标变量名 */
+  const char *callee;    /* dispose：$dispose$T（mount_arena 借用） */
+  clux_type_t *type;     /* dispose：条目类型（$ret 物化 unwind 反查） */
+} n5_ref_t;
+
+/* 顶级函数表条目（树上类型重放器）：id 叶文本 → RETURN 槽类型表达式
+   借用。N2/N3/N4 后全树函数均在顶级；闭包实例 var 名与函数 id 同名
+   （$callee 协议），id 直调与闭包实例调用统一经本表重放返回类型。 */
+typedef struct {
+  char *id_text;    /* channel */
+  node_t *ret_expr; /* 借用输入树（RETURN 槽），可 NULL=void/无 */
+} n5_func_t;
+
+/* lift 临时条目（§4.17 P3 语句槽捕获，flush 在槽边界）。 */
+typedef struct {
+  char *name;            /* channel：$tmp$N */
+  node_t *type_node;     /* 预渲染类型表达式（emit 时移入提升 var） */
+  const char *callee;    /* mount_arena 借用：$dispose$T */
+  const location_t *loc; /* 借用输入树 */
+  node_t *value;         /* 临时根克隆体（emit 时移入提升 var） */
+} n5_lift_temp_t;
+
+/* $dispose$T 合成登记（类型指针去重 + 成分递归登记）。 */
+typedef struct {
+  clux_type_t *type;  /* 引擎类型（借用） */
+  location_t loc;     /* 首登记使用点（拷贝，offset 借输入树文本） */
+  const char *callee; /* mount_arena：$dispose$<mangled> */
+} n5_dispose_entry_t;
+
+typedef struct {
+  pass_ctx_t *ctx;
+  allocator_t *facade;  /* pass arena 门面：产物树分配通道 */
+  allocator_t *channel; /* engine 主 allocator：瞬态 scratch */
+  clux_sema_t *sema;
+  sema_fixpoint_t *fp;
+  vec_t *hooks;        /* n5_hook_t*（驱动器收尾释放） */
+  vec_t *anons;        /* n5_anon_t*（收集序） */
+  vec_t *stack;        /* n5_ref_t*（unwind 统一栈） */
+  vec_t *binds;        /* n5_bind_t*（块级名字栈） */
+  vec_t *disposes;     /* n5_dispose_entry_t*（登记序） */
+  vec_t *known;        /* char*：既有 $dispose$ 顶级函数名（幂等去重） */
+  vec_t *funcs;        /* n5_func_t*（重放器顶级函数表） */
+  vec_t *lift_temps;   /* n5_lift_temp_t*（语句槽捕获 pending） */
+  size_t lift_counter; /* $tmp$N/$ret$N 取号（同空间） */
+  int lift_active;     /* 语句槽武装标志（guard 捕获门） */
+  int lift_skip_top;   /* var/return VALUE 槽顶层直通 */
+  size_t func_mark;    /* 函数边界水位（return unwind 底） */
+  size_t loop_mark;    /* 循环边界水位（break/continue unwind 底） */
+} n5_env_t;
+
+/* ---- 文本/节点渲染基础（N1 同款通道协议） ---- */
+
+/* 合成文本叶子：文本投 sema mount_arena（跨 pass 存活，pass arena
+   链交替中被销毁而挂载文本随固化树存活至输出期；sema 缺席兜底本
+   pass arena）；loc 就近借引用区间 + synthetic 标记（豁免 $ 保留
+   检查）。arena 分配失败返回 NULL。 */
+static node_t *n5_text_node(n5_env_t *env,
+                            node_kind_t kind,
+                            const char *text,
+                            const location_t *ref) {
+  size_t len = strlen(text);
+  pass_arena_t *text_arena = (env->sema && env->sema->mount_arena)
+                                 ? env->sema->mount_arena
+                                 : env->ctx->arena;
+  char *owned = (char *)pass_arena_alloc(text_arena, len + 1);
+  if (!owned) {
+    return NULL;
+  }
+  memcpy(owned, text, len + 1);
+  node_t *node = create_node(env->facade, kind);
+  if (!node) {
+    return NULL;
+  }
+  location_t loc = *ref;
+  loc.begin.offset = owned;
+  loc.end.offset = owned + len;
+  location_mark_synthetic(&loc);
+  node_set_location(node, &loc);
+  return node;
+}
+
+static node_t *
+n5_ident(n5_env_t *env, const char *name, const location_t *ref) {
+  return n5_text_node(env, CLUX_NODE_LITERAL_IDENTIFIER, name, ref);
+}
+
+static node_t *
+n5_symbol(n5_env_t *env, const char *text, const location_t *ref) {
+  return n5_text_node(env, CLUX_NODE_SYMBOL, text, ref);
+}
+
+/* 合成 loc：拷贝引用 loc（line/col 透传）+ synthetic 标记。 */
+static void n5_synth_loc(node_t *node, const location_t *ref) {
+  location_t loc = *ref;
+  location_mark_synthetic(&loc);
+  node_set_location(node, &loc);
+}
+
+/* 名字形态：无孩子叶子且 kind ∈ {SYMBOL, LITERAL_IDENTIFIER}。 */
+static int n5_is_name_form(node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  node_kind_t kind = node_get_kind(node);
+  if (kind != CLUX_NODE_SYMBOL && kind != CLUX_NODE_LITERAL_IDENTIFIER) {
+    return 0;
+  }
+  return vec_get_size(node_get_children(node)) == 0;
+}
+
+/* 名字叶文本拷贝（channel，调用方 free）。 */
+static char *n5_leaf_text(n5_env_t *env, node_t *leaf) {
+  if (!n5_is_name_form(leaf)) {
+    return NULL;
+  }
+  return location_get(node_get_location(leaf), env->channel);
+}
+
+/* 名字叶前缀判定（loc 区间 memcmp，免分配）。 */
+static int n5_leaf_prefix(node_t *leaf, const char *prefix) {
+  if (!n5_is_name_form(leaf)) {
+    return 0;
+  }
+  size_t len = strlen(prefix);
+  const char *begin = node_get_location(leaf)->begin.offset;
+  const char *end = node_get_location(leaf)->end.offset;
+  return (size_t)(end - begin) >= len && memcmp(begin, prefix, len) == 0;
+}
+
+/* 数值叶 → u64（负数/非数值叶返回 0）。 */
+static int n5_leaf_u64(n5_env_t *env, node_t *node, uint64_t *out) {
+  if (!node || node_get_kind(node) != CLUX_NODE_LITERAL_NUMERIC ||
+      vec_get_size(node_get_children(node)) != 0) {
+    return 0;
+  }
+  char *text = location_get(node_get_location(node), env->channel);
+  if (!text) {
+    return 0;
+  }
+  char *end = NULL;
+  unsigned long long value = strtoull(text, &end, 0);
+  int ok = end && *end == '\0' && end != text && text[0] != '-';
+  allocator_free(env->channel, (void **)&text);
+  if (ok) {
+    *out = value;
+  }
+  return ok;
+}
+
+/* ---- 渲染辅助族（dispose.c 同构，mount_arena 文本通道） ---- */
+
+static node_t *n5_numeric(n5_env_t *env, size_t value, const location_t *ref) {
+  char buf[32];
+  int written = snprintf(buf, sizeof(buf), "%zu", value);
+  if (written <= 0 || (size_t)written >= sizeof(buf)) {
+    return NULL;
+  }
+  return n5_text_node(env, CLUX_NODE_LITERAL_NUMERIC, buf, ref);
+}
+
+static node_t *n5_binary(n5_env_t *env,
+                         const char *op,
+                         node_t *left,
+                         node_t *right,
+                         const location_t *ref) {
+  node_t *sym = n5_symbol(env, op, ref);
+  if (!sym) {
+    return NULL;
+  }
+  node_t *binary = create_binary_node(env->facade);
+  if (!binary) {
+    return NULL;
+  }
+  n5_synth_loc(binary, ref);
+  binary_node_set_left(binary, left);
+  binary_node_set_symbol(binary, sym);
+  binary_node_set_right(binary, right);
+  return binary;
+}
+
+/* 前缀一元表达式：LEFT 缺失，SYMBOL=运算符，RIGHT=操作数。 */
+static node_t *n5_prefix_expr(n5_env_t *env,
+                              const char *op,
+                              node_t *operand,
+                              const location_t *ref) {
+  node_t *sym = n5_symbol(env, op, ref);
+  if (!sym) {
+    return NULL;
+  }
+  node_t *prefix = create_binary_node(env->facade);
+  if (!prefix) {
+    return NULL;
+  }
+  n5_synth_loc(prefix, ref);
+  binary_node_set_symbol(prefix, sym);
+  binary_node_set_right(prefix, operand);
+  return prefix;
+}
+
+/* 后缀一元形态（.& / .*）：复用二元节点，SYMBOL=运算符，RIGHT 缺失。 */
+static node_t *n5_wrap_postfix(n5_env_t *env, node_t *operand, const char *op) {
+  node_t *sym = n5_symbol(env, op, node_get_location(operand));
+  if (!sym) {
+    return NULL;
+  }
+  node_t *wrap = create_binary_node(env->facade);
+  if (!wrap) {
+    return NULL;
+  }
+  n5_synth_loc(wrap, node_get_location(operand));
+  binary_node_set_left(wrap, operand);
+  binary_node_set_symbol(wrap, sym);
+  return wrap;
+}
+
+/* self.<name> 成员访问（self 是 *T，成员访问经 ptr 委托解引用）。 */
+static node_t *
+n5_member_access(n5_env_t *env, const char *name, const location_t *ref) {
+  node_t *self = n5_ident(env, "self", ref);
+  if (!self) {
+    return NULL;
+  }
+  node_t *member = n5_ident(env, name, ref);
+  if (!member) {
+    return NULL;
+  }
+  return n5_binary(env, ".", self, member, ref);
+}
+
+/* #name(arg) 内建调用节点（名字为去 '#' 的 SYMBOL，与 parser 同构）。 */
+static node_t *n5_builtin_node(n5_env_t *env,
+                               const char *name,
+                               node_t *arg,
+                               const location_t *ref) {
+  node_t *sym = n5_symbol(env, name, ref);
+  if (!sym) {
+    return NULL;
+  }
+  node_t *builtin = create_builtin_node(env->facade);
+  if (!builtin) {
+    return NULL;
+  }
+  n5_synth_loc(builtin, ref);
+  builtin_node_set_name(builtin, sym);
+  builtin_node_add_arg(builtin, arg);
+  return builtin;
+}
+
+/* <callee>(<target>[.& if take_addr]) 语句（STMT_EXPR 包装）。 */
+static node_t *n5_call_stmt_of(n5_env_t *env,
+                               node_t *callee,
+                               node_t *target,
+                               int take_addr,
+                               const location_t *ref) {
+  node_t *arg = target;
+  if (take_addr && !(arg = n5_wrap_postfix(env, target, ".&"))) {
+    return NULL;
+  }
+  node_t *call = create_call_node(env->facade);
+  if (!call) {
+    return NULL;
+  }
+  n5_synth_loc(call, ref);
+  call_node_set_callee(call, callee);
+  call_node_add_arg(call, arg);
+  node_t *wrap = create_stmt_expr_node(env->facade);
+  if (!wrap) {
+    return NULL;
+  }
+  n5_synth_loc(wrap, ref);
+  stmt_expr_node_set_expr(wrap, call);
+  return wrap;
+}
+
+/* if (cond) { stmt } 语句（THEN 为单语句块）。 */
+static node_t *
+n5_wrap_if(n5_env_t *env, node_t *cond, node_t *stmt, const location_t *ref) {
+  node_t *then = create_stmt_block_node(env->facade);
+  if (!then) {
+    return NULL;
+  }
+  n5_synth_loc(then, ref);
+  node_add_child(then, stmt);
+  node_t *if_stmt = create_stmt_if_node(env->facade);
+  if (!if_stmt) {
+    return NULL;
+  }
+  n5_synth_loc(if_stmt, ref);
+  stmt_if_node_set_condition(if_stmt, cond);
+  stmt_if_node_set_then(if_stmt, then);
+  stmt_if_node_set_else(if_stmt, NULL);
+  return if_stmt;
+}
+
+/* ---- 树上类型求值（check_type_eval 平移；类型锚点经 N1..N4 克隆
+   链已失效，N5 只能走 TYPE 槽 → engine scope 求值） ---- */
+
+/* 名字 → 类型（沿 scope 链查 TYPE kind 值并解引用）。 */
+static clux_type_t *n5_type_find(n5_env_t *env, const char *name) {
+  clux_value_t *found =
+      clux_scope_get(clux_context_get_scope(env->ctx->engine), name);
+  if (!found ||
+      clux_type_get_kind(clux_value_get_type(found)) != CLUX_TYPE_TYPE) {
+    return NULL;
+  }
+  return *(clux_type_t **)clux_value_get_raw(found, 0);
+}
+
+/* 类型表达式 → clux_type_t：前缀 * / [] / [N] / ? / const / volatile
+   / as 为 EXPR_BINARY 单/双子，元组为 EXPR_TUPLE，GROUP 穿透；未
+   覆盖形态静默 NULL（泛型实例使用点已被 T4 折叠为实例名叶，无需
+   SUBSCRIPT 通道）。 */
+static clux_type_t *n5_type_eval(n5_env_t *env, node_t *node) {
+  if (!node) {
+    return NULL;
+  }
+  clux_context_t *ctx = env->ctx->engine;
+  switch (node_get_kind(node)) {
+  case CLUX_NODE_EXPR_GROUP:
+    return n5_type_eval(env, group_node_get_expr(node));
+  case CLUX_NODE_SYMBOL:
+  case CLUX_NODE_LITERAL_IDENTIFIER: {
+    if (!n5_is_name_form(node)) {
+      return NULL;
+    }
+    char *name = n5_leaf_text(env, node);
+    clux_type_t *type = name ? n5_type_find(env, name) : NULL;
+    if (name) {
+      allocator_free(env->channel, (void **)&name);
+    }
+    return type;
+  }
+  case CLUX_NODE_EXPR_BINARY: {
+    node_t *symbol = binary_node_get_symbol(node);
+    char *op = n5_is_name_form(symbol)
+                   ? location_get(node_get_location(symbol), env->channel)
+                   : NULL;
+    node_t *left = binary_node_get_left(node);
+    node_t *right = binary_node_get_right(node);
+    clux_type_t *result = NULL;
+    if (op && strcmp(op, "*") == 0) {
+      clux_type_t *base = n5_type_eval(env, right);
+      result = base ? clux_context_get_ptr_type(ctx, base) : NULL;
+    } else if (op && op[0] == '[' && op[strlen(op) - 1] == ']') {
+      /* '[]' 切片与 '[N]' 数组共用二元形态：SYMBOL location 区间跨越
+         方括号，按首 '[' 尾 ']' 结构判别，LEFT 是否缺失区分。 */
+      clux_type_t *base = n5_type_eval(env, right);
+      if (!base) {
+        result = NULL;
+      } else if (left) {
+        uint64_t len = 0;
+        result = n5_leaf_u64(env, left, &len)
+                     ? clux_context_get_array_type(ctx, base, (size_t)len)
+                     : NULL;
+      } else {
+        result = clux_context_get_slice_type(ctx, base);
+      }
+    } else if (op && strcmp(op, "?") == 0) {
+      clux_type_t *base = n5_type_eval(env, right);
+      result = base ? clux_context_get_optional_type(ctx, base) : NULL;
+    } else if (op && strcmp(op, "const") == 0) {
+      clux_type_t *base = n5_type_eval(env, right);
+      result =
+          base ? clux_type_get_qualified_type(base, CLUX_TYPE_CONST) : NULL;
+    } else if (op && strcmp(op, "volatile") == 0) {
+      clux_type_t *base = n5_type_eval(env, right);
+      result =
+          base ? clux_type_get_qualified_type(base, CLUX_TYPE_VOLATILE) : NULL;
+    } else if (op && strcmp(op, "as") == 0) {
+      result = n5_type_eval(env, right);
+    }
+    if (op) {
+      allocator_free(env->channel, (void **)&op);
+    }
+    return result;
+  }
+  case CLUX_NODE_EXPR_TUPLE: {
+    size_t count = tuple_node_get_elem_count(node);
+    if (!count) {
+      return clux_context_get_tuple_type(ctx, NULL, 0);
+    }
+    clux_type_t **elems =
+        allocator_alloc(env->channel, count * sizeof(clux_type_t *));
+    if (!elems) {
+      return NULL;
+    }
+    int ok = 1;
+    for (size_t idx = 0; idx < count; idx++) {
+      elems[idx] = n5_type_eval(env, tuple_node_get_elem(node, idx));
+      if (!elems[idx]) {
+        ok = 0;
+      }
+    }
+    clux_type_t *result =
+        ok ? clux_context_get_tuple_type(env->ctx->engine, elems, count) : NULL;
+    allocator_free(env->channel, (void **)&elems);
+    return result;
+  }
+  default:
+    return NULL;
+  }
+}
+
+/* ---- disposable 谓词（钩子判定走 N5 自建 hooks 表） ---- */
+
+static n5_hook_t *n5_find_hook(n5_env_t *env, const char *struct_name) {
+  if (!struct_name) {
+    return NULL;
+  }
+  for (size_t idx = 0; idx < vec_get_size(env->hooks); idx++) {
+    n5_hook_t *hook = (n5_hook_t *)vec_get(env->hooks, idx);
+    if (hook && strcmp(hook->struct_name, struct_name) == 0) {
+      return hook;
+    }
+  }
+  return NULL;
+}
+
+/* disposable 谓词（§4.17.1，dispose.c 同构）：限定包裹走 kind_unwrap，
+   容器按成分递归，递归深度由类型有限大小天然封顶。 */
+static int n5_type_needs_dispose(n5_env_t *env, clux_type_t *type) {
+  if (!type) {
+    return 0;
+  }
+  clux_type_kind_t kind = clux_type_kind_unwrap(type);
+  if (kind == CLUX_TYPE_STRUCT) {
+    const char *name = clux_type_get_name(type);
+    if (!name) {
+      return 0;
+    }
+    if (n5_find_hook(env, name)) {
+      return 1;
+    }
+    size_t count = clux_struct_field_count(type);
+    for (size_t idx = 0; idx < count; idx++) {
+      const clux_struct_field_t *field = clux_struct_get_field(type, idx);
+      if (field && n5_type_needs_dispose(env, field->type)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+  if (kind == CLUX_TYPE_OPTIONAL) {
+    clux_type_t *base = clux_type_get_optional_base(type);
+    return base ? n5_type_needs_dispose(env, base) : 0;
+  }
+  if (kind == CLUX_TYPE_ARRAY) {
+    clux_type_t *base = clux_array_get_base(type);
+    return base ? n5_type_needs_dispose(env, base) : 0;
+  }
+  if (kind == CLUX_TYPE_UNION) {
+    size_t count = clux_union_member_count(type);
+    for (size_t idx = 0; idx < count; idx++) {
+      const clux_union_member_t *member = clux_union_get_member(type, idx);
+      if (member && n5_type_needs_dispose(env, member->type)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+  if (kind == CLUX_TYPE_TUPLE) {
+    size_t count = clux_tuple_elem_count(type);
+    for (size_t idx = 0; idx < count; idx++) {
+      if (n5_type_needs_dispose(env, clux_tuple_get_elem(type, idx))) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* ---- $dispose$ 命名与登记 ---- */
+
+/* "$dispose$" + mangled(类型名) → mount_arena 永久文本（可 NULL：类型
+   不可名）。mangling：[A-Za-z0-9_$] 保留，其余字节转 $xHH。 */
+static const char *n5_dispose_mangle(n5_env_t *env, clux_type_t *type) {
+  const char *type_name = type ? clux_type_get_name(type) : NULL;
+  if (!type_name) {
+    return NULL;
+  }
+  pass_arena_t *text_arena = (env->sema && env->sema->mount_arena)
+                                 ? env->sema->mount_arena
+                                 : env->ctx->arena;
+  size_t name_len = strlen(type_name);
+  char *buf =
+      allocator_alloc(env->channel, strlen("$dispose$") + name_len * 4 + 1);
+  if (!buf) {
+    return NULL;
+  }
+  size_t pos = 0;
+  strcpy(buf, "$dispose$");
+  pos += strlen("$dispose$");
+  for (size_t idx = 0; idx < name_len; idx++) {
+    unsigned char c = (unsigned char)type_name[idx];
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '_' || c == '$') {
+      buf[pos++] = (char)c;
+    } else {
+      pos += (size_t)snprintf(buf + pos, 5, "$x%02x", (unsigned)c);
+    }
+  }
+  buf[pos] = '\0';
+  char *owned = (char *)pass_arena_alloc(text_arena, pos + 1);
+  if (owned) {
+    memcpy(owned, buf, pos + 1);
+  }
+  allocator_free(env->channel, (void **)&buf);
+  return owned;
+}
+
+/* 合成 callee 既知判定（本批登记 + 输入既有顶级函数名——幂等去重）。 */
+static int n5_dispose_known(n5_env_t *env, const char *callee) {
+  for (size_t idx = 0; idx < vec_get_size(env->disposes); idx++) {
+    if (((n5_dispose_entry_t *)vec_get(env->disposes, idx))->callee == callee) {
+      return 1;
+    }
+  }
+  for (size_t idx = 0; idx < vec_get_size(env->known); idx++) {
+    if (strcmp((const char *)vec_get(env->known, idx), callee) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* 类型 → callee（登记序已存在则复用，否则现算 mangle；可 NULL）。 */
+static const char *n5_callee_of(n5_env_t *env, clux_type_t *type) {
+  for (size_t idx = 0; idx < vec_get_size(env->disposes); idx++) {
+    n5_dispose_entry_t *entry =
+        (n5_dispose_entry_t *)vec_get(env->disposes, idx);
+    if (entry->type == type) {
+      return entry->callee;
+    }
+  }
+  return n5_dispose_mangle(env, type);
+}
+
+/* 合成函数登记：类型指针去重 + 名字幂等去重（输入既有 $dispose$ 顶级
+   函数——复跑不重复合成）+ 递归登记 disposable 成分（合成体内调用的
+   $dispose$<成分> 必然同批存在）。登记失败返回 NULL；已存在返回
+   既有 callee。返回 mount_arena callee 文本。 */
+static const char *
+n5_dispose_register(n5_env_t *env, clux_type_t *type, const location_t *loc) {
+  if (!type) {
+    return NULL;
+  }
+  for (size_t idx = 0; idx < vec_get_size(env->disposes); idx++) {
+    n5_dispose_entry_t *entry =
+        (n5_dispose_entry_t *)vec_get(env->disposes, idx);
+    if (entry->type == type) {
+      return entry->callee;
+    }
+  }
+  const char *callee = n5_dispose_mangle(env, type);
+  if (!callee || n5_dispose_known(env, callee)) {
+    return callee;
+  }
+  n5_dispose_entry_t *entry =
+      allocator_alloc(env->channel, sizeof(n5_dispose_entry_t));
+  if (!entry) {
+    return NULL;
+  }
+  entry->type = type;
+  memset(&entry->loc, 0, sizeof(location_t));
+  if (loc) {
+    entry->loc = *loc;
+  }
+  entry->callee = callee;
+  if (!vec_push(env->disposes, entry)) {
+    allocator_free(env->channel, (void **)&entry);
+    return NULL;
+  }
+  /* 递归登记 disposable 成分（§4.17.2 展开表）。 */
+  clux_type_kind_t kind = clux_type_kind_unwrap(type);
+  if (kind == CLUX_TYPE_STRUCT) {
+    size_t count = clux_struct_field_count(type);
+    for (size_t idx = 0; idx < count; idx++) {
+      const clux_struct_field_t *field = clux_struct_get_field(type, idx);
+      if (field && n5_type_needs_dispose(env, field->type)) {
+        (void)n5_dispose_register(env, field->type, loc);
+      }
+    }
+    return callee;
+  }
+  if (kind == CLUX_TYPE_OPTIONAL) {
+    clux_type_t *base = clux_type_get_optional_base(type);
+    if (base && n5_type_needs_dispose(env, base)) {
+      (void)n5_dispose_register(env, base, loc);
+    }
+    return callee;
+  }
+  if (kind == CLUX_TYPE_ARRAY) {
+    clux_type_t *base = clux_array_get_base(type);
+    if (base && n5_type_needs_dispose(env, base)) {
+      (void)n5_dispose_register(env, base, loc);
+    }
+    return callee;
+  }
+  if (kind == CLUX_TYPE_UNION) {
+    size_t count = clux_union_member_count(type);
+    for (size_t idx = 0; idx < count; idx++) {
+      const clux_union_member_t *member = clux_union_get_member(type, idx);
+      if (member && n5_type_needs_dispose(env, member->type)) {
+        (void)n5_dispose_register(env, member->type, loc);
+      }
+    }
+    return callee;
+  }
+  if (kind == CLUX_TYPE_TUPLE) {
+    size_t count = clux_tuple_elem_count(type);
+    for (size_t idx = 0; idx < count; idx++) {
+      clux_type_t *elem = clux_tuple_get_elem(type, idx);
+      if (n5_type_needs_dispose(env, elem)) {
+        (void)n5_dispose_register(env, elem, loc);
+      }
+    }
+  }
+  return callee;
+}
+
+/* ---- binds：块级名字→类型栈 ---- */
+
+static int n5_bind_push(n5_env_t *env, const char *name, clux_type_t *type) {
+  if (!name) {
+    return 1; /* 无名绑定（不可达，防御）不登记不算失败 */
+  }
+  n5_bind_t *bind = allocator_alloc(env->channel, sizeof(n5_bind_t));
+  if (!bind) {
+    return 0;
+  }
+  size_t len = strlen(name);
+  bind->name = allocator_alloc(env->channel, len + 1);
+  if (!bind->name) {
+    allocator_free(env->channel, (void **)&bind);
+    return 0;
+  }
+  memcpy(bind->name, name, len + 1);
+  bind->type = type;
+  if (!vec_push(env->binds, bind)) {
+    allocator_free(env->channel, (void **)&bind->name);
+    allocator_free(env->channel, (void **)&bind);
+    return 0;
+  }
+  return 1;
+}
+
+/* 名字 → 类型（栈顶向下，最近遮蔽优先）。 */
+static clux_type_t *n5_bind_find(n5_env_t *env, const char *name) {
+  for (size_t idx = vec_get_size(env->binds); idx > 0; idx--) {
+    n5_bind_t *bind = (n5_bind_t *)vec_get(env->binds, idx - 1);
+    if (bind && strcmp(bind->name, name) == 0) {
+      return bind->type;
+    }
+  }
+  return NULL;
+}
+
+static void n5_binds_truncate(n5_env_t *env, size_t base) {
+  while (vec_get_size(env->binds) > base) {
+    n5_bind_t *bind =
+        (n5_bind_t *)vec_erase(env->binds, vec_get_size(env->binds) - 1);
+    if (bind) {
+      allocator_free(env->channel, (void **)&bind->name);
+      allocator_free(env->channel, (void **)&bind);
+    }
+  }
+}
+
+/* ---- 树上类型重放器（T10b） ---- */
+
+/* 顶级函数表扫描：STMT_FUNC 名叶文本 → RETURN 槽类型表达式借用。
+   失败（分配）返回 -1。 */
+static int n5_scan_funcs(n5_env_t *env, node_t *program) {
+  for (size_t idx = 0; idx < vec_get_size(node_get_children(program)); idx++) {
+    node_t *stmt = (node_t *)vec_get(node_get_children(program), idx);
+    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_FUNC) {
+      continue;
+    }
+    node_t *decl = stmt_func_node_get_func_decl(stmt);
+    node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
+    if (!n5_is_name_form(name)) {
+      continue;
+    }
+    n5_func_t *fn = allocator_alloc(env->channel, sizeof(n5_func_t));
+    if (!fn) {
+      return -1;
+    }
+    fn->id_text = n5_leaf_text(env, name);
+    if (!fn->id_text) {
+      allocator_free(env->channel, (void **)&fn);
+      return -1;
+    }
+    fn->ret_expr = func_decl_node_get_return(decl);
+    if (!vec_push(env->funcs, fn)) {
+      allocator_free(env->channel, (void **)&fn->id_text);
+      allocator_free(env->channel, (void **)&fn);
+      return -1;
+    }
+  }
+  return 0;
+}
+
+static n5_func_t *n5_func_find(n5_env_t *env, const char *text) {
+  if (!text) {
+    return NULL;
+  }
+  for (size_t idx = 0; idx < vec_get_size(env->funcs); idx++) {
+    n5_func_t *fn = (n5_func_t *)vec_get(env->funcs, idx);
+    if (fn && strcmp(fn->id_text, text) == 0) {
+      return fn;
+    }
+  }
+  return NULL;
+}
+
+/* 表达式 → 引擎类型（输入树上重放）：delta-design 2026-11-30 裁决下
+   type_results 按固化树节点指针记录，N5 输入是 N4 克隆产物、指针全
+   变，sema_get_node_type 查询失效——按 N1..N4 输出的结构化形态推导：
+   - CALL id 叶 callee（顶级函数/N4 方法直调）与闭包实例 callee
+     （binary "." + right 叶 "$callee"）→ 顶级函数表 RETURN 槽
+     n5_type_eval（闭包 var 名与函数 id 同名，$defer$N 同理）；
+   - CONSTRUCT → TYPE 槽 n5_type_eval（匿名已回填 nonamed$N，scope
+     无该合成类型 → NULL=不捕获，保守）；
+   - 名字叶 → binds（块级/形参）回退 scope 值类型（模块级 var，
+     shadow 执行产物；TYPE 值跳过）；
+   - .& → PTR(base)；.* → 解基；"." 成员 → 解基后 struct 字段；
+     as → 右类型；下标 → 容器成分（元组走常量下标）；三元 → then；
+     算术二元 → 左回退右。
+   未覆盖形态返回 NULL（调用方保守：lift 不捕获 / 不物化 / #dispose
+   保留实参克隆，泄漏合法）。 */
+static clux_type_t *n5_expr_type(n5_env_t *env, node_t *node) {
+  if (!node) {
+    return NULL;
+  }
+  switch (node_get_kind(node)) {
+  case CLUX_NODE_EXPR_GROUP:
+    return n5_expr_type(env, group_node_get_expr(node));
+  case CLUX_NODE_SYMBOL:
+  case CLUX_NODE_LITERAL_IDENTIFIER: {
+    if (!n5_is_name_form(node)) {
+      return NULL;
+    }
+    char *text = n5_leaf_text(env, node);
+    clux_type_t *type = text ? n5_bind_find(env, text) : NULL;
+    if (!type && text) {
+      clux_context_t *ctx = env->ctx->engine;
+      clux_value_t *found = clux_scope_get(clux_context_get_scope(ctx), text);
+      type = found && clux_type_get_kind(clux_value_get_type(found)) !=
+                          CLUX_TYPE_TYPE
+                 ? clux_value_get_type(found)
+                 : NULL;
+    }
+    if (text) {
+      allocator_free(env->channel, (void **)&text);
+    }
+    return type;
+  }
+  case CLUX_NODE_EXPR_CALL: {
+    node_t *callee = call_node_get_callee(node);
+    if (n5_is_name_form(callee)) {
+      char *text = n5_leaf_text(env, callee);
+      n5_func_t *fn = text ? n5_func_find(env, text) : NULL;
+      if (text) {
+        allocator_free(env->channel, (void **)&text);
+      }
+      return fn && fn->ret_expr ? n5_type_eval(env, fn->ret_expr) : NULL;
+    }
+    if (callee && node_get_kind(callee) == CLUX_NODE_EXPR_BINARY) {
+      node_t *left = binary_node_get_left(callee);
+      node_t *right = binary_node_get_right(callee);
+      if (n5_is_name_form(left) && right && n5_is_name_form(right) &&
+          location_is(node_get_location(right), "$callee")) {
+        /* 闭包实例调用：$f$N.$callee($f$N.&)——var 名与函数 id 同名。 */
+        char *text = n5_leaf_text(env, left);
+        n5_func_t *fn = text ? n5_func_find(env, text) : NULL;
+        if (text) {
+          allocator_free(env->channel, (void **)&text);
+        }
+        return fn && fn->ret_expr ? n5_type_eval(env, fn->ret_expr) : NULL;
+      }
+    }
+    return NULL;
+  }
+  case CLUX_NODE_EXPR_CONSTRUCT:
+    return n5_type_eval(env, node_get_child(node, CLUX_EXPR_CONSTRUCT_TYPE));
+  case CLUX_NODE_EXPR_TERNARY:
+    return n5_expr_type(env, ternary_node_get_then(node));
+  case CLUX_NODE_EXPR_SUBSCRIPT: {
+    clux_type_t *base = n5_expr_type(env, subscript_node_get_base(node));
+    if (!base) {
+      return NULL;
+    }
+    clux_type_kind_t kind = clux_type_kind_unwrap(base);
+    if (kind == CLUX_TYPE_ARRAY) {
+      return clux_array_get_base(base);
+    }
+    if (kind == CLUX_TYPE_SLICE) {
+      return clux_slice_get_base(base);
+    }
+    if (kind == CLUX_TYPE_TUPLE) {
+      node_t *arg = subscript_node_get_arg_count(node) > 0
+                        ? subscript_node_get_arg(node, 0)
+                        : NULL;
+      uint64_t idx = 0;
+      return n5_leaf_u64(env, arg, &idx)
+                 ? clux_tuple_get_elem(base, (size_t)idx)
+                 : NULL;
+    }
+    return NULL;
+  }
+  case CLUX_NODE_EXPR_BINARY: {
+    node_t *symbol = binary_node_get_symbol(node);
+    node_t *left = binary_node_get_left(node);
+    node_t *right = binary_node_get_right(node);
+    if (symbol && n5_is_name_form(symbol)) {
+      const location_t *sloc = node_get_location(symbol);
+      /* 后缀 .& / .*（合成形态：RIGHT 缺失，LEFT=操作数）。 */
+      if (location_is(sloc, ".&") && left && !right) {
+        clux_type_t *base = n5_expr_type(env, left);
+        return base ? clux_context_get_ptr_type(env->ctx->engine, base) : NULL;
+      }
+      if (location_is(sloc, ".*") && left && !right) {
+        clux_type_t *base = n5_expr_type(env, left);
+        return base && clux_type_kind_unwrap(base) == CLUX_TYPE_PTR
+                   ? clux_type_get_ptr_base(base)
+                   : NULL;
+      }
+      if (location_is(sloc, ".") && left && right && n5_is_name_form(right)) {
+        /* 成员访问：指针接收者经 ptr 委托解引用 → struct 字段。 */
+        clux_type_t *base = n5_expr_type(env, left);
+        if (base && clux_type_kind_unwrap(base) == CLUX_TYPE_PTR) {
+          base = clux_type_get_ptr_base(base);
+        }
+        if (!base || clux_type_kind_unwrap(base) != CLUX_TYPE_STRUCT) {
+          return NULL;
+        }
+        char *text = n5_leaf_text(env, right);
+        clux_type_t *field_type = NULL;
+        if (text) {
+          size_t count = clux_struct_field_count(base);
+          for (size_t idx = 0; idx < count; idx++) {
+            const clux_struct_field_t *field = clux_struct_get_field(base, idx);
+            if (field && field->name && strcmp(field->name, text) == 0) {
+              field_type = field->type;
+              break;
+            }
+          }
+          allocator_free(env->channel, (void **)&text);
+        }
+        return field_type;
+      }
+      if (location_is(sloc, "as") && right) {
+        return n5_type_eval(env, right);
+      }
+    }
+    /* 算术/比较等：左回退右（disposable 判定多数无关，保守）。 */
+    clux_type_t *lt = left ? n5_expr_type(env, left) : NULL;
+    return lt ? lt : n5_expr_type(env, right);
+  }
+  default:
+    return NULL;
+  }
+}
+
+/* ---- unwind 统一栈 ---- */
+
+/* defer 重发：$defer$N.$callee($defer$N.&);——callee 为二元 "."，
+   left=var 名叶，right=$callee；实参为后缀 .&（N2 协议形态）。 */
+static node_t *n5_emit_defer_call(n5_env_t *env, const n5_ref_t *ref) {
+  node_t *name = n5_ident(env, ref->name, ref->loc);
+  node_t *field = n5_ident(env, "$callee", ref->loc);
+  if (!name || !field) {
+    return NULL;
+  }
+  node_t *callee = n5_binary(env, ".", name, field, ref->loc);
+  if (!callee) {
+    return NULL;
+  }
+  node_t *arg_base = n5_ident(env, ref->name, ref->loc);
+  if (!arg_base) {
+    return NULL;
+  }
+  node_t *arg = n5_wrap_postfix(env, arg_base, ".&");
+  if (!arg) {
+    return NULL;
+  }
+  node_t *call = create_call_node(env->facade);
+  if (!call) {
+    return NULL;
+  }
+  n5_synth_loc(call, ref->loc);
+  call_node_set_callee(call, callee);
+  call_node_add_arg(call, arg);
+  node_t *wrap = create_stmt_expr_node(env->facade);
+  if (!wrap) {
+    return NULL;
+  }
+  n5_synth_loc(wrap, ref->loc);
+  stmt_expr_node_set_expr(wrap, call);
+  return wrap;
+}
+
+/* dispose 重发：$dispose$T(varname.&);。 */
+static node_t *n5_emit_dispose_call(n5_env_t *env, const n5_ref_t *ref) {
+  node_t *callee = n5_ident(env, ref->callee, ref->loc);
+  node_t *target = n5_ident(env, ref->name, ref->loc);
+  if (!callee || !target) {
+    return NULL;
+  }
+  return n5_call_stmt_of(env, callee, target, 1, ref->loc);
+}
+
+/* unwind 展开：栈顶到 bottom 逆序（登记序即执行逆序；defer 与
+   dispose 同栈交错，defer 先声明→析构先执行后 defer 调用）。 */
+static int n5_emit_unwind(n5_env_t *env, node_t *into, size_t bottom) {
+  for (size_t idx = vec_get_size(env->stack); idx > bottom; idx--) {
+    n5_ref_t *ref = (n5_ref_t *)vec_get(env->stack, idx - 1);
+    node_t *stmt = ref->is_defer ? n5_emit_defer_call(env, ref)
+                                 : n5_emit_dispose_call(env, ref);
+    if (!stmt) {
+      return 0;
+    }
+    node_add_child(into, stmt);
+  }
+  return 1;
+}
+
+static void n5_stack_truncate(n5_env_t *env, size_t base) {
+  while (vec_get_size(env->stack) > base) {
+    n5_ref_t *ref =
+        (n5_ref_t *)vec_erase(env->stack, vec_get_size(env->stack) - 1);
+    if (ref) {
+      allocator_free(env->channel, (void **)&ref->name);
+      allocator_free(env->channel, (void **)&ref);
+    }
+  }
+}
+
+/* ---- 预扫描 ---- */
+
+/* __dispose__ 钩子预扫描：PROGRAM 顶级 STMT_FUNC，名字叶为 $f$N id
+   形态 → fixpoint key "S.__dispose__"（strrchr '.' 取头段 struct 名、
+   尾段方法名）反解；首参 TYPE 槽文本首字符 '*' 判 self 形态。
+   未挂载方法（表无条目/键无 '.'）跳过。失败返回 -1。 */
+static int n5_scan_hooks(n5_env_t *env, node_t *program) {
+  for (size_t idx = 0; idx < vec_get_size(node_get_children(program)); idx++) {
+    node_t *stmt = (node_t *)vec_get(node_get_children(program), idx);
+    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_FUNC) {
+      continue;
+    }
+    node_t *decl = stmt_func_node_get_func_decl(stmt);
+    node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
+    if (!n5_is_name_form(name)) {
+      continue;
+    }
+    char *text = n5_leaf_text(env, name);
+    if (!text) {
+      return -1;
+    }
+    if (strchr(text, '$') == NULL) {
+      allocator_free(env->channel, (void **)&text);
+      continue;
+    }
+    sema_fixpoint_func_t *entry = sema_fixpoint_find_func(env->fp, text);
+    char *id_copy = NULL;
+    if (entry && strrchr(entry->key, '.') &&
+        strcmp(strrchr(entry->key, '.') + 1, "__dispose__") == 0) {
+      const char *dot = strrchr(entry->key, '.');
+      size_t head_len = (size_t)(dot - entry->key);
+      n5_hook_t *hook = allocator_alloc(env->channel, sizeof(n5_hook_t));
+      if (!hook) {
+        allocator_free(env->channel, (void **)&text);
+        return -1;
+      }
+      hook->struct_name = allocator_alloc(env->channel, head_len + 1);
+      id_copy = allocator_alloc(env->channel, strlen(text) + 1);
+      if (!hook->struct_name || !id_copy) {
+        allocator_free(env->channel, (void **)&hook->struct_name);
+        allocator_free(env->channel, (void **)&hook);
+        allocator_free(env->channel, (void **)&text);
+        return -1;
+      }
+      memcpy(hook->struct_name, entry->key, head_len);
+      hook->struct_name[head_len] = '\0';
+      strcpy(id_copy, text);
+      hook->id_name = id_copy;
+      /* self 形参形态：首参 TYPE 槽文本首字符 '*'。 */
+      node_t *params = func_decl_node_get_params(decl);
+      node_t *first = params && func_params_node_get_param_count(params) > 0
+                          ? func_params_node_get_param(params, 0)
+                          : NULL;
+      node_t *self_type = first ? func_param_node_get_type(first) : NULL;
+      char *self_text =
+          self_type ? location_get(node_get_location(self_type), env->channel)
+                    : NULL;
+      hook->self_ptr = self_text && self_text[0] == '*';
+      if (self_text) {
+        allocator_free(env->channel, (void **)&self_text);
+      }
+      if (!vec_push(env->hooks, hook)) {
+        allocator_free(env->channel, (void **)&hook->struct_name);
+        allocator_free(env->channel, (void **)&hook->id_name);
+        allocator_free(env->channel, (void **)&hook);
+        allocator_free(env->channel, (void **)&text);
+        return -1;
+      }
+    }
+    allocator_free(env->channel, (void **)&text);
+  }
+  return 0;
+}
+
+/* 既有 $dispose$ 顶级函数名收集（幂等去重基线：复跑不重复合成同名
+   函数；mangling 确定性保证同类型同名）。失败返回 -1。 */
+static int n5_scan_known(n5_env_t *env, node_t *program) {
+  for (size_t idx = 0; idx < vec_get_size(node_get_children(program)); idx++) {
+    node_t *stmt = (node_t *)vec_get(node_get_children(program), idx);
+    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_FUNC) {
+      continue;
+    }
+    node_t *decl = stmt_func_node_get_func_decl(stmt);
+    node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
+    if (!n5_leaf_prefix(name, "$dispose$")) {
+      continue;
+    }
+    char *text = n5_leaf_text(env, name);
+    if (!text) {
+      return -1;
+    }
+    if (!vec_push(env->known, text)) {
+      allocator_free(env->channel, (void **)&text);
+      return -1;
+    }
+  }
+  return 0;
+}
+
+/* 匿名构造预扫描（先序全树）：TYPE 槽 NULL 的 EXPR_CONSTRUCT →
+   nonamed$N（1 起计数，收集序）。失败返回 -1。 */
+static int n5_scan_anons(n5_env_t *env, node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_CONSTRUCT &&
+      !node_get_child(node, CLUX_EXPR_CONSTRUCT_TYPE)) {
+    n5_anon_t *anon = allocator_alloc(env->channel, sizeof(n5_anon_t));
+    if (!anon) {
+      return -1;
+    }
+    char buf[32];
+    int written =
+        snprintf(buf, sizeof(buf), "nonamed$%zu", vec_get_size(env->anons) + 1);
+    if (written <= 0 || (size_t)written >= sizeof(buf)) {
+      allocator_free(env->channel, (void **)&anon);
+      return -1;
+    }
+    anon->name = allocator_alloc(env->channel, (size_t)written + 1);
+    if (!anon->name) {
+      allocator_free(env->channel, (void **)&anon);
+      return -1;
+    }
+    memcpy(anon->name, buf, (size_t)written + 1);
+    anon->node = node;
+    if (!vec_push(env->anons, anon)) {
+      allocator_free(env->channel, (void **)&anon->name);
+      allocator_free(env->channel, (void **)&anon);
+      return -1;
+    }
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    if (n5_scan_anons(env, (node_t *)vec_get(children, idx)) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+/* 输入树 anon 表反查（克隆期 TYPE 槽回填）。 */
+static n5_anon_t *n5_anon_find(n5_env_t *env, node_t *src) {
+  for (size_t idx = 0; idx < vec_get_size(env->anons); idx++) {
+    n5_anon_t *anon = (n5_anon_t *)vec_get(env->anons, idx);
+    if (anon->node == src) {
+      return anon;
+    }
+  }
+  return NULL;
+}
+
+/* ---- #dispose 脱糖 ---- */
+
+static node_t *n5_clone(n5_env_t *env, node_t *src);
+static int n5_process_stmt_children(n5_env_t *env,
+                                    vec_t *src_children,
+                                    node_t *out,
+                                    int top_level);
+
+static int n5_is_exit_point(node_t *node) {
+  node_kind_t kind = node_get_kind(node);
+  return kind == CLUX_NODE_STMT_RETURN || kind == CLUX_NODE_STMT_BREAK ||
+         kind == CLUX_NODE_STMT_CONTINUE;
+}
+
+/* #dispose 判定：builtin 名 "dispose" 且实参恰 1。 */
+static int n5_is_dispose_builtin(node_t *node) {
+  node_t *name = builtin_node_get_name(node);
+  return name && location_is(node_get_location(name), "dispose") &&
+         builtin_node_get_arg_count(node) == 1;
+}
+
+/* #dispose(arg) → $dispose$T(arg) / $dispose$T(arg.&) / 裸实参：
+   裸名字实参查 binds（回退 scope 值类型），非裸叶实参（T10b）经
+   类型重放器——PTR 取基类型直传（谓词命中才展开）、disposable 自动
+   .&；谓词假 / 类型不可解析返回裸实参克隆（不留 exec 无法执行的
+   builtin）。成功返回替换表达式；失败返回 NULL。 */
+static node_t *n5_desugar_dispose(n5_env_t *env, node_t *src) {
+  node_t *arg = builtin_node_get_arg(src, 0);
+  if (!arg) {
+    return NULL;
+  }
+  clux_type_t *type = n5_expr_type(env, arg);
+  int is_ptr = type && clux_type_kind_unwrap(type) == CLUX_TYPE_PTR;
+  clux_type_t *target = is_ptr ? clux_type_get_ptr_base(type) : type;
+  const location_t *loc = node_get_location(src);
+  if (!target || !n5_type_needs_dispose(env, target)) {
+    return n5_clone(env, arg);
+  }
+  const char *callee = n5_dispose_register(env, target, loc);
+  if (!callee) {
+    return n5_clone(env, arg);
+  }
+  node_t *callee_node = n5_ident(env, callee, loc);
+  node_t *arg_clone = n5_clone(env, arg);
+  if (!callee_node || !arg_clone) {
+    return NULL;
+  }
+  node_t *final_arg =
+      is_ptr ? arg_clone : n5_wrap_postfix(env, arg_clone, ".&");
+  if (!final_arg) {
+    return NULL;
+  }
+  node_t *call = create_call_node(env->facade);
+  if (!call) {
+    return NULL;
+  }
+  n5_synth_loc(call, loc);
+  call_node_set_callee(call, callee_node);
+  call_node_add_arg(call, final_arg);
+  return call;
+}
+
+/* ---- lift 临时提升（T10b，§4.17 P3，lift.c 同构平移） ---- */
+
+static node_t *n5_render_type(n5_env_t *env,
+                              clux_type_t *type,
+                              const location_t *loc); /* 合成收尾区定义 */
+
+/* 临时根判定：CALL/CONSTRUCT 且重放类型 disposable。 */
+static int n5_lift_is_root(n5_env_t *env, node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  node_kind_t kind = node_get_kind(node);
+  if (kind != CLUX_NODE_EXPR_CALL && kind != CLUX_NODE_EXPR_CONSTRUCT) {
+    return 0;
+  }
+  return n5_type_needs_dispose(env, n5_expr_type(env, node));
+}
+
+/* 惰性父（&&/||/?:）：子表达式条件求值，提升即提前求值破坏短路——
+   克隆期整棵解除武装，扫描期同构跳过。 */
+static int n5_lift_is_lazy_parent(node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_TERNARY) {
+    return 1;
+  }
+  if (node_get_kind(node) != CLUX_NODE_EXPR_BINARY) {
+    return 0;
+  }
+  node_t *symbol = binary_node_get_symbol(node);
+  return n5_is_name_form(symbol) &&
+         (location_is(node_get_location(symbol), "&&") ||
+          location_is(node_get_location(symbol), "||"));
+}
+
+/* 子树根扫描（loop_applies 判定）：与捕获规则镜像——惰性上下文、
+   函数定义子树、#dispose 实参（直连克隆不捕获）跳过。 */
+static int n5_lift_subtree_has_root(n5_env_t *env, node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  node_kind_t kind = node_get_kind(node);
+  if (kind == CLUX_NODE_EXPR_FUNC_DECL || kind == CLUX_NODE_STMT_FUNC) {
+    return 0;
+  }
+  if (n5_lift_is_lazy_parent(node)) {
+    return 0;
+  }
+  if (kind == CLUX_NODE_EXPR_BUILTIN && n5_is_dispose_builtin(node)) {
+    return 0;
+  }
+  if (n5_lift_is_root(env, node)) {
+    return 1;
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    if (n5_lift_subtree_has_root(env, (node_t *)vec_get(children, idx))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* 捕获：临时根克隆体登记 $tmp$N（lift_counter 取号）+ 预渲染类型表
+   达式 + $dispose$T callee——渲染即验证，失败返回 NULL（调用方原样
+   保留克隆体=pre-P3 行为，泄漏保守正确）；成功返回 $tmp$N 替身叶。 */
+static node_t *
+n5_lift_capture(n5_env_t *env, clux_type_t *type, node_t *cloned) {
+  if (!type || !cloned) {
+    return NULL;
+  }
+  const location_t *loc = node_get_location(cloned);
+  char buf[32];
+  int written = snprintf(buf, sizeof(buf), "$tmp$%zu", env->lift_counter);
+  if (written <= 0 || (size_t)written >= sizeof(buf)) {
+    return NULL;
+  }
+  const char *callee = n5_dispose_register(env, type, loc);
+  node_t *type_node = n5_render_type(env, type, loc);
+  if (!callee || !type_node) {
+    return NULL;
+  }
+  n5_lift_temp_t *entry = allocator_alloc(env->channel, sizeof(n5_lift_temp_t));
+  if (!entry) {
+    return NULL;
+  }
+  entry->name = allocator_alloc(env->channel, (size_t)written + 1);
+  if (!entry->name) {
+    allocator_free(env->channel, (void **)&entry);
+    return NULL;
+  }
+  memcpy(entry->name, buf, (size_t)written + 1);
+  entry->type_node = type_node;
+  entry->callee = callee;
+  entry->loc = loc;
+  entry->value = cloned;
+  if (!vec_push(env->lift_temps, entry)) {
+    allocator_free(env->channel, (void **)&entry->name);
+    allocator_free(env->channel, (void **)&entry);
+    return NULL;
+  }
+  env->lift_counter++;
+  return n5_ident(env, entry->name, loc);
+}
+
+/* var $tmp$N: T = <init> 逐条提升（TYPE 预渲染不经回填）；成功后
+   type_node/value 置 NULL 标记所有权已移入提升 var。失败返回 0。 */
+static int n5_lift_emit_vars(n5_env_t *env, node_t *block, size_t base) {
+  for (size_t idx = base; idx < vec_get_size(env->lift_temps); idx++) {
+    n5_lift_temp_t *entry = (n5_lift_temp_t *)vec_get(env->lift_temps, idx);
+    node_t *var = create_stmt_var_node(env->facade);
+    node_t *kw = var ? n5_symbol(env, "var", entry->loc) : NULL;
+    node_t *name = kw ? n5_ident(env, entry->name, entry->loc) : NULL;
+    if (!var || !kw || !name || !entry->type_node || !entry->value) {
+      return 0;
+    }
+    n5_synth_loc(var, entry->loc);
+    stmt_var_node_set_keyword(var, kw);
+    stmt_var_node_set_name(var, name);
+    stmt_var_node_set_type(var, entry->type_node); /* 所有权移入 */
+    stmt_var_node_set_value(var, entry->value);    /* 所有权移入 */
+    stmt_var_node_set_export(var, NULL);
+    stmt_var_node_set_comptime(var, NULL);
+    entry->type_node = NULL;
+    entry->value = NULL;
+    node_add_child(block, var);
+  }
+  return 1;
+}
+
+/* $dispose$T($tmp.&) 逆序追加（捕获序 LIFO：后捕获的临时先析构；
+   .& 与 var 出口析构同形态）。失败返回 0。 */
+static int n5_lift_emit_disposes(n5_env_t *env, node_t *block, size_t base) {
+  for (size_t idx = vec_get_size(env->lift_temps); idx > base; idx--) {
+    n5_lift_temp_t *entry = (n5_lift_temp_t *)vec_get(env->lift_temps, idx - 1);
+    node_t *callee = n5_ident(env, entry->callee, entry->loc);
+    node_t *target = callee ? n5_ident(env, entry->name, entry->loc) : NULL;
+    node_t *stmt =
+        target ? n5_call_stmt_of(env, callee, target, 1, entry->loc) : NULL;
+    if (!stmt) {
+      return 0;
+    }
+    node_add_child(block, stmt);
+  }
+  return 1;
+}
+
+/* 释放 pending 条目（flush 后 / 失败残留统一清理）。 */
+static void n5_lift_drain(n5_env_t *env, size_t base) {
+  while (vec_get_size(env->lift_temps) > base) {
+    n5_lift_temp_t *entry = (n5_lift_temp_t *)vec_erase(
+        env->lift_temps, vec_get_size(env->lift_temps) - 1);
+    if (entry) {
+      allocator_free(env->channel, (void **)&entry->name);
+      allocator_free(env->channel, (void **)&entry);
+    }
+  }
+}
+
+/* return 值子树引用判定（$ret 物化条件之二）：子树内任一名字叶命中
+   func_mark..栈顶区间 dispose 条目名（保守文本匹配——内层同名遮蔽的
+   误判只导致多余物化，copy 语义等价）。跳过嵌套函数体。 */
+static int n5_unwind_value_refs(n5_env_t *env, node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  node_kind_t kind = node_get_kind(node);
+  if (kind == CLUX_NODE_EXPR_FUNC_DECL || kind == CLUX_NODE_STMT_FUNC) {
+    return 0;
+  }
+  if (kind == CLUX_NODE_LITERAL_IDENTIFIER &&
+      vec_get_size(env->stack) > env->func_mark) {
+    for (size_t idx = vec_get_size(env->stack); idx > env->func_mark; idx--) {
+      n5_ref_t *ref = (n5_ref_t *)vec_get(env->stack, idx - 1);
+      if (!ref->is_defer && ref->name &&
+          location_is(node_get_location(node), ref->name)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    if (n5_unwind_value_refs(env, (node_t *)vec_get(children, idx))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int n5_unwind_return_captures(n5_env_t *env, node_t *ret_src) {
+  if (vec_get_size(env->stack) <= env->func_mark) {
+    return 0;
+  }
+  return n5_unwind_value_refs(env, stmt_return_node_get_value(ret_src));
+}
+
+/* unwind 条目类型反查：栈顶向下首命中名（内层遮蔽优先，与 scope
+   语义对齐）——return 值根重放缺失时的物化类型回退。 */
+static clux_type_t *n5_unwind_lookup_type(n5_env_t *env, node_t *value) {
+  if (!value || node_get_kind(value) != CLUX_NODE_LITERAL_IDENTIFIER) {
+    return NULL;
+  }
+  for (size_t idx = vec_get_size(env->stack); idx > env->func_mark; idx--) {
+    n5_ref_t *ref = (n5_ref_t *)vec_get(env->stack, idx - 1);
+    if (!ref->is_defer && ref->type && ref->name &&
+        location_is(node_get_location(value), ref->name)) {
+      return ref->type;
+    }
+  }
+  return NULL;
+}
+
+/* $ret 物化（§4.17.3）：return 克隆体值摘出 → var $ret$N: T = <expr>
+   （匿名值 move 具名化）→ return 槽改指 $ret$N（$ret 不析构，所有权
+   流出）。类型取值根重放，缺失退 unwind 条目登记类型，皆无返回 0
+   （调用方跳过析构保语义——泄漏保守正确）。 */
+static int n5_lift_materialize_return(n5_env_t *env,
+                                      node_t *block,
+                                      node_t *src_ret,
+                                      node_t *ret_clone) {
+  node_t *src_value = stmt_return_node_get_value(src_ret);
+  node_t *value_clone = stmt_return_node_get_value(ret_clone);
+  if (!src_value || !value_clone) {
+    return 0;
+  }
+  clux_type_t *type = n5_expr_type(env, src_value);
+  if (!type) {
+    type = n5_unwind_lookup_type(env, src_value);
+  }
+  if (!type) {
+    return 0;
+  }
+  const location_t *loc = node_get_location(src_ret);
+  char buf[32];
+  int written = snprintf(buf, sizeof(buf), "$ret$%zu", env->lift_counter);
+  if (written <= 0 || (size_t)written >= sizeof(buf)) {
+    return 0;
+  }
+  node_t *type_node = n5_render_type(env, type, loc);
+  node_t *var = type_node ? create_stmt_var_node(env->facade) : NULL;
+  node_t *kw = var ? n5_symbol(env, "var", loc) : NULL;
+  node_t *name = kw ? n5_ident(env, buf, loc) : NULL;
+  if (!var || !kw || !name) {
+    return 0;
+  }
+  n5_synth_loc(var, loc);
+  stmt_var_node_set_keyword(var, kw);
+  stmt_var_node_set_name(var, name);
+  stmt_var_node_set_type(var, type_node);
+  stmt_var_node_set_value(var, value_clone);
+  stmt_var_node_set_export(var, NULL);
+  stmt_var_node_set_comptime(var, NULL);
+  node_add_child(block, var);
+  env->lift_counter++;
+  node_t *ret_ref = n5_ident(env, buf, loc);
+  if (!ret_ref) {
+    return 0;
+  }
+  node_set_child(ret_clone, CLUX_STMT_RETURN_VALUE, ret_ref);
+  return 1;
+}
+
+/* 语句槽武装白名单：表达式槽可能含临时根的语句形态（return/var 已
+   由专属分支接管，foreach 为 N1 降维前防御保留）。 */
+static int n5_lift_slot_applies(node_t *stmt) {
+  if (!stmt) {
+    return 0;
+  }
+  switch (node_get_kind(stmt)) {
+  case CLUX_NODE_STMT_EXPR:
+  case CLUX_NODE_STMT_IF:
+  case CLUX_NODE_STMT_SWITCH:
+  case CLUX_NODE_STMT_ASSERT:
+  case CLUX_NODE_STMT_RETURN:
+  case CLUX_NODE_STMT_VAR:
+  case CLUX_NODE_STMT_FOREACH:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+/* ---- 循环降维（§4.17 P3 零 flag 方案） ---- */
+
+/* cond gate 块：{ [vars]; if (cond') {} else { [析构] break; } [析构]; }
+   ——空 then 块；假臂先析构再 break，真臂尾析构，两分支互斥。cond
+   武装克隆（捕获临时的 var 与析构全落 gate 块内，每轮随块重建作用
+   域，求值次数与原语义一致）。失败返回 NULL。 */
+static node_t *n5_lift_cond_gate(n5_env_t *env, node_t *cond_src) {
+  const location_t *loc = node_get_location(cond_src);
+  node_t *gate = create_stmt_block_node(env->facade);
+  if (!gate) {
+    return NULL;
+  }
+  n5_synth_loc(gate, loc);
+  size_t base = vec_get_size(env->lift_temps);
+  int saved_active = env->lift_active;
+  int saved_skip = env->lift_skip_top;
+  env->lift_active = 1;
+  env->lift_skip_top = 0;
+  node_t *cond_clone = n5_clone(env, cond_src);
+  env->lift_active = saved_active;
+  env->lift_skip_top = saved_skip;
+  if (!cond_clone) {
+    return NULL;
+  }
+  int captured = vec_get_size(env->lift_temps) > base;
+  if (captured && !n5_lift_emit_vars(env, gate, base)) {
+    return NULL;
+  }
+  node_t *then_block = create_stmt_block_node(env->facade);
+  node_t *else_block = create_stmt_block_node(env->facade);
+  if (!then_block || !else_block) {
+    return NULL;
+  }
+  n5_synth_loc(then_block, loc);
+  n5_synth_loc(else_block, loc);
+  if (captured && !n5_lift_emit_disposes(env, else_block, base)) {
+    return NULL;
+  }
+  node_t *brk = create_stmt_break_node(env->facade);
+  if (!brk) {
+    return NULL;
+  }
+  n5_synth_loc(brk, loc);
+  node_add_child(else_block, brk);
+  node_t *if_stmt = create_stmt_if_node(env->facade);
+  if (!if_stmt) {
+    return NULL;
+  }
+  n5_synth_loc(if_stmt, loc);
+  stmt_if_node_set_condition(if_stmt, cond_clone);
+  stmt_if_node_set_then(if_stmt, then_block);
+  stmt_if_node_set_else(if_stmt, else_block);
+  node_add_child(gate, if_stmt);
+  if (captured) {
+    if (!n5_lift_emit_disposes(env, gate, base)) {
+      return NULL;
+    }
+    n5_lift_drain(env, base);
+  }
+  return gate;
+}
+
+/* update gate 块（for UPDATE 槽，STMT_BLOCK 形态）：{ [vars];
+   <update>'; [析构]; }——无 break（退出由 body 首的 cond gate 决定），
+   continue 经 for 出口协议先走 update 再走 cond，与原语义对齐。 */
+static node_t *n5_lift_update_gate(n5_env_t *env, node_t *update_src) {
+  const location_t *loc = node_get_location(update_src);
+  node_t *gate = create_stmt_block_node(env->facade);
+  if (!gate) {
+    return NULL;
+  }
+  n5_synth_loc(gate, loc);
+  size_t base = vec_get_size(env->lift_temps);
+  int saved_active = env->lift_active;
+  int saved_skip = env->lift_skip_top;
+  env->lift_active = 1;
+  env->lift_skip_top = 0;
+  node_t *update_clone = n5_clone(env, update_src);
+  env->lift_active = saved_active;
+  env->lift_skip_top = saved_skip;
+  if (!update_clone) {
+    return NULL;
+  }
+  int captured = vec_get_size(env->lift_temps) > base;
+  if (captured && !n5_lift_emit_vars(env, gate, base)) {
+    return NULL;
+  }
+  node_t *wrap = create_stmt_expr_node(env->facade);
+  if (!wrap) {
+    return NULL;
+  }
+  n5_synth_loc(wrap, loc);
+  stmt_expr_node_set_expr(wrap, update_clone);
+  node_add_child(gate, wrap);
+  if (captured) {
+    if (!n5_lift_emit_disposes(env, gate, base)) {
+      return NULL;
+    }
+    n5_lift_drain(env, base);
+  }
+  return gate;
+}
+
+/* 循环降维判定：while/do-while 查 cond，for 查 init/cond/update 三
+   槽（输入树上判定）。 */
+static int n5_lift_loop_applies(n5_env_t *env, node_t *stmt) {
+  node_kind_t kind = node_get_kind(stmt);
+  if (kind == CLUX_NODE_STMT_WHILE || kind == CLUX_NODE_STMT_DO_WHILE) {
+    node_t *cond = kind == CLUX_NODE_STMT_WHILE
+                       ? stmt_while_node_get_condition(stmt)
+                       : stmt_do_while_node_get_condition(stmt);
+    return n5_lift_subtree_has_root(env, cond);
+  }
+  if (kind == CLUX_NODE_STMT_FOR) {
+    return n5_lift_subtree_has_root(env, stmt_for_node_get_init(stmt)) ||
+           n5_lift_subtree_has_root(env, stmt_for_node_get_condition(stmt)) ||
+           n5_lift_subtree_has_root(env, stmt_for_node_get_update(stmt));
+  }
+  return 0;
+}
+
+/* 直接层退出点收集（do-while 前插 gate 共用）：break/continue signal
+   在循环边界被 exec 消费、跳过块尾语句——纯块尾追加对该形态漏求值。
+   continue_only=1 时只收 CONTINUE。 */
+typedef struct {
+  node_t *parent;
+  size_t idx;
+} n5_exit_hit_t;
+
+static void n5_collect_exit_hits(n5_env_t *env,
+                                 node_t *block,
+                                 vec_t *hits,
+                                 int continue_only) {
+  if (!block) {
+    return;
+  }
+  vec_t *kids = node_get_children(block);
+  size_t count = vec_get_size(kids);
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *child = (node_t *)vec_get(kids, idx);
+    if (!child) {
+      continue;
+    }
+    switch (node_get_kind(child)) {
+    case CLUX_NODE_STMT_CONTINUE:
+    case CLUX_NODE_STMT_BREAK: {
+      if (continue_only && node_get_kind(child) != CLUX_NODE_STMT_CONTINUE) {
+        break;
+      }
+      n5_exit_hit_t *hit = allocator_alloc(env->channel, sizeof(n5_exit_hit_t));
+      if (hit) {
+        hit->parent = block;
+        hit->idx = idx;
+        (void)vec_push(hits, hit);
+      }
+      break;
+    }
+    case CLUX_NODE_STMT_BLOCK:
+      n5_collect_exit_hits(env, child, hits, continue_only);
+      break;
+    case CLUX_NODE_STMT_IF:
+      n5_collect_exit_hits(
+          env, stmt_if_node_get_then(child), hits, continue_only);
+      n5_collect_exit_hits(
+          env, stmt_if_node_get_else(child), hits, continue_only);
+      break;
+    case CLUX_NODE_STMT_SWITCH: {
+      node_t *branches = stmt_switch_node_get_body(child);
+      vec_t *brs = branches ? node_get_children(branches) : NULL;
+      for (size_t b = 0; brs && b < vec_get_size(brs); b++) {
+        n5_collect_exit_hits(
+            env,
+            switch_branch_node_get_body((node_t *)vec_get(brs, b)),
+            hits,
+            continue_only);
+      }
+      break;
+    }
+    default:
+      break;
+    }
+  }
+}
+
+/* while (C) B → for(;;) { gate(C); B'; }（B' 保持源块嵌套，break/
+   continue 仍绑最近循环=for）。降维体是手工构造不经循环节点通道，
+   body 克隆前手动设 loop_mark 水位（体内退出点 unwind 底）。 */
+static int n5_lift_lower_while(n5_env_t *env, node_t *src, node_t *block_out) {
+  const location_t *loc = node_get_location(src);
+  node_t *gate = n5_lift_cond_gate(env, stmt_while_node_get_condition(src));
+  if (!gate) {
+    return 0;
+  }
+  size_t saved_loop_mark = env->loop_mark;
+  env->loop_mark = vec_get_size(env->stack);
+  node_t *body_clone = n5_clone(env, stmt_while_node_get_body(src));
+  env->loop_mark = saved_loop_mark;
+  if (!body_clone) {
+    return 0;
+  }
+  node_t *for_body = create_stmt_block_node(env->facade);
+  if (!for_body) {
+    return 0;
+  }
+  n5_synth_loc(for_body, loc);
+  node_add_child(for_body, gate);
+  node_add_child(for_body, body_clone);
+  node_t *loop = create_stmt_for_node(env->facade);
+  if (!loop) {
+    return 0;
+  }
+  n5_synth_loc(loop, loc);
+  stmt_for_node_set_init(loop, NULL);
+  stmt_for_node_set_condition(loop, NULL); /* NULL=恒真（gate 接管 cond） */
+  stmt_for_node_set_update(loop, NULL);
+  stmt_for_node_set_body(loop, for_body);
+  node_add_child(block_out, loop);
+  return 1;
+}
+
+/* do B while (C) → for(;;) { B'; gate(C); }——gate 放 body 尾；体内
+   直接层 continue 前同构前插独立 gate（原语义 continue 会再求值一次
+   cond：假→gate 内析构后 break 正确终止，真→回块顶正确继续；每次
+   gate 独立克隆、独立 $tmp 编号、独立块作用域）。break 无需前插
+   （跳出循环不再求值 cond）。gate 不能放 UPDATE 槽（exec for-update
+   不消费 break 信号会被吞掉导致死循环）。 */
+static int
+n5_lift_lower_do_while(n5_env_t *env, node_t *src, node_t *block_out) {
+  const location_t *loc = node_get_location(src);
+  node_t *cond_src = stmt_do_while_node_get_condition(src);
+  size_t saved_loop_mark = env->loop_mark;
+  env->loop_mark = vec_get_size(env->stack);
+  node_t *body_clone = n5_clone(env, stmt_do_while_node_get_body(src));
+  env->loop_mark = saved_loop_mark;
+  if (!body_clone) {
+    return 0;
+  }
+  vec_t *hits = create_vec(env->channel);
+  int ok = hits != NULL;
+  if (ok) {
+    n5_collect_exit_hits(env, body_clone, hits, 1);
+  }
+  /* 逆序前插：后端 hit 先处理，vec_insert 才不改变未处理 hit 的下标。 */
+  for (size_t h = vec_get_size(hits); ok && h > 0; h--) {
+    n5_exit_hit_t *hit = (n5_exit_hit_t *)vec_get(hits, h - 1);
+    node_t *cont_gate = hit ? n5_lift_cond_gate(env, cond_src) : NULL;
+    if (!cont_gate) {
+      ok = 0;
+      break;
+    }
+    node_set_parent(cont_gate, hit->parent);
+    vec_insert(node_get_children(hit->parent), hit->idx, cont_gate);
+    /* hit 仍留在 hits 中，由下方清尾循环统一 erase+free（此处先
+       free 会对同一指针双重释放）。 */
+  }
+  while (vec_get_size(hits) > 0) {
+    n5_exit_hit_t *hit =
+        (n5_exit_hit_t *)vec_erase(hits, vec_get_size(hits) - 1);
+    if (hit) {
+      allocator_free(env->channel, (void **)&hit);
+    }
+  }
+  delete_vec(&hits);
+  node_t *gate = ok ? n5_lift_cond_gate(env, cond_src) : NULL;
+  if (!gate) {
+    return 0;
+  }
+  node_t *for_body = create_stmt_block_node(env->facade);
+  if (!for_body) {
+    return 0;
+  }
+  n5_synth_loc(for_body, loc);
+  node_add_child(for_body, body_clone);
+  node_add_child(for_body, gate);
+  node_t *loop = create_stmt_for_node(env->facade);
+  if (!loop) {
+    return 0;
+  }
+  n5_synth_loc(loop, loc);
+  stmt_for_node_set_init(loop, NULL);
+  stmt_for_node_set_condition(loop, NULL);
+  stmt_for_node_set_update(loop, NULL);
+  stmt_for_node_set_body(loop, for_body);
+  node_add_child(block_out, loop);
+  return 1;
+}
+
+/* for (I; C; U) B 降低策略（分段处置）：
+   - I 含根：临时物化到循环外（var 提到 for 前、析构接 for 后——
+     $tmp 引用只在 init 槽，延后释放安全；var 形态 skip_top 直通）；
+   - C 含根：gate 入 body 首，COND 槽置空（NULL=恒真）；
+   - U 含根：gate 块入 UPDATE 槽；
+   - 无根段位保持原槽原样克隆。 */
+static int n5_lift_lower_for(n5_env_t *env, node_t *src, node_t *block_out) {
+  const location_t *loc = node_get_location(src);
+  /* init：var 形态顶层直通（bind 免 __init_copy__ 二次拷贝），表达式
+     形态照常捕获。 */
+  node_t *init_src = stmt_for_node_get_init(src);
+  size_t init_base = vec_get_size(env->lift_temps);
+  node_t *init_clone = NULL;
+  if (init_src) {
+    int saved_active = env->lift_active;
+    int saved_skip = env->lift_skip_top;
+    env->lift_active = 1;
+    env->lift_skip_top = node_get_kind(init_src) == CLUX_NODE_STMT_VAR ? 1 : 0;
+    init_clone = n5_clone(env, init_src);
+    env->lift_active = saved_active;
+    env->lift_skip_top = saved_skip;
+    if (!init_clone) {
+      return 0;
+    }
+  }
+  node_t *cond_src = stmt_for_node_get_condition(src);
+  node_t *cond_gate = NULL;
+  node_t *cond_clone = NULL;
+  if (cond_src && n5_lift_subtree_has_root(env, cond_src)) {
+    cond_gate = n5_lift_cond_gate(env, cond_src);
+    if (!cond_gate) {
+      return 0;
+    }
+  } else if (cond_src) {
+    cond_clone = n5_clone(env, cond_src);
+    if (!cond_clone) {
+      return 0;
+    }
+  }
+  node_t *update_src = stmt_for_node_get_update(src);
+  node_t *update_gate = NULL;
+  node_t *update_clone = NULL;
+  if (update_src && n5_lift_subtree_has_root(env, update_src)) {
+    update_gate = n5_lift_update_gate(env, update_src);
+    if (!update_gate) {
+      return 0;
+    }
+  } else if (update_src) {
+    update_clone = n5_clone(env, update_src);
+    if (!update_clone) {
+      return 0;
+    }
+  }
+  size_t saved_loop_mark = env->loop_mark;
+  env->loop_mark = vec_get_size(env->stack);
+  node_t *body_clone = n5_clone(env, stmt_for_node_get_body(src));
+  env->loop_mark = saved_loop_mark;
+  if (!body_clone) {
+    return 0;
+  }
+  node_t *for_body = create_stmt_block_node(env->facade);
+  if (!for_body) {
+    return 0;
+  }
+  n5_synth_loc(for_body, loc);
+  if (cond_gate) {
+    node_add_child(for_body, cond_gate);
+  }
+  node_add_child(for_body, body_clone);
+  node_t *loop = create_stmt_for_node(env->facade);
+  if (!loop) {
+    return 0;
+  }
+  n5_synth_loc(loop, loc);
+  stmt_for_node_set_init(loop, init_clone);
+  stmt_for_node_set_condition(loop, cond_clone);
+  stmt_for_node_set_update(loop, update_gate ? update_gate : update_clone);
+  stmt_for_node_set_body(loop, for_body);
+  int init_captured = vec_get_size(env->lift_temps) > init_base;
+  if (init_captured && !n5_lift_emit_vars(env, block_out, init_base)) {
+    return 0;
+  }
+  node_add_child(block_out, loop);
+  if (init_captured) {
+    if (!n5_lift_emit_disposes(env, block_out, init_base)) {
+      return 0;
+    }
+    n5_lift_drain(env, init_base);
+  }
+  return 1;
+}
+
+static int n5_lift_lower_loop(n5_env_t *env, node_t *src, node_t *block_out) {
+  node_kind_t kind = node_get_kind(src);
+  if (kind == CLUX_NODE_STMT_WHILE) {
+    return n5_lift_lower_while(env, src, block_out);
+  }
+  if (kind == CLUX_NODE_STMT_DO_WHILE) {
+    return n5_lift_lower_do_while(env, src, block_out);
+  }
+  if (kind == CLUX_NODE_STMT_FOR) {
+    return n5_lift_lower_for(env, src, block_out);
+  }
+  return 0;
+}
+
+/* §4.17 P3 临时值捕获 guard：武装上下文（lift_active）命中 disposable
+   临时根 → 先克隆（子树解除武装：嵌套临时不捕获，防 $tmpN 初始化引
+   用后捕获的 $tmpM 的 use-before-declare）再捕获为 $tmp$N 替身；捕获
+   失败（类型不可渲染/分配失败）原样保留克隆体（pre-P3 行为）。非武
+   装上下文与命中失败退化为通用克隆。 */
+static node_t *n5_lift_guard(n5_env_t *env, node_t *src) {
+  if (!env->lift_active || !n5_lift_is_root(env, src)) {
+    return n5_clone(env, src);
+  }
+  clux_type_t *type = n5_expr_type(env, src);
+  int saved_active = env->lift_active;
+  env->lift_active = 0;
+  node_t *cloned = n5_clone(env, src);
+  env->lift_active = saved_active;
+  if (!cloned) {
+    return NULL;
+  }
+  node_t *subst = type ? n5_lift_capture(env, type, cloned) : NULL;
+  return subst ? subst : cloned;
+}
+
+/* ---- 克隆主体 ---- */
+
+static node_t *n5_clone(n5_env_t *env, node_t *src) {
+  if (!src) {
+    return NULL;
+  }
+  node_kind_t kind = node_get_kind(src);
+  /* #dispose 脱糖（表达式槽整体替换；非 dispose builtin 走通用克隆）。 */
+  if (kind == CLUX_NODE_EXPR_BUILTIN && n5_is_dispose_builtin(src)) {
+    return n5_desugar_dispose(env, src);
+  }
+  size_t saved_loop_mark = env->loop_mark;
+  size_t saved_func_mark = env->func_mark;
+  size_t binds_base = vec_get_size(env->binds);
+  if (kind == CLUX_NODE_STMT_FOR || kind == CLUX_NODE_STMT_WHILE ||
+      kind == CLUX_NODE_STMT_DO_WHILE) {
+    env->loop_mark = vec_get_size(env->stack);
+  } else if (kind == CLUX_NODE_STMT_FUNC ||
+             (kind == CLUX_NODE_EXPR_FUNC_DECL &&
+              (!node_get_parent(src) ||
+               node_get_kind(node_get_parent(src)) != CLUX_NODE_STMT_FUNC))) {
+    /* 函数边界水位：体内 return/break/continue unwind 不越出；形参
+       名字→类型入 binds（#dispose 形参实参查名面；形参不自动析构，
+       与旧管线一致）。STMT_FUNC 包装层统一处理（EXPR_FUNC_DECL 与
+       函数表达式共用 kind，父级 STMT_FUNC 时跳过防双登记）。 */
+    env->func_mark = vec_get_size(env->stack);
+    env->loop_mark = env->func_mark;
+    node_t *decl =
+        kind == CLUX_NODE_STMT_FUNC ? stmt_func_node_get_func_decl(src) : src;
+    node_t *params = decl ? func_decl_node_get_params(decl) : NULL;
+    size_t count = params ? func_params_node_get_param_count(params) : 0;
+    for (size_t idx = 0; idx < count; idx++) {
+      node_t *param = func_params_node_get_param(params, idx);
+      node_t *name = param ? func_param_node_get_name(param) : NULL;
+      if (!n5_is_name_form(name)) {
+        continue;
+      }
+      char *text = n5_leaf_text(env, name);
+      clux_type_t *type = n5_type_eval(env, func_param_node_get_type(param));
+      int ok = text ? n5_bind_push(env, text, type) : 1;
+      if (text) {
+        allocator_free(env->channel, (void **)&text);
+      }
+      if (!ok) {
+        env->loop_mark = saved_loop_mark;
+        env->func_mark = saved_func_mark;
+        return NULL;
+      }
+    }
+  }
+  node_t *out = create_node(env->facade, kind);
+  if (!out) {
+    env->loop_mark = saved_loop_mark;
+    env->func_mark = saved_func_mark;
+    return NULL;
+  }
+  node_set_location(out, node_get_location(src));
+  int ok = 1;
+  if (kind == CLUX_NODE_PROGRAM) {
+    ok = n5_process_stmt_children(env, node_get_children(src), out, 1);
+  } else if (kind == CLUX_NODE_STMT_BLOCK) {
+    ok = n5_process_stmt_children(env, node_get_children(src), out, 0);
+  } else if (kind == CLUX_NODE_EXPR_CONSTRUCT) {
+    /* 匿名构造 TYPE 槽回填：预扫描表反查 → nonamed$N 名字叶。 */
+    vec_t *children = node_get_children(src);
+    for (size_t idx = 0; ok && idx < vec_get_size(children); idx++) {
+      node_t *child = (node_t *)vec_get(children, idx);
+      if (idx == (size_t)CLUX_EXPR_CONSTRUCT_TYPE && !child) {
+        n5_anon_t *anon = n5_anon_find(env, src);
+        node_t *back =
+            anon ? n5_ident(env, anon->name, node_get_location(src)) : NULL;
+        if (!back && anon) {
+          ok = 0;
+          continue;
+        }
+        node_add_child(out, back);
+        continue;
+      }
+      if (!child) {
+        node_add_child(out, NULL); /* NULL 槽保留下标（同 N1 协议） */
+        continue;
+      }
+      node_t *clone = n5_lift_guard(env, child);
+      if (!clone) {
+        ok = 0;
+        continue;
+      }
+      node_add_child(out, clone);
+    }
+  } else {
+    /* §4.17 P3 槽位克隆通道（children 级 guard dispatch，clone.c 同构）：
+       武装上下文下——惰性父（&&/||/?:）整棵解除（提升即提前求值破坏
+       短路）；skip_top 命中 VAR/RETURN 帧 VALUE 槽时顶层直通（bypass
+       guard 后立即复位，嵌套子树照常捕获）；函数定义子树（形参/捕获
+       默认值在调用点求值，非本槽求值位）解除；其余子节点经 lift guard
+       （临时根捕获为 $tmp$N 替身）。 */
+    vec_t *children = node_get_children(src);
+    int saved_lift_active = env->lift_active;
+    if (env->lift_active && n5_lift_is_lazy_parent(src)) {
+      env->lift_active = 0;
+    }
+    for (size_t idx = 0; ok && idx < vec_get_size(children); idx++) {
+      node_t *child = (node_t *)vec_get(children, idx);
+      if (!child) {
+        node_add_child(out, NULL); /* NULL 槽保留下标（同 N1 协议） */
+        continue;
+      }
+      if (env->lift_active && env->lift_skip_top &&
+          ((kind == CLUX_NODE_STMT_VAR && idx == (size_t)CLUX_STMT_VAR_VALUE) ||
+           (kind == CLUX_NODE_STMT_RETURN &&
+            idx == (size_t)CLUX_STMT_RETURN_VALUE))) {
+        env->lift_skip_top = 0;
+        node_t *clone = n5_clone(env, child);
+        if (!clone) {
+          ok = 0;
+          continue;
+        }
+        node_add_child(out, clone);
+        continue;
+      }
+      if (env->lift_active &&
+          (node_get_kind(child) == CLUX_NODE_EXPR_FUNC_DECL ||
+           node_get_kind(child) == CLUX_NODE_STMT_FUNC)) {
+        int fn_saved_active = env->lift_active;
+        env->lift_active = 0;
+        node_t *clone = n5_clone(env, child);
+        env->lift_active = fn_saved_active;
+        if (!clone) {
+          ok = 0;
+          continue;
+        }
+        node_add_child(out, clone);
+        continue;
+      }
+      node_t *clone = n5_lift_guard(env, child);
+      if (!clone) {
+        ok = 0;
+        continue;
+      }
+      node_add_child(out, clone);
+    }
+    env->lift_active = saved_lift_active;
+  }
+  n5_binds_truncate(env, binds_base);
+  env->loop_mark = saved_loop_mark;
+  env->func_mark = saved_func_mark;
+  return ok ? out : NULL;
+}
+
+/* ---- 块通道：defer/dipose 登记 / 调用摘除 / 退出点展开 / 块尾 ---- */
+
+/* N1 已插 defer 退出点调用识别：STMT_EXPR(EXPR_CALL(callee=binary
+   "."，left 叶 $defer$ 前缀，right 叶 "$callee"))——识别即整体摘除，
+   展开点由 unwind 统一重发（与 dispose 交错 LIFO）。用户闭包调用
+   left 非 $defer$ 前缀不受影响。 */
+static int n5_is_defer_exit_call(node_t *stmt) {
+  if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_EXPR) {
+    return 0;
+  }
+  node_t *call = stmt_expr_node_get_expr(stmt);
+  if (!call || node_get_kind(call) != CLUX_NODE_EXPR_CALL) {
+    return 0;
+  }
+  node_t *callee = call_node_get_callee(call);
+  if (!callee || node_get_kind(callee) != CLUX_NODE_EXPR_BINARY) {
+    return 0;
+  }
+  node_t *left = binary_node_get_left(callee);
+  node_t *right = binary_node_get_right(callee);
+  return n5_leaf_prefix(left, "$defer$") && right && n5_is_name_form(right) &&
+         location_is(node_get_location(right), "$callee");
+}
+
+/* 块通道（STMT_BLOCK / PROGRAM 共用）：base/binds_base = 入口水位。
+   - 块是槽武装的唯一权威（clone.c 同构）：进入即解除继承的武装
+     （臂块/闭包体等表达式上下文内嵌块不自外层继承捕获权——armed
+     上下文里臂未走分支语句的临时若气泡到外层槽，会在分支条件求值
+     前构造，破坏条件求值语义），逐子语句由槽驱动重臂，退出恢复；
+   - defer 调用摘除：识别 N1 已插调用，语句整体跳过（unwind 重发）；
+   - STMT_VAR：defer 条目（名字叶 $defer$ 前缀）→ push defer ref；
+     否则 TYPE 槽求值入 binds，模块级外 disposable → push dispose
+     ref + 合成函数登记；非 defer 非模块级 var 值槽武装克隆
+     （skip_top 直通顶层单一临时根，嵌套临时提升到语句前、析构
+     追加语句后）；
+   - RETURN/BREAK/CONTINUE → 武装克隆（return skip_top 直通）→
+     [vars] → $ret 物化（return 且捕获非空或值引用 unwind 区间
+     绑定）→ [$tmp 析构] → unwind（return 到函数边界、break/
+     continue 到循环边界）→ 退出点克隆入块；
+   - 循环降维（零 flag）：cond/update（for 另含 init）含临时根的
+     循环降为 for(;;) + 段内 gate；
+   - 语句槽驱动（EXPR/IF/SWITCH/ASSERT/FOREACH）：armed 克隆，
+     捕获非空时 vars 提升/析构包裹语句；
+   - 块尾（模块级外）末段可达则逆序展开 base 以上登记项；
+   - 截断两栈回水位并释放条目。
+   成功返回 1；分配失败返回 0。top_level：模块级 var 不登记
+   dispose、不武装 lift、无块尾 unwind（模块级 disposable var 由
+   检查期拒绝）。 */
+static int n5_process_stmt_children(n5_env_t *env,
+                                    vec_t *src_children,
+                                    node_t *out,
+                                    int top_level) {
+  size_t base = vec_get_size(env->stack);
+  size_t binds_base = vec_get_size(env->binds);
+  size_t count = vec_get_size(src_children);
+  int ends_in_exit = 0;
+  int saved_lift_active = env->lift_active;
+  int result = 1;
+  env->lift_active = 0;
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *child = (node_t *)vec_get(src_children, idx);
+    if (!child) {
+      node_add_child(out, NULL); /* NULL 槽保留下标（同 N1 协议） */
+      continue;
+    }
+    if (n5_is_defer_exit_call(child)) {
+      continue; /* 摘除：展开点统一重发 */
+    }
+    node_kind_t kind = node_get_kind(child);
+    if (kind == CLUX_NODE_STMT_VAR) {
+      node_t *name = stmt_var_node_get_name(child);
+      int is_defer = n5_leaf_prefix(name, "$defer$");
+      n5_ref_t *ref = NULL;
+      if (is_defer) {
+        /* defer 条目：N2 产物原位 var $defer$N: $closure$M。 */
+        ref = allocator_alloc(env->channel, sizeof(n5_ref_t));
+        if (ref) {
+          ref->is_defer = 1;
+          ref->type = NULL;
+          ref->loc = node_get_location(child);
+          ref->callee = NULL;
+          ref->name = n5_leaf_text(env, name);
+        }
+        if (!ref || !ref->name) {
+          if (ref) {
+            allocator_free(env->channel, (void **)&ref);
+          }
+          result = 0;
+          goto done;
+        }
+      } else if (!top_level) {
+        /* disposable 局部 var：TYPE 槽树上求值（克隆链后类型锚点已
+           失效，只能走 TYPE 槽 → engine scope）。 */
+        char *text = n5_leaf_text(env, name);
+        clux_type_t *type = n5_type_eval(env, stmt_var_node_get_type(child));
+        int ok = text ? n5_bind_push(env, text, type) : 1;
+        if (ok && text && type && n5_type_needs_dispose(env, type)) {
+          ref = allocator_alloc(env->channel, sizeof(n5_ref_t));
+          if (ref) {
+            ref->is_defer = 0;
+            ref->type = type;
+            ref->loc = node_get_location(child);
+            ref->name = allocator_alloc(env->channel, strlen(text) + 1);
+            if (ref->name) {
+              memcpy(ref->name, text, strlen(text) + 1);
+            }
+            ref->callee =
+                ref->name ? n5_dispose_register(env, type, ref->loc) : NULL;
+            if (!ref->name || !ref->callee) {
+              allocator_free(env->channel, (void **)&ref->name);
+              allocator_free(env->channel, (void **)&ref);
+              ref = NULL;
+            }
+          }
+          if (!ref) {
+            ok = 0;
+          }
+        }
+        if (text) {
+          allocator_free(env->channel, (void **)&text);
+        }
+        if (!ok) {
+          result = 0;
+          goto done;
+        }
+      } else {
+        /* 模块级 var：binds 登记（#dispose 模块级边缘），不登记
+           dispose、不 unwind。 */
+        char *text = n5_leaf_text(env, name);
+        clux_type_t *type = n5_type_eval(env, stmt_var_node_get_type(child));
+        int ok = text ? n5_bind_push(env, text, type) : 1;
+        if (text) {
+          allocator_free(env->channel, (void **)&text);
+        }
+        if (!ok) {
+          result = 0;
+          goto done;
+        }
+      }
+      if (ref && !vec_push(env->stack, ref)) {
+        allocator_free(env->channel, (void **)&ref->name);
+        allocator_free(env->channel, (void **)&ref);
+        result = 0;
+        goto done;
+      }
+      /* 值槽武装克隆（非 defer 非模块级）：skip_top 直通顶层单一
+         临时根（var 直接 bind 免二次拷贝）；嵌套临时 $tmp 提升
+         到本语句前、析构追加到本语句后。 */
+      if (!top_level && !is_defer) {
+        size_t lift_base = vec_get_size(env->lift_temps);
+        int saved_active = env->lift_active;
+        int saved_skip = env->lift_skip_top;
+        env->lift_active = 1;
+        env->lift_skip_top = 1;
+        node_t *clone = n5_clone(env, child);
+        env->lift_active = saved_active;
+        env->lift_skip_top = saved_skip;
+        if (!clone) {
+          result = 0; /* ref 已归栈，驱动器收尾 n5_lift_drain 兜底 */
+          goto done;
+        }
+        if (vec_get_size(env->lift_temps) > lift_base) {
+          if (!n5_lift_emit_vars(env, out, lift_base)) {
+            result = 0;
+            goto done;
+          }
+          node_add_child(out, clone);
+          if (!n5_lift_emit_disposes(env, out, lift_base)) {
+            result = 0;
+            goto done;
+          }
+          n5_lift_drain(env, lift_base);
+        } else {
+          node_add_child(out, clone);
+        }
+        continue;
+      }
+      node_t *clone = n5_clone(env, child);
+      if (!clone) {
+        result = 0; /* ref 已归栈，驱动器收尾 n5_stack_truncate 统一释放 */
+        goto done;
+      }
+      node_add_child(out, clone);
+      continue;
+    }
+    if (n5_is_exit_point(child)) {
+      ends_in_exit = 1;
+      int is_return = node_get_kind(child) == CLUX_NODE_STMT_RETURN;
+      size_t bottom = is_return ? env->func_mark : env->loop_mark;
+      size_t lift_base = vec_get_size(env->lift_temps);
+      int saved_active = env->lift_active;
+      int saved_skip = env->lift_skip_top;
+      env->lift_active = 1;
+      env->lift_skip_top = is_return ? 1 : 0;
+      node_t *exit_clone = n5_clone(env, child);
+      env->lift_active = saved_active;
+      env->lift_skip_top = saved_skip;
+      if (!exit_clone) {
+        result = 0;
+        goto done;
+      }
+      int lifted = vec_get_size(env->lift_temps) > lift_base;
+      if (lifted && !n5_lift_emit_vars(env, out, lift_base)) {
+        result = 0;
+        goto done;
+      }
+      /* $ret 物化：捕获非空（lifted），或 return 值子树引用本 return
+         将展开的 unwind 区间内待析构绑定（纯 identifier 引用如
+         return g;——析构前插先于表达式求值，须先物化拷贝再析构再
+         return）。保守文本扫描：内层同名遮蔽的误判只导致多余物化
+         （copy 语义等价）。物化失败（类型不可得）跳过 $tmp 析构
+         ——泄漏保守正确（pre-P3 行为）。 */
+      int materialized = 0;
+      if (is_return && (lifted || n5_unwind_return_captures(env, child))) {
+        materialized = n5_lift_materialize_return(env, out, child, exit_clone);
+      }
+      if (lifted && materialized &&
+          !n5_lift_emit_disposes(env, out, lift_base)) {
+        result = 0;
+        goto done;
+      }
+      if (!n5_emit_unwind(env, out, bottom)) {
+        result = 0;
+        goto done;
+      }
+      node_add_child(out, exit_clone);
+      if (lifted) {
+        n5_lift_drain(env, lift_base);
+      }
+      continue;
+    }
+    /* 循环降维（零 flag 方案）：cond/update（for 另含 init）含临时根
+       的循环统一降为 for(;;) + 段内 gate 块，降维体自持武装（gate 内
+       临时每轮声明每轮析构）。 */
+    if (!top_level && n5_lift_loop_applies(env, child)) {
+      if (!n5_lift_lower_loop(env, child, out)) {
+        result = 0;
+        goto done;
+      }
+      continue;
+    }
+    /* 语句槽驱动：armed 克隆——捕获的临时 var 提升到语句前、
+       $dispose 逆序追加语句后。foreach 槽 skip_top 置位（iterable
+       由 N1 脱糖直连 $iter）；var/return 槽已由上方专属分支接管。 */
+    if (!top_level && n5_lift_slot_applies(child)) {
+      size_t lift_base = vec_get_size(env->lift_temps);
+      int saved_active = env->lift_active;
+      int saved_skip = env->lift_skip_top;
+      env->lift_active = 1;
+      env->lift_skip_top =
+          node_get_kind(child) == CLUX_NODE_STMT_FOREACH ? 1 : 0;
+      node_t *slot_clone = n5_clone(env, child);
+      env->lift_active = saved_active;
+      env->lift_skip_top = saved_skip;
+      if (!slot_clone) {
+        result = 0;
+        goto done;
+      }
+      if (vec_get_size(env->lift_temps) > lift_base) {
+        if (!n5_lift_emit_vars(env, out, lift_base)) {
+          result = 0;
+          goto done;
+        }
+        node_add_child(out, slot_clone);
+        if (!n5_lift_emit_disposes(env, out, lift_base)) {
+          result = 0;
+          goto done;
+        }
+        n5_lift_drain(env, lift_base);
+      } else {
+        node_add_child(out, slot_clone);
+      }
+      continue;
+    }
+    node_t *clone = n5_clone(env, child);
+    if (!clone) {
+      result = 0;
+      goto done;
+    }
+    node_add_child(out, clone);
+  }
+  if (!top_level && !ends_in_exit && !n5_emit_unwind(env, out, base)) {
+    result = 0;
+  }
+done:
+  n5_stack_truncate(env, base);
+  n5_binds_truncate(env, binds_base);
+  env->lift_active = saved_lift_active;
+  return result;
+}
+
+/* ---- 合成收尾 ---- */
+
+/* struct nonamed$N { ... } 合成：字段取 CONSTRUCT_FIELD（NAME 渲染
+   identifier，TYPE 按 VALUE 字面量推断：bool / 带后缀数值以后缀定
+   类型 / 无后缀整数默认 i32，非字面量置 NULL 等检查期分期）；位置
+   元素与 rest 不进 struct 形态。失败返回 NULL。 */
+static node_t *n5_synth_anon(n5_env_t *env, const n5_anon_t *anon) {
+  const location_t *loc = node_get_location(anon->node);
+  node_t *members = create_struct_members_node(env->facade);
+  if (!members) {
+    return NULL;
+  }
+  vec_t *elems = node_get_children(anon->node);
+  for (size_t e = (size_t)CLUX_EXPR_CONSTRUCT_FIRST_ELEM;
+       e < vec_get_size(elems);
+       e++) {
+    node_t *elem = (node_t *)vec_get(elems, e);
+    if (!elem || node_get_kind(elem) != CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
+      continue;
+    }
+    node_t *name_src = construct_field_node_get_name(elem);
+    node_t *value = construct_field_node_get_value(elem);
+    node_t *field = create_field_node(env->facade);
+    if (!field) {
+      return NULL;
+    }
+    node_set_location(field, node_get_location(elem));
+    if (n5_is_name_form(name_src)) {
+      char *text = n5_leaf_text(env, name_src);
+      node_t *name =
+          text ? n5_ident(env, text, node_get_location(name_src)) : NULL;
+      if (text) {
+        allocator_free(env->channel, (void **)&text);
+      }
+      if (!name) {
+        return NULL;
+      }
+      field_node_set_name(field, name);
+    } else {
+      field_node_set_name(field, NULL);
+    }
+    const char *type_name = NULL;
+    char *suffix_src = NULL;
+    if (value && node_get_kind(value) == CLUX_NODE_LITERAL_BOOLEAN) {
+      type_name = "bool";
+    } else if (value && node_get_kind(value) == CLUX_NODE_LITERAL_NUMERIC) {
+      char *text = location_get(node_get_location(value), env->channel);
+      if (!text) {
+        return NULL;
+      }
+      size_t num_len = 0;
+      const char *suffix =
+          sema_render_strip_suffix(text, strlen(text), &num_len);
+      suffix_src =
+          suffix ? allocator_alloc(env->channel, strlen(suffix) + 1) : NULL;
+      if (suffix && suffix_src) {
+        strcpy(suffix_src, suffix);
+      }
+      type_name = suffix_src ? suffix_src : "i32";
+      allocator_free(env->channel, (void **)&text);
+      if (suffix && !suffix_src) {
+        return NULL;
+      }
+    }
+    if (type_name) {
+      node_t *type =
+          n5_ident(env, type_name, value ? node_get_location(value) : loc);
+      if (!type) {
+        allocator_free(env->channel, (void **)&suffix_src);
+        return NULL;
+      }
+      field_node_set_type(field, type);
+    } else {
+      field_node_set_type(field, NULL);
+    }
+    allocator_free(env->channel, (void **)&suffix_src);
+    struct_members_node_add_member(members, field);
+  }
+  node_t *decl = create_struct_decl_node(env->facade);
+  if (!decl) {
+    return NULL;
+  }
+  n5_synth_loc(decl, loc);
+  node_t *keyword = n5_symbol(env, "struct", loc);
+  if (!keyword) {
+    return NULL;
+  }
+  struct_decl_node_set_keyword(decl, keyword);
+  node_t *name = n5_ident(env, anon->name, loc);
+  if (!name) {
+    return NULL;
+  }
+  struct_decl_node_set_name(decl, name);
+  struct_decl_node_set_generics(decl, NULL);
+  struct_decl_node_set_implements(decl, NULL);
+  struct_decl_node_set_body(decl, members);
+  node_t *stmt = create_stmt_struct_node(env->facade);
+  if (!stmt) {
+    return NULL;
+  }
+  n5_synth_loc(stmt, loc);
+  stmt_struct_node_set_struct_decl(stmt, decl);
+  stmt_struct_node_set_export(stmt, NULL);
+  return stmt;
+}
+
+/* 类型表达式重建（合成参数类型 *T 的 T 部分）：按 kind 递归（具名
+   叶子/指针/optional/切片/限定前缀/[N]T 数组二元形态/元组节点）。
+   失败（无名叶子、零元元组）返回 NULL。 */
+static node_t *
+n5_render_type(n5_env_t *env, clux_type_t *type, const location_t *loc) {
+  if (!type) {
+    return NULL;
+  }
+  switch (clux_type_get_kind(type)) {
+  case CLUX_TYPE_PTR:
+    return n5_prefix_expr(
+        env, "*", n5_render_type(env, clux_type_get_ptr_base(type), loc), loc);
+  case CLUX_TYPE_CONST:
+    return n5_prefix_expr(
+        env, "const", n5_render_type(env, clux_type_unwrap(type), loc), loc);
+  case CLUX_TYPE_VOLATILE:
+    return n5_prefix_expr(
+        env, "volatile", n5_render_type(env, clux_type_unwrap(type), loc), loc);
+  case CLUX_TYPE_OPTIONAL:
+    return n5_prefix_expr(
+        env,
+        "?",
+        n5_render_type(env, clux_type_get_optional_base(type), loc),
+        loc);
+  case CLUX_TYPE_SLICE:
+    return n5_prefix_expr(
+        env, "[]", n5_render_type(env, clux_slice_get_base(type), loc), loc);
+  case CLUX_TYPE_ARRAY: {
+    size_t len = clux_array_get_length(type);
+    node_t *elem = n5_render_type(env, clux_array_get_base(type), loc);
+    node_t *length = n5_numeric(env, len, loc);
+    if (!elem || !length) {
+      return NULL;
+    }
+    char buf[32];
+    int written = snprintf(buf, sizeof(buf), "[%zu]", len);
+    if (written <= 0 || (size_t)written >= sizeof(buf)) {
+      return NULL;
+    }
+    return n5_binary(env, buf, length, elem, loc);
+  }
+  case CLUX_TYPE_TUPLE: {
+    size_t count = clux_tuple_elem_count(type);
+    if (!count) {
+      return NULL;
+    }
+    node_t *tuple = create_tuple_node(env->facade);
+    if (!tuple) {
+      return NULL;
+    }
+    n5_synth_loc(tuple, loc);
+    for (size_t idx = 0; idx < count; idx++) {
+      node_t *elem = n5_render_type(env, clux_tuple_get_elem(type, idx), loc);
+      if (!elem) {
+        return NULL;
+      }
+      tuple_node_add_elem(tuple, elem);
+    }
+    return tuple;
+  }
+  default: {
+    const char *name = clux_type_get_name(type);
+    return name ? n5_ident(env, name, loc) : NULL;
+  }
+  }
+}
+
+/* $dispose$<target_type>(<target>[.&]) 语句（callee 按类型现查登记表）。 */
+static node_t *n5_dispose_call_of(n5_env_t *env,
+                                  clux_type_t *target_type,
+                                  node_t *target,
+                                  const location_t *loc) {
+  const char *callee = n5_callee_of(env, target_type);
+  if (!callee || !target) {
+    return NULL;
+  }
+  node_t *callee_node = n5_ident(env, callee, loc);
+  if (!callee_node) {
+    return NULL;
+  }
+  return n5_call_stmt_of(env, callee_node, target, 1, loc);
+}
+
+/* func $dispose$T(self: *T): void { ... } 合成（§4.17.2 展开表）：
+   struct=钩子（N4 全局化 id 叶 callee）+逆声明序字段调用；?T=if
+   (!#is_none(self.*)) $dispose$B(#take(self.*).&)；[N]T=逆序固定
+   for；tag union=逐 disposable variant is 判定链；元组=逆序逐成员
+   下标。失败返回 NULL。 */
+static node_t *n5_synth_dispose(n5_env_t *env,
+                                const n5_dispose_entry_t *entry) {
+  clux_type_t *type = entry->type;
+  const location_t *loc = &entry->loc;
+  node_t *block = create_stmt_block_node(env->facade);
+  if (!block) {
+    return NULL;
+  }
+  node_set_location(block, loc);
+  clux_type_kind_t kind = clux_type_kind_unwrap(type);
+  node_t *self = NULL;
+  if (kind == CLUX_TYPE_STRUCT) {
+    /* 钩子（若有）先执行：id 叶直调，按值 self 传 self.*。 */
+    n5_hook_t *hook = n5_find_hook(env, clux_type_get_name(type));
+    if (hook) {
+      node_t *callee = n5_ident(env, hook->id_name, loc);
+      self = n5_ident(env, "self", loc);
+      if (!callee || !self) {
+        return NULL;
+      }
+      node_t *call = create_call_node(env->facade);
+      if (!call) {
+        return NULL;
+      }
+      n5_synth_loc(call, loc);
+      call_node_set_callee(call, callee);
+      if (!hook->self_ptr) {
+        self = n5_wrap_postfix(env, self, ".*");
+        if (!self) {
+          return NULL;
+        }
+      }
+      call_node_add_arg(call, self);
+      node_t *wrap = create_stmt_expr_node(env->facade);
+      if (!wrap) {
+        return NULL;
+      }
+      n5_synth_loc(wrap, loc);
+      stmt_expr_node_set_expr(wrap, call);
+      node_add_child(block, wrap);
+    }
+    /* 逆声明序递归析构 disposable 字段。 */
+    size_t count = clux_struct_field_count(type);
+    for (size_t f = count; f > 0; f--) {
+      const clux_struct_field_t *field = clux_struct_get_field(type, f - 1);
+      if (!field || !n5_type_needs_dispose(env, field->type)) {
+        continue;
+      }
+      node_t *member = n5_member_access(env, field->name, loc);
+      if (!member) {
+        return NULL;
+      }
+      node_t *call = n5_dispose_call_of(env, field->type, member, loc);
+      if (!call) {
+        return NULL;
+      }
+      node_add_child(block, call);
+    }
+  } else if (kind == CLUX_TYPE_OPTIONAL) {
+    /* if (!#is_none(self.*)) { $dispose$B(#take(self.*).&) }。 */
+    clux_type_t *base = clux_type_get_optional_base(type);
+    self = n5_ident(env, "self", loc);
+    node_t *deref = self ? n5_wrap_postfix(env, self, ".*") : NULL;
+    node_t *taken_bare = deref ? n5_ident(env, "self", loc) : NULL;
+    node_t *taken = taken_bare ? n5_wrap_postfix(env, taken_bare, ".*") : NULL;
+    node_t *payload = taken ? n5_builtin_node(env, "take", taken, loc) : NULL;
+    node_t *call = payload ? n5_dispose_call_of(env, base, payload, loc) : NULL;
+    node_t *is_none_bare = call ? n5_ident(env, "self", loc) : NULL;
+    node_t *is_none_deref =
+        is_none_bare ? n5_wrap_postfix(env, is_none_bare, ".*") : NULL;
+    node_t *test_base =
+        is_none_deref ? n5_builtin_node(env, "is_none", is_none_deref, loc)
+                      : NULL;
+    node_t *cond = test_base ? n5_prefix_expr(env, "!", test_base, loc) : NULL;
+    node_t *if_stmt = cond ? n5_wrap_if(env, cond, call, loc) : NULL;
+    if (!if_stmt) {
+      return NULL;
+    }
+    node_add_child(block, if_stmt);
+  } else if (kind == CLUX_TYPE_ARRAY) {
+    /* for (var i = N; i > 0; i = i - 1) { $dispose$E(self.*[i-1].&) }。 */
+    size_t len = clux_array_get_length(type);
+    clux_type_t *base = clux_array_get_base(type);
+    if (!len || !base) {
+      return NULL;
+    }
+    node_t *idx = n5_ident(env, "i", loc);
+    node_t *one = n5_numeric(env, 1, loc);
+    node_t *index = one ? n5_binary(env, "-", idx, one, loc) : NULL;
+    node_t *sub = index ? create_subscript_node(env->facade) : NULL;
+    if (sub) {
+      n5_synth_loc(sub, loc);
+    }
+    node_t *self_bare = sub ? n5_ident(env, "self", loc) : NULL;
+    node_t *self_deref =
+        self_bare ? n5_wrap_postfix(env, self_bare, ".*") : NULL;
+    node_t *body_stmt = NULL;
+    if (self_deref) {
+      subscript_node_set_base(sub, self_deref);
+      subscript_node_add_arg(sub, index);
+      body_stmt = n5_dispose_call_of(env, base, sub, loc);
+    }
+    node_t *body = body_stmt ? create_stmt_block_node(env->facade) : NULL;
+    if (body) {
+      n5_synth_loc(body, loc);
+      node_add_child(body, body_stmt);
+    }
+    /* var i = N; i > 0; i = i - 1。 */
+    node_t *init_kw = body ? n5_symbol(env, "var", loc) : NULL;
+    node_t *init_name = init_kw ? n5_ident(env, "i", loc) : NULL;
+    node_t *init_value = init_name ? n5_numeric(env, len, loc) : NULL;
+    node_t *init = init_value ? create_stmt_var_node(env->facade) : NULL;
+    if (init) {
+      n5_synth_loc(init, loc);
+    }
+    node_t *cond_left = init ? n5_ident(env, "i", loc) : NULL;
+    node_t *cond_right = cond_left ? n5_numeric(env, 0, loc) : NULL;
+    node_t *cond =
+        cond_right ? n5_binary(env, ">", cond_left, cond_right, loc) : NULL;
+    node_t *up_left = cond ? n5_ident(env, "i", loc) : NULL;
+    node_t *up_sym = up_left ? n5_symbol(env, "=", loc) : NULL;
+    node_t *up_plus_left = up_sym ? n5_ident(env, "i", loc) : NULL;
+    node_t *up_plus_right = up_plus_left ? n5_numeric(env, 1, loc) : NULL;
+    node_t *up_value =
+        up_plus_right ? n5_binary(env, "-", up_plus_left, up_plus_right, loc)
+                      : NULL;
+    node_t *update = up_value ? create_assign_node(env->facade) : NULL;
+    node_t *loop = update ? create_stmt_for_node(env->facade) : NULL;
+    if (!loop) {
+      return NULL;
+    }
+    n5_synth_loc(loop, loc);
+    {
+      n5_synth_loc(init, loc);
+      stmt_var_node_set_keyword(init, init_kw);
+      stmt_var_node_set_name(init, init_name);
+      stmt_var_node_set_type(init, NULL);
+      stmt_var_node_set_value(init, init_value);
+      stmt_var_node_set_export(init, NULL);
+      stmt_var_node_set_comptime(init, NULL);
+      n5_synth_loc(update, loc);
+      assign_node_set_left(update, up_left);
+      assign_node_set_symbol(update, up_sym);
+      assign_node_set_value(update, up_value);
+      stmt_for_node_set_init(loop, init);
+      stmt_for_node_set_condition(loop, cond);
+      stmt_for_node_set_update(loop, update);
+      stmt_for_node_set_body(loop, body);
+    }
+    node_add_child(block, loop);
+  } else if (kind == CLUX_TYPE_UNION) {
+    /* 逐 disposable variant：if (self.* is v) { $dispose$M(self.v.&) }。 */
+    size_t count = clux_union_member_count(type);
+    for (size_t idx = 0; idx < count; idx++) {
+      const clux_union_member_t *member = clux_union_get_member(type, idx);
+      if (!member || !n5_type_needs_dispose(env, member->type)) {
+        continue;
+      }
+      node_t *call_target = n5_member_access(env, member->name, loc);
+      node_t *call =
+          call_target ? n5_dispose_call_of(env, member->type, call_target, loc)
+                      : NULL;
+      node_t *bare = call ? n5_ident(env, "self", loc) : NULL;
+      node_t *deref = bare ? n5_wrap_postfix(env, bare, ".*") : NULL;
+      node_t *variant = deref ? n5_ident(env, member->name, loc) : NULL;
+      node_t *test = variant ? n5_binary(env, "is", deref, variant, loc) : NULL;
+      node_t *if_stmt = test ? n5_wrap_if(env, test, call, loc) : NULL;
+      if (!if_stmt) {
+        return NULL;
+      }
+      node_add_child(block, if_stmt);
+    }
+  } else if (kind == CLUX_TYPE_TUPLE) {
+    /* 逆序逐 disposable 成员下标转交。 */
+    size_t count = clux_tuple_elem_count(type);
+    for (size_t e = count; e > 0; e--) {
+      clux_type_t *elem = clux_tuple_get_elem(type, e - 1);
+      if (!elem || !n5_type_needs_dispose(env, elem)) {
+        continue;
+      }
+      node_t *sub = create_subscript_node(env->facade);
+      if (!sub) {
+        return NULL;
+      }
+      n5_synth_loc(sub, loc);
+      node_t *bare = n5_ident(env, "self", loc);
+      node_t *deref = bare ? n5_wrap_postfix(env, bare, ".*") : NULL;
+      node_t *idx = n5_numeric(env, e - 1, loc);
+      if (!deref || !idx) {
+        return NULL;
+      }
+      subscript_node_set_base(sub, deref);
+      subscript_node_add_arg(sub, idx);
+      node_t *call = n5_dispose_call_of(env, elem, sub, loc);
+      if (!call) {
+        return NULL;
+      }
+      node_add_child(block, call);
+    }
+  } else {
+    return NULL; /* 谓词保证不可达（cunion/基础/指针等不登记） */
+  }
+  /* func $dispose$T(self: *T): void { ... } 声明本体。 */
+  node_t *fn = create_func_decl_node(env->facade);
+  if (!fn) {
+    return NULL;
+  }
+  n5_synth_loc(fn, loc);
+  node_t *keyword = n5_symbol(env, "func", loc);
+  node_t *name = n5_ident(env, entry->callee, loc);
+  if (!keyword || !name) {
+    return NULL;
+  }
+  func_decl_node_set_keyword(fn, keyword);
+  func_decl_node_set_name(fn, name);
+  func_decl_node_set_generics(fn, NULL);
+  func_decl_node_set_captures(fn, NULL);
+  node_t *params = create_func_params_node(env->facade);
+  node_t *param = create_func_param_node(env->facade);
+  if (!params || !param) {
+    return NULL;
+  }
+  n5_synth_loc(param, loc);
+  node_t *param_name = n5_ident(env, "self", loc);
+  /* 参数类型 *T：前缀一元形态（SYMBOL="*"，RIGHT=类型表达式）。 */
+  node_t *base = n5_render_type(env, type, loc);
+  node_t *ptr = base ? n5_prefix_expr(env, "*", base, loc) : NULL;
+  if (!param_name || !ptr) {
+    return NULL;
+  }
+  func_param_node_set_name(param, param_name);
+  func_param_node_set_type(param, ptr);
+  func_param_node_set_default(param, NULL);
+  func_params_node_add_param(params, param);
+  func_decl_node_set_params(fn, params);
+  node_t *ret = n5_ident(env, "void", loc);
+  if (!ret) {
+    return NULL;
+  }
+  func_decl_node_set_return(fn, ret);
+  func_decl_node_set_body(fn, block);
+  node_t *stmt = create_stmt_func_node(env->facade);
+  if (!stmt) {
+    return NULL;
+  }
+  n5_synth_loc(stmt, loc);
+  stmt_func_node_set_func_decl(stmt, fn);
+  stmt_func_node_set_export(stmt, NULL);
+  stmt_func_node_set_comptime(stmt, NULL);
+  return stmt;
+}
+
+/* ---- 驱动器 ---- */
+
 node_t *pass_n5_anon_raii(pass_ctx_t *ctx, node_t *tree_in) {
-  (void)ctx;
-  return tree_in;
+  if (!ctx || !ctx->arena || !ctx->engine || !ctx->sema || !tree_in) {
+    return NULL;
+  }
+  n5_env_t env;
+  env.ctx = ctx;
+  env.facade = pass_arena_facade(ctx->arena);
+  env.channel = clux_context_get_allocator(ctx->engine);
+  env.sema = ctx->sema;
+  env.fp = &ctx->sema->fixpoint;
+  env.func_mark = 0;
+  env.loop_mark = 0;
+  if (!env.facade || !env.channel) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return NULL;
+  }
+  env.hooks = create_vec(env.channel);
+  env.anons = create_vec(env.channel);
+  env.stack = create_vec(env.channel);
+  env.binds = create_vec(env.channel);
+  env.disposes = create_vec(env.channel);
+  env.known = create_vec(env.channel);
+  env.funcs = create_vec(env.channel);
+  env.lift_temps = create_vec(env.channel);
+  env.lift_counter = 0;
+  env.lift_active = 0;
+  env.lift_skip_top = 0;
+  if (!env.hooks || !env.anons || !env.stack || !env.binds || !env.disposes ||
+      !env.known || !env.funcs || !env.lift_temps) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return NULL;
+  }
+  node_t *out = NULL;
+  if (n5_scan_hooks(&env, tree_in) != 0 || n5_scan_known(&env, tree_in) != 0 ||
+      n5_scan_funcs(&env, tree_in) != 0 || n5_scan_anons(&env, tree_in) != 0) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    out = NULL;
+  } else {
+    out = n5_clone(&env, tree_in);
+  }
+  if (out) {
+    /* 合成收尾：先全部 anon struct（收集序），后全部 dispose 函数
+       （登记序），追加输出 PROGRAM 末尾。 */
+    for (size_t idx = 0; idx < vec_get_size(env.anons); idx++) {
+      n5_anon_t *anon = (n5_anon_t *)vec_get(env.anons, idx);
+      node_t *synth = n5_synth_anon(&env, anon);
+      if (!synth) {
+        out = NULL;
+        break;
+      }
+      program_node_add_stmt(out, synth);
+    }
+  }
+  if (out) {
+    for (size_t idx = 0; idx < vec_get_size(env.disposes); idx++) {
+      n5_dispose_entry_t *entry =
+          (n5_dispose_entry_t *)vec_get(env.disposes, idx);
+      node_t *synth = n5_synth_dispose(&env, entry);
+      if (!synth) {
+        out = NULL;
+        break;
+      }
+      program_node_add_stmt(out, synth);
+    }
+  }
+  /* scratch 清理（结构体/文本均归 channel；mount_arena 文本不释放——
+     树上 loc 引用随 sema 销毁批量释放）。 */
+  n5_stack_truncate(&env, 0);
+  n5_binds_truncate(&env, 0);
+  n5_lift_drain(&env, 0);
+  while (vec_get_size(env.funcs) > 0) {
+    n5_func_t *fn =
+        (n5_func_t *)vec_erase(env.funcs, vec_get_size(env.funcs) - 1);
+    if (fn) {
+      allocator_free(env.channel, (void **)&fn->id_text);
+      allocator_free(env.channel, (void **)&fn);
+    }
+  }
+  while (vec_get_size(env.hooks) > 0) {
+    n5_hook_t *hook =
+        (n5_hook_t *)vec_erase(env.hooks, vec_get_size(env.hooks) - 1);
+    if (hook) {
+      allocator_free(env.channel, (void **)&hook->struct_name);
+      allocator_free(env.channel, (void **)&hook->id_name);
+      allocator_free(env.channel, (void **)&hook);
+    }
+  }
+  while (vec_get_size(env.anons) > 0) {
+    n5_anon_t *anon =
+        (n5_anon_t *)vec_erase(env.anons, vec_get_size(env.anons) - 1);
+    if (anon) {
+      allocator_free(env.channel, (void **)&anon->name);
+      allocator_free(env.channel, (void **)&anon);
+    }
+  }
+  while (vec_get_size(env.disposes) > 0) {
+    /* callee 是 mount_arena 借用，不释放；条目本体归 channel。 */
+    n5_dispose_entry_t *entry = (n5_dispose_entry_t *)vec_erase(
+        env.disposes, vec_get_size(env.disposes) - 1);
+    if (entry) {
+      allocator_free(env.channel, (void **)&entry);
+    }
+  }
+  while (vec_get_size(env.known) > 0) {
+    char *text = (char *)vec_erase(env.known, vec_get_size(env.known) - 1);
+    allocator_free(env.channel, (void **)&text);
+  }
+  delete_vec(&env.hooks);
+  delete_vec(&env.anons);
+  delete_vec(&env.stack);
+  delete_vec(&env.binds);
+  delete_vec(&env.disposes);
+  delete_vec(&env.known);
+  delete_vec(&env.funcs);
+  delete_vec(&env.lift_temps);
+  if (!out) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return NULL;
+  }
+  return out;
 }

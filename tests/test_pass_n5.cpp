@@ -1,0 +1,830 @@
+/* 归一期 N5 匿名具名化 + RAII dispose/unwind 专属单测（US202611280001
+   T10a，delta-design 2.1/2.9 + delta-spec 6.7 表行 6）。覆盖：
+   - 匿名具名化 golden：TYPE 槽 NULL 的 EXPR_CONSTRUCT 回填
+     nonamed$N + struct 合成追加 PROGRAM 末尾（收集序）；
+   - disposable 局部 var：块尾 unwind 插 $dispose$T(x.&)；defer 与
+     dispose 同栈交错 LIFO（defer 先声明→析构先执行）；源级
+     #dispose(x) 与块尾 unwind 双调用为文档化行为（脱糖产物与自动
+     unwind 树上不可区分，设计取舍见 pass 头注）；
+   - #dispose 脱糖三形态：指针实参解基类型直传 / disposable 实参自
+     动 .& / 非 disposable 裸实参（n; 表达式语句）；
+   - $dispose$T 合成：struct 钩子调用 + 容器成分递归（?T is_none/
+     take 展开、[N]T 逆序索引循环）+ mangling（[2]→$x5b2$x5d、
+     ?→$x3f）+ 追加序；
+   - 幂等复跑回归（匿名构造零收集 + 合成 struct 顶级去重）；
+   - verify 出口契约：EXPR_CONSTRUCT TYPE 槽 NULL 即违约。
+   文本→文本 golden 走 sema_golden.h（last_pass_id=6：phase_a + N1 +
+   N2 + N3 + N4 + N5）。roundtrip=false：$ 合成名 lexer 禁首字符
+   （§1.3 三分法）。dispose/lift/unwind 展开收口归 T10b。 */
+#include "sema_golden.h"
+
+#include "core/location.h"
+#include "parser/node_builtin.h"
+#include "parser/node_construct.h"
+#include "sema/verify.h"
+#include <string.h>
+#include <gtest/gtest.h>
+
+/* ---- 匿名具名化：TYPE 槽回填 + struct 合成追加末尾 ---- */
+
+TEST(PassN5GoldenTest, AnonymousConstructNamedAndStructAppended) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func f(): void {\n"
+              "  var x = .{ .a = 1, .b = true };\n"
+              "}\n",
+              "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> void;\n"
+              "}\n"
+              "func $f$1($env: *$closure$1): void {\n"
+              "  var x = .nonamed$1{a = 1, b = true};\n"
+              "}\n"
+              "struct nonamed$1 {\n"
+              "  a: i32;\n"
+              "  b: bool;\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- #dispose 三形态：指针直传 / disposable .& / 非 disposable 裸 ---- */
+
+TEST(PassN5GoldenTest, DisposeDesugarThreeForms) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Res {\n"
+              "  v: i32;\n"
+              "  func __dispose__(self: *Res): void { return; }\n"
+              "}\n"
+              "func g(p: *Res): void {\n"
+              "  #dispose(p);\n"
+              "}\n"
+              "func f(): void {\n"
+              "  var x: Res = .Res{ .v = 1 };\n"
+              "  var n = 2;\n"
+              "  #dispose(x);\n"
+              "  #dispose(n);\n"
+              "}\n",
+              "struct Res {\n"
+              "  v: i32;\n"
+              "}\n"
+              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "var $f$3: $closure$2 = .$closure$2{$callee = $f$3};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1, *Res) -> void;\n"
+              "}\n"
+              "struct $closure$2 {\n"
+              "  $callee: func (*$closure$2) -> void;\n"
+              "}\n"
+              "func $f$2($env: *$closure$1, p: *Res): void {\n"
+              "  $dispose$Res(p);\n"
+              "}\n"
+              "func $f$3($env: *$closure$2): void {\n"
+              "  var x: Res = .Res{v = 1};\n"
+              "  var n: i32 = 2i32;\n"
+              "  $dispose$Res(x.&);\n"
+              "  n;\n"
+              "  $dispose$Res(x.&);\n"
+              "}\n"
+              "func $f$1(self: *Res): void {\n"
+              "  return;\n"
+              "}\n"
+              "func $dispose$Res(self: *Res): void {\n"
+              "  $f$1(self);\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- defer 与 dispose 同栈 LIFO：defer 先声明 → 析构先执行 ---- */
+
+TEST(PassN5GoldenTest, DeferDisposeLifoInterleave) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Res {\n"
+              "  v: i32;\n"
+              "  func __dispose__(self: *Res): void { return; }\n"
+              "}\n"
+              "func f(): void {\n"
+              "  defer { var t = 1; }\n"
+              "  var x: Res = .Res{ .v = 1 };\n"
+              "  return;\n"
+              "}\n",
+              "struct Res {\n"
+              "  v: i32;\n"
+              "}\n"
+              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> void;\n"
+              "}\n"
+              "struct $closure$2 {\n"
+              "  $callee: func (*$closure$2) -> void;\n"
+              "}\n"
+              "func $f$2($env: *$closure$1): void {\n"
+              "  var $defer$1: $closure$2 = .$closure$2{$callee = $defer$1};\n"
+              "  var x: Res = .Res{v = 1};\n"
+              "  $dispose$Res(x.&);\n"
+              "  $defer$1.$callee($defer$1.&);\n"
+              "  return;\n"
+              "}\n"
+              "func $defer$1($env: *$closure$2): void {\n"
+              "  var t: i32 = 1i32;\n"
+              "}\n"
+              "func $f$1(self: *Res): void {\n"
+              "  return;\n"
+              "}\n"
+              "func $dispose$Res(self: *Res): void {\n"
+              "  $f$1(self);\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- 容器成分递归：?T / [N]T 展开 + mangling + 追加序 + lift 嵌套
+   构造捕获（var 值槽 skip_top 直通顶层 .Box 根，#some/字段内嵌套
+   构造提升为 $tmp$N，析构 LIFO 追加语句后，同旧管线 §4.17 P3）---- */
+
+TEST(PassN5GoldenTest, ContainerDisposeRecursiveExpansion) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Res {\n"
+              "  v: i32;\n"
+              "  func __dispose__(self: *Res): void { return; }\n"
+              "}\n"
+              "struct Box {\n"
+              "  r: ?Res;\n"
+              "  arr: [2]Res;\n"
+              "}\n"
+              "func f(): void {\n"
+              "  var b: Box = .Box{ .r = #some(Res, .Res{ .v = 1 }), .arr = "
+              ".[2]Res{ .Res{ .v = 1 }, .Res{ .v = 2 } } };\n"
+              "}\n",
+              "struct Res {\n"
+              "  v: i32;\n"
+              "}\n"
+              "struct Box {\n"
+              "  r: ?Res;\n"
+              "  arr: [2]Res;\n"
+              "}\n"
+              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> void;\n"
+              "}\n"
+              "func $f$2($env: *$closure$1): void {\n"
+              "  var $tmp$0: Res = .Res{v = 1};\n"
+              "  var $tmp$1: [2]Res = .[2]Res{.Res{v = 1}, .Res{v = 2}};\n"
+              "  var b: Box = .Box{r = #some(Res, $tmp$0), arr = $tmp$1};\n"
+              "  $dispose$$x5b2$x5dRes($tmp$1.&);\n"
+              "  $dispose$Res($tmp$0.&);\n"
+              "  $dispose$Box(b.&);\n"
+              "}\n"
+              "func $f$1(self: *Res): void {\n"
+              "  return;\n"
+              "}\n"
+              "func $dispose$Box(self: *Box): void {\n"
+              "  $dispose$$x5b2$x5dRes(self.arr.&);\n"
+              "  $dispose$$x3fRes(self.r.&);\n"
+              "}\n"
+              "func $dispose$$x3fRes(self: *?Res): void {\n"
+              "  if (!#is_none(self.*)) {\n"
+              "    $dispose$Res(#take(self.*).&);\n"
+              "  }\n"
+              "}\n"
+              "func $dispose$Res(self: *Res): void {\n"
+              "  $f$1(self);\n"
+              "}\n"
+              "func $dispose$$x5b2$x5dRes(self: *[2]Res): void {\n"
+              "  for (var i = 2; i > 0; i = i - 1) {\n"
+              "    $dispose$Res(self.*[i - 1].&);\n"
+              "  }\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- 幂等复跑：匿名构造复跑零收集 + 合成 struct 顶级名去重 ---- */
+
+TEST(PassN5IdempotentTest, RerunKeepsSameText) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "func f(): void {\n"
+                    "  var x = .{ .a = 1, .b = true };\n"
+                    "}\n";
+  const char *expect = "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1): void {\n"
+                       "  var x = .nonamed$1{a = 1, b = true};\n"
+                       "}\n"
+                       "struct nonamed$1 {\n"
+                       "  a: i32;\n"
+                       "  b: bool;\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* ---- verify 出口契约：EXPR_CONSTRUCT TYPE 槽 NULL 即违约 ---- */
+
+TEST(PassN5VerifyTest, RejectsAnonymousConstructResidue) {
+  allocator_t *a = create_allocator(malloc, free);
+  /* 匿名构造残留（TYPE 槽 NULL）→ 违约。 */
+  node_t *root = create_node(a, CLUX_NODE_PROGRAM);
+  node_t *anon = create_node(a, CLUX_NODE_EXPR_CONSTRUCT);
+  node_add_child(root, anon);
+  EXPECT_EQ(pass_verify(6, root), PASS_VERIFY_CONTRACT);
+  delete_node(&root);
+  /* 干净构造（TYPE 槽已具名）与空树通过。 */
+  node_t *clean = create_node(a, CLUX_NODE_PROGRAM);
+  node_t *constr = create_node(a, CLUX_NODE_EXPR_CONSTRUCT);
+  node_t *type = create_node(a, CLUX_NODE_SYMBOL);
+  node_add_child(constr, type); /* TYPE 槽（下标 0）非 NULL */
+  node_add_child(clean, constr);
+  EXPECT_EQ(pass_verify(6, clean), PASS_VERIFY_OK);
+  delete_node(&clean);
+  node_t *empty = create_node(a, CLUX_NODE_PROGRAM);
+  EXPECT_EQ(pass_verify(6, empty), PASS_VERIFY_OK);
+  delete_node(&empty);
+  delete_allocator(&a);
+}
+
+/* ---- T10b：verify 出口契约——#dispose builtin 残留即违约 ---- */
+
+/* 名字叶 location 指向静态文本区间（verify 谓词零分配区间比较——
+   与 scan_anon_residue 镜像）。 */
+static node_t *
+n5v_builtin(allocator_t *a, const char *text, size_t len, size_t argc) {
+  node_t *builtin = create_node(a, CLUX_NODE_EXPR_BUILTIN);
+  node_t *name = create_node(a, CLUX_NODE_SYMBOL);
+  location_t loc;
+  memset(&loc, 0, sizeof(loc));
+  loc.begin.offset = text;
+  loc.end.offset = text + len;
+  node_set_location(name, &loc);
+  node_add_child(builtin, name); /* NAME 槽（下标 0） */
+  for (size_t idx = 0; idx < argc; idx++) {
+    node_t *arg = create_node(a, CLUX_NODE_SYMBOL);
+    node_add_child(builtin, arg); /* FIRST_ARG 起 */
+  }
+  return builtin;
+}
+
+TEST(PassN5VerifyTest, RejectsDisposeBuiltinResidue) {
+  allocator_t *a = create_allocator(malloc, free);
+  /* #dispose(x) 残留（名字区间 "dispose" + 恰 1 实参）→ 违约。 */
+  node_t *root = create_node(a, CLUX_NODE_PROGRAM);
+  node_add_child(root, n5v_builtin(a, "dispose", 7, 1));
+  EXPECT_EQ(pass_verify(6, root), PASS_VERIFY_CONTRACT);
+  delete_node(&root);
+  /* 负例：名字非 dispose（长度不符）→ 放行。 */
+  node_t *other = create_node(a, CLUX_NODE_PROGRAM);
+  node_add_child(other, n5v_builtin(a, "take", 4, 1));
+  EXPECT_EQ(pass_verify(6, other), PASS_VERIFY_OK);
+  delete_node(&other);
+  /* 负例：dispose 名字但 2 实参（谓词镜像 n5_is_dispose_builtin）
+   * → 放行。 */
+  node_t *two = create_node(a, CLUX_NODE_PROGRAM);
+  node_add_child(two, n5v_builtin(a, "#dispose", 7, 2));
+  EXPECT_EQ(pass_verify(6, two), PASS_VERIFY_OK);
+  delete_node(&two);
+  delete_allocator(&a);
+}
+
+/* 真源 #dispose 经 N5 脱糖后 verify 干净（残留谓词不误伤脱糖产物）。 */
+TEST(PassN5VerifyTest, DisposeSourceVerifiesClean) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func f(): void {\n"
+                    "  var x: Res = .Res{ .v = 1 };\n"
+                    "  #dispose(x);\n"
+                    "}\n";
+  parser_t *p = create_parser(a, "dispose.clux", src);
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  node_t *out = pipeline_run_upto(env.sema, ast, 6);
+  ASSERT_NE(out, nullptr) << "pipeline must succeed on #dispose source";
+  EXPECT_EQ(pass_verify(6, out), PASS_VERIFY_OK);
+  delete_parser(&p); /* ast 已被链消耗、out 归 final arena，均不释放 */
+  golden_env_destroy(&env);
+}
+
+/* ---- T10b：lift 语句槽捕获 + skip_top 直通（§4.17 P3） ---- */
+
+TEST(PassN5GoldenTest, LiftStatementSlotCaptureAndSkipTop) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Res {\n"
+              "  v: i32;\n"
+              "  func __dispose__(self: *Res): void { return; }\n"
+              "}\n"
+              "func g(): Res {\n"
+              "  return .Res{ .v = 1 };\n"
+              "}\n"
+              "func f(): void {\n"
+              "  g();\n"
+              "  var x: Res = g();\n"
+              "}\n",
+              "struct Res {\n"
+              "  v: i32;\n"
+              "}\n"
+              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "var $f$3: $closure$2 = .$closure$2{$callee = $f$3};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> Res;\n"
+              "}\n"
+              "struct $closure$2 {\n"
+              "  $callee: func (*$closure$2) -> void;\n"
+              "}\n"
+              "func $f$2($env: *$closure$1): Res {\n"
+              "  return .Res{v = 1};\n"
+              "}\n"
+              "func $f$3($env: *$closure$2): void {\n"
+              "  var $tmp$0: Res = $f$2.$callee($f$2.&);\n"
+              "  $tmp$0;\n"
+              "  $dispose$Res($tmp$0.&);\n"
+              "  var x: Res = $f$2.$callee($f$2.&);\n"
+              "  $dispose$Res(x.&);\n"
+              "}\n"
+              "func $f$1(self: *Res): void {\n"
+              "  return;\n"
+              "}\n"
+              "func $dispose$Res(self: *Res): void {\n"
+              "  $f$1(self);\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- T10b：$ret 物化两形态（return 根直通 / unwind 引用物化） ---- */
+
+TEST(PassN5GoldenTest, ReturnRetMaterialization) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Res {\n"
+              "  v: i32;\n"
+              "  func __dispose__(self: *Res): void { return; }\n"
+              "}\n"
+              "func g(): Res {\n"
+              "  return .Res{ .v = 1 };\n"
+              "}\n"
+              "func f(c: bool): Res {\n"
+              "  var x: Res = .Res{ .v = 2 };\n"
+              "  if (c) {\n"
+              "    return x;\n"
+              "  }\n"
+              "  return g();\n"
+              "}\n",
+              "struct Res {\n"
+              "  v: i32;\n"
+              "}\n"
+              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "var $f$3: $closure$2 = .$closure$2{$callee = $f$3};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> Res;\n"
+              "}\n"
+              "struct $closure$2 {\n"
+              "  $callee: func (*$closure$2, bool) -> Res;\n"
+              "}\n"
+              "func $f$2($env: *$closure$1): Res {\n"
+              "  return .Res{v = 1};\n"
+              "}\n"
+              "func $f$3($env: *$closure$2, c: bool): Res {\n"
+              "  var x: Res = .Res{v = 2};\n"
+              "  if (c) {\n"
+              "    var $ret$0: Res = x;\n"
+              "    $dispose$Res(x.&);\n"
+              "    return $ret$0;\n"
+              "  }\n"
+              "  $dispose$Res(x.&);\n"
+              "  return $f$2.$callee($f$2.&);\n"
+              "}\n"
+              "func $f$1(self: *Res): void {\n"
+              "  return;\n"
+              "}\n"
+              "func $dispose$Res(self: *Res): void {\n"
+              "  $f$1(self);\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- T10b：循环降维——while cond 含根 → for(;;)+gate ---- */
+
+TEST(PassN5GoldenTest, WhileCondLowering) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Res {\n"
+              "  v: i32;\n"
+              "  func __dispose__(self: *Res): void { return; }\n"
+              "}\n"
+              "func g(): Res {\n"
+              "  return .Res{ .v = 1 };\n"
+              "}\n"
+              "func check(r: Res): bool {\n"
+              "  return true;\n"
+              "}\n"
+              "func f(): void {\n"
+              "  while (check(g())) {\n"
+              "    break;\n"
+              "  }\n"
+              "}\n",
+              "struct Res {\n"
+              "  v: i32;\n"
+              "}\n"
+              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "var $f$3: $closure$2 = .$closure$2{$callee = $f$3};\n"
+              "var $f$4: $closure$3 = .$closure$3{$callee = $f$4};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> Res;\n"
+              "}\n"
+              "struct $closure$2 {\n"
+              "  $callee: func (*$closure$2, Res) -> bool;\n"
+              "}\n"
+              "struct $closure$3 {\n"
+              "  $callee: func (*$closure$3) -> void;\n"
+              "}\n"
+              "func $f$2($env: *$closure$1): Res {\n"
+              "  return .Res{v = 1};\n"
+              "}\n"
+              "func $f$3($env: *$closure$2, r: Res): bool {\n"
+              "  return true;\n"
+              "}\n"
+              "func $f$4($env: *$closure$3): void {\n"
+              "  for (; ; ) {\n"
+              "    {\n"
+              "      var $tmp$0: Res = $f$2.$callee($f$2.&);\n"
+              "      if ($f$3.$callee($f$3.&, $tmp$0)) {\n"
+              "      } else {\n"
+              "        $dispose$Res($tmp$0.&);\n"
+              "        break;\n"
+              "      }\n"
+              "      $dispose$Res($tmp$0.&);\n"
+              "    }\n"
+              "    {\n"
+              "      break;\n"
+              "    }\n"
+              "  }\n"
+              "}\n"
+              "func $f$1(self: *Res): void {\n"
+              "  return;\n"
+              "}\n"
+              "func $dispose$Res(self: *Res): void {\n"
+              "  $f$1(self);\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- T10b：循环降维——do-while continue 前插独立 gate ---- */
+
+TEST(PassN5GoldenTest, DoWhileContinueGate) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Res {\n"
+              "  v: i32;\n"
+              "  func __dispose__(self: *Res): void { return; }\n"
+              "}\n"
+              "func g(): Res {\n"
+              "  return .Res{ .v = 1 };\n"
+              "}\n"
+              "func check(r: Res): bool {\n"
+              "  return true;\n"
+              "}\n"
+              "func f(): void {\n"
+              "  do {\n"
+              "    continue;\n"
+              "  } while (check(g()));\n"
+              "}\n",
+              "struct Res {\n"
+              "  v: i32;\n"
+              "}\n"
+              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "var $f$3: $closure$2 = .$closure$2{$callee = $f$3};\n"
+              "var $f$4: $closure$3 = .$closure$3{$callee = $f$4};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> Res;\n"
+              "}\n"
+              "struct $closure$2 {\n"
+              "  $callee: func (*$closure$2, Res) -> bool;\n"
+              "}\n"
+              "struct $closure$3 {\n"
+              "  $callee: func (*$closure$3) -> void;\n"
+              "}\n"
+              "func $f$2($env: *$closure$1): Res {\n"
+              "  return .Res{v = 1};\n"
+              "}\n"
+              "func $f$3($env: *$closure$2, r: Res): bool {\n"
+              "  return true;\n"
+              "}\n"
+              "func $f$4($env: *$closure$3): void {\n"
+              "  for (; ; ) {\n"
+              "    {\n"
+              "      {\n"
+              "        var $tmp$0: Res = $f$2.$callee($f$2.&);\n"
+              "        if ($f$3.$callee($f$3.&, $tmp$0)) {\n"
+              "        } else {\n"
+              "          $dispose$Res($tmp$0.&);\n"
+              "          break;\n"
+              "        }\n"
+              "        $dispose$Res($tmp$0.&);\n"
+              "      }\n"
+              "      continue;\n"
+              "    }\n"
+              "    {\n"
+              "      var $tmp$1: Res = $f$2.$callee($f$2.&);\n"
+              "      if ($f$3.$callee($f$3.&, $tmp$1)) {\n"
+              "      } else {\n"
+              "        $dispose$Res($tmp$1.&);\n"
+              "        break;\n"
+              "      }\n"
+              "      $dispose$Res($tmp$1.&);\n"
+              "    }\n"
+              "  }\n"
+              "}\n"
+              "func $f$1(self: *Res): void {\n"
+              "  return;\n"
+              "}\n"
+              "func $dispose$Res(self: *Res): void {\n"
+              "  $f$1(self);\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- T10b：循环降维——for cond 含根 → gate 入 body 首 + COND 槽置空 ---- */
+
+TEST(PassN5GoldenTest, ForCondLowering) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Res {\n"
+              "  v: i32;\n"
+              "  func __dispose__(self: *Res): void { return; }\n"
+              "}\n"
+              "func g(): Res {\n"
+              "  return .Res{ .v = 1 };\n"
+              "}\n"
+              "func check(r: Res): bool {\n"
+              "  return true;\n"
+              "}\n"
+              "func f(): void {\n"
+              "  for (var i = 0; check(g()); i = i + 1) {\n"
+              "    break;\n"
+              "  }\n"
+              "}\n",
+              "struct Res {\n"
+              "  v: i32;\n"
+              "}\n"
+              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "var $f$3: $closure$2 = .$closure$2{$callee = $f$3};\n"
+              "var $f$4: $closure$3 = .$closure$3{$callee = $f$4};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> Res;\n"
+              "}\n"
+              "struct $closure$2 {\n"
+              "  $callee: func (*$closure$2, Res) -> bool;\n"
+              "}\n"
+              "struct $closure$3 {\n"
+              "  $callee: func (*$closure$3) -> void;\n"
+              "}\n"
+              "func $f$2($env: *$closure$1): Res {\n"
+              "  return .Res{v = 1};\n"
+              "}\n"
+              "func $f$3($env: *$closure$2, r: Res): bool {\n"
+              "  return true;\n"
+              "}\n"
+              "func $f$4($env: *$closure$3): void {\n"
+              "  for (var i: i32 = 0i32; ; i = i + 1) {\n"
+              "    {\n"
+              "      var $tmp$0: Res = $f$2.$callee($f$2.&);\n"
+              "      if ($f$3.$callee($f$3.&, $tmp$0)) {\n"
+              "      } else {\n"
+              "        $dispose$Res($tmp$0.&);\n"
+              "        break;\n"
+              "      }\n"
+              "      $dispose$Res($tmp$0.&);\n"
+              "    }\n"
+              "    {\n"
+              "      break;\n"
+              "    }\n"
+              "  }\n"
+              "}\n"
+              "func $f$1(self: *Res): void {\n"
+              "  return;\n"
+              "}\n"
+              "func $dispose$Res(self: *Res): void {\n"
+              "  $f$1(self);\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- T10b：惰性父（&&）整棵解除武装——不捕获不析构（保守泄漏） ---- */
+
+TEST(PassN5GoldenTest, LazyParentNoCapture) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Res {\n"
+              "  v: i32;\n"
+              "  func __dispose__(self: *Res): void { return; }\n"
+              "}\n"
+              "func g(): Res {\n"
+              "  return .Res{ .v = 1 };\n"
+              "}\n"
+              "func check(r: Res): bool {\n"
+              "  return true;\n"
+              "}\n"
+              "func f(flag: bool): void {\n"
+              "  flag && check(g());\n"
+              "}\n",
+              "struct Res {\n"
+              "  v: i32;\n"
+              "}\n"
+              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "var $f$3: $closure$2 = .$closure$2{$callee = $f$3};\n"
+              "var $f$4: $closure$3 = .$closure$3{$callee = $f$4};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> Res;\n"
+              "}\n"
+              "struct $closure$2 {\n"
+              "  $callee: func (*$closure$2, Res) -> bool;\n"
+              "}\n"
+              "struct $closure$3 {\n"
+              "  $callee: func (*$closure$3, bool) -> void;\n"
+              "}\n"
+              "func $f$2($env: *$closure$1): Res {\n"
+              "  return .Res{v = 1};\n"
+              "}\n"
+              "func $f$3($env: *$closure$2, r: Res): bool {\n"
+              "  return true;\n"
+              "}\n"
+              "func $f$4($env: *$closure$3, flag: bool): void {\n"
+              "  flag && $f$3.$callee($f$3.&, $f$2.$callee($f$2.&));\n"
+              "}\n"
+              "func $f$1(self: *Res): void {\n"
+              "  return;\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- T10b：#dispose 非裸叶实参——CALL 实参经类型重放器自动 .& ---- */
+
+TEST(PassN5GoldenTest, DisposeNonLeafCallArg) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "struct Res {\n"
+              "  v: i32;\n"
+              "  func __dispose__(self: *Res): void { return; }\n"
+              "}\n"
+              "func g(): Res {\n"
+              "  return .Res{ .v = 1 };\n"
+              "}\n"
+              "func f(): void {\n"
+              "  #dispose(g());\n"
+              "}\n",
+              "struct Res {\n"
+              "  v: i32;\n"
+              "}\n"
+              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "var $f$3: $closure$2 = .$closure$2{$callee = $f$3};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1) -> Res;\n"
+              "}\n"
+              "struct $closure$2 {\n"
+              "  $callee: func (*$closure$2) -> void;\n"
+              "}\n"
+              "func $f$2($env: *$closure$1): Res {\n"
+              "  return .Res{v = 1};\n"
+              "}\n"
+              "func $f$3($env: *$closure$2): void {\n"
+              "  $dispose$Res($f$2.$callee($f$2.&).&);\n"
+              "}\n"
+              "func $f$1(self: *Res): void {\n"
+              "  return;\n"
+              "}\n"
+              "func $dispose$Res(self: *Res): void {\n"
+              "  $f$1(self);\n"
+              "}\n",
+              6,
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* ---- T10b：lift 产物幂等复跑（确定性：两轮同文本） ---- */
+
+TEST(PassN5IdempotentTest, RerunLiftStable) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func g(): Res {\n"
+                    "  return .Res{ .v = 1 };\n"
+                    "}\n"
+                    "func check(r: Res): bool {\n"
+                    "  return true;\n"
+                    "}\n"
+                    "func f(c: bool): Res {\n"
+                    "  g();\n"
+                    "  while (check(g())) {\n"
+                    "    break;\n"
+                    "  }\n"
+                    "  var x: Res = .Res{ .v = 2 };\n"
+                    "  if (c) {\n"
+                    "    return x;\n"
+                    "  }\n"
+                    "  return g();\n"
+                    "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+                       "var $f$3: $closure$2 = .$closure$2{$callee = $f$3};\n"
+                       "var $f$4: $closure$3 = .$closure$3{$callee = $f$4};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1) -> Res;\n"
+                       "}\n"
+                       "struct $closure$2 {\n"
+                       "  $callee: func (*$closure$2, Res) -> bool;\n"
+                       "}\n"
+                       "struct $closure$3 {\n"
+                       "  $callee: func (*$closure$3, bool) -> Res;\n"
+                       "}\n"
+                       "func $f$2($env: *$closure$1): Res {\n"
+                       "  return .Res{v = 1};\n"
+                       "}\n"
+                       "func $f$3($env: *$closure$2, r: Res): bool {\n"
+                       "  return true;\n"
+                       "}\n"
+                       "func $f$4($env: *$closure$3, c: bool): Res {\n"
+                       "  var $tmp$0: Res = $f$2.$callee($f$2.&);\n"
+                       "  $tmp$0;\n"
+                       "  $dispose$Res($tmp$0.&);\n"
+                       "  for (; ; ) {\n"
+                       "    {\n"
+                       "      var $tmp$1: Res = $f$2.$callee($f$2.&);\n"
+                       "      if ($f$3.$callee($f$3.&, $tmp$1)) {\n"
+                       "      } else {\n"
+                       "        $dispose$Res($tmp$1.&);\n"
+                       "        break;\n"
+                       "      }\n"
+                       "      $dispose$Res($tmp$1.&);\n"
+                       "    }\n"
+                       "    {\n"
+                       "      break;\n"
+                       "    }\n"
+                       "  }\n"
+                       "  var x: Res = .Res{v = 2};\n"
+                       "  if (c) {\n"
+                       "    var $ret$2: Res = x;\n"
+                       "    $dispose$Res(x.&);\n"
+                       "    return $ret$2;\n"
+                       "  }\n"
+                       "  $dispose$Res(x.&);\n"
+                       "  return $f$2.$callee($f$2.&);\n"
+                       "}\n"
+                       "func $f$1(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$1(self);\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
