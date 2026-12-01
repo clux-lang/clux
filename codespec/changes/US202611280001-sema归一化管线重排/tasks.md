@@ -227,9 +227,9 @@ T12 补充记录（2026-12-01）：
 
 ## T13 文档收尾批
 
-- [ ] docs/sema-design.md 按四段模型全面改版（架构章节 + check-1/check-2 分工 + 语义期交织机制）
-- [ ] 合并 delta-spec.md → 全量 SPEC.md；合并 delta-design.md → 全量 DESIGN.md（合并检查清单逐项打勾）
-- [ ] 旧通道术语在 docs/ 下清理（通道等历史术语退役）
+- [x] docs/sema-design.md 按四段模型全面改版（架构章节 + check-1/check-2 分工 + 语义期交织机制）——全量重写为 14 章权威设计（2026-12-01）
+- [x] 合并 delta-spec.md → 全量 SPEC.md；合并 delta-design.md → 全量 DESIGN.md（合并检查清单逐项打勾）——codespec/specs/spec.md（新增 5.10-5.15/6.7、术语表改版、3.3 图替换、4.4 双 emit 禁令删除、5.2/5.3 重写、6.1 synth_seq 行、基线 2921）；codespec/specs/design.md（§1.2/§1.3/§2.5 四段模型重写、§3.1-3.3/§4.1/§4.5 同步）；两份 delta 合并检查清单全部打勾
+- [x] 旧通道术语在 docs/ 下清理（通道等历史术语退役）——grep 验证：whitepaper 零残留（"没有块级提升"否定式表述为 L 批改版产物）；sema-design.md 仅存历史沿革/决策对比语境（有意保留）
 
 ---
 

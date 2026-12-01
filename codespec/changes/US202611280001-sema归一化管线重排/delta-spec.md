@@ -614,12 +614,12 @@ union/struct 自引用走单语句内类型壳注册（5.14 规则 4）；whitep
 
 ## 合并检查清单
 
-- [ ] ADDED 内容已添加到对应章节（5.10-5.14、6.7、术语）
-- [ ] MODIFIED 内容已替换原有内容（3.3 图、4.4、5.2、5.3、6.1、synth_seq 术语）
-- [ ] REMOVED 内容已从 SPEC.md 中删除（融合 emit 描述、双 emit 禁令、逐块
+- [x] ADDED 内容已添加到对应章节（5.10-5.15、6.7、术语）——2026-12-01 合并入 codespec/specs/spec.md
+- [x] MODIFIED 内容已替换原有内容（3.3 图、4.4、5.2、5.3、6.1、synth_seq 术语）
+- [x] REMOVED 内容已从 SPEC.md 中删除（融合 emit 描述、双 emit 禁令、逐块
       预扫描、ctfe 直推域、块级提升）
-- [ ] 章节编号已重新整理
-- [ ] mermaid 图表可正常渲染
+- [x] 章节编号已重新整理
+- [x] mermaid 图表可正常渲染
 
 ## 约束
 

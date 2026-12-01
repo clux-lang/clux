@@ -680,12 +680,12 @@ graph LR
 
 ## 合并检查清单
 
-- [ ] 设计决策已合并到 DESIGN.md（sema 模块重写为四段模型设计）
-- [ ] 数据模型变更已合并（phase_a_ctx_t 新增；clone_env/ctfe 删除）
-- [ ] 流程设计图已更新（架构图与主链时序）
-- [ ] 术语与 delta-spec 变更一致（四段模型/check-1/check-2/exec-1 归一；
+- [x] 设计决策已合并到 DESIGN.md（sema 模块重写为四段模型设计）——2026-12-01 合并入 codespec/specs/design.md（§1.2/§1.3/§2.5/§4.1/§4.5）
+- [x] 数据模型变更已合并（phase_a_ctx_t 新增；clone_env/ctfe 删除）
+- [x] 流程设计图已更新（架构图与主链时序）
+- [x] 术语与 delta-spec 变更一致（四段模型/check-1/check-2/exec-1 归一；
       通道等历史术语退役）
-- [ ] 风险与缓解纳入实现批次检查表
+- [x] 风险与缓解纳入实现批次检查表
 
 ## 约束
 
