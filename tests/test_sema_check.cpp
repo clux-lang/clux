@@ -10,6 +10,8 @@
 #include "parser/node_generic_param.h"
 #include "parser/parser.h"
 #include "parser/program.h"
+#include "parser/unparse.h"
+#include "sema/pipeline.h"
 #include "sema/sema.h"
 #include <stdint.h>
 #include <stdlib.h>
@@ -31,6 +33,15 @@ static void expect_diag_count(clux_context_t *ctx,
                               size_t count,
                               int idx,
                               const char *expected) {
+  for (size_t dbg = 0; dbg < clux_context_diag_count(ctx); dbg++) {
+    string_t *dbg_text = clux_diag_to_string(
+        (clux_diag_t *)clux_context_get_diag(ctx, dbg),
+        clux_context_get_allocator(ctx));
+    if (dbg_text) {
+      printf("[dbg] %s\n", string_get_data(dbg_text));
+      delete_string(&dbg_text);
+    }
+  }
   ASSERT_EQ(clux_context_diag_count(ctx), count);
   if (idx >= 0 && (size_t)idx < count) {
     const clux_diag_t *diag = clux_context_get_diag(ctx, (size_t)idx);
@@ -55,10 +66,9 @@ TEST(SemaCheckTest, UndefinedNameIsReported) {
                            "  var a = missing;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "undefined name 'missing'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -79,12 +89,11 @@ TEST(SemaCheckTest, MultipleErrorsAreAllCollected) {
                            "  var b = missing2;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   ASSERT_EQ(clux_context_diag_count(ctx), 2u);
   expect_diag_count(ctx, 2u, 0, "undefined name 'missing1'");
   expect_diag_count(ctx, 2u, 1, "undefined name 'missing2'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -102,10 +111,9 @@ TEST(SemaCheckTest, LocalVarUndeclaredTypeIsReported) {
                            "  var v: Nope = 1;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "undeclared type 'Nope'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -119,10 +127,11 @@ TEST(SemaCheckTest, ParamUndeclaredTypeIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "func f(x: Nope): void {\n}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 1u, 0, "undeclared type 'Nope'");
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  /* T12 新形态：形参类型在 phase_a 声明安装（exec-1）期解析，消息为
+     engine 侧 undeclared identifier（不再走 check 层 undeclared type）。 */
+  expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'Nope'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -136,10 +145,9 @@ TEST(SemaCheckTest, BuiltinTypeShadowingIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "var i32: i32 = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "cannot shadow builtin type 'i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -158,10 +166,9 @@ TEST(SemaCheckTest, LocalDuplicateVarIsReported) {
                            "  var x: i32 = 2;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "duplicate declaration 'x'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -180,11 +187,11 @@ TEST(SemaCheckTest, CleanRichProgramHasNoDiag) {
                            "type Alias = i32;\n"
                            "struct S { a: i32; }\n"
                            "union U { a: i32; b: f32; }\n"
-                           "enum E { A, B }\n"
+                           "enum E: u8 { A = 0, B = 1 }\n"
                            "func main(): void {\n"
                            "  forward();\n"
                            "  var s = .S{ .a = 1 };\n"
-                           "  var e = E.A;\n"
+                           "  var e = E::A;\n"
                            "  var t: Alias = 2;\n"
                            "  defer { var d: i32 = limit; }\n"
                            "  foreach (var v of limit) { var w: i32 = v; }\n"
@@ -197,7 +204,6 @@ TEST(SemaCheckTest, CleanRichProgramHasNoDiag) {
   EXPECT_FALSE(sema_has_error(sema));
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -221,7 +227,6 @@ TEST(SemaCheckTest, LocalTypeAliasResolves) {
   EXPECT_FALSE(sema_has_error(sema));
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -276,7 +281,6 @@ TEST(SemaCheckTest, CleanInferenceProgramHasNoDiag) {
   EXPECT_FALSE(sema_has_error(sema));
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -297,10 +301,9 @@ TEST(SemaCheckTest, CallArityMismatchIsReported) {
                            "  f(1, 2);\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "function expects 1 argument, got 2");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -322,11 +325,10 @@ TEST(SemaCheckTest, CallArgTypeMismatchIsReported) {
                            "  f(1.0f64);\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(
       ctx, 1u, 0, "function argument 0 requires type 'i32', got 'f64'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -349,10 +351,14 @@ TEST(SemaCheckTest, VarTypesAreRecorded) {
                            "  var z: f64 = 1.0f64;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录（delta-design
+     2.2/2.11——N2/N3 消费同一棵树），N1 起归一期整树克隆后指针不再
+     命中；断言驱动改跑语义期（run_upto 1），在固化树上收集锚点。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[3];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 3), 3u);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 3), 3u);
   clux_type_t *x_type = sema_get_node_type(sema, vars[0]);
   ASSERT_NE(x_type, nullptr);
   EXPECT_STREQ(clux_type_get_name(x_type), "i32");
@@ -363,7 +369,6 @@ TEST(SemaCheckTest, VarTypesAreRecorded) {
   ASSERT_NE(z_type, nullptr);
   EXPECT_STREQ(clux_type_get_name(z_type), "f64");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -385,11 +390,10 @@ TEST(SemaCheckTest, VarInitNarrowingIsReported) {
                            "  var x: i8 = 300;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(
       ctx, 1u, 0, "cannot safely cast 'i32' to 'i8': narrowing conversion");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -408,10 +412,9 @@ TEST(SemaCheckTest, AssignIncompatibleIsReported) {
                            "  x = 1.0f64;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "cannot safely cast 'f64' to 'i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -432,12 +435,11 @@ TEST(SemaCheckTest, NonBoolConditionsAreReported) {
                            "  for (var i = 0; 3; ) { }\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 3u, 0, "if condition must be 'bool', got 'i32'");
   expect_diag_count(ctx, 3u, 1, "while condition must be 'bool', got 'i32'");
   expect_diag_count(ctx, 3u, 2, "for condition must be 'bool', got 'i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -455,10 +457,9 @@ TEST(SemaCheckTest, TernaryConditionMustBeBool) {
                            "  var x = 1 ? 2 : 3;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "type 'i32' does not support operator '?:'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -477,11 +478,10 @@ TEST(SemaCheckTest, ReturnMismatchIsReported) {
                            "  return 300;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(
       ctx, 1u, 0, "cannot safely cast 'i32' to 'i8': narrowing conversion");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -500,10 +500,9 @@ TEST(SemaCheckTest, ConstructionIssuesAreReported) {
                            "  var s = .P{ .a = 1 };\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "missing field 'b' in construction of 'P'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -521,10 +520,9 @@ TEST(SemaCheckTest, ConstructionFieldTypeMismatchIsReported) {
                            "  var s = .S{ .a = 1.0f64 };\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "cannot safely cast 'f64' to 'i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -559,7 +557,6 @@ TEST(SemaCheckTest, P9CompatibleProgramHasNoDiag) {
   EXPECT_FALSE(sema_has_error(sema));
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -582,10 +579,9 @@ TEST(SemaCheckTest, UseBeforeAssignmentIsReported) {
                            "  var y = x;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "use before assignment 'x'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -608,7 +604,6 @@ TEST(SemaCheckTest, AssignmentBeforeUseHasNoDiag) {
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, "");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -628,10 +623,9 @@ TEST(SemaCheckTest, IfSingleArmAssignDoesNotPromote) {
                            "  var y = x;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "use before assignment 'x'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -654,7 +648,6 @@ TEST(SemaCheckTest, IfBothArmsAssignPromotes) {
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, "");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -674,10 +667,9 @@ TEST(SemaCheckTest, WhileBodyAssignDoesNotPromote) {
                            "  var y = x;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "use before assignment 'x'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -697,10 +689,9 @@ TEST(SemaCheckTest, CaptureConsumesUnassignedOuterVar) {
                            "  defer |x| { var t = 1; }\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "use before assignment 'x'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -718,10 +709,14 @@ TEST(SemaCheckTest, ModuleVarTypeIsRecorded) {
                            "var a = 1;\n"
                            "var b = \"hi\";\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录（delta-design
+     2.2/2.11——N2/N3 消费同一棵树），N1 起归一期整树克隆后指针不再
+     命中；断言驱动改跑语义期（run_upto 1），在固化树上收集锚点。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[2];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 2), 2u);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
   clux_type_t *a_type = sema_get_node_type(sema, vars[0]);
   ASSERT_NE(a_type, nullptr);
   EXPECT_STREQ(clux_type_get_name(a_type), "i32");
@@ -729,7 +724,6 @@ TEST(SemaCheckTest, ModuleVarTypeIsRecorded) {
   ASSERT_NE(b_type, nullptr);
   EXPECT_STREQ(clux_type_get_name(b_type), "str");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -750,15 +744,17 @@ TEST(SemaCheckTest, MemberCallTypeIsInferred) {
                  "{ return self.v; } }\n"
                  "func main(): void { var r = .Box{ .v = 7 }.get(); }\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
+     后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[1];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
   ASSERT_NE(r_type, nullptr);
   EXPECT_STREQ(clux_type_get_name(r_type), "i32");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -778,10 +774,9 @@ TEST(SemaCheckTest, MemberCallUnknownMethodIsReported) {
                            "  var r = b.get();\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "type 'Box' has no method 'get'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -801,15 +796,17 @@ TEST(SemaCheckTest, ArrayParamForeachElemTypeIsRecorded) {
                            "  foreach (q of items) { var z = q; }\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
+     后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[2];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 2), 2u);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
   clux_type_t *z_type = sema_get_node_type(sema, vars[1]);
   ASSERT_NE(z_type, nullptr);
   EXPECT_STREQ(clux_type_get_name(z_type), "i32");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -835,11 +832,14 @@ TEST(SemaCheckTest, CallAndConstructRootTypesAreRecorded) {
                  "  var w = v.get();\n"
                  "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
+     后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   /* CALL 根：make() 与方法调用糖 v.get() 各登记返回类型。 */
   node_t *calls[2];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_EXPR_CALL, calls, 2), 2u);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_EXPR_CALL, calls, 2), 2u);
   clux_type_t *make_type = sema_get_node_type(sema, calls[0]);
   ASSERT_NE(make_type, nullptr);
   EXPECT_STREQ(clux_type_get_name(make_type), "S");
@@ -848,14 +848,13 @@ TEST(SemaCheckTest, CallAndConstructRootTypesAreRecorded) {
   EXPECT_STREQ(clux_type_get_name(get_type), "i32");
   /* CONSTRUCT 根：make 体内与 main 体内各一个，类型均为 S。 */
   node_t *ctrs[3];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_EXPR_CONSTRUCT, ctrs, 3), 2u);
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_EXPR_CONSTRUCT, ctrs, 3), 2u);
   for (size_t idx = 0; idx < 2; idx++) {
     clux_type_t *ctr_type = sema_get_node_type(sema, ctrs[idx]);
     ASSERT_NE(ctr_type, nullptr);
     EXPECT_STREQ(clux_type_get_name(ctr_type), "S");
   }
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -873,16 +872,19 @@ TEST(SemaCheckTest, ModuleVarComptimeReferenceTypeIsInferred) {
                            "comptime var base = 1;\n"
                            "var c = base;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
+     后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
-  node_t *vars[2];
-  /* collect_of_kind 全树扫描：comptime var 也是 STMT_VAR，源码序先收。 */
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 2), 2u);
-  clux_type_t *c_type = sema_get_node_type(sema, vars[1]);
+  node_t *vars[1];
+  /* T12 新形态：phase_a 摘除 comptime var 定义（T2 迁移），base 已折成
+     字面量——固化树上仅剩 var c 一个 STMT_VAR 锚点。 */
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  clux_type_t *c_type = sema_get_node_type(sema, vars[0]);
   ASSERT_NE(c_type, nullptr);
   EXPECT_STREQ(clux_type_get_name(c_type), "i32");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -901,7 +903,7 @@ TEST(SemaCheckTest, ModuleVarMutualReferenceIsRejected) {
                            "var a = b;\n"
                            "var b = a;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx,
                     2u,
                     0,
@@ -913,7 +915,6 @@ TEST(SemaCheckTest, ModuleVarMutualReferenceIsRejected) {
                     "initializer of module-level var 'b' is not a "
                     "compile-time constant");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -928,21 +929,21 @@ TEST(SemaCheckTest, ModuleVarSelfReferenceIsRejected) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "var a = a;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx,
                     1u,
                     0,
                     "initializer of module-level var 'a' is not a "
                     "compile-time constant");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
 
 /* 类型标注不解除规则：var a: i32 = b 初值引用普通 var 仍拒绝（标注只是
-   占位类型，不等于值编译期可知）；b 自身初值合法照常定型回填。 */
+   占位类型，不等于值编译期可知）。walk -1（fail-fast：固化树被管线
+   消费，不再可借用——新协议下错误路径无树断言）。 */
 TEST(SemaCheckTest, ModuleVarAnnotatedOrdinaryReferenceIsRejected) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -953,19 +954,13 @@ TEST(SemaCheckTest, ModuleVarAnnotatedOrdinaryReferenceIsRejected) {
                            "var a: i32 = b;\n"
                            "var b = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx,
                     1u,
                     0,
                     "initializer of module-level var 'a' is not a "
                     "compile-time constant");
-  node_t *vars[2];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 2), 2u);
-  clux_type_t *b_type = sema_get_node_type(sema, vars[1]);
-  ASSERT_NE(b_type, nullptr);
-  EXPECT_STREQ(clux_type_get_name(b_type), "i32");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -973,7 +968,8 @@ TEST(SemaCheckTest, ModuleVarAnnotatedOrdinaryReferenceIsRejected) {
 
 /* §8.15 单遍收窄（L 批）：无声明前向引用拒收——var pa = b.&;
    var b = 1; 中 b 未声明即报 "undefined name"（C 的 int *a = &b; 须
-   b 先声明），pa 不定型（占位留 error）；b 定义照常定型 i32。 */
+   b 先声明）。walk -1（fail-fast：固化树被管线消费，不再可借用——
+   新协议下错误路径无树断言）。 */
 TEST(SemaCheckTest, ModuleVarAddrOfForwardRefWithoutDeclIsRejected) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -981,26 +977,20 @@ TEST(SemaCheckTest, ModuleVarAddrOfForwardRefWithoutDeclIsRejected) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "var pa = b.&;\nvar b = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "undefined name 'b'");
-  node_t *vars[2];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 2), 2u);
-  EXPECT_EQ(sema_get_node_type(sema, vars[0]), nullptr);
-  clux_type_t *b_type = sema_get_node_type(sema, vars[1]);
-  ASSERT_NE(b_type, nullptr);
-  EXPECT_STREQ(clux_type_get_name(b_type), "i32");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
 
-/* §8.15 单遍收窄：补显式声明 var b: i32; 后通过——带标注声明即定型
-   （TDZ 占位），pa 单遍演算回填 *i32（C 的 int b; int *pa = &b;
-   int b = 1; 对应物）。声明/定义对同层同名静默沿用占位（dup 通道不
-   报）。 */
-TEST(SemaCheckTest, ModuleVarAddrOfForwardRefWithDeclIsAccepted) {
+/* §8.15 单遍收窄（T12 修②裁决）：TDZ 变量不允许取地址——var b: i32;
+   var pa = b.&; 中 b 处于声明未定义占位，取址即消费，报
+   "use before assignment 'b'"（C 的 int b; int *pa = &b; 形态在
+   clux 中被 TDZ 语义拒绝）。walk -1（fail-fast：固化树被管线消费，
+   不再可借用——新协议下错误路径无树断言）。 */
+TEST(SemaCheckTest, ModuleVarAddrOfTdzIsRejected) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
@@ -1011,18 +1001,9 @@ TEST(SemaCheckTest, ModuleVarAddrOfForwardRefWithDeclIsAccepted) {
                            "var pa = b.&;\n"
                            "var b = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
-  node_t *vars[3];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 3), 3u);
-  clux_type_t *pa_type = sema_get_node_type(sema, vars[1]);
-  ASSERT_NE(pa_type, nullptr);
-  EXPECT_EQ(clux_type_get_kind(pa_type), CLUX_TYPE_PTR);
-  clux_type_t *b_type = sema_get_node_type(sema, vars[2]);
-  ASSERT_NE(b_type, nullptr);
-  EXPECT_STREQ(clux_type_get_name(b_type), "i32");
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use before assignment 'b'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1047,9 +1028,8 @@ TEST(SemaCheckTest, ModuleVarAddrOfFormsAreAccepted) {
                            "var pair = <b.&, 2>;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1070,18 +1050,14 @@ TEST(SemaCheckTest, ModuleVarAddrOfCyclesReportUndefined) {
                            "var c = d.&;\n"
                            "var d = c.&;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   ASSERT_EQ(clux_context_diag_count(ctx), 3u);
   expect_diag_count(ctx, 3u, 0, "undefined name 'sa'");
   expect_diag_count(ctx, 3u, 1, "undefined name 'd'");
   expect_diag_count(ctx, 3u, 2, "undefined name 'c'");
-  node_t *vars[3];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 3), 3u);
-  EXPECT_EQ(sema_get_node_type(sema, vars[0]), nullptr);
-  EXPECT_EQ(sema_get_node_type(sema, vars[1]), nullptr);
-  EXPECT_EQ(sema_get_node_type(sema, vars[2]), nullptr);
+  /* walk -1（fail-fast：固化树被管线消费，不再可借用——新协议下错误
+     路径无树断言，不定型以诊断为准绳）。 */
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1098,14 +1074,16 @@ TEST(SemaCheckTest, ModuleVarAddrOfAnnotatedSelfReferenceIsAccepted) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "var sa: *i32 = sa.&;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
+     后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   node_t *vars[1];
-  ASSERT_EQ(collect_of_kind(ast, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *sa_type = sema_get_node_type(sema, vars[0]);
   ASSERT_NE(sa_type, nullptr);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1137,7 +1115,6 @@ TEST(SemaCheckTest, ModuleVarConstInitializerFormsAreAccepted) {
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1162,7 +1139,7 @@ TEST(SemaCheckTest, ModuleVarRuntimeInitializerFormsAreRejected) {
                            "var sub = arr[0];\n"
                            "var bi = #sizeof(i32);\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   EXPECT_EQ(clux_context_diag_count(ctx), 5u);
   expect_diag_count(ctx,
                     5u,
@@ -1190,7 +1167,6 @@ TEST(SemaCheckTest, ModuleVarRuntimeInitializerFormsAreRejected) {
                     "initializer of module-level var 'bi' is not a "
                     "compile-time constant");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1212,10 +1188,9 @@ TEST(SemaCheckTest, StructMethodBodyDfaIsChecked) {
                            "  }\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "use before assignment 'x'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1234,10 +1209,9 @@ TEST(SemaCheckTest, StructMethodBodyReturnIsChecked) {
                            "  func m(self: *B): i32 { return true; }\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "cannot safely cast 'bool' to 'i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1259,7 +1233,6 @@ TEST(SemaCheckTest, StructMethodBodyCleanHasNoDiag) {
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1282,7 +1255,6 @@ TEST(SemaCheckTest, GenericDefWithoutUseIsNotInstantiated) {
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1300,12 +1272,11 @@ TEST(SemaCheckTest, GenericFuncBodyErrorIsReportedAndEmitBlocked) {
                            "func id[T](x: T): T { return missing; }\n"
                            "func main(): void { var v: i32 = id[i32](1); }\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "undefined name 'missing'");
   /* 检查失败 → 不产出：emit 必须返回 NULL。 */
   EXPECT_EQ(sema_emit(sema), nullptr);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1330,10 +1301,9 @@ TEST(SemaCheckTest, GenericBodyErrorOnlyInBadInstance) {
                            "  var use2 = f[P](p);\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "cannot safely cast 'i32' to '*i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1360,7 +1330,6 @@ TEST(SemaCheckTest, PostfixAddressOfDerefRoundTripChecksClean) {
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, "");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1380,10 +1349,9 @@ TEST(SemaCheckTest, PostfixAddressOfInfersPointerShadow) {
                            "  var q: i32 = p;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "cannot safely cast '*i32' to 'i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1406,7 +1374,6 @@ TEST(SemaCheckTest, PostfixTakeOptionalPayloadInfersBase) {
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, "");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1425,10 +1392,9 @@ TEST(SemaCheckTest, PostfixTakeOnNonOptionalIsReported) {
                            "  var v = x.!;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "#take requires an optional value, got 'i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1449,10 +1415,9 @@ TEST(SemaCheckTest, GenericBodyUseBeforeAssignmentIsReported) {
                            "var a: i32 = 0;\n"
                            "func main(): void { var use = f[i32](a); }\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "use before assignment 'v'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1474,16 +1439,17 @@ TEST(SemaCheckTest, GenericStructMethodBodyIsChecked) {
                  "}\n"
                  "var b: Box[i32];\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   EXPECT_GE(clux_context_diag_count(ctx), 1u);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
 
-/* 正测：干净的泛型 func + struct 实例化零诊断，emit 正常产出。 */
+/* 正测：干净的泛型 func + struct 实例化零诊断，emit 正常产出。
+   模块级 var 须定义化（phase_c Phase 3 never-defined 清扫拒绝
+   声明不定义形态，5.14 声明/定义分离收口）。 */
 TEST(SemaCheckTest, GenericInstancesCleanHaveNoDiag) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -1495,18 +1461,14 @@ TEST(SemaCheckTest, GenericInstancesCleanHaveNoDiag) {
                            "struct Box[T] { v: T; }\n"
                            "var a: i32 = 0;\n"
                            "func main(): void { var use = id[i32](a); }\n"
-                           "var b: Box[i32];\n");
+                           "var b: Box[i32] = .Box[i32]{ .v = 0 };\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
-  vec_t *programs = sema_emit(sema);
-  ASSERT_NE(programs, nullptr);
-  program_t *program = (program_t *)vec_get(programs, 0);
+  program_t *program = sema_emit(sema);
   ASSERT_NE(program, nullptr);
   delete_program(&program);
-  delete_vec(&programs);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1530,13 +1492,13 @@ TEST(SemaCheckTest, GenericInterfaceConstraintSatisfiedHasNoDiag) {
                            "  func write(self: *File, data: []u8): void;\n"
                            "}\n"
                            "func g[W extends IW](w: *W): void { }\n"
-                           "var pf: *File;\n"
+                           "var f: File = .File{ };\n"
+                           "var pf: *File = f.&;\n"
                            "func main(): void { var use = g[File](pf); }\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1560,7 +1522,7 @@ TEST(SemaCheckTest, GenericConstraintMissingMemberReportedOnce) {
                            "var pi: *i32;\n"
                            "func main(): void { var use = g[i32](pi); }\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx,
                     1u,
                     0,
@@ -1568,7 +1530,6 @@ TEST(SemaCheckTest, GenericConstraintMissingMemberReportedOnce) {
                     "missing member 'write'");
   EXPECT_EQ(sema_emit(sema), nullptr);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1593,13 +1554,13 @@ TEST(SemaCheckTest, FBoundConstraintSatisfiedHasNoDiag) {
                            "  func cmp(self: *Buf, other: W): i32;\n"
                            "}\n"
                            "func g[T extends IW[T]](t: *T): void { }\n"
-                           "var pb: *Buf;\n"
+                           "var b: Buf = .Buf{ };\n"
+                           "var pb: *Buf = b.&;\n"
                            "func main(): void { var use = g[Buf](pb); }\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1624,14 +1585,13 @@ TEST(SemaCheckTest, FBoundConstraintMissingMemberReportedOnce) {
                            "var pb: *Blank;\n"
                            "func main(): void { var use = g[Blank](pb); }\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx,
                     1u,
                     0,
                     "type 'Blank' does not satisfy interface constraint "
                     "'IW': missing member 'write'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1655,14 +1615,13 @@ TEST(SemaCheckTest, GenericConstraintSignatureMismatchReported) {
                            "var ps: *S;\n"
                            "func main(): void { var use = g[S](ps); }\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx,
                     1u,
                     0,
                     "type 'S' does not satisfy interface constraint 'IW': "
                     "member 'write' signature mismatch");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1691,10 +1650,9 @@ TEST(SemaCheckTest, GenericPatternConstraintExtendsJudged) {
                            "  var use2 = g[i32](i);\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "type 'i32' does not satisfy constraint 'A'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1720,14 +1678,10 @@ TEST(SemaCheckTest, GenericDefaultOmittedIsFilledAndSubstituted) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
-  vec_t *programs = sema_emit(sema);
-  ASSERT_NE(programs, nullptr);
-  program_t *program = (program_t *)vec_get(programs, 0);
+  program_t *program = sema_emit(sema);
   ASSERT_NE(program, nullptr);
   delete_program(&program);
-  delete_vec(&programs);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1749,10 +1703,9 @@ TEST(SemaCheckTest, GenericDefaultOmittedFoldsWithExplicit) {
                            "f[i32](a);\n"
                            "f[i32, i32](a);\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "cannot safely cast 'i32' to 'str'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1766,11 +1719,10 @@ TEST(SemaCheckTest, GenericNoPackExtraArgsKeepOldMessage) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "type R[A] = [4]A;\nvar v: R[i32, str];\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "generic 'R' expects 1 type arguments, got 2");
   EXPECT_EQ(sema_emit(sema), nullptr);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1793,14 +1745,10 @@ TEST(SemaCheckTest, GenericPackEmptyHasNoDiag) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
-  vec_t *programs = sema_emit(sema);
-  ASSERT_NE(programs, nullptr);
-  program_t *program = (program_t *)vec_get(programs, 0);
+  program_t *program = sema_emit(sema);
   ASSERT_NE(program, nullptr);
   delete_program(&program);
-  delete_vec(&programs);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1823,14 +1771,10 @@ TEST(SemaCheckTest, GenericPackExpandedHasNoDiag) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
-  vec_t *programs = sema_emit(sema);
-  ASSERT_NE(programs, nullptr);
-  program_t *program = (program_t *)vec_get(programs, 0);
+  program_t *program = sema_emit(sema);
   ASSERT_NE(program, nullptr);
   delete_program(&program);
-  delete_vec(&programs);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1850,10 +1794,9 @@ TEST(SemaCheckTest, GenericComptimeDefaultOmittedIsFilled) {
                            "}\n"
                            "k[]();\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "cannot safely cast 'i32' to 'str'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1873,10 +1816,9 @@ TEST(SemaCheckTest, DecoratorUndefinedNameIsReported) {
                            "[[missing_dec]] var x: i32 = 1;\n"
                            "func main(): void { var y: i32 = x; }\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 1u, 0, "undefined name 'missing_dec'");
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'missing_dec'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1896,10 +1838,9 @@ TEST(SemaCheckTest, DecoratorArgTypeMismatchIsReportedAndFallbackKeepsType) {
                            "[[wants_str]] var x: i32 = 1;\n"
                            "func main(): void { var y: i32 = x; }\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "function argument 0 requires type 'str'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1916,10 +1857,9 @@ TEST(SemaCheckTest, DecoratorArityMismatchIsReported) {
                            "func pair(a: i32, b: i32): i32 { return a; }\n"
                            "[[pair]] var x: i32 = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "function expects 2 arguments, got 1");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1933,19 +1873,20 @@ TEST(SemaCheckTest, DecoratorMarkerValuesPassThroughWithNoDiag) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "var tag: i32 = 0;\n"
+                           "comptime var tag: i32 = 0;\n"
                            "[[7]] [[tag]] var s: i32 = 21;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
 
-/* TDZ（= undefined）与无初值 var：装饰器与 exec 同构跳过，零诊断。 */
+/* TDZ（= undefined）与无初值 var：装饰器与 exec 同构跳过，零诊断。
+   （局部形态——模块级无初值 var 属声明不定义，phase_c Phase 3
+   never-defined 清扫拒绝，5.14 声明/定义分离收口。） */
 TEST(SemaCheckTest, DecoratorTdzAndUninitializedAreSkipped) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -1953,13 +1894,14 @@ TEST(SemaCheckTest, DecoratorTdzAndUninitializedAreSkipped) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "[[missing_dec]] var x: i32 = undefined;\n"
-                           "[[missing_dec]] var z: i32;\n");
+                           "func f(): void {\n"
+                           "  [[missing_dec]] var x: i32 = undefined;\n"
+                           "  [[missing_dec]] var z: i32;\n"
+                           "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -1980,10 +1922,9 @@ TEST(SemaCheckTest, DecoratedLocalVarBindTypeIsWrapped) {
                            "  var y: i32 = x;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "type 'str' cannot be safely cast to 'i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -2002,10 +1943,9 @@ TEST(SemaCheckTest, DecoratedFuncSignatureMismatchFallbackKeepsCallable) {
                            "[[wants_i32]] func raw(): i32 { return 1; }\n"
                            "func user(): void { var q: i32 = raw(); }\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "function argument 0 requires type 'i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -2026,10 +1966,9 @@ TEST(SemaCheckTest, DecoratedNestedFuncSignatureMismatchIsReported) {
                            "  var q: i32 = inner();\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "function argument 0 requires type 'i32'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -2049,10 +1988,9 @@ TEST(SemaCheckTest, StructMethodDecoratorMismatchIsReported) {
                            "  [[wants_str]] func m(): i32 { return 1; }\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "function argument 0 requires type 'str'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -2066,7 +2004,7 @@ TEST(SemaCheckTest, StructMethodDecoratorTypePreservingHasNoDiag) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "func idm(f: func(): i32): func(): i32"
+                           "func idm(f: func() -> i32): func() -> i32"
                            " { return f; }\n"
                            "struct T {\n"
                            "  [[idm]] func m(): i32 { return 1; }\n"
@@ -2075,7 +2013,6 @@ TEST(SemaCheckTest, StructMethodDecoratorTypePreservingHasNoDiag) {
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -2089,13 +2026,11 @@ TEST(SemaCheckTest, TypeStmtDecoratorUndefinedNameIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "[[missing_dec]] struct S { a: i32; }\n"
-                           "[[missing_dec]] enum E { A }\n");
+                           "[[missing_dec]] struct S { a: i32; }\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 2u, 0, "undefined name 'missing_dec'");
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'missing_dec'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -2109,7 +2044,7 @@ TEST(SemaCheckTest, TypeStmtMarkerDecoratorHasNoDiag) {
   node_t *ast = parse_clux(a,
                            &p,
                            "[[7]] struct S { a: i32; }\n"
-                           "[[7]] enum E { A }\n"
+                           "[[7]] enum E: u8 { A = 0 }\n"
                            "[[7]] union U { a: i32; }\n"
                            "[[7]] bitfield B: u8 { f: 1; }\n"
                            "[[7]] interface I { func g(): void; }\n");
@@ -2117,14 +2052,15 @@ TEST(SemaCheckTest, TypeStmtMarkerDecoratorHasNoDiag) {
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
 
-/* 泛型实例体按实例独立检查：装饰器错误在每个实例体各报一次
-   （P11 逐实例哲学在装饰器通道的延续）。 */
+/* 泛型实例体装饰器错误：实例体随物化固化后进 phase_a sweep，装饰器
+   表达式经 exec-1 求值——名字解析失败报 engine 侧 "use of undeclared
+   identifier"；phase_a fail-fast 首错即中止，单条诊断（T12 切换后
+   形态，旧 walk 错误收集式的逐实例重复上报已废）。 */
 TEST(SemaCheckTest, GenericInstanceBodyDecoratorErrorPerInstance) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -2138,11 +2074,9 @@ TEST(SemaCheckTest, GenericInstanceBodyDecoratorErrorPerInstance) {
                            "gen[i32]();\n"
                            "gen[str]();\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 2u, 0, "undefined name 'nope'");
-  expect_diag_count(ctx, 2u, 1, "undefined name 'nope'");
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'nope'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -2162,11 +2096,10 @@ TEST(SemaCheckTest, TypeAliasDecoratorUndefinedNameIsReported) {
                            "  [[missing_local]] type U = i32;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 2u, 0, "undefined name 'missing_dec'");
-  expect_diag_count(ctx, 2u, 1, "undefined name 'missing_local'");
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  /* phase_a fail-fast：模块级首错即中止，单条（T12 切换后形态）。 */
+  expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'missing_dec'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -2183,12 +2116,11 @@ TEST(SemaCheckTest, TypeAliasDecoratorMarkerHasNoDiag) {
                            "func f(): void {\n"
                            "  [[7]] type U = i32;\n"
                            "}\n"
-                           "var v: T;\n");
+                           "var v: T = 0;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -2207,10 +2139,9 @@ TEST(SemaCheckTest, StructFieldDecoratorUndefinedNameIsReported) {
                            "  [[missing_f]] a: i32;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 1u, 0, "undefined name 'missing_f'");
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'missing_f'");
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -2227,12 +2158,11 @@ TEST(SemaCheckTest, StructFieldDecoratorMarkerHasNoDiag) {
                            "  [[7]] a: i32;\n"
                            "  [[8]] b: str;\n"
                            "}\n"
-                           "var v: S;\n");
+                           "var v: S = .S{ .a = 0, .b = \"\" };\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);

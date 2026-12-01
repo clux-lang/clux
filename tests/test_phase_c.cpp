@@ -12,9 +12,9 @@
      对补完为干净路径。
    不在文本用例范围：'$' 声明名（lexer 禁 $ 首字符，用户源码不可达，
    防御面）、undeclared（phase_a check-1 在 pass 1 已报，phase_c 的
-   pc_reference 是 N 变换后引用面的兜底）。诊断断言：diag 0 为
-   phase_c 首条，runner 失败尾部附 1 条 pipeline aborted 包装——
-   总数 = phase_c 产出数 + 1。 */
+   pc_reference 是 N 变换后引用面的兜底）。诊断断言：diag 全部为
+   phase_c 产出的用户源码诊断，runner 对已报错误不级联补报——
+   总数 = phase_c 产出数。 */
 #include "sema_golden.h"
 
 #include <string.h>
@@ -52,8 +52,8 @@ static void pc_expect_clean(golden_env_t *env, const char *src) {
   }
 }
 
-/* 诊断路径：产物 NULL、phase_c 产出 phase_c_count 条诊断（runner 尾部
-   再补 1 条 pipeline aborted 包装），每个期望子串至少命中一条。 */
+/* 诊断路径：产物 NULL、phase_c 产出 phase_c_count 条诊断（已报错误
+   不级联补报），每个期望子串至少命中一条。 */
 static void pc_expect_diag(golden_env_t *env,
                            const char *src,
                            size_t phase_c_count,
@@ -66,7 +66,7 @@ static void pc_expect_diag(golden_env_t *env,
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
   EXPECT_EQ(pipeline_run_upto(env->sema, ast, 7), nullptr) << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
-  EXPECT_EQ(clux_context_diag_count(env->ctx), phase_c_count + 1)
+  EXPECT_EQ(clux_context_diag_count(env->ctx), phase_c_count)
       << "src=" << src;
   for (size_t s = 0; s < sub_count; s++) {
     bool found = false;

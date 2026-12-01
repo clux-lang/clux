@@ -234,6 +234,32 @@ TEST(FixpointMountTest, VarExplicitFourForms) {
   golden_env_destroy(&env);
 }
 
+/* 值位置引用（T12 修①）：callee 之外的值位置名字叶同样命中函数
+   绑定换 id 叶——var 初值直接引用函数；局部 var 遮蔽（func_id=NULL）
+   不换；前向声明（未挂载）值位置引用不换。 */
+TEST(FixpointMountTest, ValuePositionFuncRefRewritten) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "func g(): i32 { return 1; }\n"
+              "func main(): i32 {\n"
+              "  var fp = g;\n"
+              "  var h = 1;\n"
+              "  var q = h;\n"
+              "  return fp();\n"
+              "}\n",
+              "func $f$1(): i32 {\n  return 1;\n}\n"
+              "func $f$2(): i32 {\n"
+              "  var fp = $f$1;\n"
+              "  var h: i32 = 1i32;\n"
+              "  var q: i32 = h;\n"
+              "  return fp();\n"
+              "}\n",
+              1,
+              false);
+  golden_env_destroy(&env);
+}
+
 /* 幂等回归：同 env 两次 run——结构化路径键同键同 id，第二次输出与
    第一次完全一致（函数条目表持久、跨 run 复用号段）。 */
 TEST(FixpointMountTest, IdempotentAcrossRuns) {
@@ -245,6 +271,50 @@ TEST(FixpointMountTest, IdempotentAcrossRuns) {
                        "func $f$2(): i32 {\n  return $f$1();\n}\n";
   golden_pass(&env, src, expect, 1, false);
   golden_pass(&env, src, expect, 1, false);
+  golden_env_destroy(&env);
+}
+
+/* T12 修③：模块级 comptime 常量取址全链贯通——fold 对 .& 操作数豁免
+   保留名字叶 + const_defs 注册 + check-1 modvar 循环安装常量影子 +
+   phase_c 模块帧补收：0 diag，TYPE 槽显式化回填 *i32。 */
+TEST(FixpointMountTest, ModuleComptimeAddrOfIsExplicit) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(
+      &env, "comptime var K = 3;\nvar pk = K.&;\n", "var pk: *i32 = K.&;\n", 1);
+  golden_env_destroy(&env);
+}
+
+/* T12 修③消费点限制：comptime 指针不允许运行期消费——函数体内 K.&
+   查无常量影子（安装点在函数体检查之后）→ "undefined name 'K'"
+   （用户裁决 2026-12-01）。fail-fast：错误路径固化树被管线消费，
+   out 为 NULL 无树断言；后续 "ref requires a value" 为同点级联。 */
+TEST(FixpointMountTest, ComptimeAddrOfInFuncBodyRejected) {
+  golden_env_t env;
+  golden_env_create(&env);
+  parser_t *p = create_parser(env.a,
+                              "cons.clux",
+                              "comptime var K = 3;\n"
+                              "func main(): void { var q = K.&; }\n");
+  node_t *ast = parser_read_program(env.a, p);
+  ASSERT_NE(ast, nullptr);
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  node_t *out = pipeline_run_upto(env.sema, ast, 1);
+  EXPECT_EQ(out, nullptr);
+  EXPECT_GE(clux_context_diag_count(env.ctx), 1u);
+  int hit = 0;
+  for (size_t d = 0; d < clux_context_diag_count(env.ctx); d++) {
+    string_t *dt = clux_diag_to_string(
+        (clux_diag_t *)clux_context_get_diag(env.ctx, d), env.a);
+    if (dt) {
+      if (strstr(string_get_data(dt), "undefined name 'K'")) {
+        hit = 1;
+      }
+      delete_string(&dt);
+    }
+  }
+  EXPECT_EQ(hit, 1);
+  delete_parser(&p);
   golden_env_destroy(&env);
 }
 

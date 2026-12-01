@@ -158,23 +158,9 @@ const char *pipeline_pass_name(int pass_id) {
    arena 持最终树，其生命周期延至 pipeline_output 收尾（B9a 接入，
    届时 sema 增挂 final arena 槽）。 */
 
-static node_t *pipeline_diag_first(clux_context_t *engine,
-                                   clux_sema_t *sema,
-                                   const location_t *anchor) {
-  string_t *diag =
-      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(engine, 0),
-                          clux_context_get_allocator(engine));
-  clux_context_diag(engine,
-                    CLUX_DIAG_ERROR,
-                    anchor,
-                    "pipeline aborted before completion: %s",
-                    diag ? string_get_data(diag) : "unknown error");
-  if (diag) {
-    delete_string(&diag);
-  }
-  (void)sema;
-  return NULL;
-}
+/* 旧「语义错误中止时追加 pipeline aborted 级联诊断」已随 T12 切换批
+   删除：check-1 的用户源码诊断即最终错误报告面，技术性中止消息只会
+   污染诊断计数与消息断言。 */
 
 node_t *pipeline_run_seq(clux_sema_t *sema,
                          node_t *program,
@@ -238,15 +224,15 @@ node_t *pipeline_run_seq(clux_sema_t *sema,
     const char *name = pipeline_pass_name(ctx.pass_id);
     if (!out) {
       /* pass 未自报错误时补一条管线级诊断（anchor 取该 pass 的输入
-         树根——面向用户源码），已报则不级联。 */
+         树根——面向用户源码）；已报（语义错误 fail-fast 中止）则不
+         级联——check-1 的用户源码诊断已是定位信息，技术性中止消息
+         只会污染诊断计数与消息断言。 */
       if (!clux_context_diag_has_error(engine)) {
         clux_context_diag(engine,
                           CLUX_DIAG_ERROR,
                           &in_loc,
                           "pipeline pass %s failed",
                           name ? name : "?");
-      } else {
-        pipeline_diag_first(engine, sema, &in_loc);
       }
       pass_arena_destroy(&next);
       if (prev) {

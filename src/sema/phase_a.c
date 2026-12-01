@@ -8,6 +8,7 @@
 #include "engine/value.h"
 #include "exec/call.h"
 #include "exec/exec.h"
+#include "parser/node_binary.h"
 #include "parser/node_call.h"
 #include "parser/node_decorator.h"
 #include "parser/node_func_decl.h"
@@ -445,7 +446,7 @@ static int phase_a_sweep(pass_ctx_t *ctx,
   return 0;
 }
 
-/* ---- 值 → 字面量渲染（render.c sema_render_const 同算法） ---- */
+/* ---- 值 → 字面量渲染（与已删的 render.c 常量渲染同算法） ---- */
 
 /* 整数按 kind 宽度读取：引擎按自然宽度 memcpy 存储，i8 负值须按窄宽
    读出再符号扩展（memcpy 进 int64 高位补零会把 -128 读成 128）。 */
@@ -502,9 +503,17 @@ phase_a_render_int(clux_type_t *type, void *raw, char *buf, size_t cap) {
   return len > 0 && (size_t)len < cap;
 }
 
+/* 树上 loc 借用文本的分配通道（pass_synth_name 同款协议）：文本被
+   固化树 loc 跨 pass 借用，pass arena 在链交替中被销毁 → 须投
+   mount_arena 存活至输出期消解；ctx->sema 缺席时兜底本 pass arena。 */
+static pass_arena_t *pa_text_arena(pass_ctx_t *ctx) {
+  return (ctx->sema && ctx->sema->mount_arena) ? ctx->sema->mount_arena
+                                               : ctx->arena;
+}
+
 /* 字符串渲染：带引号 + 常见转义（\" \\ \n \t \r）；其余控制字符
    渲染失败（语法层转义域保守对齐）；UTF-8 字节原样保留。先数长度
-   再填充，文本进 pass arena。 */
+   再填充，文本投 mount_arena（进树终态，跨 pass 借用）。 */
 static char *phase_a_render_str_text(pass_ctx_t *ctx, const char *str) {
   size_t extra = 0;
   for (const char *p = str; *p; p++) {
@@ -520,7 +529,7 @@ static char *phase_a_render_str_text(pass_ctx_t *ctx, const char *str) {
   if (extra + 3 < extra) {
     return NULL;
   }
-  char *out = pass_arena_alloc(ctx->arena, extra + 3);
+  char *out = pass_arena_alloc(pa_text_arena(ctx), extra + 3);
   if (!out) {
     return NULL;
   }
@@ -622,10 +631,10 @@ static node_t *phase_a_render_literal(pass_ctx_t *ctx,
     return NULL; /* 不可字面量化（struct 构造/func 值等） */
   }
   text_len = strlen(text);
-  /* 确保区间文本落在 arena：buf 栈文本复制一份进本 pass arena
-     （owned 已在 arena）。 */
+  /* 确保区间文本落在 mount_arena：buf 栈文本复制一份（owned 已在
+     mount_arena）；树上 loc 跨 pass 借用，pass arena 链交替即销毁。 */
   if (!owned) {
-    owned = pass_arena_alloc(ctx->arena, text_len + 1);
+    owned = pass_arena_alloc(pa_text_arena(ctx), text_len + 1);
     if (!owned) {
       return NULL;
     }
@@ -1118,7 +1127,9 @@ pa_instant_register(pa_generic_env_t *env, node_t *use, const char *base_name) {
     if (inst) {
       memset(inst, 0, sizeof(*inst));
       size_t len = string_get_size(joined);
-      inst->name = pass_arena_alloc(ctx->arena, len + 1);
+      /* 实例名被物化定义名叶 loc 直接借用（pa_mat_clone 改名）且
+         fold 出口复制进树上叶子：投 mount_arena 跨 pass 存活。 */
+      inst->name = pass_arena_alloc(pa_text_arena(ctx), len + 1);
     }
     if (inst && inst->name) {
       memcpy(inst->name, string_get_data(joined), string_get_size(joined) + 1);
@@ -1347,7 +1358,8 @@ pa_infer_call(pa_generic_env_t *env, node_t *call, pa_generic_def_t *def) {
     }
     memset(inst, 0, sizeof(*inst));
     size_t len = string_get_size(joined);
-    inst->name = pass_arena_alloc(ctx->arena, len + 1);
+    /* 实例名被物化定义名叶 loc 直接借用：投 mount_arena 跨 pass。 */
+    inst->name = pass_arena_alloc(pa_text_arena(ctx), len + 1);
     if (!inst->name) {
       delete_string(&joined);
       pa_instance_destroy(env, inst);
@@ -1715,6 +1727,123 @@ static void pa_remove_consumed_defs(pa_generic_env_t *env, node_t *tree_in) {
   }
 }
 
+/* ---- 实例约束检查条目登记（T12 修④） ---- */
+
+/* 实例条目清理：sema 可跨 walk 复用，前次残留条目的克隆随本函数释放
+   （inst_stmt 借用旧固化树——final arena 先行销毁，绝不触碰）。 */
+static void pa_instance_bodies_clear(clux_sema_t *sema) {
+  allocator_t *channel = clux_context_get_allocator(sema->ctx);
+  for (size_t idx = 0; idx < vec_get_size(sema->instance_bodies); idx++) {
+    sema_instance_body_t *body =
+        (sema_instance_body_t *)vec_get(sema->instance_bodies, idx);
+    if (body->stmt) {
+      delete_node(&body->stmt);
+    }
+    allocator_free(channel, (void **)&body->base);
+    allocator_free(channel, (void **)&body->name);
+    for (size_t p = 0; p < vec_get_size(body->param_names); p++) {
+      char *param = (char *)vec_get(body->param_names, p);
+      allocator_free(channel, (void **)&param);
+    }
+    delete_vec(&body->param_names);
+    for (size_t a = 0; a < vec_get_size(body->args); a++) {
+      node_t *arg = (node_t *)vec_get(body->args, a);
+      if (arg) {
+        delete_node(&arg);
+      }
+    }
+    delete_vec(&body->args);
+    if (body->pack_arg) {
+      delete_node(&body->pack_arg);
+    }
+    allocator_free(channel, (void **)&body);
+  }
+  vec_resize(sema->instance_bodies, 0);
+}
+
+/* 实例元数据登记（T12 修④）：为每个实例建 §8.9 P12 约束检查条目——
+   泛型定义原树（含约束槽）随 pa_remove_consumed_defs 删除、下标实参
+   随 fold 删除、工作树最终销毁，条目对 stmt 与 args 全部深克隆为 sema
+   独立持有（channel）；param_names/base/name 亦独立拷贝。inst_stmt
+   留空：固化树克隆后节点指针全变，由 pass_phase_a 按声明名回填。
+   必须在 fold 之前调用（借用实参此时存活）。返回 0 成功 / -1 失败。 */
+static int pa_instance_bodies_register(pass_ctx_t *ctx,
+                                       pa_generic_env_t *genv) {
+  clux_sema_t *sema = ctx->sema;
+  allocator_t *channel = clux_context_get_allocator(ctx->engine);
+  pa_instance_bodies_clear(sema);
+  for (size_t idx = 0; idx < vec_get_size(genv->instances); idx++) {
+    pa_instance_t *inst = (pa_instance_t *)vec_get(genv->instances, idx);
+    if (!inst->def || !inst->def->stmt) {
+      continue;
+    }
+    sema_instance_body_t *body =
+        allocator_alloc(channel, sizeof(sema_instance_body_t));
+    if (!body) {
+      goto oom;
+    }
+    memset(body, 0, sizeof(*body));
+    body->stmt = phase_a_clone_tree(channel, inst->def->stmt);
+    body->param_names = create_vec(channel);
+    body->args = create_vec(channel);
+    body->base = pa_dup_text(channel, inst->def->name);
+    body->name = pa_dup_text(channel, inst->name);
+    if (!body->stmt || !body->param_names || !body->args || !body->base ||
+        !body->name) {
+      goto oom;
+    }
+    for (size_t p = 0; p < vec_get_size(inst->param_names); p++) {
+      const char *src = (const char *)vec_get(inst->param_names, p);
+      char *copy = src ? pa_dup_text(channel, src) : NULL;
+      if (src && !copy) {
+        goto oom;
+      }
+      vec_push(body->param_names, copy);
+    }
+    for (size_t a = 0; a < vec_get_size(inst->args); a++) {
+      node_t *arg = (node_t *)vec_get(inst->args, a);
+      node_t *copy = arg ? phase_a_clone_tree(channel, arg) : NULL;
+      if (arg && !copy) {
+        goto oom;
+      }
+      vec_push(body->args, copy);
+    }
+    if (vec_push(sema->instance_bodies, body) == 0) {
+      goto oom;
+    }
+    continue;
+  oom:
+    if (body) {
+      if (body->stmt) {
+        delete_node(&body->stmt);
+      }
+      allocator_free(channel, (void **)&body->base);
+      allocator_free(channel, (void **)&body->name);
+      if (body->param_names) {
+        for (size_t p = 0; p < vec_get_size(body->param_names); p++) {
+          char *param = (char *)vec_get(body->param_names, p);
+          allocator_free(channel, (void **)&param);
+        }
+        delete_vec(&body->param_names);
+      }
+      if (body->args) {
+        for (size_t a = 0; a < vec_get_size(body->args); a++) {
+          node_t *copy = (node_t *)vec_get(body->args, a);
+          if (copy) {
+            delete_node(&copy);
+          }
+        }
+        delete_vec(&body->args);
+      }
+      allocator_free(channel, (void **)&body);
+    }
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return -1;
+  }
+  return 0;
+}
+
 /* ---- 步骤④：全树按名折叠 ---- */
 
 /* names 命中判定 + 折叠替换：identifier 命中常量表 → lookup 取值
@@ -1750,6 +1879,28 @@ static int phase_a_fold_children(pass_ctx_t *ctx,
         allocator_free(channel, (void **)&name);
       }
       if (hit) {
+        /* ".&" 操作数豁免（T12 修③消费点限制）：后缀取址的操作数保留
+           名字叶——折叠成字面量后 check-1 的地址常量白名单（纯名字
+           形态）不再匹配，且字面量取址会让运行期函数体静默消费
+           comptime 指针（*i32 指向编译期存储）。保留名字后：模块级
+           由 modvar 循环安装的常量影子定型；函数体内查无此名报
+           "undefined name"（comptime 指针不允许运行期消费）。 */
+        int is_addr_operand = 0;
+        if (node_get_kind(node) == CLUX_NODE_EXPR_BINARY &&
+            !binary_node_get_right(node) &&
+            binary_node_get_left(node) == child) {
+          char *op = location_get(
+              node_get_location(binary_node_get_symbol(node)), channel);
+          if (op && strcmp(op, ".&") == 0) {
+            is_addr_operand = 1;
+          }
+          if (op) {
+            allocator_free(channel, (void **)&op);
+          }
+        }
+        if (is_addr_operand) {
+          continue; /* 名字叶无 children，跳过折叠与递归 */
+        }
         clux_value_t *value =
             clux_context_lookup(exec1, hit, node_get_location(child));
         if (phase_a_fwd_exec1_diag(ctx, exec1, child)) {
@@ -1919,6 +2070,60 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
             goto fail;
           }
           vec_push(names, name);
+          /* const_defs 登记（T12 修③）：comptime var 摘除后 check-1 /
+             phase_c 需要名字+类型承载可解析性（初值合法性判别 / 影子
+             安装 / 模块帧补收）；值真值走 exec-1 折叠通道，表不存数值。
+             name / type_name 均 independent 拷贝持有（names 表条目在
+             pass 收尾另有释放；exec-1 类型对象随 pass 销毁不可借用），
+             归 sema_destroy 逐条释放。 */
+          sema_const_def_t *def =
+              allocator_alloc(channel, sizeof(sema_const_def_t));
+          char *def_name = NULL;
+          char *type_copy = NULL;
+          if (def) {
+            size_t nlen = strlen(name) + 1;
+            def_name = allocator_alloc(channel, nlen);
+          }
+          clux_type_t *vtype = value ? clux_value_get_type(value) : NULL;
+          const char *type_name = vtype ? clux_type_get_name(vtype) : NULL;
+          if (def && def_name && type_name && type_name[0]) {
+            size_t tlen = strlen(type_name) + 1;
+            type_copy = allocator_alloc(channel, tlen);
+          }
+          if (!def || !def_name || (type_name && type_name[0] && !type_copy)) {
+            if (def_name) {
+              allocator_free(channel, (void **)&def_name);
+            }
+            if (type_copy) {
+              allocator_free(channel, (void **)&type_copy);
+            }
+            if (def) {
+              allocator_free(channel, (void **)&def);
+            }
+            clux_context_diag(
+                engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+            goto fail;
+          }
+          memcpy(def_name, name, strlen(name) + 1);
+          if (type_copy) {
+            memcpy(type_copy, type_name, strlen(type_name) + 1);
+          }
+          memset(def, 0, sizeof(*def));
+          def->name = def_name;
+          def->value.type_name = type_copy;
+          switch (vtype ? clux_type_get_kind(vtype) : CLUX_TYPE_ERROR) {
+          case CLUX_TYPE_BOOL:
+            def->value.kind = SEMA_CONST_BOOL;
+            break;
+          case CLUX_TYPE_F32:
+          case CLUX_TYPE_F64:
+            def->value.kind = SEMA_CONST_FLOAT;
+            break;
+          default:
+            def->value.kind = SEMA_CONST_INT;
+            break;
+          }
+          vec_push(ctx->sema->const_defs, def);
         }
         idx++;
       }
@@ -1959,8 +2164,12 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
         }
       }
     }
-    /* 收敛后：使用点折叠（sites 指针即真相——收集后至折叠前树无结构
-       变动）+ 被消费泛型定义摘除（无实例模板保留供运行期兜底）。 */
+    /* 收敛后：实例约束检查条目登记（T12 修④，须在 fold 前——借用实参
+       此时存活）→ 使用点折叠（sites 指针即真相——收集后至折叠前树无
+       结构变动）+ 被消费泛型定义摘除（无实例模板保留供运行期兜底）。 */
+    if (pa_instance_bodies_register(ctx, &genv) != 0) {
+      goto fail;
+    }
     if (pa_fold_sites(&genv, tree_in) != 0) {
       goto fail;
     }
@@ -2008,6 +2217,31 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
       clux_context_diag(
           engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
       goto fail;
+    }
+    /* 实例体固化树指针回填（T12 修④）：克隆改变节点指针，物化体在固化
+       树中的新指针按声明名匹配（拼名含 '$'，用户声明不可能撞名）；
+       匹配失败保持 NULL（约束判定按防御态跳过）。 */
+    {
+      size_t top_count = program_node_get_stmt_count(out);
+      for (size_t b = 0; b < vec_get_size(ctx->sema->instance_bodies); b++) {
+        sema_instance_body_t *body =
+            (sema_instance_body_t *)vec_get(ctx->sema->instance_bodies, b);
+        body->inst_stmt = NULL;
+        for (size_t t = 0; t < top_count && !body->inst_stmt; t++) {
+          node_t *stmt = program_node_get_stmt(out, t);
+          node_t *name_node = stmt ? pa_stmt_name_node(stmt) : NULL;
+          if (!name_node) {
+            continue;
+          }
+          char *text = location_get(node_get_location(name_node), channel);
+          if (text && body->name && strcmp(text, body->name) == 0) {
+            body->inst_stmt = stmt;
+          }
+          if (text) {
+            allocator_free(channel, (void **)&text);
+          }
+        }
+      }
     }
   }
 

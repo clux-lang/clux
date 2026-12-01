@@ -2,7 +2,7 @@
    半部的管线内副本——算法零改写搬运（check_expr/check_call_value/
    check_stmt/check_func_decl/check_module_register/check_decorator 家族
    原样复制，static 符号 TU 内隔离），差异仅编排入口：检查域从旧
-   sema_check_pass 的 sema->ast + walk 期 instance_bodies 换为 phase_a
+   旧 walk 期收集表检查域换为 phase_a
    交付的固化树顶层（T4 物化实例体已拼树尾，instance_bodies 恒空）。
    编排位置：phase_a ⑥ 深克隆之后对固化树全树演算（用户裁决
    2026-11-30：type_results 按节点指针记录，克隆后检查使 N2/N3 的
@@ -10,7 +10,7 @@
    「check-1 → 克隆」顺序描述随 T5 回写为「克隆 → check-1」）。演算
    环境为主 engine（与旧管线同环境：名字登记进 module scope、diag
    直达、type_results/dfa 栈/return_type 共用主 sema 字段）。旧
-   sema_check_pass 原样保留驱动旧链路测试，T12 切换批删除。
+   check.c 编排入口已随 T12 切换批删除。
    以下为 check.c 原头注释（算法语义全述，照旧生效）：§8.8 P7 + P8
    类型环境 + 名字解析 + 表达式 shadow 推断——第一遍按声明序把模块级
    名字登记进 module scope；第二遍逐函数体建帧；表达式按 shadow 演算
@@ -33,7 +33,9 @@
 #include "engine/type.h"
 #include "engine/union.h"
 #include "engine/array.h"
+#include "engine/optional.h"
 #include "engine/slice.h"
+#include "engine/tuple.h"
 #include "engine/value.h"
 #include "parser/node_assign.h"
 #include "parser/node_binary.h"
@@ -84,7 +86,6 @@
 #include "parser/node_ternary.h"
 #include "parser/node_tuple.h"
 #include "parser/node_union.h"
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -235,6 +236,60 @@ static int check_is_opaque_value(clux_value_t *value) {
          kind == CLUX_TYPE_FUNC_TEMPLATE || kind == CLUX_TYPE_ERROR;
 }
 
+/* §4.17 disposable 谓词（T12 切换批自旧链路 dispose.c 迁入，仅存
+   check-1 诊断面消费点）：struct __dispose__ 钩子判定改查引擎方法
+   表——check_struct_install_methods 在 struct 语句检查时已 install
+   三表，旧链路的 sema->methods 预扫描表已随切换批删除。递归成分
+   （字段/?T/[N]T/tag union/元组）判定照旧。指针/切片/基础类型/
+   cunion 不析构。 */
+static int sema_type_needs_dispose(clux_sema_t *sema, clux_type_t *type) {
+  (void)sema;
+  if (!type) {
+    return 0;
+  }
+  clux_type_kind_t kind = clux_type_kind_unwrap(type);
+  if (kind == CLUX_TYPE_STRUCT) {
+    if (clux_struct_is_method(type, "__dispose__")) {
+      return 1;
+    }
+    size_t count = clux_struct_field_count(type);
+    for (size_t idx = 0; idx < count; idx++) {
+      const clux_struct_field_t *field = clux_struct_get_field(type, idx);
+      if (field && sema_type_needs_dispose(sema, field->type)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+  if (kind == CLUX_TYPE_OPTIONAL) {
+    clux_type_t *base = clux_type_get_optional_base(type);
+    return base ? sema_type_needs_dispose(sema, base) : 0;
+  }
+  if (kind == CLUX_TYPE_ARRAY) {
+    clux_type_t *base = clux_array_get_base(type);
+    return base ? sema_type_needs_dispose(sema, base) : 0;
+  }
+  if (kind == CLUX_TYPE_UNION) {
+    size_t count = clux_union_member_count(type);
+    for (size_t idx = 0; idx < count; idx++) {
+      const clux_union_member_t *member = clux_union_get_member(type, idx);
+      if (member && sema_type_needs_dispose(sema, member->type)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+  if (kind == CLUX_TYPE_TUPLE) {
+    size_t count = clux_tuple_elem_count(type);
+    for (size_t idx = 0; idx < count; idx++) {
+      if (sema_type_needs_dispose(sema, clux_tuple_get_elem(type, idx))) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 /* 数字字面量定性：loc 直读文本剥后缀（白名单同 parser）；无后缀整数
    默认 i32，浮点后缀 f32/f64，exec/literal.c 同构。 */
 static clux_type_t *check_numeric_type(clux_sema_t *sema, node_t *node) {
@@ -299,8 +354,9 @@ static clux_value_t *check_literal_value(clux_sema_t *sema, node_t *node) {
 
 /* 登记前门禁：本层判重 + 内建类型遮蔽诊断。
    - 本层已有同名：dup_diag（局部语句）报 "duplicate declaration"；静默
-     （模块级/块级预扫描）直接跳过——重复已由 walk 的 module_declare /
-     ambiguous 通道报过，check 不重复报。
+     （模块级/块级预扫描）直接跳过——模块级同名判重/补完由检查期
+     phase_c Phase 1 模块表（pc_dup_or_complete，5.12/5.14 通道协议）
+     统一产出，check-1 的 scope-shadow 登记不重复报。
    - 命中 global 内建类型名（TYPE kind 值）：报 "cannot shadow builtin
      type"，仍继续登记（外层名字允许遮蔽，遮蔽本身合法只是要提示）。
    - §1.3 三分法：'$' 为编译器保留（$ 前缀合成符号 / $ 中缀连接符；
@@ -3470,22 +3526,14 @@ int check1_run(clux_sema_t *sema, node_t *tree) {
   /* current scope 须为 module scope（pipeline_run_seq 入口已建 "main"
      模块并 set_current_module）。检查域 = phase_a 交付的固化树顶层：
      §8.7 P11 物化语义在 T4 后换形态——物化实例体拼接 prog 尾后随树
-     深克隆固化，当普通声明走同一套 register/函数体/方法体循环；旧
-     instance_bodies 通道（walk 期 inst_stmt 表）在新管线恒空，遍历
-     保留为空转，防双计。 */
+     深克隆固化，当普通声明走同一套 register/函数体/方法体循环（已在
+     tops 内）；instance_bodies（T12 修④，phase_a 登记）仅供 §8.9 P12
+     约束判定 + 失败实例体剔除，此处不追加（防双计）。 */
   allocator_t *allocator = clux_context_get_allocator(sema->ctx);
   vec_t *tops = create_vec(allocator);
   size_t count = program_node_get_stmt_count(tree);
   for (size_t idx = 0; idx < count; idx++) {
     vec_push(tops, program_node_get_stmt(tree, idx));
-  }
-  for (size_t idx = 0; idx < vec_get_size(sema->instance_bodies); idx++) {
-    node_t *inst_stmt =
-        ((sema_instance_body_t *)vec_get(sema->instance_bodies, idx))
-            ->inst_stmt;
-    if (inst_stmt) {
-      vec_push(tops, inst_stmt);
-    }
   }
   count = vec_get_size(tops);
   for (size_t idx = 0; idx < count; idx++) {
@@ -3533,6 +3581,32 @@ int check1_run(clux_sema_t *sema, node_t *tree) {
       if (func_decl && !func_decl_node_get_generics(func_decl)) {
         check_func_decl(sema, func_decl);
       }
+    }
+  }
+  /* comptime 常量影子安装（T12 修③消费点限制）：comptime var 定义已由
+     phase_a 摘除、真值走折叠通道，此处按 const_defs 把名字以物化类型
+     shadow 安装进 scope——模块级 var 初始化器中 K.& 的操作数可解析
+     定型（ref 产 *T 记入 type_results）。安装时点即消费点限制本体：
+     函数/方法体在上方已检查完，体内 K.& 查无此名 → "undefined name"
+     （comptime 指针不允许运行期消费，用户裁决 2026-12-01）。 */
+  {
+    clux_scope_t *scope = clux_context_get_scope(sema->ctx);
+    for (size_t cidx = 0; cidx < vec_get_size(sema->const_defs); cidx++) {
+      sema_const_def_t *def =
+          (sema_const_def_t *)vec_get(sema->const_defs, cidx);
+      if (!def->name || clux_scope_defined_here(scope, def->name)) {
+        continue; /* 普通同名 var 已注册（阴影合法）：不覆盖 */
+      }
+      clux_type_t *type =
+          def->value.kind == SEMA_CONST_BOOL
+              ? clux_context_builtin_type(sema->ctx, CLUX_TYPE_BOOL)
+              : (def->value.type_name
+                     ? check_type_find(sema, def->value.type_name)
+                     : NULL);
+      if (!type) {
+        continue; /* 类型不可解析：引用点按 undefined name 兜底 */
+      }
+      clux_context_create_value(sema->ctx, type, 0, def->name, NULL);
     }
   }
   /* 模块级 var 值检查（C 常量初始化器规则，§8.15 单遍收窄）：初值必须

@@ -212,13 +212,18 @@ var 求值走 exec（替代 ctfe.c 直推域）+ 固化树 AST-to-AST 产出。
 
 **前置**：T1-T11 全部完成。本批一次性切换，破坏性大，严格按序执行。
 
-- [ ] `src/sema/sema.c` 门面重接线：sema_walk → pipeline_run(语义期→归一期→检查期)；sema_emit → pipeline_output(输出期)（错误未清返回 NULL 同现状）；sema_create/destroy 不变
-- [ ] 旧产物断言全部移除重写（**以设计为准绳，不移植旧期望**）：tests/test_sema*.cpp、tests/test_purity.cpp 中 expect_sema_text 期望 → 按输出期产物新形态重写；测试文件按功能内聚重组
-- [ ] 运行期 exec 的 decl 装饰器应用通道收编评估：语义期已消费的装饰器通道去留（随融合通道一并评估，发现语义冲突向用户提出）
-- [ ] 删除旧通道文件/结构：src/sema/clone.c 十通道、closure.c 兼容层、check.c（算法已拆入 phase_a/phase_c）、lift.c、dispose.c、render.c 按语义归入新文件后删除；Scan-A/B/C、per-site 表、逐块预扫描、frame_body_block、bail 按名匹配语义码、ctfe.c（A1 已删则验证零残留）
-- [ ] `git grep` 零残留验证：clone_env、per-site、Scan-A/B/C、逐块预扫描、sema_ctfe、`$closure$`/`$callee$` 旧协议名（已被 `$f$N` 内部 id 吸收）等旧术语在 src/ 下零命中
-- [ ] 全量绿：新断言全量 gtest + conformance 语义用例
-- [ ] WSL ASAN 收尾零泄漏（全量）
+- [x] `src/sema/sema.c` 门面重接线：sema_walk → pipeline_run(语义期→归一期→检查期)；sema_emit → pipeline_output(输出期)（错误未清返回 NULL 同现状）；sema_create/destroy 不变
+- [x] 旧产物断言全部移除重写（**以设计为准绳，不移植旧期望**）：tests/test_sema*.cpp、tests/test_purity.cpp 中 expect_sema_text 期望 → 按输出期产物新形态重写；测试文件按功能内聚重组
+- [x] 运行期 exec 的 decl 装饰器应用通道收编评估：语义期已消费的装饰器通道去留（随融合通道一并评估，发现语义冲突向用户提出）——定案非问题：exec 装饰器通道只消费运行期装饰器，与语义期通道正交
+- [x] 删除旧通道文件/结构：src/sema/clone.c 十通道、closure.c 兼容层、check.c（算法已拆入 phase_a/phase_c）、lift.c、dispose.c、render.c 按语义归入新文件后删除；Scan-A/B/C、per-site 表、逐块预扫描、frame_body_block、bail 按名匹配语义码、ctfe.c（A1 已删则验证零残留）
+- [x] `git grep` 零残留验证：clone_env、per-site、Scan-A/B/C、逐块预扫描、sema_ctfe、`$closure$`/`$callee$` 旧协议名（已被 `$f$N` 内部 id 吸收）等旧术语在 src/ 下零命中
+- [x] 全量绿：新断言全量 gtest + conformance 语义用例（2921 tests Windows 全绿）
+- [x] WSL ASAN 收尾零泄漏（全量）（2921 tests WSL ASAN 零泄漏）
+
+T12 补充记录（2026-12-01）：
+- 乱码 bug 修复：phase_a 四处树借用文本（折叠字面量 ×2、泛型实例名 ×2）原落 pass arena，链交替销毁后 loc 悬空 → unparse 读 freed 堆块（нннн 乱码）。修复 = pa_text_arena helper 统一投 mount_arena（pass_synth_name 同款协议）。回归锚点：PassOutputTest.ComptimeFoldAndGenericMaterializationGolden（final 树 + 产物双态精确断言）。
+- SemaPurityTest 按新契约重写：nonamed var TYPE 槽豁免（N5 定稿——construct TYPE 承载）；"." member call 放行 $callee 协议（N1/N2 定稿终态）。
+- clang-format 全部新增/修改源文件；format 后重建重跑全量绿。
 
 ## T13 文档收尾批
 

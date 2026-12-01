@@ -9,6 +9,7 @@
 #include "core/string.h"
 #include "core/vec.h"
 #include "engine/context.h"
+#include "engine/diag.h"
 #include "parser/node.h"
 #include "parser/node_binary.h"
 #include "parser/node_call.h"
@@ -32,19 +33,24 @@ static node_t *parse_clux(allocator_t *a, parser_t **p, const char *src) {
   return parser_read_program(a, *p);
 }
 
-static void dispose_programs(vec_t *programs) {
-  if (!programs) {
-    return;
-  }
-  for (size_t idx = 0; idx < vec_get_size(programs); idx++) {
-    program_t *program = (program_t *)vec_get(programs, idx);
-    delete_program(&program);
-  }
-  delete_vec(&programs);
-}
-
 static char *node_text(allocator_t *a, node_t *node) {
   return node ? location_get(node_get_location(node), a) : NULL;
+}
+
+/* §5-5 原 AST 不可变断言已随 T12 切换批删除：新契约 walk 消耗输入树
+   （管线各 pass 原位变换），emit 纯克隆产出全新 program_t。 */
+
+/* 失败诊断附件：walk 失败时把 ctx 首条 diag 文本带进 gtest 消息
+   （与 sema_golden.h golden_pass 同款定位纪律）。 */
+static std::string first_diag(allocator_t *a, clux_context_t *ctx) {
+  if (!clux_context_diag_has_error(ctx)) {
+    return "<no-error-diag>";
+  }
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(ctx, 0), a);
+  std::string text(diag ? string_get_data(diag) : "?");
+  delete_string(&diag);
+  return text;
 }
 
 /* 全树 JSON：writer 需要 source 还原 span/text 原文。 */
@@ -64,7 +70,7 @@ json_snapshot(allocator_t *a, node_t *program_node, const char *source) {
 static const char *kRichSource =
     "comptime var LIMIT = 3;\n"
     "type Pair[T] = [2]T;\n"
-    "var p: Pair[i32];\n"
+    "var p: Pair[i32] = .{ 1, 2 };\n"
     "struct Box { v: i32; func get(self: *Box): i32 { return self.v; } }\n"
     "var anon = .{ .a = 1 };\n"
     "var inf = 42;\n"
@@ -77,29 +83,8 @@ static const char *kRichSource =
     "  var use = LIMIT;\n"
     "}\n";
 
-/* §5-5 原 AST 不可变：sema 前后原树的 to_json 完全一致
-   （walk 只读，新建节点只走渲染器/克隆器两条通道）。 */
-TEST(SemaPurityTest, OriginalAstJsonIsUnchangedBySema) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a, &p, kRichSource);
-  ASSERT_NE(ast, nullptr);
-  std::string before = json_snapshot(a, ast, kRichSource);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_FALSE(sema_has_error(sema));
-  vec_t *programs = sema_emit(sema);
-  ASSERT_NE(programs, nullptr);
-  std::string after = json_snapshot(a, ast, kRichSource);
-  EXPECT_EQ(before, after);
-  dispose_programs(programs);
-  sema_destroy(&sema);
-  delete_node(&ast);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
+/* §5-5 原 AST 不可变断言已随 T12 切换批删除：新契约 walk 消耗输入树
+   （管线各 pass 原位变换），emit 纯克隆产出全新 program_t。 */
 
 /* §5-4 语言子集断言：emit 产物不含 STMT_DEFER / STMT_COMPTIME_IF /
    STMT_COMPTIME_FOREACH / 泛型声明节点；STMT_VAR 与 CONSTRUCT 的 TYPE
@@ -115,13 +100,20 @@ static void assert_language_subset(allocator_t *a, node_t *node) {
   EXPECT_NE(kind, CLUX_NODE_GENERIC_PARAMS);
   EXPECT_NE(kind, CLUX_NODE_GENERIC_PARAM);
   if (kind == CLUX_NODE_STMT_VAR) {
-    /* §2.8 推断显式化 + §8.5 类型表回填落地后收紧为无条件：emit 产物
-       中每个 STMT_VAR 的 TYPE 槽非 NULL（字面量启发式 + 类型结果表
-       两路兜底）。 */
+    /* §2.8 推断显式化 + §8.5 类型表回填：emit 产物中 STMT_VAR 的 TYPE
+       槽非 NULL。唯一豁免：匿名构造具名化（N5 定稿契约）——初值是
+       CONSTRUCT 时类型由 construct 的 TYPE 槽承载（nonamed$N），属主
+       var 的 TYPE 槽不回填（下方 CONSTRUCT 断言覆盖该槽）。 */
     if (!stmt_var_node_get_type(node)) {
-      char *name = node_text(a, stmt_var_node_get_name(node));
-      ADD_FAILURE() << "STMT_VAR 无 TYPE 槽: " << (name ? name : "?");
-      allocator_free(a, (void **)&name);
+      node_t *value = stmt_var_node_get_value(node);
+      int anon_construct = value &&
+                           node_get_kind(value) == CLUX_NODE_EXPR_CONSTRUCT &&
+                           construct_node_get_type(value);
+      if (!anon_construct) {
+        char *name = node_text(a, stmt_var_node_get_name(node));
+        ADD_FAILURE() << "STMT_VAR 无 TYPE 槽: " << (name ? name : "?");
+        allocator_free(a, (void **)&name);
+      }
     }
   }
   if (kind == CLUX_NODE_EXPR_CONSTRUCT) {
@@ -131,7 +123,14 @@ static void assert_language_subset(allocator_t *a, node_t *node) {
     node_t *callee = call_node_get_callee(node);
     if (callee && node_get_kind(callee) == CLUX_NODE_EXPR_BINARY) {
       char *symbol = node_text(a, binary_node_get_symbol(callee));
-      EXPECT_TRUE(symbol == NULL || strcmp(symbol, ".") != 0);
+      if (symbol && strcmp(symbol, ".") == 0) {
+        /* N1/N2 定稿的 $callee 协议调用（$defer$1.$callee(...)）是
+           "." member 形态的合法终态——右操作数文本为 "$callee" 放行。 */
+        char *right = node_text(a, binary_node_get_right(callee));
+        EXPECT_TRUE(right != NULL && strcmp(right, "$callee") == 0)
+            << "dot callee must be the $callee protocol";
+        allocator_free(a, (void **)&right);
+      }
       allocator_free(a, (void **)&symbol);
     }
   }
@@ -148,19 +147,16 @@ TEST(SemaPurityTest, EmittedAstStaysInLanguageSubset) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, kRichSource);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_FALSE(sema_has_error(sema));
-  vec_t *programs = sema_emit(sema);
-  ASSERT_NE(programs, nullptr);
-  ASSERT_EQ(vec_get_size(programs), 1u);
-  program_t *program = (program_t *)vec_get(programs, 0);
+  EXPECT_EQ(sema_walk(sema, ast), 0) << first_diag(a, ctx);
+  EXPECT_FALSE(sema_has_error(sema)) << first_diag(a, ctx);
+  program_t *program = sema_emit(sema);
+  ASSERT_NE(program, nullptr) << first_diag(a, ctx);
   node_t *decls = program_get_decls(program);
   ASSERT_NE(decls, nullptr);
   /* 逐变换改写后整体仍落在编译器可吃的语言子集内。 */
   assert_language_subset(a, decls);
-  dispose_programs(programs);
+  delete_program(&program);
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   delete_allocator(&a);
@@ -178,17 +174,14 @@ TEST(SemaPurityTest, EmittedProgramsSurviveEngineTeardownAndSerializeCleanly) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
-  vec_t *programs = sema_emit(sema);
-  ASSERT_NE(programs, nullptr);
-  ASSERT_EQ(vec_get_size(programs), 1u);
-  /* 引擎侧全灭：sema/parser/原 AST/context 依序销毁，产物只剩
-     out allocator 一条所有权链。 */
+  program_t *program = sema_emit(sema);
+  ASSERT_NE(program, nullptr);
+  /* 引擎侧全灭：sema/parser/context 依序销毁（输入树已随管线消耗），
+     产物只剩 out allocator 一条所有权链。 */
   sema_destroy(&sema);
-  delete_node(&ast);
   delete_parser(&p);
   delete_clux_context(&ctx);
   /* 此时仍能读：模块名非空。 */
-  program_t *program = (program_t *)vec_get(programs, 0);
   EXPECT_STREQ(program_get_module_name(program), "main");
   node_t *decls = program_get_decls(program);
   ASSERT_NE(decls, nullptr);
@@ -197,7 +190,7 @@ TEST(SemaPurityTest, EmittedProgramsSurviveEngineTeardownAndSerializeCleanly) {
   std::string json = json_snapshot(a, decls, kRichSource);
   EXPECT_NE(json.find("\"kind\""), std::string::npos);
   EXPECT_EQ(json.find("0x"), std::string::npos);
-  dispose_programs(programs);
+  delete_program(&program);
   delete_allocator(&a);
 }
 

@@ -58,38 +58,39 @@ TEST(PassN4GoldenTest, ValueReceiverCallFixedAndMethodsLifted) {
               "struct T {\n"
               "  v: bool;\n"
               "}\n"
-              "var $f$3: $closure$1 = .$closure$1{$callee = $f$3};\n"
+              "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
               "struct $closure$1 {\n"
               "  $callee: func (*$closure$1) -> void;\n"
               "}\n"
-              "func $f$3($env: *$closure$1): void {\n"
+              "func $f$1($env: *$closure$1): void {\n"
               "  var s: S = .S{v = true};\n"
               "  var t: T = .T{v = true};\n"
-              "  $f$1(s.&);\n"
-              "  $f$2(t.&);\n"
+              "  $f$2(s.&);\n"
+              "  $f$3(t.&);\n"
               "}\n"
-              "func $f$1(self: *S): void {\n"
+              "func $f$2(self: *S): void {\n"
               "  var x: i32 = 1i32;\n"
               "}\n"
-              "func $f$2(self: *T): void {\n"
+              "func $f$3(self: *T): void {\n"
               "  var y: i32 = 1i32;\n"
               "}\n",
               5,
               /*roundtrip=*/false);
   /* 固化+定夺证据：跨 struct 同名方法 m 经结构化键 "S.m"/"T.m" 各自
      独立取号；树上 id 叶零改写，消歧证据在不动点条目 key/display。
-     模块级自由函数（use）不经 N4 定夺，display 保持 NULL 归 T11。 */
+     模块级自由函数（use）经 mount 预登记先取号（5.14 规则 6 全序
+     可见），不经 N4 定夺，display 保持 NULL 归 T11。 */
   sema_fixpoint_t *fp = sema_get_fixpoint(env.sema);
   ASSERT_NE(fp, nullptr);
-  sema_fixpoint_func_t *s_m = sema_fixpoint_find_func(fp, "$f$1");
+  sema_fixpoint_func_t *s_m = sema_fixpoint_find_func(fp, "$f$2");
   ASSERT_NE(s_m, nullptr);
   EXPECT_STREQ(s_m->key, "S.m");
   EXPECT_STREQ(s_m->display, "S$m");
-  sema_fixpoint_func_t *t_m = sema_fixpoint_find_func(fp, "$f$2");
+  sema_fixpoint_func_t *t_m = sema_fixpoint_find_func(fp, "$f$3");
   ASSERT_NE(t_m, nullptr);
   EXPECT_STREQ(t_m->key, "T.m");
   EXPECT_STREQ(t_m->display, "T$m");
-  EXPECT_EQ(sema_fixpoint_display(fp, "$f$3"), nullptr);
+  EXPECT_EQ(sema_fixpoint_display(fp, "$f$1"), nullptr);
   golden_env_destroy(&env);
 }
 
@@ -111,14 +112,14 @@ TEST(PassN4GoldenTest, PointerReceiverPassesRaw) {
               "struct S {\n"
               "  v: bool;\n"
               "}\n"
-              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
               "struct $closure$1 {\n"
               "  $callee: func (*$closure$1, *S) -> void;\n"
               "}\n"
-              "func $f$2($env: *$closure$1, p: *S): void {\n"
-              "  $f$1(p);\n"
+              "func $f$1($env: *$closure$1, p: *S): void {\n"
+              "  $f$2(p);\n"
               "}\n"
-              "func $f$1(self: *S): void {\n"
+              "func $f$2(self: *S): void {\n"
               "  var x: i32 = 1i32;\n"
               "}\n",
               5,
@@ -144,14 +145,14 @@ TEST(PassN4GoldenTest, MethodWithExtraArgsKeepsArgOrder) {
               "struct S {\n"
               "  v: bool;\n"
               "}\n"
-              "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+              "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
               "struct $closure$1 {\n"
               "  $callee: func (*$closure$1, S) -> void;\n"
               "}\n"
-              "func $f$2($env: *$closure$1, s: S): void {\n"
-              "  $f$1(s.&, 2);\n"
+              "func $f$1($env: *$closure$1, s: S): void {\n"
+              "  $f$2(s.&, 2);\n"
               "}\n"
-              "func $f$1(self: *S, k: i32): void {\n"
+              "func $f$2(self: *S, k: i32): void {\n"
               "  var x: i32 = k;\n"
               "}\n",
               5,
@@ -196,15 +197,15 @@ TEST(PassN4IdempotentTest, RerunKeepsSameText) {
   const char *expect = "struct S {\n"
                        "  v: bool;\n"
                        "}\n"
-                       "var $f$2: $closure$1 = .$closure$1{$callee = $f$2};\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
                        "struct $closure$1 {\n"
                        "  $callee: func (*$closure$1) -> void;\n"
                        "}\n"
-                       "func $f$2($env: *$closure$1): void {\n"
+                       "func $f$1($env: *$closure$1): void {\n"
                        "  var s: S = .S{v = true};\n"
-                       "  $f$1(s.&);\n"
+                       "  $f$2(s.&);\n"
                        "}\n"
-                       "func $f$1(self: *S): void {\n"
+                       "func $f$2(self: *S): void {\n"
                        "  var x: i32 = 1i32;\n"
                        "}\n";
   for (int round = 0; round < 2; round++) {

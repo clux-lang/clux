@@ -93,6 +93,42 @@ TEST(PassOutputTest, FuncIdLeavesResolvedToOriginalName) {
 
 /* ---- 带错守卫 ---- */
 
+/* comptime 折叠 + 泛型物化的输出期形态：折叠字面量（3i32）与物化
+   实例名叶（Pair$i32）文本经 mount_arena 跨 pass 存活（phase_a 产树
+   arena 链交替即销毁，树上 loc 借用文本不可落 pass arena——乱码
+   回归锚点），final 树与产物两态一致。 */
+TEST(PassOutputTest, ComptimeFoldAndGenericMaterializationGolden) {
+  golden_env_t env;
+  golden_env_create(&env);
+  node_t *ast = po_parse(&env,
+                         "comptime var LIMIT = 3;\n"
+                         "type Pair[T] = [2]T;\n"
+                         "var p: Pair[i32] = .{ 1, 2 };\n"
+                         "var use = LIMIT;\n");
+  ASSERT_NE(ast, nullptr);
+  node_t *final = pipeline_run(env.sema, ast);
+  ASSERT_NE(final, nullptr);
+  static const char *kExpected = "var p: Pair$i32 = .nonamed$1{1, 2};\n"
+                                 "var use: i32 = 3i32;\n"
+                                 "type Pair$i32 = [2]i32;\n"
+                                 "struct nonamed$1 {\n"
+                                 "}\n";
+  string_t *final_text = node_unparse(final, env.a, nullptr);
+  ASSERT_NE(final_text, nullptr);
+  EXPECT_STREQ(string_get_data(final_text), kExpected);
+  delete_string(&final_text);
+  program_t *program = pipeline_output(env.sema, final);
+  ASSERT_NE(program, nullptr);
+  node_t *decls = program_get_decls(program);
+  ASSERT_NE(decls, nullptr);
+  string_t *text = node_unparse(decls, env.a, nullptr);
+  ASSERT_NE(text, nullptr);
+  EXPECT_STREQ(string_get_data(text), kExpected);
+  delete_string(&text);
+  delete_program(&program);
+  golden_env_destroy(&env);
+}
+
 /* 检查期诊断中止管线（final=NULL + has_error）→ 输出期拒绝产出坏树。 */
 TEST(PassOutputTest, RejectsOutputAfterFailedPipeline) {
   golden_env_t env;

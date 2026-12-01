@@ -9,9 +9,14 @@
      T4 实例名与内部合成名，跳过）；键为结构化路径键（帧前缀+名，
      块帧带单调序号消歧——同源码 → 同键 → 同 id）；无体前向声明壳
      未 seal 不挂载（引用点保持原名，与输出期展示名天然一致）；
-   - CALL callee 裸名按作用域栈解析命中函数绑定 → 换 id 叶；命中
-     变量遮蔽/未命中/synthetic 名 → 不动（未命中的合法场景 = 前向
-     声明引用，原名与输出期展示名一致）；
+   - 值位置函数名引用固化（T12 修①，镜像 phase_c 值/类型双通道分
+     派）：CALL callee 及全部值位置裸名叶按作用域栈解析命中函数绑定
+     → 换 id 叶；命中变量/形参/捕获遮蔽绑定/未命中/synthetic 名 →
+     不动（未命中的合法场景 = 前向声明引用，原名与输出期展示名一
+     致）；类型位置零改写（5.12 规则 1 同层同名不同种类合法）；成
+     员访问 "."/"::" 右侧为成员名不改写；switch patterns/泛型参数
+     /未收编装饰器保守不动（漏改由 phase_c 显式报错暴露，误改静默
+     破坏 N2/N3 前置，宁漏勿误）；
    - struct 帧（T9，N4 调用点固化路线 A）：STMT_STRUCT push 帧
      prefix=struct 名 → 方法键带类型限定 "S.m"（跨类型同名方法不
      撞 id）；成员调用 s.m(args) 在此固化——check-1 类型表对原树
@@ -35,17 +40,40 @@
 #include "engine/qualifier.h"
 #include "engine/struct.h"
 #include "engine/type.h"
+#include "parser/node_assign.h"
 #include "parser/node_binary.h"
+#include "parser/node_builtin.h"
 #include "parser/node_call.h"
 #include "parser/node_construct.h"
+#include "parser/node_construct_field.h"
 #include "parser/node_func_capture.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
+#include "parser/node_func_type.h"
+#include "parser/node_group.h"
+#include "parser/node_rest.h"
+#include "parser/node_slice.h"
+#include "parser/node_stmt_assert.h"
+#include "parser/node_stmt_defer.h"
+#include "parser/node_stmt_do_while.h"
+#include "parser/node_stmt_expr.h"
+#include "parser/node_stmt_for.h"
+#include "parser/node_stmt_foreach.h"
 #include "parser/node_stmt_func.h"
+#include "parser/node_stmt_if.h"
+#include "parser/node_stmt_return.h"
+#include "parser/node_stmt_static_assert.h"
 #include "parser/node_stmt_struct.h"
+#include "parser/node_stmt_switch.h"
+#include "parser/node_stmt_type.h"
 #include "parser/node_stmt_var.h"
+#include "parser/node_stmt_while.h"
 #include "parser/node_struct_decl.h"
+#include "parser/node_subscript.h"
 #include "parser/node_symbol.h"
+#include "parser/node_switch_branch.h"
+#include "parser/node_ternary.h"
+#include "parser/node_tuple.h"
 
 /* 帧绑定：name 为作用域内可见名（pass arena 持有）；func_id 非空
    = 函数定义绑定（callee 解析命中即换 id 叶），NULL = 变量/形参
@@ -176,6 +204,12 @@ static const char *mnt_resolve(mnt_env_t *m, const char *name) {
 }
 
 static int mnt_visit(mnt_env_t *m, node_t *node);
+static void mnt_fix_member_call(mnt_env_t *m, node_t *node);
+static node_t *mnt_value(mnt_env_t *m, node_t *node);
+static void mnt_type(mnt_env_t *m, node_t *node);
+static int mnt_stmt(mnt_env_t *m, node_t *node);
+static int
+mnt_register_shadow(mnt_env_t *m, node_t *captures, node_t *params);
 
 static int mnt_visit_children(mnt_env_t *m, node_t *node) {
   size_t count = vec_get_size(node_get_children(node));
@@ -207,30 +241,467 @@ static int mnt_is_plain_name(mnt_env_t *m, node_t *leaf) {
   return plain;
 }
 
-/* CALL callee 裸名改写：命中函数绑定换 id 叶，其余不动。 */
-static void mnt_rewrite_callee(mnt_env_t *m, node_t *node) {
-  node_t *callee = call_node_get_callee(node);
-  if (!callee || !mnt_is_name_form(callee)) {
-    return;
+/* 值位置名字叶改写：命中函数绑定（func_id 非空）换 id 叶；命中遮蔽
+   绑定（变量/形参/捕获）/未命中（前向声明引用）/合成名（$）不动。
+   返回替换叶，NULL = 保持原叶。 */
+static node_t *mnt_value_leaf(mnt_env_t *m, node_t *leaf) {
+  if (!mnt_is_plain_name(m, leaf)) {
+    return NULL;
   }
-  char *text = mnt_leaf_text(m, callee);
+  char *text = mnt_leaf_text(m, leaf);
   if (!text) {
     m->failed = 1;
+    return NULL;
+  }
+  const char *id = mnt_resolve(m, text);
+  allocator_free(m->scratch, (void **)&text);
+  if (!id) {
+    return NULL;
+  }
+  node_t *rep = pa_ident_leaf(m->ctx, m->channel, id, node_get_location(leaf));
+  if (!rep) {
+    m->failed = 1;
+  }
+  return rep;
+}
+
+/* 父节点槽位值位置遍历：替换叶写回槽位，其余保持。 */
+static void mnt_value_slot(mnt_env_t *m, node_t *parent, size_t slot) {
+  node_t *rep = mnt_value(m, node_get_child(parent, slot));
+  if (rep) {
+    node_set_child(parent, slot, rep);
+  }
+}
+
+/* 形参列表分槽：TYPE 走类型位置（不改写），DEFAULT 走值位置，跳过
+   NAME。 */
+static void mnt_params(mnt_env_t *m, node_t *params) {
+  if (!params || node_get_kind(params) != CLUX_NODE_FUNC_PARAMS) {
     return;
   }
-  if (strchr(text, '$') == NULL) {
-    const char *id = mnt_resolve(m, text);
-    if (id) {
-      node_t *leaf =
-          pa_ident_leaf(m->ctx, m->channel, id, node_get_location(callee));
-      if (!leaf) {
-        m->failed = 1;
-      } else {
-        call_node_set_callee(node, leaf);
+  size_t count = func_params_node_get_param_count(params);
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *param = func_params_node_get_param(params, idx);
+    if (!param || node_get_kind(param) != CLUX_NODE_FUNC_PARAM) {
+      continue;
+    }
+    mnt_type(m, func_param_node_get_type(param));
+    mnt_value_slot(m, param, CLUX_FUNC_PARAM_DEFAULT);
+  }
+}
+
+/* 捕获表类型槽（FUNC_PARAMS 容错形态与 phase_c 同构展开）。 */
+static void mnt_capture_types(mnt_env_t *m, node_t *captures) {
+  if (!captures) {
+    return;
+  }
+  vec_t *children = node_get_children(captures);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    node_t *child = (node_t *)vec_get(children, idx);
+    if (!child) {
+      continue;
+    }
+    if (node_get_kind(child) == CLUX_NODE_FUNC_CAPTURE) {
+      mnt_type(m, func_capture_node_get_type(child));
+    } else if (node_get_kind(child) == CLUX_NODE_FUNC_PARAMS) {
+      mnt_params(m, child);
+    }
+  }
+}
+
+/* 类型位置表达式遍历：零改写（5.12 规则 1——同层同名不同种类合法，
+   struct S 与 func S 共存时 var x: S 的 S 不得误换）。唯一处理点 =
+   func 类型形参 DEFAULT 属值位置。 */
+static void mnt_type(mnt_env_t *m, node_t *node) {
+  if (!node) {
+    return;
+  }
+  switch (node_get_kind(node)) {
+  case CLUX_NODE_EXPR_BINARY:
+    mnt_type(m, binary_node_get_left(node));
+    mnt_type(m, binary_node_get_right(node));
+    return;
+  case CLUX_NODE_EXPR_SUBSCRIPT:
+    /* 泛型实例化 T[N]/数组 [N]T 形态（含 TYPE 参数）。 */
+    mnt_type(m, subscript_node_get_base(node));
+    {
+      size_t count = subscript_node_get_arg_count(node);
+      for (size_t idx = 0; idx < count; idx++) {
+        mnt_type(m, subscript_node_get_arg(node, idx));
+      }
+    }
+    return;
+  case CLUX_NODE_EXPR_TUPLE: {
+    size_t count = tuple_node_get_elem_count(node);
+    for (size_t idx = 0; idx < count; idx++) {
+      mnt_type(m, tuple_node_get_elem(node, idx));
+    }
+    return;
+  }
+  case CLUX_NODE_EXPR_GROUP:
+    mnt_type(m, group_node_get_expr(node));
+    return;
+  case CLUX_NODE_EXPR_FUNC_TYPE:
+    mnt_capture_types(m, func_type_node_get_captures(node));
+    mnt_params(m, func_type_node_get_params(node));
+    mnt_type(m, func_type_node_get_return(node));
+    return;
+  default:
+    return;
+  }
+}
+
+/* 值位置表达式遍历（mnt_visit 的表达式半边，镜像 phase_c pc_walk_value
+   分派）：名字叶按作用域栈解析命中函数绑定换 id 叶；容器改子槽返回
+   NULL、名字叶返回替换叶。"."/"::" 右侧为成员名（字段/成员访问）非
+   引用点不改写；CALL 入口先过 mnt_fix_member_call（嵌套调用同规）。 */
+static node_t *mnt_value(mnt_env_t *m, node_t *node) {
+  if (!node) {
+    return NULL;
+  }
+  switch (node_get_kind(node)) {
+  case CLUX_NODE_SYMBOL:
+  case CLUX_NODE_LITERAL_IDENTIFIER:
+    return mnt_value_leaf(m, node);
+  case CLUX_NODE_EXPR_ASSIGN:
+    mnt_value_slot(m, node, CLUX_EXPR_ASSIGN_LEFT);
+    mnt_value_slot(m, node, CLUX_EXPR_ASSIGN_VALUE);
+    return NULL;
+  case CLUX_NODE_EXPR_BINARY: {
+    /* 成员访问 binary 右侧不改写：字段/属性名（func 值字段的
+       s.cb(...) 场景字段名与模块级函数同名时误换即破坏分派）。 */
+    node_t *symbol = binary_node_get_symbol(node);
+    char *op = symbol ? mnt_leaf_text(m, symbol) : NULL;
+    if (symbol && !op) {
+      m->failed = 1;
+      return NULL;
+    }
+    int member = op && (strcmp(op, ".") == 0 || strcmp(op, "::") == 0);
+    allocator_free(m->scratch, (void **)&op);
+    mnt_value_slot(m, node, CLUX_EXPR_BINARY_LEFT);
+    if (!member) {
+      mnt_value_slot(m, node, CLUX_EXPR_BINARY_RIGHT);
+    }
+    return NULL;
+  }
+  case CLUX_NODE_EXPR_TERNARY:
+    mnt_value_slot(m, node, CLUX_EXPR_TERNARY_CONDITION);
+    mnt_value_slot(m, node, CLUX_EXPR_TERNARY_THEN);
+    mnt_value_slot(m, node, CLUX_EXPR_TERNARY_ELSE);
+    return NULL;
+  case CLUX_NODE_EXPR_CALL:
+    mnt_fix_member_call(m, node);
+    if (m->failed) {
+      return NULL;
+    }
+    mnt_value_slot(m, node, CLUX_EXPR_CALL_CALLEE);
+    {
+      size_t count = call_node_get_arg_count(node);
+      for (size_t idx = 0; idx < count; idx++) {
+        node_t *rep = mnt_value(m, call_node_get_arg(node, idx));
+        if (rep) {
+          node_set_child(node, CLUX_EXPR_CALL_FIRST_ARG + idx, rep);
+        }
+      }
+    }
+    return NULL;
+  case CLUX_NODE_EXPR_SUBSCRIPT:
+    mnt_value_slot(m, node, CLUX_EXPR_SUBSCRIPT_BASE);
+    {
+      size_t count = subscript_node_get_arg_count(node);
+      for (size_t idx = 0; idx < count; idx++) {
+        node_t *rep = mnt_value(m, subscript_node_get_arg(node, idx));
+        if (rep) {
+          node_set_child(node, CLUX_EXPR_SUBSCRIPT_FIRST_ARG + idx, rep);
+        }
+      }
+    }
+    return NULL;
+  case CLUX_NODE_EXPR_SLICE:
+    mnt_value_slot(m, node, CLUX_EXPR_SLICE_BASE);
+    mnt_value_slot(m, node, CLUX_EXPR_SLICE_LO);
+    mnt_value_slot(m, node, CLUX_EXPR_SLICE_HI);
+    return NULL;
+  case CLUX_NODE_EXPR_GROUP:
+    mnt_value_slot(m, node, CLUX_EXPR_GROUP_EXPR);
+    return NULL;
+  case CLUX_NODE_EXPR_REST:
+    mnt_value_slot(m, node, CLUX_EXPR_REST_EXPR);
+    return NULL;
+  case CLUX_NODE_EXPR_TUPLE: {
+    size_t count = tuple_node_get_elem_count(node);
+    for (size_t idx = 0; idx < count; idx++) {
+      node_t *rep = mnt_value(m, tuple_node_get_elem(node, idx));
+      if (rep) {
+        node_set_child(node, idx, rep);
+      }
+    }
+    return NULL;
+  }
+  case CLUX_NODE_EXPR_CONSTRUCT:
+    mnt_type(m, construct_node_get_type(node));
+    {
+      size_t count = construct_node_get_elem_count(node);
+      for (size_t idx = 0; idx < count; idx++) {
+        node_t *elem = construct_node_get_elem(node, idx);
+        /* CONSTRUCT_FIELD 的 NAME 是字段名（非引用），只走 VALUE。 */
+        if (elem && node_get_kind(elem) == CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
+          mnt_value_slot(m, elem, CLUX_EXPR_CONSTRUCT_FIELD_VALUE);
+        } else {
+          node_t *rep = mnt_value(m, elem);
+          if (rep) {
+            node_set_child(node, CLUX_EXPR_CONSTRUCT_FIRST_ELEM + idx, rep);
+          }
+        }
+      }
+    }
+    return NULL;
+  case CLUX_NODE_EXPR_BUILTIN:
+    /* NAME 是内建指令名（#typeof 等），非引用。 */
+    {
+      size_t count = builtin_node_get_arg_count(node);
+      for (size_t idx = 0; idx < count; idx++) {
+        node_t *rep = mnt_value(m, builtin_node_get_arg(node, idx));
+        if (rep) {
+          node_set_child(node, CLUX_EXPR_BUILTIN_FIRST_ARG + idx, rep);
+        }
+      }
+    }
+    return NULL;
+  case CLUX_NODE_EXPR_FUNC_DECL: {
+    /* 匿名函数值：换帧（前缀继承外层——嵌套具名函数键空间与旧通道
+     一致）+ 捕获/形参遮蔽注册 + 签名分槽 + 体递归。 */
+    node_t *captures = func_decl_node_get_captures(node);
+    node_t *params = func_decl_node_get_params(node);
+    mnt_frame_t *outer = mnt_top_frame(m);
+    if (mnt_push_frame(m, outer ? outer->prefix : "") != 0) {
+      m->failed = 1;
+      return NULL;
+    }
+    if (mnt_register_shadow(m, captures, params) != 0) {
+      mnt_pop_frame(m);
+      m->failed = 1;
+      return NULL;
+    }
+    mnt_capture_types(m, captures);
+    mnt_params(m, params);
+    mnt_type(m, func_decl_node_get_return(node));
+    int rc = mnt_visit(m, func_decl_node_get_body(node));
+    mnt_pop_frame(m);
+    if (rc != 0) {
+      m->failed = 1;
+    }
+    return NULL;
+  }
+  default:
+    return NULL; /* 声明表达式等异常形态：语义期已报，保守不动 */
+  }
+}
+
+/* 捕获名/形参名登记为当前帧遮蔽绑定——同名函数被内层捕获/形参遮蔽
+   时引用不改写（N2 条目/捕获文本匹配正确性的前置）。仅用户源码名
+   （$ 合成名跳过）。容器容错形态与 pc_register_captures 同构。 */
+static int
+mnt_register_capture_names(mnt_env_t *m, node_t *captures) {
+  if (!captures) {
+    return 0;
+  }
+  vec_t *children = node_get_children(captures);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    node_t *child = (node_t *)vec_get(children, idx);
+    if (!child) {
+      continue;
+    }
+    node_t *name_node = NULL;
+    if (node_get_kind(child) == CLUX_NODE_FUNC_CAPTURE) {
+      name_node = func_capture_node_get_name(child);
+    } else if (node_get_kind(child) == CLUX_NODE_FUNC_PARAMS) {
+      for (size_t pidx = 0;
+           pidx < func_params_node_get_param_count(child); pidx++) {
+        node_t *param = func_params_node_get_param(child, pidx);
+        node_t *pname = param ? func_param_node_get_name(param) : NULL;
+        if (pname && mnt_is_name_form(pname)) {
+          char *text = mnt_leaf_text(m, pname);
+          if (!text) {
+            return -1;
+          }
+          int plain = strchr(text, '$') == NULL;
+          int rc = plain ? mnt_register(m, text, NULL) : 0;
+          allocator_free(m->scratch, (void **)&text);
+          if (rc != 0) {
+            return -1;
+          }
+        }
+      }
+      continue;
+    }
+    if (name_node && mnt_is_name_form(name_node)) {
+      char *text = mnt_leaf_text(m, name_node);
+      if (!text) {
+        return -1;
+      }
+      int plain = strchr(text, '$') == NULL;
+      int rc = plain ? mnt_register(m, text, NULL) : 0;
+      allocator_free(m->scratch, (void **)&text);
+      if (rc != 0) {
+        return -1;
       }
     }
   }
-  allocator_free(m->scratch, (void **)&text);
+  return 0;
+}
+
+/* 具名/匿名函数共用的形参名遮蔽注册。 */
+static int mnt_register_param_names(mnt_env_t *m, node_t *params) {
+  for (size_t idx = 0;
+       params && idx < func_params_node_get_param_count(params); idx++) {
+    node_t *param = func_params_node_get_param(params, idx);
+    node_t *name_node = param ? func_param_node_get_name(param) : NULL;
+    if (name_node && mnt_is_name_form(name_node)) {
+      char *text = mnt_leaf_text(m, name_node);
+      if (!text) {
+        return -1;
+      }
+      int plain = strchr(text, '$') == NULL;
+      int rc = plain ? mnt_register(m, text, NULL) : 0;
+      allocator_free(m->scratch, (void **)&text);
+      if (rc != 0) {
+        return -1;
+      }
+    }
+  }
+  return 0;
+}
+
+static int mnt_register_shadow(mnt_env_t *m, node_t *captures, node_t *params) {
+  if (mnt_register_capture_names(m, captures) != 0 ||
+      mnt_register_param_names(m, params) != 0) {
+    return -1;
+  }
+  return 0;
+}
+
+/* 语句分槽遍历（mnt_visit 的语句半边，镜像 phase_c pc_walk_stmt 分派
+   表——不携带 DFA）：条件/表达式走值位置，类型标注走类型位置，嵌套
+   语句递归 mnt_visit（块/func/var 帧语义保留）。switch patterns 是
+   模式形态（enum variant 引用非值引用）不改写；声明形态（struct/
+   enum/union/interface/extern 等保守 child 遍历不改写——漏改由
+   phase_c 显式报错暴露，误改静默破坏 N2/N3，宁漏勿误）。 */
+static int mnt_stmt(mnt_env_t *m, node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  switch (node_get_kind(node)) {
+  case CLUX_NODE_STMT_EXPR:
+    mnt_value_slot(m, node, CLUX_STMT_EXPR_EXPR);
+    break;
+  case CLUX_NODE_STMT_RETURN:
+    mnt_value_slot(m, node, CLUX_STMT_RETURN_VALUE);
+    break;
+  case CLUX_NODE_STMT_IF:
+    mnt_value_slot(m, node, CLUX_STMT_IF_CONDITION);
+    if (mnt_visit(m, node_get_child(node, CLUX_STMT_IF_THEN)) != 0) {
+      return -1;
+    }
+    return mnt_visit(m, node_get_child(node, CLUX_STMT_IF_ELSE));
+  case CLUX_NODE_STMT_WHILE:
+    mnt_value_slot(m, node, CLUX_STMT_WHILE_CONDITION);
+    return mnt_visit(m, node_get_child(node, CLUX_STMT_WHILE_BODY));
+  case CLUX_NODE_STMT_DO_WHILE:
+    if (mnt_visit(m, node_get_child(node, CLUX_STMT_DO_WHILE_BODY)) != 0) {
+      return -1;
+    }
+    mnt_value_slot(m, node, CLUX_STMT_DO_WHILE_CONDITION);
+    break;
+  case CLUX_NODE_STMT_FOR: {
+    node_t *init = node_get_child(node, CLUX_STMT_FOR_INIT);
+    if (init) {
+      if (node_get_kind(init) == CLUX_NODE_STMT_VAR) {
+        if (mnt_visit(m, init) != 0) {
+          return -1;
+        }
+      } else {
+        mnt_value(m, init);
+      }
+    }
+    mnt_value_slot(m, node, CLUX_STMT_FOR_CONDITION);
+    mnt_value_slot(m, node, CLUX_STMT_FOR_UPDATE);
+    return mnt_visit(m, node_get_child(node, CLUX_STMT_FOR_BODY));
+  }
+  case CLUX_NODE_STMT_SWITCH: {
+    mnt_value_slot(m, node, CLUX_STMT_SWITCH_VALUE);
+    node_t *branches = node_get_child(node, CLUX_STMT_SWITCH_BODY);
+    size_t count =
+        branches ? switch_branches_node_get_branch_count(branches) : 0;
+    for (size_t idx = 0; idx < count; idx++) {
+      node_t *branch = switch_branches_node_get_branch(branches, idx);
+      /* patterns 不改写（模式形态非值引用）。 */
+      if (mnt_visit(m, branch ? switch_branch_node_get_body(branch) : NULL) !=
+          0) {
+        return -1;
+      }
+    }
+    break;
+  }
+  case CLUX_NODE_STMT_ASSERT:
+    mnt_value_slot(m, node, CLUX_STMT_ASSERT_CONDITION);
+    break;
+  case CLUX_NODE_STMT_STATIC_ASSERT:
+    mnt_value_slot(m, node, CLUX_STMT_STATIC_ASSERT_CONDITION);
+    break;
+  case CLUX_NODE_STMT_TYPE:
+    /* 别名值是类型表达式：类型位置零改写。 */
+    mnt_type(m, stmt_type_node_get_value(node));
+    break;
+  case CLUX_NODE_STMT_FOREACH: {
+    /* 迭代名遮蔽：iterable 之后注册（声名作用于体），帧内登记防泄漏
+       污染后续语句解析。 */
+    if (mnt_push_frame(m, mnt_top_frame(m) ? mnt_top_frame(m)->prefix : "") !=
+        0) {
+      return -1;
+    }
+    mnt_value_slot(m, node, CLUX_STMT_FOREACH_ITERABLE);
+    node_t *iter_name = stmt_foreach_node_get_name(node);
+    if (iter_name && mnt_is_name_form(iter_name)) {
+      char *text = mnt_leaf_text(m, iter_name);
+      if (!text) {
+        mnt_pop_frame(m);
+        return -1;
+      }
+      int plain = strchr(text, '$') == NULL;
+      int rc = plain ? mnt_register(m, text, NULL) : 0;
+      allocator_free(m->scratch, (void **)&text);
+      if (rc != 0) {
+        mnt_pop_frame(m);
+        return -1;
+      }
+    }
+    mnt_type(m, stmt_foreach_node_get_type(node));
+    int rc = mnt_visit(m, node_get_child(node, CLUX_STMT_FOREACH_BODY));
+    mnt_pop_frame(m);
+    return rc;
+  }
+  case CLUX_NODE_STMT_DEFER: {
+    /* 捕获名遮蔽 + 帧：体内捕获名引用不误命中外层函数绑定（N1/N2
+       捕获文本匹配前置）。 */
+    if (mnt_push_frame(m, mnt_top_frame(m) ? mnt_top_frame(m)->prefix : "") !=
+        0) {
+      return -1;
+    }
+    int rc = mnt_register_capture_names(
+        m, node_get_child(node, CLUX_STMT_DEFER_CAPTURES));
+    if (rc == 0) {
+      rc = mnt_visit(m, node_get_child(node, CLUX_STMT_DEFER_BODY));
+    }
+    mnt_pop_frame(m);
+    return rc;
+  }
+  default:
+    /* struct/enum/union/interface/extern 等声明形态：保守 child 遍历
+       （方法体经 STMT_FUNC 正常分派）。 */
+    return mnt_visit_children(m, node);
+  }
+  return m->failed ? -1 : 0;
 }
 
 /* SYMBOL 叶（pa_ident_leaf 同款通道协议，kind 换 SYMBOL）：文本进
@@ -358,6 +829,36 @@ static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
   vec_insert(node_get_children(node), CLUX_EXPR_CALL_FIRST_ARG, self_arg);
 }
 
+/* 尾部剥数值类型后缀（T12 切换批自 render.c 迁入——check1/N5 字面量
+   类型判别与 mount 回填共用；与 parser/literal.c 同一白名单，exec 侧
+   是 static 不可复用）。返回后缀静态串或 NULL，*num_len 写数字部分
+   长度。 */
+const char *
+sema_render_strip_suffix(const char *text, size_t len, size_t *num_len) {
+  static const char *suffixes[] = {"isize",
+                                   "usize",
+                                   "i8",
+                                   "i16",
+                                   "i32",
+                                   "i64",
+                                   "u8",
+                                   "u16",
+                                   "u32",
+                                   "u64",
+                                   "f32",
+                                   "f64",
+                                   NULL};
+  for (size_t idx = 0; suffixes[idx] != NULL; idx++) {
+    size_t slen = strlen(suffixes[idx]);
+    if (len > slen && strncmp(text + len - slen, suffixes[idx], slen) == 0) {
+      *num_len = len - slen;
+      return suffixes[idx];
+    }
+  }
+  *num_len = len;
+  return NULL;
+}
+
 /* STMT_VAR TYPE 槽回填（移植 clone.c sema_clone_var_fixup 的守卫与
    分层语义，目标通道换 pass arena id 叶）。 */
 static void mnt_var_fixup(mnt_env_t *m, node_t *stmt, node_t *value) {
@@ -441,7 +942,7 @@ static void mnt_var_fixup(mnt_env_t *m, node_t *stmt, node_t *value) {
 }
 
 static int mnt_visit_var(mnt_env_t *m, node_t *node) {
-  /* 变量名登记为遮蔽绑定（callee 解析时同名函数被遮蔽）。 */
+  /* 变量名登记为遮蔽绑定（引用解析时同名函数被遮蔽）。 */
   node_t *name = stmt_var_node_get_name(node);
   if (name && mnt_is_name_form(name)) {
     char *text = mnt_leaf_text(m, name);
@@ -467,7 +968,18 @@ static int mnt_visit_var(mnt_env_t *m, node_t *node) {
       return -1;
     }
   }
-  return mnt_visit_children(m, node);
+  /* 分槽：TYPE 类型位置零改写；VALUE 值位置固化函数名引用。 */
+  mnt_type(m, type_child);
+  mnt_value_slot(m, node, CLUX_STMT_VAR_VALUE);
+  /* 装饰器子（slot≥6，phase_a 已材质化常态无残留）：保留原 child
+     遍历行为（装饰器 CALL callee 改写与切换前一致）。 */
+  for (size_t idx = (size_t)CLUX_STMT_VAR_FIRST_DECORATOR;
+       idx < vec_get_size(children); idx++) {
+    if (mnt_visit(m, node_get_child(node, idx)) != 0) {
+      return -1;
+    }
+  }
+  return m->failed ? -1 : 0;
 }
 
 static int mnt_visit_func(mnt_env_t *m, node_t *node) {
@@ -517,51 +1029,34 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
     return -1;
   }
   /* 捕获名/形参名登记为体帧遮蔽绑定——同名函数被内层形参/捕获遮蔽时
-     callee 不改写（N2 条目/捕获文本匹配正确性的前置）。仅用户源码名。 */
+     引用不改写（N2 条目/捕获文本匹配正确性的前置）。仅用户源码名。 */
   node_t *captures = func_decl_node_get_captures(decl);
-  for (size_t idx = 0;
-       captures && idx < func_captures_node_get_capture_count(captures);
-       idx++) {
-    node_t *cap = func_captures_node_get_capture(captures, idx);
-    node_t *cap_name = cap ? func_capture_node_get_name(cap) : NULL;
-    if (cap_name && mnt_is_name_form(cap_name)) {
-      text = mnt_leaf_text(m, cap_name);
-      if (!text) {
-        mnt_pop_frame(m);
-        return -1;
-      }
-      int plain = strchr(text, '$') == NULL;
-      if (plain && mnt_register(m, text, NULL) != 0) {
-        allocator_free(m->scratch, (void **)&text);
-        mnt_pop_frame(m);
-        return -1;
-      }
-      allocator_free(m->scratch, (void **)&text);
-    }
-  }
   node_t *params = func_decl_node_get_params(decl);
-  for (size_t idx = 0; params && idx < func_params_node_get_param_count(params);
-       idx++) {
-    node_t *param = func_params_node_get_param(params, idx);
-    node_t *param_name = param ? func_param_node_get_name(param) : NULL;
-    if (param_name && mnt_is_name_form(param_name)) {
-      text = mnt_leaf_text(m, param_name);
-      if (!text) {
-        mnt_pop_frame(m);
-        return -1;
-      }
-      int plain = strchr(text, '$') == NULL;
-      if (plain && mnt_register(m, text, NULL) != 0) {
-        allocator_free(m->scratch, (void **)&text);
-        mnt_pop_frame(m);
-        return -1;
-      }
-      allocator_free(m->scratch, (void **)&text);
+  if (mnt_register_shadow(m, captures, params) != 0) {
+    mnt_pop_frame(m);
+    return -1;
+  }
+  /* 签名分槽：捕获/形参类型槽走类型位置（DEFAULT 值位置）、返回类型
+     类型位置；GENERICS 模板参数不进遍历。 */
+  mnt_capture_types(m, captures);
+  mnt_params(m, params);
+  mnt_type(m, func_decl_node_get_return(decl));
+  rc = mnt_visit(m, func_decl_node_get_body(decl));
+  if (rc != 0) {
+    mnt_pop_frame(m);
+    return -1;
+  }
+  /* STMT_FUNC 装饰器子（slot≥1，本批未收编）：保留原 child 遍历
+     行为（与切换前的 callee 改写一致，收编后随 phase_a 出口消解）。 */
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 1; idx < vec_get_size(children); idx++) {
+    if (mnt_visit(m, node_get_child(node, idx)) != 0) {
+      mnt_pop_frame(m);
+      return -1;
     }
   }
-  rc = mnt_visit_children(m, node);
   mnt_pop_frame(m);
-  return rc;
+  return 0;
 }
 
 static int mnt_visit(mnt_env_t *m, node_t *node) {
@@ -578,11 +1073,9 @@ static int mnt_visit(mnt_env_t *m, node_t *node) {
     if (m->failed) {
       return -1;
     }
-    mnt_rewrite_callee(m, node);
-    if (m->failed) {
-      return -1;
-    }
-    return mnt_visit_children(m, node);
+    /* callee + 实参一体走值位置遍历（嵌套调用递归同规）。 */
+    mnt_value(m, node);
+    return m->failed ? -1 : 0;
   case CLUX_NODE_STMT_STRUCT: {
     /* struct 帧（T9）：prefix=struct 名 → 方法键 "S.m" 带类型限定，
        跨类型同名方法不撞 id；方法体帧随之嵌套 "S.m.<inner>"。无名/
@@ -626,7 +1119,7 @@ static int mnt_visit(mnt_env_t *m, node_t *node) {
     return rc;
   }
   default:
-    return mnt_visit_children(m, node);
+    return mnt_stmt(m, node);
   }
 }
 
@@ -653,6 +1146,49 @@ int phase_a_mount_ids(pass_ctx_t *ctx, node_t *tree) {
     clux_context_diag(
         ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
     return -1;
+  }
+  /* 模块级函数预登记（5.14 规则 6 全序可见）：函数定义不问源码序对
+     全模块可见，源码序注册会让先 walk 的函数体漏解析后置定义的调用点
+     （callee 保持用户文本，与 phase_c 按 id 登记的模块帧相位错位）。
+     先按源码序把全部有体 + plain name 的模块级函数以同名键取号并登记
+     进模块帧，再进树 walk：id 取号顺序与逐定义 walk 一致（同键恒同
+     id，mnt_visit_func 的重复注册幂等）；无体前向声明壳不预登记（与
+     挂载跳过条件一致，引用点文本由检查期模块帧声明条目兜住）。 */
+  {
+    vec_t *tops = node_get_children(tree);
+    for (size_t idx = 0; idx < vec_get_size(tops); idx++) {
+      node_t *stmt = node_get_child(tree, idx);
+      if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_FUNC) {
+        continue;
+      }
+      node_t *decl = stmt_func_node_get_func_decl(stmt);
+      node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
+      node_t *body = decl ? func_decl_node_get_body(decl) : NULL;
+      if (!name || !body || !mnt_is_plain_name(&env, name)) {
+        continue;
+      }
+      char *text = mnt_leaf_text(&env, name);
+      if (!text) {
+        mnt_pop_frame(&env);
+        clux_context_diag(
+            ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+        return -1;
+      }
+      char *key = mnt_join_key(&env, "", text);
+      if (key) {
+        const char *id = sema_fixpoint_func_id(env.fp, key);
+        if (id && mnt_register(&env, text, id) != 0) {
+          key = NULL;
+        }
+      }
+      allocator_free(env.scratch, (void **)&text);
+      if (!key) {
+        mnt_pop_frame(&env);
+        clux_context_diag(
+            ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+        return -1;
+      }
+    }
   }
   int rc = mnt_visit(&env, tree);
   mnt_pop_frame(&env);
