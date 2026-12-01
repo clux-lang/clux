@@ -11,7 +11,16 @@
      未 seal 不挂载（引用点保持原名，与输出期展示名天然一致）；
    - CALL callee 裸名按作用域栈解析命中函数绑定 → 换 id 叶；命中
      变量遮蔽/未命中/synthetic 名 → 不动（未命中的合法场景 = 前向
-     声明引用，原名与输出期展示名一致）。
+     声明引用，原名与输出期展示名一致）；
+   - struct 帧（T9，N4 调用点固化路线 A）：STMT_STRUCT push 帧
+     prefix=struct 名 → 方法键带类型限定 "S.m"（跨类型同名方法不
+     撞 id）；成员调用 s.m(args) 在此固化——check-1 类型表对原树
+     有效（克隆链断绝后 N4 内无法判定，故前移），receiver 类型
+     unwrap（指针取 base）为 STRUCT 且名字在 method 名单（check-1
+     已 install 三表）时改写为普通调用：callee 换方法 id 叶（同
+     "S.m" 键幂等取号）、receiver 前置首参（值接收者包 .& 后缀
+     binary，指针原样——exec_member_call 同判据）；func 值字段
+     调用/非 struct 接收者/"::" 命名空间形态不走本糖，保持原样。
    id 叶形态沿 pa_ident_leaf：文本进 sema mount_arena（树上 loc
    offset 指向该文本，pass arena 在链交替中被销毁，须跨 pass 存活
    至输出期）、synthetic loc、unparse 按区间原文输出、check '$'
@@ -22,13 +31,21 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "engine/ptr.h"
+#include "engine/qualifier.h"
+#include "engine/struct.h"
+#include "engine/type.h"
+#include "parser/node_binary.h"
 #include "parser/node_call.h"
 #include "parser/node_construct.h"
 #include "parser/node_func_capture.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
 #include "parser/node_stmt_func.h"
+#include "parser/node_stmt_struct.h"
 #include "parser/node_stmt_var.h"
+#include "parser/node_struct_decl.h"
+#include "parser/node_symbol.h"
 
 /* 帧绑定：name 为作用域内可见名（pass arena 持有）；func_id 非空
    = 函数定义绑定（callee 解析命中即换 id 叶），NULL = 变量/形参
@@ -214,6 +231,131 @@ static void mnt_rewrite_callee(mnt_env_t *m, node_t *node) {
     }
   }
   allocator_free(m->scratch, (void **)&text);
+}
+
+/* SYMBOL 叶（pa_ident_leaf 同款通道协议，kind 换 SYMBOL）：文本进
+   sema mount_arena（树上 loc 借用跨 pass 存活）+ synthetic loc。
+   返回 NULL = 分配失败。 */
+static node_t *
+mnt_symbol_leaf(mnt_env_t *m, const char *text, const location_t *ref) {
+  pass_arena_t *text_arena = (m->ctx->sema && m->ctx->sema->mount_arena)
+                                 ? m->ctx->sema->mount_arena
+                                 : m->ctx->arena;
+  size_t len = strlen(text);
+  char *owned = pass_arena_alloc(text_arena, len + 1);
+  node_t *node = owned ? create_symbol_node(m->channel) : NULL;
+  if (!owned || !node) {
+    if (node) {
+      delete_node(&node);
+    }
+    return NULL;
+  }
+  memcpy(owned, text, len + 1);
+  location_t loc = *ref;
+  loc.begin.offset = owned;
+  loc.end.offset = owned + len;
+  location_mark_synthetic(&loc);
+  node_set_location(node, &loc);
+  return node;
+}
+
+/* 成员方法调用固化（T9 路线 A，N4 前移）：callee 为 "." binary（左
+   receiver、右方法名叶）且 receiver 类型（check-1 结果表，本 pass
+   输入 = phase_a 原树指针有效）unwrap 后为 struct、方法名在 method
+   名单（check-1 已 install 三表）→ 改写为普通调用：callee 换方法
+   id 叶（键 "S.m" 与方法本体挂载键同源，sema_fixpoint_func_id 幂等
+   ——先遇调用点后遇本体同号）、receiver 前置首参。self 形态判据与
+   exec_member_call 对齐：值接收者包 .&（后缀 binary 无右叶），指针
+   接收者原样。非方法形态（func 值字段/attribute/非 struct 接收者/
+   "::" 命名空间/合成方法名）不动——func 值字段调用落通用 callee
+   求值路径，合成名（$）方法随 T4 实例化通道，本体不挂载（plain
+   判定对偶），固化反致调用点与本体脱钩。 */
+static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
+  node_t *callee = call_node_get_callee(node);
+  if (!callee || node_get_kind(callee) != CLUX_NODE_EXPR_BINARY) {
+    return;
+  }
+  node_t *receiver = binary_node_get_left(callee);
+  node_t *symbol = binary_node_get_symbol(callee);
+  node_t *method_ref = binary_node_get_right(callee);
+  if (!receiver || !symbol ||
+      node_get_kind(method_ref) != CLUX_NODE_LITERAL_IDENTIFIER) {
+    return;
+  }
+  /* 只处理 "."："::" 命名空间访问同形，文本判别。 */
+  char *op = mnt_leaf_text(m, symbol);
+  if (!op) {
+    m->failed = 1;
+    return;
+  }
+  int is_member = strcmp(op, ".") == 0;
+  allocator_free(m->scratch, (void **)&op);
+  if (!is_member) {
+    return;
+  }
+  char *mname = mnt_leaf_text(m, method_ref);
+  if (!mname) {
+    m->failed = 1;
+    return;
+  }
+  if (strchr(mname, '$') != NULL) {
+    allocator_free(m->scratch, (void **)&mname);
+    return; /* 合成方法名：本体不挂载，保持原样 */
+  }
+  /* receiver 类型锚点：qualifier unwrap；指针接收者取 base 作查找
+     通道（argv[0] 形态仍按原 receiver 判定，exec 同构）。 */
+  clux_type_t *type = clux_type_unwrap(sema_get_node_type(m->sema, receiver));
+  int by_ptr = 0;
+  if (type && clux_type_get_kind(type) == CLUX_TYPE_PTR) {
+    by_ptr = 1;
+    type = clux_type_unwrap(clux_type_get_ptr_base(type));
+  }
+  if (!type || clux_type_get_kind(type) != CLUX_TYPE_STRUCT ||
+      !clux_struct_is_method(type, mname)) {
+    allocator_free(m->scratch, (void **)&mname);
+    return; /* func 值字段调用/非 struct 接收者：通用路径 */
+  }
+  const char *struct_name = clux_type_get_name(type);
+  char *key = struct_name ? mnt_join_key(m, struct_name, mname) : NULL;
+  if (!key) {
+    allocator_free(m->scratch, (void **)&mname);
+    m->failed = 1;
+    return;
+  }
+  const char *id = sema_fixpoint_func_id(m->fp, key);
+  allocator_free(m->scratch, (void **)&mname);
+  if (!id) {
+    m->failed = 1;
+    return;
+  }
+  node_t *leaf =
+      pa_ident_leaf(m->ctx, m->channel, id, node_get_location(method_ref));
+  node_t *self_arg = receiver;
+  if (leaf && !by_ptr) {
+    /* 值接收者取址：后缀形态复用 binary（无右叶），符号 ".&"。 */
+    node_t *addr = create_binary_node(m->channel);
+    node_t *sym = mnt_symbol_leaf(m, ".&", node_get_location(receiver));
+    if (addr && sym) {
+      node_set_location(addr, node_get_location(receiver));
+      binary_node_set_left(addr, receiver);
+      binary_node_set_symbol(addr, sym);
+      self_arg = addr;
+    } else {
+      if (addr) {
+        delete_node(&addr);
+      }
+      if (sym) {
+        delete_node(&sym);
+      }
+      leaf = NULL;
+    }
+  }
+  if (!leaf) {
+    m->failed = 1;
+    return;
+  }
+  call_node_set_callee(node, leaf);
+  vec_insert(node_get_children(node), CLUX_EXPR_CALL_FIRST_ARG, self_arg);
 }
 
 /* STMT_VAR TYPE 槽回填（移植 clone.c sema_clone_var_fixup 的守卫与
@@ -432,11 +574,38 @@ static int mnt_visit(mnt_env_t *m, node_t *node) {
   case CLUX_NODE_STMT_VAR:
     return mnt_visit_var(m, node);
   case CLUX_NODE_EXPR_CALL:
+    mnt_fix_member_call(m, node);
+    if (m->failed) {
+      return -1;
+    }
     mnt_rewrite_callee(m, node);
     if (m->failed) {
       return -1;
     }
     return mnt_visit_children(m, node);
+  case CLUX_NODE_STMT_STRUCT: {
+    /* struct 帧（T9）：prefix=struct 名 → 方法键 "S.m" 带类型限定，
+       跨类型同名方法不撞 id；方法体帧随之嵌套 "S.m.<inner>"。无名/
+       非名字形态（不可能出现在合法声明，防御）退化为不 push，行为
+       与旧键形态一致。 */
+    node_t *decl = stmt_struct_node_get_struct_decl(node);
+    node_t *name = decl ? struct_decl_node_get_name(decl) : NULL;
+    if (!name || !mnt_is_name_form(name)) {
+      return mnt_visit_children(m, node);
+    }
+    char *text = mnt_leaf_text(m, name);
+    if (!text) {
+      return -1;
+    }
+    int rc = mnt_push_frame(m, text);
+    allocator_free(m->scratch, (void **)&text);
+    if (rc != 0) {
+      return -1;
+    }
+    rc = mnt_visit_children(m, node);
+    mnt_pop_frame(m);
+    return rc;
+  }
   case CLUX_NODE_STMT_BLOCK: {
     /* 块帧：序号入键路径，同级兄弟块同名函数天然消歧。"#" 不出现在
        标识符中——块前缀与函数名的键空间隔离（模块级块 "#b3" ≠ 函数

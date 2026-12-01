@@ -2393,6 +2393,9 @@ static clux_value_t *check_member_call_value(clux_sema_t *sema, node_t *node) {
   if (!receiver || check_is_opaque_value(receiver)) {
     return NULL; /* 接收者不可演算：整调用降级 */
   }
+  /* 类型结果表锚点：receiver 自身类型（T9 mount 固化消费——按原 receiver
+     形态判定值/指针通道，PTR deref/值取址在固化侧自做）。 */
+  sema_record_node_type(sema, receiver_node, clux_value_get_type(receiver));
   if (!name_node || node_get_kind(name_node) != CLUX_NODE_LITERAL_IDENTIFIER) {
     return NULL; /* 非 name 形态方法名（P9 不硬报） */
   }

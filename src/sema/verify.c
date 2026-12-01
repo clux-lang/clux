@@ -341,6 +341,47 @@ static int verify_n3_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
+/* N4 出口细则（T9，delta-spec 6.7）：全树任意 STRUCT_MEMBERS 直接
+   子级无 STMT_FUNC——struct 方法已全部搬运至模块级（调用点解析在
+   mount 期已固化，树上 callee 为方法 id 叶的普通调用；func 值字段
+   调用（"." callee 残留）不走方法糖，属通用 callee 求值路径，不在
+   本契约内）。N3 之后模块级已无局部 struct，全树扫描兜底（物化
+   实例体同样搬运）。 */
+static int scan_struct_method_residue(node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_STMT_STRUCT) {
+    node_t *decl = stmt_struct_node_get_struct_decl(node);
+    node_t *body = decl ? struct_decl_node_get_body(decl) : NULL;
+    vec_t *children = body ? node_get_children(body) : NULL;
+    for (size_t idx = 0; children && idx < vec_get_size(children); idx++) {
+      node_t *member = (node_t *)vec_get(children, idx);
+      if (member && node_get_kind(member) == CLUX_NODE_STMT_FUNC) {
+        return 1;
+      }
+    }
+  }
+  size_t count = vec_get_size(node_get_children(node));
+  for (size_t idx = 0; idx < count; idx++) {
+    if (scan_struct_method_residue(node_get_child(node, idx))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int verify_n4_exit(node_t *tree) {
+  int root = verify_root_form(tree);
+  if (root != PASS_VERIFY_OK) {
+    return root;
+  }
+  if (scan_struct_method_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  return PASS_VERIFY_OK;
+}
+
 static int verify_phase_a_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
@@ -370,7 +411,7 @@ static const pass_verify_fn g_pass_verify[] = {
     verify_n1_exit,      /* N1: 无 DEFER/FOREACH 语法节点（T6） */
     verify_n2_exit,      /* N2: +闭包仅存 env+callee 平面形态（T7） */
     verify_n3_exit,      /* N3: +模块作用域外无局部类型/函数声明（T8） */
-    verify_root_form,    /* N4: +无 member_call（T9） */
+    verify_n4_exit,      /* N4: +STRUCT_MEMBERS 内无 STMT_FUNC（T9） */
     verify_root_form,    /* N5: +无匿名构造（T9） */
     verify_root_form,    /* 检查期: +名字/类型/DFA 检查零错误（T5/T11） */
     verify_root_form,    /* 输出期: program_t 产物契约（6.5）在
