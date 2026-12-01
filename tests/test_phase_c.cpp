@@ -1,0 +1,290 @@
+/* 检查期 phase_c 专属单测（US202611280001 T11，delta-design 2.1/2.10 +
+   delta-spec 5.10/5.13/6.7 表行 7）。覆盖：
+   - 零变换契约：pass 7 输出与 pass 6 逐字一致（检查期只检不改），
+     含 defer 脱糖形态进检零特判（树上无 STMT_DEFER 残留）；
+   - break/continue 位置检查（帧内 loop_depth 深度）；
+   - DFA：直线 use before assignment、if 两臂合流（两臂都赋才算赋，
+     两臂齐赋后消费为干净路径）、while 体内赋值不提升；
+   - no definition：无体 func 前向声明走 fixpoint 表匹配（声明壳名
+     保原名的完备性通道）、无体 type 前向声明走模块帧 defined 匹配；
+     声明/定义对（5.14 规则 3/4）为干净路径；
+   - never-defined：模块级 var 声明无定义 Phase 3 清扫；声明/定义
+     对补完为干净路径。
+   不在文本用例范围：'$' 声明名（lexer 禁 $ 首字符，用户源码不可达，
+   防御面）、undeclared（phase_a check-1 在 pass 1 已报，phase_c 的
+   pc_reference 是 N 变换后引用面的兜底）。诊断断言：diag 0 为
+   phase_c 首条，runner 失败尾部附 1 条 pipeline aborted 包装——
+   总数 = phase_c 产出数 + 1。 */
+#include "sema_golden.h"
+
+#include <string.h>
+#include <gtest/gtest.h>
+
+/* 跑管线至 last_pass_id 并对产物 unparse；失败（产物 NULL 或解析
+   失败）返回 NULL。parser/text 在 helper 内闭合释放。 */
+static string_t *
+pc_run_unparse(golden_env_t *env, const char *src, int last_pass_id) {
+  parser_t *p = create_parser(env->a, "phase_c.clux", src);
+  EXPECT_NE(p, nullptr);
+  if (!p) {
+    return nullptr;
+  }
+  node_t *ast = parser_read_program(env->a, p);
+  if (!ast) {
+    ADD_FAILURE() << "src=" << src;
+    delete_parser(&p);
+    return nullptr;
+  }
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
+  node_t *out = pipeline_run_upto(env->sema, ast, last_pass_id);
+  string_t *text = out ? node_unparse(out, env->a, nullptr) : nullptr;
+  delete_parser(&p); /* ast 被链消耗、out 归 final arena，均不释放 */
+  return text;
+}
+
+/* 干净路径：管线跑通、零诊断、产物文本可产出。 */
+static void pc_expect_clean(golden_env_t *env, const char *src) {
+  string_t *text = pc_run_unparse(env, src, 7);
+  EXPECT_NE(text, nullptr) << "src=" << src;
+  EXPECT_FALSE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
+  if (text) {
+    delete_string(&text);
+  }
+}
+
+/* 诊断路径：产物 NULL、phase_c 产出 phase_c_count 条诊断（runner 尾部
+   再补 1 条 pipeline aborted 包装），每个期望子串至少命中一条。 */
+static void pc_expect_diag(golden_env_t *env,
+                           const char *src,
+                           size_t phase_c_count,
+                           const char *const *subs,
+                           size_t sub_count) {
+  parser_t *p = create_parser(env->a, "phase_c.clux", src);
+  ASSERT_NE(p, nullptr);
+  node_t *ast = parser_read_program(env->a, p);
+  ASSERT_NE(ast, nullptr) << "src=" << src;
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
+  EXPECT_EQ(pipeline_run_upto(env->sema, ast, 7), nullptr) << "src=" << src;
+  ASSERT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
+  EXPECT_EQ(clux_context_diag_count(env->ctx), phase_c_count + 1)
+      << "src=" << src;
+  for (size_t s = 0; s < sub_count; s++) {
+    bool found = false;
+    for (size_t d = 0; d < clux_context_diag_count(env->ctx) && !found; d++) {
+      string_t *diag = clux_diag_to_string(
+          (clux_diag_t *)clux_context_get_diag(env->ctx, d), env->a);
+      if (diag) {
+        found = strstr(string_get_data(diag), subs[s]) != nullptr;
+        delete_string(&diag);
+      }
+    }
+    EXPECT_TRUE(found) << "expect diag: " << subs[s] << "\nsrc=" << src;
+  }
+  delete_parser(&p);
+}
+
+/* ---- 零变换契约 ---- */
+
+/* pass 7 输出与 pass 6 逐字一致：检查期只检不改（identity 移交，
+   verify 树契约同 N5 出口）。 */
+TEST(PhaseCGoldenTest, CheckPassLeavesTreeUnchanged) {
+  const char *src = "var x = 1;\nfunc f(): void { return; }\n";
+  golden_env_t n5_env;
+  golden_env_create(&n5_env);
+  string_t *n5_text = pc_run_unparse(&n5_env, src, 6);
+  ASSERT_NE(n5_text, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(n5_env.ctx));
+  golden_env_t c_env;
+  golden_env_create(&c_env);
+  string_t *c_text = pc_run_unparse(&c_env, src, 7);
+  ASSERT_NE(c_text, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(c_env.ctx));
+  if (n5_text && c_text) {
+    EXPECT_STREQ(string_get_data(c_text), string_get_data(n5_text))
+        << "phase_c must not alter the N5-exit tree";
+  }
+  delete_string(&c_text);
+  delete_string(&n5_text);
+  golden_env_destroy(&c_env);
+  golden_env_destroy(&n5_env);
+}
+
+/* 全链 golden（pass 1..7）：最简模块 var 经显式化 + 检查期放行，
+   精确文本 + roundtrip（无 $ 合成名，可再解析）。 */
+TEST(PhaseCGoldenTest, ModuleVarExplicitFormSurvivesCheck) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", 7);
+  golden_env_destroy(&env);
+}
+
+/* defer 脱糖形态进检零特判：N1 产物（func 对象 + scope 栈展开）走
+   通用帧 walk，树上无 defer 残留。 */
+TEST(PhaseCGoldenTest, DeferredSugarCheckedWithoutSpecialCase) {
+  golden_env_t env;
+  golden_env_create(&env);
+  string_t *text = pc_run_unparse(&env,
+                                  "func f(): void {\n"
+                                  "  defer { var t = 1; }\n"
+                                  "  var x = 2;\n"
+                                  "  return;\n"
+                                  "}\n",
+                                  7);
+  ASSERT_NE(text, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
+  if (text) {
+    /* N1 产物保留 $defer$N 合成函数名（§1.3 三分法），语法形态
+       "defer {" 不复存在。 */
+    EXPECT_EQ(strstr(string_get_data(text), "defer {"), nullptr)
+        << "N1 must have desugared the defer statement before phase_c";
+    EXPECT_NE(strstr(string_get_data(text), "$defer$1("), nullptr)
+        << "desugared defer call site must survive the check pass";
+    delete_string(&text);
+  }
+  golden_env_destroy(&env);
+}
+
+/* ---- break/continue 位置 ---- */
+
+TEST(PhaseCDiagTest, BreakOutsideLoopReports) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *subs[] = {"break outside of a loop"};
+  pc_expect_diag(&env,
+                 "func f(): void {\n"
+                 "  break;\n"
+                 "}\n",
+                 1,
+                 subs,
+                 1);
+  golden_env_destroy(&env);
+}
+
+TEST(PhaseCDiagTest, ContinueOutsideLoopReports) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *subs[] = {"continue outside of a loop"};
+  pc_expect_diag(&env,
+                 "func f(): void {\n"
+                 "  continue;\n"
+                 "}\n",
+                 1,
+                 subs,
+                 1);
+  golden_env_destroy(&env);
+}
+
+/* 循环内 break/continue 合法（loop_depth 正向路径）。 */
+TEST(PhaseCDiagTest, LoopBreakAndContinueAreClean) {
+  golden_env_t env;
+  golden_env_create(&env);
+  pc_expect_clean(&env,
+                  "func f(c: bool): void {\n"
+                  "  while (c) { break; }\n"
+                  "  while (c) { continue; }\n"
+                  "}\n");
+  golden_env_destroy(&env);
+}
+
+/* ---- DFA：确定性赋值 ---- */
+
+/* 直线 TDZ：未赋值先消费恰报一次（后续补赋值不掩盖消费点）。 */
+TEST(PhaseCDiagTest, UseBeforeAssignmentStraightLine) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *subs[] = {"use before assignment 'x'"};
+  pc_expect_diag(&env,
+                 "func f(): void {\n"
+                 "  var x: i32 = undefined;\n"
+                 "  var y = x;\n"
+                 "  x = 1;\n"
+                 "}\n",
+                 1,
+                 subs,
+                 1);
+  golden_env_destroy(&env);
+}
+
+/* while 体内赋值不提升（快照-恢复）：循环可能零次执行。 */
+TEST(PhaseCDiagTest, WhileBodyAssignmentNotPromoted) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *subs[] = {"use before assignment 'x'"};
+  pc_expect_diag(&env,
+                 "func f(c: bool): void {\n"
+                 "  var x: i32 = undefined;\n"
+                 "  while (c) { x = 1; }\n"
+                 "  var y = x;\n"
+                 "}\n",
+                 1,
+                 subs,
+                 1);
+  golden_env_destroy(&env);
+}
+
+/* if 两臂合流：两臂都赋才算赋，两臂齐赋后消费为干净路径。 */
+TEST(PhaseCDiagTest, IfBothArmsAssignedMergesClean) {
+  golden_env_t env;
+  golden_env_create(&env);
+  pc_expect_clean(&env,
+                  "func f(c: bool): void {\n"
+                  "  var x: i32 = undefined;\n"
+                  "  if (c) { x = 1; } else { x = 2; }\n"
+                  "  var y = x;\n"
+                  "}\n");
+  golden_env_destroy(&env);
+}
+
+/* ---- no definition：声明/定义分离完备性（5.14 规则 3/4） ---- */
+
+/* 无体 func 前向声明：完备性走 fixpoint 表（display 优先/key 回退；
+   声明壳不挂载、名保原名，树上按名匹配失效）。 */
+TEST(PhaseCDiagTest, FuncForwardDeclWithoutDefinitionReports) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *subs[] = {"func 'f' is declared but has no definition"};
+  pc_expect_diag(&env, "func f(x: i32): i32;\n", 1, subs, 1);
+  golden_env_destroy(&env);
+}
+
+/* 无体 type 前向声明：同名定义须存在于模块帧（defined 匹配）。 */
+TEST(PhaseCDiagTest, TypeForwardDeclWithoutDefinitionReports) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *subs[] = {"type 'T' is declared but has no definition"};
+  pc_expect_diag(&env, "type T;\n", 1, subs, 1);
+  golden_env_destroy(&env);
+}
+
+/* 声明/定义对干净路径：func 壳名保 f（fixpoint 表命中定义）+ type
+   声明由后续定义补完（Phase 1 defined 置位）。 */
+TEST(PhaseCDiagTest, DeclDefPairsAreClean) {
+  golden_env_t env;
+  golden_env_create(&env);
+  pc_expect_clean(&env,
+                  "func f(x: i32): i32;\n"
+                  "func f(x: i32): i32 { return x; }\n"
+                  "type T;\n"
+                  "type T = i32;\n");
+  golden_env_destroy(&env);
+}
+
+/* ---- never-defined：模块级 var 清扫（Phase 3） ---- */
+
+TEST(PhaseCDiagTest, ModuleVarDeclaredNeverDefinedReports) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *subs[] = {"variable 'x' is declared but never defined"};
+  pc_expect_diag(&env, "var x: i32 = undefined;\n", 1, subs, 1);
+  golden_env_destroy(&env);
+}
+
+/* 声明/定义对补完为干净路径（Phase 1 后续同名语句置位 defined）。 */
+TEST(PhaseCDiagTest, ModuleVarDeclDefPairIsClean) {
+  golden_env_t env;
+  golden_env_create(&env);
+  pc_expect_clean(&env,
+                  "var x: i32 = undefined;\n"
+                  "var x = 1;\n");
+  golden_env_destroy(&env);
+}

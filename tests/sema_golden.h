@@ -51,12 +51,13 @@ static void golden_env_destroy(golden_env_t *env) {
    比对 expect → roundtrip=true 时再解析 + 幂等比对。失败路径
    附带首条管线 diag 文本定位。
    所有权：phase_a 无论成败消耗输入树（ast 不可再释放），成功
-   产物归 sema final arena（out 不可逐节点释放）。 */
-static void golden_pass(golden_env_t *env,
-                        const char *src,
-                        const char *expect,
-                        int last_pass_id,
-                        bool roundtrip = true) {
+   产物归 sema final arena（out 不可逐节点释放）。
+   [[maybe_unused]]：非全量复用（如 pass_output 用例只借 env helper）。 */
+[[maybe_unused]] static void golden_pass(golden_env_t *env,
+                                         const char *src,
+                                         const char *expect,
+                                         int last_pass_id,
+                                         bool roundtrip = true) {
   allocator_t *a = env->a;
   parser_t *p = create_parser(a, "golden.clux", src);
   node_t *ast = parser_read_program(a, p);
@@ -73,8 +74,12 @@ static void golden_pass(golden_env_t *env,
     delete_parser(&p);
     return; /* 失败路径：输入树已被 pass 链消耗，不可再释放 */
   }
-  /* T2 起 phase_a 深克隆产固化新树（identity 断言已随实装移除）。 */
-  EXPECT_NE(out, ast) << "pipeline must produce a fresh tree";
+  /* T2 起 phase_a ⑥ 深克隆产固化新树，"产新树"契约由 runner 逐 pass
+     的 out != cur 分流保证（pipeline.c arena 链交替）。这里不再比较
+     out != ast：ast 已被 phase_a 收尾 delete_node 真实释放，N1..N5
+     后续克隆走同一 malloc 通道，产物根偶发复用 ast 原地址会造成
+     use-after-free 指针值的假失败（RerunKeepsSameText 第二轮复跑
+     同一 env 时可复现）。产物正确性由下方精确文本 + roundtrip 承担。 */
   string_t *text = node_unparse(out, a, nullptr);
   ASSERT_NE(text, nullptr) << "src=" << src;
   EXPECT_STREQ(string_get_data(text), expect) << "src=" << src;

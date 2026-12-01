@@ -103,8 +103,9 @@ char *pass_synth_name(pass_ctx_t *ctx, const char *prefix) {
   /* 合成名文本被树上 loc 跨 pass 借用（N1 产物叶等），pass arena 在
      链交替中被销毁 → 须投 mount_arena 跨 pass 存活至输出期消解
      （pa_ident_leaf 同款通道协议；ctx->sema 缺席时兜底本 pass arena）。 */
-  pass_arena_t *text_arena =
-      (ctx->sema && ctx->sema->mount_arena) ? ctx->sema->mount_arena : ctx->arena;
+  pass_arena_t *text_arena = (ctx->sema && ctx->sema->mount_arena)
+                                 ? ctx->sema->mount_arena
+                                 : ctx->arena;
   char *name = pass_arena_alloc(text_arena, (size_t)written + 1);
   if (!name) {
     return NULL;
@@ -330,9 +331,10 @@ program_t *pipeline_output(clux_sema_t *sema, node_t *final) {
   if (!sema || sema_has_error(sema)) {
     return NULL;
   }
-  /* 输出期占位：final 树纯克隆（零变换 → program_t，内存来自
-     out_allocator，decls + strings intern 合 delta-spec 6.5）在 T11
-     实装；最终 arena 归 sema_destroy 销毁（T2 起 final 树生命周期
-     延至 sema 销毁）。T11 前管线未接线，本入口仅供形态占位与测试。 */
+  /* 输出期（T11 实装）：final 树纯克隆 → program_t（零变换，内存来自
+     out_allocator，decls + strings intern 合 delta-spec 6.5/5.15.1.6
+     ——$f$ id 叶消解、$t$ 逃逸快败、synthetic 叶文本 re-own）。final
+     树归 final_arena 不消耗（生命周期延至 sema_destroy）；带错守卫在
+     入口先行。 */
   return pass_output(sema, final);
 }

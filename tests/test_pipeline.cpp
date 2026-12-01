@@ -2,7 +2,7 @@
    覆盖：identity 链恒等移交 / run_upto 截断与越界 / run_seq 快速
    失败（含 diag 产生）/ arena 链交替（serial 单调 + identity 空壳）/
    synth_seq 每 pass 语义域隔离 / pass_verify 契约表框架 /
-   pipeline_output B0 占位 / location synthetic 来源标记传播。
+   pipeline_output 纯克隆（T11 实装）/ location synthetic 来源标记传播。
    golden 文本→文本断言见 sema_golden.h（golden_pass 用例在本文件
    末段冒烟，per-pass 专属用例随 T2+ 各批落 test_pass_sN.cpp）。 */
 #include "sema_golden.h"
@@ -75,7 +75,10 @@ TEST(PipelineRunTest, PhaseAProducesFreshEquiformTree) {
   string_t *before = node_unparse(ast, a, nullptr);
   node_t *out = pipeline_run(sema, ast);
   ASSERT_NE(out, nullptr);
-  EXPECT_NE(out, ast) << "phase_a must produce a fresh tree";
+  /* 不比较 out != ast：ast 已被 phase_a delete_node 释放，后续 pass
+     克隆走同一 malloc 通道，产物根偶发复用 ast 原地址会造成已释放
+     指针值的假失败（golden helper 同理，见 sema_golden.h 注释）。
+     "产新树"由 runner 逐 pass 的 out != cur 分流保证。 */
   EXPECT_FALSE(clux_context_diag_has_error(ctx));
   string_t *after = node_unparse(out, a, nullptr);
   EXPECT_STREQ(string_get_data(before), string_get_data(after));
@@ -104,7 +107,7 @@ TEST(PipelineRunTest, RunUptoBounds) {
   EXPECT_EQ(pipeline_pass_name(8), nullptr);
   node_t *out = pipeline_run_upto(sema, ast, 3);
   ASSERT_NE(out, nullptr);
-  EXPECT_NE(out, ast);
+  /* ast 已被链消耗释放，out != ast 指针比较无语义（同上注释）。 */
   EXPECT_FALSE(clux_context_diag_has_error(ctx));
   /* ast 所有权已转移进管线；越界用例用新树（被拒不消耗）。 */
   parser_t *p2;
@@ -215,17 +218,26 @@ TEST(PipelineRunTest, SynthSeqIsolatedPerPass) {
   delete_allocator(&a);
 }
 
-/* ---- pipeline_output B0 占位 ---- */
+/* ---- pipeline_output（T11 实装：纯克隆 → program_t） ---- */
 
-TEST(PipelineOutputTest, PlaceholderReturnsNull) {
+TEST(PipelineOutputTest, ClonesPlainTree) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast = parse_clux(a, &p, "var x = 1;\n");
+  /* 裸 parse 树（未经管线挂载：无 synthetic 叶）：逐节点纯克隆进
+     program_t，顶层语句数一致；错误未清/形态违约返回 NULL 的守卫
+     分支见 diag 用例（test_pipeline.cpp 骨架单测已有 run_seq 覆盖）。 */
+  node_t *ast = parse_clux(a, &p, "var x = 1;\nfunc f(): void {}\n");
   ASSERT_NE(ast, nullptr);
   ASSERT_FALSE(sema_has_error(sema));
-  EXPECT_EQ(pipeline_output(sema, ast), nullptr); /* B9a 实装纯克隆 */
+  program_t *program = pipeline_output(sema, ast);
+  ASSERT_NE(program, nullptr);
+  node_t *decls = program_get_decls(program);
+  ASSERT_NE(decls, nullptr);
+  EXPECT_EQ(node_get_kind(decls), CLUX_NODE_PROGRAM);
+  EXPECT_EQ(vec_get_size(node_get_children(decls)), 2u);
+  delete_program(&program);
   delete_node(&ast);
   delete_parser(&p);
   sema_destroy(&sema);

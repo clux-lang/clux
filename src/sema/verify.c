@@ -463,9 +463,14 @@ static const pass_verify_fn g_pass_verify[] = {
     verify_n4_exit,      /* N4: +STRUCT_MEMBERS 内无 STMT_FUNC（T9） */
     verify_n5_exit,      /* N5: +无匿名构造（T10a）+无 #dispose 残留
                             （T10b） */
-    verify_root_form,    /* 检查期: +名字/类型/DFA 检查零错误（T5/T11） */
-    verify_root_form,    /* 输出期: program_t 产物契约（6.5）在
-                            pipeline_output 内校验（T11） */
+    verify_root_form, /* 检查期: phase_c 零变换（只检不改，T11 实装），
+                            树契约同 N5 出口；名字/类型/DFA/$ 检查零错误
+                            经 diag 通道，pipeline_output 出口守卫拒绝
+                            带错树 */
+    verify_root_form, /* 输出期: 6.5 产物契约在 pass_output 内校验
+                            （T11 实装）——$f$ id 叶全消解（5.15.1.6）、
+                            $t$ 逃逸/internal error 快败、synthetic 叶文本
+                            re-own 产物自持；违约定 diag 不产坏树 */
 };
 
 int pass_verify(int pass_id, node_t *tree) {
