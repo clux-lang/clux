@@ -14,6 +14,9 @@
 #include "parser/node_stmt_interface.h"
 #include "parser/node_interface_decl.h"
 #include "parser/node_builtin.h"
+#include "parser/node_stmt_expr.h"
+#include "parser/node_call.h"
+#include "parser/node_binary.h"
 
 /* 通用根形态：pass 边界树非空且根保持 PROGRAM（phase_a/N1..N5/检查期
    全体 pass 的公共契约；输出期行作用于 pipeline_output 前的 final
@@ -420,12 +423,91 @@ static int scan_anon_residue(node_t *node) {
   return 0;
 }
 
+/* N5 出口细则（批C，§3.15.5 退化邻接契约）：四条退化路径（var 定义
+   槽/实参/字段/return）发射的 $tmp$init$N var 满足邻接形态——VALUE
+   是 undefined 字面量 + 下一非 NULL 兄弟是钩子调用语句（STMT_EXPR
+   包裹 EXPR_CALL）且首实参为同名 ".&" 取址。用户源码无法产出该前缀
+   名（$ 为 lexer 保留），零假阳性；var 定义槽退化（用户名目标位）
+   不可与用户手写 undefined var 区分，不在本契约覆盖面。零分配区间
+   比较（与 verify_loc_eq 同风格）。 */
+static int scan_lifecycle(node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_STMT_VAR) {
+    node_t *name = stmt_var_node_get_name(node);
+    const location_t *name_loc = name ? node_get_location(name) : NULL;
+    if (name_loc && name_loc->begin.offset && name_loc->end.offset &&
+        (size_t)(name_loc->end.offset - name_loc->begin.offset) >= 10 &&
+        memcmp(name_loc->begin.offset, "$tmp$init$", 10) == 0) {
+      node_t *value = stmt_var_node_get_value(node);
+      if (!value || node_get_kind(value) != CLUX_NODE_LITERAL_UNDEFINED) {
+        return 1;
+      }
+      node_t *parent = node_get_parent(node);
+      vec_t *siblings = parent ? node_get_children(parent) : NULL;
+      size_t self_idx = 0;
+      size_t count = siblings ? vec_get_size(siblings) : 0;
+      int found = 0;
+      for (size_t idx = 0; idx < count; idx++) {
+        if ((node_t *)vec_get(siblings, idx) == node) {
+          self_idx = idx;
+          found = 1;
+          break;
+        }
+      }
+      node_t *next = NULL;
+      for (size_t idx = found ? self_idx + 1 : count; idx < count; idx++) {
+        node_t *cand = (node_t *)vec_get(siblings, idx);
+        if (cand) {
+          next = cand;
+          break;
+        }
+      }
+      if (!next || node_get_kind(next) != CLUX_NODE_STMT_EXPR) {
+        return 1;
+      }
+      node_t *call = stmt_expr_node_get_expr(next);
+      if (!call || node_get_kind(call) != CLUX_NODE_EXPR_CALL ||
+          call_node_get_arg_count(call) == 0) {
+        return 1;
+      }
+      node_t *self_arg = call_node_get_arg(call, 0);
+      if (!self_arg || node_get_kind(self_arg) != CLUX_NODE_EXPR_BINARY) {
+        return 1;
+      }
+      node_t *sym = binary_node_get_symbol(self_arg);
+      const location_t *sym_loc = sym ? node_get_location(sym) : NULL;
+      if (!sym_loc || !sym_loc->begin.offset || !sym_loc->end.offset ||
+          (size_t)(sym_loc->end.offset - sym_loc->begin.offset) != 2 ||
+          memcmp(sym_loc->begin.offset, ".&", 2) != 0) {
+        return 1;
+      }
+      node_t *left = binary_node_get_left(self_arg);
+      if (!left ||
+          !verify_loc_eq(left ? node_get_location(left) : NULL, name_loc)) {
+        return 1;
+      }
+    }
+  }
+  size_t count = vec_get_size(node_get_children(node));
+  for (size_t idx = 0; idx < count; idx++) {
+    if (scan_lifecycle(node_get_child(node, idx))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int verify_n5_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
   }
   if (scan_anon_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  if (scan_lifecycle(tree)) {
     return PASS_VERIFY_CONTRACT;
   }
   return PASS_VERIFY_OK;
