@@ -280,7 +280,8 @@ clux_value_t *exec_node(clux_context_t *ctx, node_t *node) {
    shadow 模式（块提升的无标注 var 类型推断）下：shadow 是正常货币原样
    放行；TDZ 读取按变量类型产 shadow——推断只看类型，真实读取与初始化
    检查留待执行期。 */
-clux_value_t *exec_operand(clux_context_t *ctx, node_t *node) {
+static clux_value_t *
+exec_operand_ex(clux_context_t *ctx, node_t *node, int allow_tdz) {
   clux_value_t *value = exec_node(ctx, node);
   if (!value) {
     /* 无值（如空块）：原样上抛，唯一合法消费点是调用帧边界。 */
@@ -301,5 +302,21 @@ clux_value_t *exec_operand(clux_context_t *ctx, node_t *node) {
         node_get_location(node),
         "shadow value is not allowed in execution");
   }
+  if (allow_tdz && clux_value_is_tdz(value)) {
+    /* §3.15.5a 调用点豁免（运行期面）：静态三层规则保证唯一存活到
+       执行期的 TDZ 取址是退化钩子构造通道（.& 首实参），取址即授权
+       到位构造。钩子经指针写穿存储，无名字赋值通道可清标志——随
+       取址清除 TDZ，后续按名读取不再被运行期拒绝。 */
+    clux_value_set_tdz(value, false);
+    return value;
+  }
   return clux_context_consume_value(ctx, value, node_get_location(node));
+}
+
+clux_value_t *exec_operand(clux_context_t *ctx, node_t *node) {
+  return exec_operand_ex(ctx, node, 0);
+}
+
+clux_value_t *exec_operand_ref(clux_context_t *ctx, node_t *node) {
+  return exec_operand_ex(ctx, node, 1);
 }

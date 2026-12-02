@@ -9,6 +9,9 @@ clux_value_t *exec_node(clux_context_t *ctx, node_t *node);
 /* 操作数求值统一消费通道：error 优先传播 + shadow 拒绝 + TDZ 消费校验。
    expr/stmt 的所有操作数读取（右值、条件、实参等）必经此处。 */
 clux_value_t *exec_operand(clux_context_t *ctx, node_t *node);
+/* 取址操作数通道（.§3.15.5a 调用点豁免）：TDZ 放行并随取址清标志
+   ——退化钩子构造通道（.& 首实参）到位构造的运行期协同。 */
+clux_value_t *exec_operand_ref(clux_context_t *ctx, node_t *node);
 /* 类型操作数求值通道：要求操作数产出 type value，返回被描述类型；
    失败返回 NULL 且 *out_err 携带 error。内建 #none/#some/#sizeof 等复用。 */
 clux_type_t *

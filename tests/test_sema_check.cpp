@@ -2330,3 +2330,130 @@ TEST(SemaCheckTest, PlainAssignStatementHasNoDiscardDiag) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* §3.15.5a 层2：__init__ 体内读未赋 self 字段报 use before
+   assignment；读取在 RHS（目标 mark 先行）故能命中，写后不再报。 */
+TEST(SemaCheckTest, LifecycleHookFieldReadBeforeAssign) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Res {\n"
+                           "  v: i32;\n"
+                           "  w: i32;\n"
+                           "  func __init__(self: *Res): void {\n"
+                           "    self.v = self.w;\n"
+                           "    self.w = 1;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(): void {\n"
+                           "  var x: Res = .Res{ .v = 0, .w = 0 };\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use before assignment 'self.w'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.5a 层3：__init__ 退出时未赋字段报 not initialized；
+   __dispose__ 无字段 TDZ（尾段判定排除）不报。 */
+TEST(SemaCheckTest, LifecycleHookFieldExitCheck) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Res {\n"
+                           "  v: i32;\n"
+                           "  w: i32;\n"
+                           "  func __init__(self: *Res): void {\n"
+                           "    self.v = 1;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "  func __dispose__(self: *Res): void { return; }\n"
+                           "}\n"
+                           "func main(): void {\n"
+                           "  var x: Res = .Res{ .v = 0, .w = 0 };\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "field 'self.w' is not initialized at end of '__init__'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.5a 层2：复合赋值隐含读取——目标未赋时 += 不置位，经读
+   检查报错（与纯 '=' 先置位形成对照）。 */
+TEST(SemaCheckTest, LifecycleHookFieldCompoundAssignReads) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Res {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *Res): void {\n"
+                           "    self.v += 1;\n"
+                           "    self.v = 0;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(): void {\n"
+                           "  var x: Res = .Res{ .v = 0 };\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use before assignment 'self.v'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.5 生命周期钩子程序全管线零诊断（批B 探针/验收）。 */
+TEST(SemaCheckTest, LifecycleHookProgramChecksClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Res {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *Res, n: i32): void {\n"
+                           "    self.v = n;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "  func __init_copy__(self: *Res, src: *Res): void {\n"
+                           "    self.v = src.v;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "  func __dispose__(self: *Res): void { return; }\n"
+                           "}\n"
+                           "func main(): void {\n"
+                           "  var x: Res = .Res{ .v = 1 };\n"
+                           "  var y: Res = x;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

@@ -457,7 +457,11 @@ clux_value_t *exec_expr_binary(clux_context_t *ctx, node_t *node) {
      通道（result-like 专属），维持 unsupported。 */
   if (!right_node && (location_is(op_loc, ".&") || location_is(op_loc, ".*") ||
                       location_is(op_loc, ".!"))) {
-    clux_value_t *operand = exec_operand(ctx, left_node);
+    /* .& 用取址通道（§3.15.5a 豁免：TDZ 放行+随取址清除）；解引用
+       与取载荷是真实读取，维持 TDZ 消费拒绝。 */
+    clux_value_t *operand = location_is(op_loc, ".&")
+                                ? exec_operand_ref(ctx, left_node)
+                                : exec_operand(ctx, left_node);
     if (clux_value_is_error(operand)) {
       return operand;
     }
