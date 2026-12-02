@@ -3573,6 +3573,25 @@ clux_value_t *exec_expr_assign(clux_context_t *ctx, node_t *node) {
   const location_t *op_loc = node_get_location(op_node);
   node_t *value_node = assign_node_get_value(node);
   allocator_t *allocator = clux_context_get_allocator(ctx);
+  /* '_' 丢弃绑定：纯 '=' 求值右侧后丢弃（副作用保留，不绑定名字）；
+     复合赋值读取 '_' 报错（与 check-1 同消息）。运行期与 exec-1
+     编译期求值共用本通道。 */
+  if (node_get_kind(target_node) == CLUX_NODE_LITERAL_IDENTIFIER &&
+      vec_get_size(node_get_children(target_node)) == 0) {
+    char *discard_name =
+        location_get(node_get_location(target_node), allocator);
+    int is_discard = discard_name && strcmp(discard_name, "_") == 0;
+    allocator_free(allocator, (void **)&discard_name);
+    if (is_discard) {
+      if (!location_is(op_loc, "=")) {
+        return clux_context_create_error_message(
+            ctx,
+            node_get_location(target_node),
+            "cannot read discard binding '_'");
+      }
+      return exec_operand(ctx, value_node);
+    }
+  }
   char *name = location_get(node_get_location(target_node), allocator);
   clux_value_t *target =
       clux_context_lookup(ctx, name, node_get_location(target_node));

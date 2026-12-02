@@ -119,6 +119,19 @@ static int check_is_name_form(node_t *node) {
   return vec_get_size(node_get_children(node)) == 0;
 }
 
+/* 丢弃绑定 '_'（保留名）：仅可作纯 '=' 赋值目标——无需声明、可反复
+   赋任意类型、不可读取。name-form 叶子按文本判别。 */
+static int check_is_discard_name(clux_sema_t *sema, node_t *node) {
+  if (!check_is_name_form(node)) {
+    return 0;
+  }
+  allocator_t *allocator = clux_context_get_allocator(sema->ctx);
+  char *name = check_name_of(allocator, node);
+  int is_discard = name && strcmp(name, "_") == 0;
+  allocator_free(allocator, (void **)&name);
+  return is_discard;
+}
+
 /* 数值叶子 → u64（负数/非数值叶子返回 0）。数组长度与 bitfield 宽度用。 */
 static int
 check_numeric_u64(allocator_t *allocator, node_t *node, uint64_t *out) {
@@ -1231,6 +1244,13 @@ static void check_module_register(clux_sema_t *sema, node_t *stmt) {
     /* §4.17 P1：全局/模块级 var 禁 disposable——全局生存期无作用域出口，
        RAII 析构无插入点（显式 #dispose 不受限，但全局本就罕见）。
        报错后照常登记名字，防级联未定义错误（emit 被 has_error 阻断）。 */
+    if (check_is_discard_name(sema, stmt_var_node_get_name(stmt))) {
+      clux_context_diag(sema->ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(stmt),
+                        "'_' is reserved for discarding values and "
+                        "cannot be declared");
+    }
     if (sema_type_needs_dispose(sema, bound)) {
       allocator_t *diag_alloc = clux_context_get_allocator(sema->ctx);
       char *diag_name = check_name_of(diag_alloc, stmt_var_node_get_name(stmt));
@@ -1760,6 +1780,13 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
     /* 标注优先、推断兜底（声明类型治理 var 绑定）；类型结果表锚点
        是 STMT_VAR 语句节点本体。P9：标注与初值兼有时走 safe_cast
        兼容判定（与运行期 var 初始化同一通道）。 */
+    if (check_is_discard_name(sema, stmt_var_node_get_name(stmt))) {
+      clux_context_diag(sema->ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(stmt),
+                        "'_' is reserved for discarding values and "
+                        "cannot be declared");
+    }
     clux_type_t *type = check_type_eval(sema, stmt_var_node_get_type(stmt), 1);
     node_t *value_node = stmt_var_node_get_value(stmt);
     clux_value_t *value = check_expr_checked(sema, value_node);
@@ -1978,9 +2005,34 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
         sema, check_expr_checked(sema, cond_node), cond_node, "static assert");
     return;
   }
-  case CLUX_NODE_STMT_EXPR:
-    check_expr_checked(sema, stmt_expr_node_get_expr(stmt));
+  case CLUX_NODE_STMT_EXPR: {
+    /* 丢弃检查：表达式语句必须无值可用——void 调用/不可演算降级放行；
+       非 void 演算结果丢弃即报（显式丢弃写 '_ = expr;'）。赋值（含
+       复合）语句的顶层操作是写入，不属于丢弃求值结果，放行。真
+       error 已由 check_expr_checked 转 diag，值为 NULL 不再报。 */
+    node_t *expr_stmt_value = stmt_expr_node_get_expr(stmt);
+    while (expr_stmt_value &&
+           node_get_kind(expr_stmt_value) == CLUX_NODE_EXPR_GROUP) {
+      expr_stmt_value = group_node_get_expr(expr_stmt_value);
+    }
+    if (expr_stmt_value &&
+        node_get_kind(expr_stmt_value) == CLUX_NODE_EXPR_ASSIGN) {
+      check_expr_checked(sema, expr_stmt_value);
+      return;
+    }
+    clux_value_t *value = check_expr_checked(sema, expr_stmt_value);
+    if (value && !check_is_opaque_value(value) &&
+        clux_type_get_kind(clux_value_get_type(value)) != CLUX_TYPE_VOID) {
+      const char *tname = clux_type_get_name(clux_value_get_type(value));
+      clux_context_diag(sema->ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(expr_stmt_value),
+                        "expression result of type '%s' is discarded; "
+                        "use '_ = ...' to discard explicitly",
+                        tname ? tname : "<unknown>");
+    }
     return;
+  }
   case CLUX_NODE_STMT_FUNC: {
     /* L 批（US202611280001）：块级预扫描废除——嵌套函数在定义点按
        源码序登记（前向引用由显式无体声明表达）。无体 = 前向声明：
@@ -2163,6 +2215,16 @@ static clux_value_t *check_lookup_value(clux_sema_t *sema, node_t *node) {
   char *name = check_name_of(allocator, node);
   clux_value_t *found =
       name ? clux_scope_get(clux_context_get_scope(ctx), name) : NULL;
+  /* '_' 丢弃绑定不可读取（纯 '=' 赋值目标在 EXPR_ASSIGN 通道拦截，
+     不经此处）。 */
+  if (name && strcmp(name, "_") == 0) {
+    clux_context_diag(ctx,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(node),
+                      "cannot read discard binding '_'");
+    allocator_free(allocator, (void **)&name);
+    return NULL;
+  }
   /* comptime 常量的真值在 const_defs 表（walk 期 CTFE 求值）——scope
      里 P7 预扫描登记的是 error 占位 shadow。占位命中常量表时按 kind
      物化对应类型的 shadow 参与演算，引用点类型可演算（普通 var 占位
@@ -2783,6 +2845,23 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     return NULL;
   }
   case CLUX_NODE_EXPR_ASSIGN: {
+    /* '_' 丢弃绑定：纯 '=' 只演算右侧（副作用检查保留），目标不演算、
+       不登记 DFA，表达式无值（不可读取；STMT_EXPR 丢弃判据据此放行）。
+       复合赋值读取 '_' 即报错。 */
+    if (check_is_discard_name(sema, assign_node_get_left(node))) {
+      if (!location_is(node_get_location(assign_node_get_symbol(node)), "=")) {
+        clux_context_diag(sema->ctx,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(assign_node_get_left(node)),
+                          "cannot read discard binding '_'");
+        return NULL;
+      }
+      clux_value_t *discard = check_expr(sema, assign_node_get_value(node));
+      if (check_is_real_error(discard)) {
+        return discard;
+      }
+      return NULL;
+    }
     /* 双侧求值（左值形态错误照常传播）。P9：赋值兼容——目标可演算且
        值可演算时走 safe_cast 判定（与运行期 assign 同一通道），不兼容
        产真 error 沿表达式上抛（stmt 边界转 diag）。P10：左操作数

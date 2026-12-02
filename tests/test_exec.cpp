@@ -23293,3 +23293,32 @@ TEST_F(ExecLiteralTest, CallFrameGlobalFunctionIgnoresCallerModule) {
       << "frame exit must restore the caller module";
   delete_node(&decl);
 }
+
+/* 场景: '_' 丢弃绑定 '= 5'（纯 '=' 赋值）
+   预期: 只求值右侧后丢弃——返回右侧求值值，不向 scope 绑定 '_' */
+TEST_F(ExecLiteralTest, AssignDiscardBindingEvaluatesRhsOnly) {
+  node_t *node = make_assign(CLUX_NODE_LITERAL_NUMERIC, "=", "_", "5");
+  clux_value_t *result = exec_expr_assign(ctx, node);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(result), 5);
+  clux_value_t *after = clux_context_lookup(ctx, "_", NULL);
+  ASSERT_NE(after, nullptr);
+  EXPECT_TRUE(clux_value_is_error(after)) << "'_' must never be bound in scope";
+  delete_node(&node);
+}
+
+/* 场景: '_' 复合赋值 '_ += 1'（隐含读取丢弃绑定）
+   预期: 与 check-1 同消息的 error 值 "cannot read discard binding '_'" */
+TEST_F(ExecLiteralTest, AssignDiscardBindingCompoundAssignErrors) {
+  node_t *node = make_assign(CLUX_NODE_LITERAL_NUMERIC, "+=", "_", "1");
+  clux_value_t *result = exec_expr_assign(ctx, node);
+  ASSERT_NE(result, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(result), "cannot read discard binding '_'");
+  clux_value_t *after = clux_context_lookup(ctx, "_", NULL);
+  ASSERT_NE(after, nullptr);
+  EXPECT_TRUE(clux_value_is_error(after));
+  delete_node(&node);
+}

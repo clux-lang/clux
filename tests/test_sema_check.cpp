@@ -34,9 +34,9 @@ static void expect_diag_count(clux_context_t *ctx,
                               int idx,
                               const char *expected) {
   for (size_t dbg = 0; dbg < clux_context_diag_count(ctx); dbg++) {
-    string_t *dbg_text = clux_diag_to_string(
-        (clux_diag_t *)clux_context_get_diag(ctx, dbg),
-        clux_context_get_allocator(ctx));
+    string_t *dbg_text =
+        clux_diag_to_string((clux_diag_t *)clux_context_get_diag(ctx, dbg),
+                            clux_context_get_allocator(ctx));
     if (dbg_text) {
       printf("[dbg] %s\n", string_get_data(dbg_text));
       delete_string(&dbg_text);
@@ -2024,9 +2024,7 @@ TEST(SemaCheckTest, TypeStmtDecoratorUndefinedNameIsReported) {
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "[[missing_dec]] struct S { a: i32; }\n");
+  node_t *ast = parse_clux(a, &p, "[[missing_dec]] struct S { a: i32; }\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'missing_dec'");
@@ -2159,6 +2157,171 @@ TEST(SemaCheckTest, StructFieldDecoratorMarkerHasNoDiag) {
                            "  [[8]] b: str;\n"
                            "}\n"
                            "var v: S = .S{ .a = 0, .b = \"\" };\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* ---- 丢弃检查 + '_' 特殊丢弃绑定 ---- */
+
+/* 表达式语句丢弃非 void 求值结果：a+b 恰报一次丢弃错误。 */
+TEST(SemaCheckTest, DiscardedBinaryResultIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  var a = 1;\n"
+                           "  var b = 2;\n"
+                           "  a + b;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "expression result of type 'i32' is discarded");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 非 void 调用语句丢弃返回值报错；void 调用语句放行。 */
+TEST(SemaCheckTest, DiscardedCallResultIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func g(): i32 {\n"
+                           "  return 1;\n"
+                           "}\n"
+                           "func h(): void {\n"
+                           "  return;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  g();\n"
+                           "  h();\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "expression result of type 'i32' is discarded");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* '_ = expr;' 显式丢弃：可反复赋任意类型，零诊断。 */
+TEST(SemaCheckTest, DiscardBindingAssignHasNoDiag) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func g(): i32 {\n"
+                           "  return 1;\n"
+                           "}\n"
+                           "func f(flag: bool): void {\n"
+                           "  _ = 1 + 2;\n"
+                           "  _ = g();\n"
+                           "  _ = \"str\";\n"
+                           "  _ = flag && true;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* '_' 不可读取：右值引用报错，纯 '=' 赋值左侧除外。 */
+TEST(SemaCheckTest, DiscardBindingReadIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  _ = 1;\n"
+                           "  var y: i32 = _;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot read discard binding '_'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 复合赋值 '_ += 1' 隐含读取 '_'，报错。 */
+TEST(SemaCheckTest, DiscardBindingCompoundAssignIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  _ = 1;\n"
+                           "  _ += 1;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot read discard binding '_'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* '_' 是保留名：var 声明 '_' 报错（声明位置含模块级）。 */
+TEST(SemaCheckTest, DiscardBindingDeclarationIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  var _: i32;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx,
+      1u,
+      0,
+      "'_' is reserved for discarding values and cannot be declared");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 普通赋值语句 'x = 1;' 顶层操作是写入，不触发丢弃检查。 */
+TEST(SemaCheckTest, PlainAssignStatementHasNoDiscardDiag) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  var x = 0;\n"
+                           "  x = 1;\n"
+                           "  x = x + 1;\n"
+                           "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);

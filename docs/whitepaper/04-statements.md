@@ -194,11 +194,27 @@ defer |(h = handle)| {   % 逐捕获括号：可带类型标注与默认值
 ## 4.13 表达式语句
 
 ```clux
-foo();
-x + 1;
+log("hi");        // 返回 void：丢弃合法
+_ = compute();    // 非 void 返回值：必须显式丢弃
 ```
 
-表达式作为语句时以 `;` 结束。没有副作用的值表达式仍必须满足类型检查。
+表达式作为语句时以 `;` 结束。**丢弃检查**：表达式语句的求值结果若为
+非 `void` 值（如 `a + b;`、返回非 void 的 `foo();`），语义期报错
+`expression result of type 'T' is discarded; use '_ = ...' to discard
+explicitly`——丢弃必须显式。`void` 调用语句放行。
+
+### 4.13.1 `_` 丢弃绑定
+
+`_` 是保留名，表示**特殊丢弃绑定**：
+
+- 无需声明，可反复赋任意类型：`_ = a + b; _ = compute();`
+- 不可读取：`var y: i32 = _;` 与复合赋值 `_ += 1;`（隐含读取）均报错
+  `cannot read discard binding '_'`
+- 不可声明：`var _: i32;` 报错
+  `'_' is reserved for discarding values and cannot be declared`
+
+`_ = expr;` 只求值右侧（副作用保留，参与 RAII 析构等一切求值期语义），
+求值结果不绑定任何名字。
 
 ## 4.14 空语句
 
@@ -345,12 +361,16 @@ func f[T](x: T): void {
 
 ```clux
 func work(): void {
-    make_thing();                  // var $tmp$0: T = make_thing();
-                                   // ... $dispose$T($tmp$0.&);
+    _ = make_thing();              // var $tmp$0: T = make_thing();
+                                   // ... _ = $tmp$0; $dispose$T($tmp$0.&);
     var n = make_thing().count;    // 临时提升，n 从 $tmp 拷贝后即时析构
     var t = make_thing();          // 直通：t 直接 bind，作用域出口析构
 }
 ```
+
+裸调用语句按 §4.13 必须写 `_ = make_thing();`——丢弃检查与临时提升
+叠加后，显式丢弃的 disposable 临时仍自动获得析构（`_ =` 语句前插
+`$tmp` 绑定、语句后插 dispose，`_ = $tmp$0` 保留在原语句位）。
 
 - **槽直通**：`var` / `return` 的值槽**顶层单一**临时根不提升——`var`
   直接绑定（避免 `__init_copy__` 二次拷贝），`return` 所有权随值转移；

@@ -292,6 +292,10 @@ static void pc_reference(pc_env_t *env, node_t *node) {
   if (pc_text_has_dollar(text, len)) {
     return; /* 编译器协议名（$closure$N 等），非用户可写 */
   }
+  if (len == 1 && text[0] == '_') {
+    return; /* '_' 丢弃绑定：check-1 已拒绝读取/声明/复合赋值，干净树中
+               仅以纯 '=' 目标形态存活（无绑定、无消费） */
+  }
   pc_bind_t *hit = pc_find(env->entries, text, len);
   int from_module = 0;
   if (!hit && env->in_frame) {
