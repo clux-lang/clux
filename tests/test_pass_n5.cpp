@@ -828,3 +828,182 @@ TEST(PassN5IdempotentTest, RerunLiftStable) {
   }
   golden_env_destroy(&env);
 }
+
+/* ---- 生命周期初始化退化（§3.15.5）：var 定义槽 → 到位构造 ---- */
+
+/* 同型构造 + 指针 self __init__ → var=undefined + __init__(x.&, 字段值)；
+   同型值 + 指针 self/src __init_copy__ → var=undefined + __init_copy__(y.&, x.&)。
+   块尾 unwind 照常逆序析构。无钩子形态见下个用例。 */
+TEST(PassN5GoldenTest, LifecycleInitAndCopyDesugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src =
+      "struct Res {\n"
+      "  v: i32;\n"
+      "  func __init__(self: *Res, n: i32): void { return; }\n"
+      "  func __init_copy__(self: *Res, src: *Res): void { return; }\n"
+      "  func __dispose__(self: *Res): void { return; }\n"
+      "}\n"
+      "func f(n: i32): void {\n"
+      "  var x: Res = .Res{ .v = n };\n"
+      "  var y: Res = x;\n"
+      "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): void {\n"
+                       "  var x: Res = undefined;\n"
+                       "  $f$2(x.&, n);\n"
+                       "  var y: Res = undefined;\n"
+                       "  $f$3(y.&, x.&);\n"
+                       "  $dispose$Res(y.&);\n"
+                       "  $dispose$Res(x.&);\n"
+                       "}\n"
+                       "func $f$2(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res, src: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$4(self);\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* 无钩子/值语义 self → 保守直通不退化（构造与拷贝形态原样保留）。 */
+TEST(PassN5GoldenTest, LifecyclePassthroughWithoutHook) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Plain {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: Plain, n: i32): void { return; }\n"
+                    "}\n"
+                    "func f(n: i32): void {\n"
+                    "  var x: Plain = .Plain{ .v = n };\n"
+                    "  var y: Plain = x;\n"
+                    "}\n";
+  const char *expect = "struct Plain {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): void {\n"
+                       "  var x: Plain = .Plain{v = n};\n"
+                       "  var y: Plain = x;\n"
+                       "}\n"
+                       "func $f$2(self: Plain, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* 幂等复跑：退化后 VALUE=undefined（可退化形态消失），复跑原样。 */
+TEST(PassN5IdempotentTest, LifecycleDesugarRerunKeepsSameText) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func f(n: i32): void {\n"
+                    "  var x: Res = .Res{ .v = n };\n"
+                    "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): void {\n"
+                       "  var x: Res = undefined;\n"
+                       "  $f$2(x.&, n);\n"
+                       "  $dispose$Res(x.&);\n"
+                       "}\n"
+                       "func $f$2(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$3(self);\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* ---- 生命周期实参传递退化（§3.15.5）：形参目标位构造 ---- */
+
+/* g(x)（x: Res 同型、形参 r: Res、Res 有指针self/src 的 __init_copy__）
+   → var $tmp$init$N: Res = undefined; __init_copy__($tmp.&, x.&);
+   g($tmp$init$N)；$tmp 活到块尾（unwind 在 x 前逆序析构）。 */
+TEST(PassN5GoldenTest, LifecycleArgPassingDesugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __init_copy__(self: *Res, src: *Res): void "
+                    "{ return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func f(n: i32): void {\n"
+                    "  var x: Res = .Res{ .v = n };\n"
+                    "  g(x);\n"
+                    "}\n"
+                    "func g(r: Res): void { return; }\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "var $f$2: $closure$2 = .$closure$2{$callee = $f$2};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> void;\n"
+                       "}\n"
+                       "struct $closure$2 {\n"
+                       "  $callee: func (*$closure$2, Res) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): void {\n"
+                       "  var x: Res = undefined;\n"
+                       "  $f$3(x.&, n);\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$4($tmp$init$0.&, x.&);\n"
+                       "  $f$2.$callee($f$2.&, $tmp$init$0);\n"
+                       "  $dispose$Res($tmp$init$0.&);\n"
+                       "  $dispose$Res(x.&);\n"
+                       "}\n"
+                       "func $f$2($env: *$closure$2, r: Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res, src: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$5(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$5(self);\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}

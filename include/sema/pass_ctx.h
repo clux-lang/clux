@@ -25,6 +25,10 @@ typedef struct _pass_arena_t {
 
 pass_arena_t *pass_arena_create(allocator_t *channel, int serial);
 void pass_arena_destroy(pass_arena_t **arena);
+/* 块表并入：src 全部块移交 dst（含 facade 等自登记块），src 清空成
+   空壳不释放块。identity 移交时原位修改 pass 落在 next arena 的输入树
+   扩容分配经此并入 prev 存活（销毁 next 即树上悬空）。 */
+void pass_arena_absorb(pass_arena_t *dst, pass_arena_t *src);
 void *pass_arena_alloc(pass_arena_t *arena, size_t size);
 size_t pass_arena_block_count(const pass_arena_t *arena);
 int pass_arena_serial(const pass_arena_t *arena);

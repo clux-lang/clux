@@ -57,6 +57,18 @@ size_t pass_arena_block_count(const pass_arena_t *arena) {
   return arena && arena->blocks ? vec_get_size(arena->blocks) : 0;
 }
 
+void pass_arena_absorb(pass_arena_t *dst, pass_arena_t *src) {
+  if (!dst || !src || dst == src || !dst->blocks || !src->blocks) {
+    return;
+  }
+  /* 尾部逐块摘出（vec_erase 尾端 O(1)，容器不持块所有权——仅移表，
+     释放权归 dst destroy）；并入序倒置对批量释放无影响。 */
+  while (vec_get_size(src->blocks) > 0) {
+    void *block = vec_erase(src->blocks, vec_get_size(src->blocks) - 1);
+    vec_push(dst->blocks, block);
+  }
+}
+
 int pass_arena_serial(const pass_arena_t *arena) {
   return arena ? arena->serial : -1;
 }
@@ -256,14 +268,24 @@ node_t *pipeline_run_seq(clux_sema_t *sema,
     }
     /* arena 链交替（按产物所有权实况分流）：pass 产新树（out != cur）
        → 输入树已被消耗，销毁旧 arena、接管新 arena；identity 移交
-       （out == cur）→ 树仍归旧 arena，新 arena 为空壳即弃——直接销毁
-       旧 arena 会释放还在链上的产物树（T2 起 phase_a 实装，N1..N5/
-       检查期仍是 identity 占位，移交是常态路径）。 */
+       （out == cur）→ 树仍归旧 arena，但原位修改 pass 对输入树的
+       扩容/追加分配走本 pass 门面落在 next（N4 方法追加触发 program
+       children 扩容即此形态）——块表非空时须并入 prev 存活，销毁即
+       树上悬空 UAF；空壳照旧即弃。prev 尚未建立（首个 pass 即
+       identity 且有分配）时 next 升格为存活 arena。 */
     if (out != cur) {
       if (prev) {
         pass_arena_destroy(&prev);
       }
       prev = next;
+    } else if (pass_arena_block_count(next) > 0) {
+      if (prev) {
+        pass_arena_absorb(prev, next);
+        pass_arena_destroy(&next);
+      } else {
+        prev = next;
+        next = NULL;
+      }
     } else {
       pass_arena_destroy(&next);
     }
