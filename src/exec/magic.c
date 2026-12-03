@@ -609,3 +609,34 @@ clux_value_t *exec_magic_call(clux_context_t *ctx,
   *dispatched = true;
   return magic_invoke_hook(ctx, callee, MAGIC_CALL, argv, argc, loc);
 }
+
+/* #len(a) 魔法派发（白皮书 §3.15.2）：operand 类型 qualifier unwrap 后
+   （含指针 base 剥层，与批D __call__ 同款）为带 __len__ 的 struct 时派发
+   T::__len__(a.&)——self 形参 *const T 由 safe_cast 吸收通道兼容。
+   slice/array/str 的内建语义不经过此处（#len 内建入口内建优先）。
+   *dispatched 为 false 表示链断（调用方走内建原生通道或报错），为 true
+   时返回值即派发产物（error 值优先传播）。 */
+clux_value_t *exec_magic_len(clux_context_t *ctx,
+                             clux_value_t *operand,
+                             const location_t *loc,
+                             bool *dispatched) {
+  *dispatched = false;
+  if (!operand || clux_value_is_error(operand)) {
+    return NULL;
+  }
+  clux_type_t *unwrapped = magic_unwrap(operand);
+  if (clux_type_get_kind(unwrapped) == CLUX_TYPE_PTR) {
+    /* 指针形态 operand（*T 值取长）：钩子检查在 base struct 上做，
+       派发时指针原样作 self。 */
+    clux_type_t *base = clux_type_get_ptr_base(unwrapped);
+    unwrapped = base ? clux_type_unwrap(base) : NULL;
+  }
+  if (!unwrapped || clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+    return NULL;
+  }
+  if (!clux_struct_is_method(unwrapped, MAGIC_LEN)) {
+    return NULL; /* 链断：调用方走内建错误通道 */
+  }
+  *dispatched = true;
+  return magic_invoke_hook(ctx, operand, MAGIC_LEN, NULL, 0, loc);
+}

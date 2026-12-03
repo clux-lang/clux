@@ -3952,3 +3952,148 @@ TEST(SemaCheckTest, MagicCallReturnTypeFeedsVarInference) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* ---------- #len 内建 + __len__ 魔法派发（批E，check_len_value） ---------- */
+
+/* 正例：slice/array/str 三内建形态 + struct 值/指针两钩子形态均产
+   usize 影子——var 标注消费放行；*const self 形参由 safe_cast 吸收
+   （值形态产 *WIN shadow，指针形态原样）。 */
+TEST(SemaCheckTest, MagicLenSignatureChecksPass) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct WIN {\n"
+                           "  v: i32;\n"
+                           "  func __len__(self: *const WIN): usize {\n"
+                           "    return 4usize;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(w: WIN, s: []i32, arr: [3]i32,"
+                           " t: str, p: *WIN): void {\n"
+                           "  var a: usize = #len(w);\n"
+                           "  var b: usize = #len(s);\n"
+                           "  var c: usize = #len(arr);\n"
+                           "  var d: usize = #len(t);\n"
+                           "  var e: usize = #len(p);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* __len__ 返回 bool：白皮书签名为 (self: *const T) -> usize，
+   非 usize rtype 在钩子签名交验时诊断（与 exec 层同文案）。 */
+TEST(SemaCheckTest, MagicLenNonUsizeReturnIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct LB {\n"
+                           "  v: i32;\n"
+                           "  func __len__(self: *const LB): bool {\n"
+                           "    return true;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(w: LB): void {\n"
+                           "  var n: usize = #len(w);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "magic method '__len__' on type 'LB' must return 'usize'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* __len__ 携带多余形参：个数锚定 1（仅 self），多余即按调用签名
+   交验拒绝——pcount=2、实收 1（#len 无用户实参）。 */
+TEST(SemaCheckTest, MagicLenExtraParamIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct LP {\n"
+                           "  v: i32;\n"
+                           "  func __len__(self: *const LP, x: i32)"
+                           ": usize {\n"
+                           "    return 4usize;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(w: LP): void {\n"
+                           "  var n: usize = #len(w);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "function expects 2 arguments, got 1");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* const 接收者对非 const self 形参：const KWL 实参前置为 *const KWL
+   shadow，对 *KWL self 走 check_safe_cast_gap——协变方向单向门拒绝
+   （与批D MagicCallConstReceiverSelfGapIsReported 同款）。 */
+TEST(SemaCheckTest, MagicLenConstReceiverSelfGapIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct KWL {\n"
+                           "  v: i32;\n"
+                           "  func __len__(self: *KWL): usize {\n"
+                           "    return 4usize;\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(co: const KWL): void {\n"
+                           "  var n: usize = #len(co);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot safely cast '*const KWL' to '*KWL'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* #len(整数)：非 len 可用形态在 check 层即报与运行期逐字一致的
+   内建错误（错误值经表达式通道浮出为诊断）。 */
+TEST(SemaCheckTest, MagicLenIntArgumentIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func main(): void {\n"
+                           "  var n: usize = #len(5);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx,
+      1u,
+      0,
+      "builtin '#len' requires a slice, array, string, or a struct with "
+      "'__len__', got 'i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

@@ -89,6 +89,15 @@ clux_value_t *exec_magic_call(clux_context_t *ctx,
                               size_t argc,
                               const location_t *loc,
                               bool *dispatched);
+/* #len(a) 魔法派发（白皮书 §3.15.2）：operand 为（或指针指向）带 __len__
+   的 struct 时派发 T::__len__(a.&)——self 经 safe_cast 吸收 *const T。
+   slice/array/str 的内建语义不经此处（内建入口内建优先）。
+   *dispatched 为 false 表示链断（调用方走内建原生通道或报错），为 true
+   时返回值即派发产物（error 值优先传播）。 */
+clux_value_t *exec_magic_len(clux_context_t *ctx,
+                             clux_value_t *operand,
+                             const location_t *loc,
+                             bool *dispatched);
 #ifdef __cplusplus
 }
 #endif

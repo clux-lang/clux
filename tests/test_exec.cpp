@@ -26734,3 +26734,271 @@ TEST_F(ExecLiteralTest, MagicCallArityMismatchReportedAtRuntime) {
   delete_node(&few);
   delete_node(&decl);
 }
+
+/* ---- #len 内建 + __len__ 魔法派发（exec/builtin.c "len" 分支 +
+        exec/magic.c exec_magic_len，白皮书 §3.15.2）：#len(a) 内建语义
+        永远优先（slice/array/str 三形态不走钩子），其余形态在 unwrap 后
+        （含指针 base 剥层）为带 __len__ 的 struct 时派发
+        T::__len__(a.&)——self 形参 *const T 由 safe_cast 吸收；签名
+        (self: *const T) -> usize，非 usize 返回是签名违规 ---- */
+
+/* 场景: #len(slice) 内建优先——mls_a[1usize:4usize] 产 len 3 的 []i32
+        切片，#len 走引擎 slice_len 通道不经钩子
+   预期: 结果类型 usize，值 3 */
+TEST_F(ExecLiteralTest, MagicLenSliceYieldsUsizeLength) {
+  ASSERT_NE(make_i32_array("mls_a", 5), nullptr);
+
+  node_t *node = make_builtin_of("len");
+  builtin_node_add_arg(
+      node,
+      make_slice_of(
+          "mls_a[1usize:4usize]",
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mls_a"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "4usize")));
+  clux_value_t *result = exec_node(ctx, node);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_USIZE);
+  EXPECT_EQ(read_usize(result), 3u);
+
+  delete_node(&node);
+}
+
+/* 场景: #len([N]T array) 内建优先——长度取自类型属性，不经 __len__
+        （MLA 值不带任何钩子）
+   预期: 结果类型 usize，值 4（数组构造长度） */
+TEST_F(ExecLiteralTest, MagicLenArrayYieldsTypeLength) {
+  ASSERT_NE(make_i32_array("mla_a", 4), nullptr);
+
+  node_t *node = make_builtin_of("len");
+  builtin_node_add_arg(
+      node, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mla_a"));
+  clux_value_t *result = exec_node(ctx, node);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_USIZE);
+  EXPECT_EQ(read_usize(result), 4u);
+
+  delete_node(&node);
+}
+
+/* 场景: #len(str) 内建优先——字符串字面量实参按 raw 布局走 strlen
+   预期: 结果类型 usize，值 5（"hello" 字节数） */
+TEST_F(ExecLiteralTest, MagicLenStringYieldsByteLength) {
+  node_t *node = make_builtin_of("len");
+  builtin_node_add_arg(node, make_node(CLUX_NODE_LITERAL_STRING, "\"hello\""));
+  clux_value_t *result = exec_node(ctx, node);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_USIZE);
+  EXPECT_EQ(read_usize(result), 5u);
+
+  delete_node(&node);
+}
+
+/* 场景: #len(struct 值) 带 __len__ 派发——ml4a 无内建 len 语义，回退
+        ML4::__len__(ml4a.&)，钩子体 return 7usize；值接收者经 ref 取址，
+        *const ML4 形参由 safe_cast 吸收（加 const 安全方向）
+   预期: 结果类型 usize，值 7（钩子返回值，非任何字段值） */
+TEST_F(ExecLiteralTest, MagicLenStructValueDispatchesHook) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(members,
+                                 make_len_hook_member_of(a, "ML4", "7usize"));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "ML4", members, "ml4a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *node = make_builtin_of("len");
+  builtin_node_add_arg(
+      node, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ml4a"));
+  clux_value_t *result = exec_node(ctx, node);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_USIZE);
+  EXPECT_EQ(read_usize(result), 7u)
+      << "the hook (return 7usize) proves the dispatch happened";
+
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: #len(*T 指针) 带 __len__ 派发——ml5_p: *ML5 指向带 __len__ 的
+        struct，基类型剥层后链通，派发时指针原样作 self（不再经 ref
+        取址），*const ML5 形参由 safe_cast 吸收
+   预期: 结果类型 usize，值 7（钩子返回值） */
+TEST_F(ExecLiteralTest, MagicLenPointerOperandDispatchesHook) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(members,
+                                 make_len_hook_member_of(a, "ML5", "7usize"));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "ML5", members, "ml5_a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  clux_value_t *origin = clux_context_lookup(ctx, "ml5_a", NULL);
+  ASSERT_NE(origin, nullptr);
+  clux_value_t *ptr = clux_context_ref(ctx, origin, NULL);
+  ASSERT_NE(ptr, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ptr)) << error_message_of(ptr);
+  ASSERT_FALSE(
+      clux_value_is_error(clux_context_declare_value(ctx, ptr, "ml5_p", NULL)));
+
+  node_t *node = make_builtin_of("len");
+  builtin_node_add_arg(
+      node, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ml5_p"));
+  clux_value_t *result = exec_node(ctx, node);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_USIZE);
+  EXPECT_EQ(read_usize(result), 7u)
+      << "pointer-form operand must pass the pointer as self unchanged";
+
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: 实参个数门禁——#len() 被内建通道的通用 argc==0 前置守卫拦截
+        （所有内建共用的 "requires a name and arguments"，未进入 "len"
+        分支）；#len(1, 2) 进入 "len" 分支后按 argc != 1 拒绝
+   预期: 零参报 "builtin '#len' requires a name and arguments"；
+         双参报 "builtin '#len' takes exactly one argument" */
+TEST_F(ExecLiteralTest, MagicLenArityMismatchReported) {
+  node_t *none = make_builtin_of("len");
+  clux_value_t *empty_result = exec_node(ctx, none);
+  ASSERT_NE(empty_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(empty_result));
+  EXPECT_STREQ(error_message_of(empty_result),
+               "builtin '#len' requires a name and arguments")
+      << "actual: " << error_message_of(empty_result);
+  delete_node(&none);
+
+  node_t *many = make_builtin_of("len");
+  builtin_node_add_arg(many,
+                       make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1"));
+  builtin_node_add_arg(many,
+                       make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "2"));
+  clux_value_t *two_result = exec_node(ctx, many);
+  ASSERT_NE(two_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(two_result));
+  EXPECT_STREQ(error_message_of(two_result),
+               "builtin '#len' takes exactly one argument")
+      << "actual: " << error_message_of(two_result);
+  delete_node(&many);
+}
+
+/* 场景: 整数实参链断——#len(mli_v) 对 i32 值：非 slice/array/str，也非
+        带 __len__ 的 struct（exec_magic_len 链断），落内建错误通道
+   预期: 报 "builtin '#len' requires a slice, array, string, or a struct "
+         "with '__len__', got 'i32'" */
+TEST_F(ExecLiteralTest, MagicLenIntOperandRejected) {
+  ASSERT_NE(clux_context_create_i32(ctx, 7, "mli_v", NULL), nullptr);
+
+  node_t *node = make_builtin_of("len");
+  builtin_node_add_arg(
+      node, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mli_v"));
+  clux_value_t *result = exec_node(ctx, node);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(
+      error_message_of(result),
+      "builtin '#len' requires a slice, array, string, or a struct with "
+      "'__len__', got 'i32'")
+      << "actual: " << error_message_of(result);
+
+  delete_node(&node);
+}
+
+/* 场景: 无 __len__ 的 struct 链断——MLN 只有 v 字段，exec_magic_len
+        按 clux_struct_is_method 判定链断，落内建错误通道（类型名取
+        struct 名）
+   预期: 报 "builtin '#len' requires ... got 'MLN'" */
+TEST_F(ExecLiteralTest, MagicLenHooklessStructRejected) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MLN", members, "mln_a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *node = make_builtin_of("len");
+  builtin_node_add_arg(
+      node, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mln_a"));
+  clux_value_t *result = exec_node(ctx, node);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(
+      error_message_of(result),
+      "builtin '#len' requires a slice, array, string, or a struct with "
+      "'__len__', got 'MLN'")
+      << "actual: " << error_message_of(result);
+
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: __len__ 返回非 usize 签名违规——MLB 钩子声明 bool 返回 true，
+        派发成功后产物 kind 非 usize，builtin.c "len" 分支按白皮书签名
+        (self: *const T) -> usize 拒绝
+   预期: 报 "magic method '__len__' on type 'MLB' must return 'usize'" */
+TEST_F(ExecLiteralTest, MagicLenNonUsizeHookRejected) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *params = create_func_params_node(a);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_type_ptr_to(a, "MLB", true)));
+  struct_members_node_add_member(
+      members,
+      make_stmt_func_of(
+          a,
+          make_func_decl_of(
+              a,
+              NULL,
+              NULL,
+              params,
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "__len__"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "bool"),
+              make_return_body_of(
+                  a,
+                  make_static_node_of(a, CLUX_NODE_LITERAL_BOOLEAN, "true")))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MLB", members, "mlb_a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *node = make_builtin_of("len");
+  builtin_node_add_arg(
+      node, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mlb_a"));
+  clux_value_t *result = exec_node(ctx, node);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "magic method '__len__' on type 'MLB' must return 'usize'")
+      << "actual: " << error_message_of(result);
+
+  delete_node(&node);
+  delete_node(&decl);
+}

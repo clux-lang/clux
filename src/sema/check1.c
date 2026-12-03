@@ -3387,6 +3387,96 @@ static clux_value_t *check_magic_call_value(clux_sema_t *sema,
   return clux_context_create_shadow_value(ctx, rtype);
 }
 
+/* #len(a) 影子检查（白皮书 §3.15.2，与 exec_expr_builtin 的 "len" 分支
+   同构）：slice/array/str 内建语义优先，产 usize 影子；struct（含指针
+   指向 struct）走 __len__ 钩子签名交验——个数锚定 1、self 经
+   check_safe_cast_gap（const 接收者产 *const T 对 *T self 被协变方向
+   拒绝）、强制 usize 返回（签名 (self: *const T) -> usize）。实参
+   不可演算返回 NULL 降级不硬报；非 len 可用形态报与运行期逐字一致的
+   内建错误。 */
+static clux_value_t *
+check_len_value(clux_sema_t *sema, node_t *node, clux_value_t *arg) {
+  if (!arg || check_is_opaque_value(arg)) {
+    return NULL; /* 实参不可演算：降级不硬报 */
+  }
+  clux_context_t *ctx = sema->ctx;
+  clux_type_t *atype = clux_type_unwrap(clux_value_get_type(arg));
+  if (!atype) {
+    atype = clux_value_get_type(arg);
+  }
+  clux_type_kind_t kind = clux_type_get_kind(atype);
+  if (kind == CLUX_TYPE_SLICE || kind == CLUX_TYPE_ARRAY ||
+      kind == CLUX_TYPE_STR) {
+    return clux_context_create_shadow_value(
+        ctx, clux_context_builtin_type(ctx, CLUX_TYPE_USIZE));
+  }
+  if (kind == CLUX_TYPE_PTR) {
+    /* 指针形态实参（*T 取长）：钩子检查在 base struct 上做，self
+       前置时指针原样。 */
+    clux_type_t *base = clux_type_get_ptr_base(atype);
+    atype = base ? clux_type_unwrap(base) : NULL;
+  }
+  if (atype && clux_type_get_kind(atype) == CLUX_TYPE_STRUCT &&
+      clux_struct_is_method(atype, "__len__")) {
+    clux_value_t *method = clux_context_struct_attr(
+        ctx, atype, "__len__", node_get_location(node));
+    if (check_is_real_error(method)) {
+      return method;
+    }
+    /* arg 前置为 self：值形态产 *T shadow，指针原样。 */
+    clux_value_t *first = arg;
+    if (clux_type_get_kind(clux_value_get_type(arg)) != CLUX_TYPE_PTR) {
+      first = clux_context_create_shadow_value(
+          ctx, clux_context_get_ptr_type(ctx, clux_value_get_type(arg)));
+    }
+    clux_type_t *ftype = clux_value_get_type(method);
+    size_t pcount = clux_func_param_count(ftype);
+    if (pcount != 1) {
+      clux_context_diag(ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(node),
+                        "function expects %zu argument%s, got %zu",
+                        pcount,
+                        pcount == 1 ? "" : "s",
+                        (size_t)1);
+      return NULL;
+    }
+    /* self 形参安全转换兼容判定（与 check_magic_call_value 同款）。 */
+    clux_type_t *self_param = clux_func_get_param(ftype, 0);
+    if (self_param) {
+      clux_value_t *gap = check_safe_cast_gap(sema, first, self_param);
+      if (gap) {
+        return gap;
+      }
+    }
+    clux_type_t *rtype = clux_func_get_return_type(ftype);
+    if (!rtype || !clux_type_is_seal(rtype)) {
+      return NULL; /* void/未定局返回类型：调用结果不可用 */
+    }
+    /* 白皮书签名 (self: *const T) -> usize：非 usize 返回是签名
+       违规（与 exec "len" 分支同文案）。 */
+    if (clux_type_get_kind(rtype) != CLUX_TYPE_USIZE) {
+      const char *struct_name = clux_type_get_name(atype);
+      clux_context_diag(ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(node),
+                        "magic method '__len__' on type '%s' must return "
+                        "'usize'",
+                        struct_name ? struct_name : "<unknown>");
+      return NULL;
+    }
+    return clux_context_create_shadow_value(ctx, rtype);
+  }
+  /* 非 len 可用形态：与运行期错误文案逐字一致。 */
+  const char *type_name = clux_type_get_name(clux_value_get_type(arg));
+  return clux_context_create_error_message(
+      ctx,
+      node_get_location(node),
+      "builtin '#len' requires a slice, array, string, or a struct with "
+      "'__len__', got '%s'",
+      type_name ? type_name : "<unknown>");
+}
+
 static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
   if (!node) {
     return NULL;
@@ -3864,6 +3954,11 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       result = clux_context_take(ctx, first, node_get_location(node));
     } else if (bname && strcmp(bname, "is_none") == 0 && argc == 1 && first) {
       result = clux_context_is_none(ctx, first, node_get_location(node));
+    } else if (bname && strcmp(bname, "len") == 0 && argc == 1) {
+      /* §3.15.2 #len(a)：内建语义优先（slice/array/str 产 usize 影子），
+         struct 带 __len__ 走钩子签名交验产 rtype 影子；不可演算降级
+         NULL 不硬报（与 exec_expr_builtin 的 "len" 分支同构）。 */
+      result = check_len_value(sema, node, first);
     }
     allocator_free(allocator, (void **)&bname);
     return result;
