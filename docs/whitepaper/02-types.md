@@ -210,3 +210,26 @@ clux 不进行隐式跨类型转换；整数和浮点字面量在上下文明确
 - struct 按字段声明顺序布局并遵守对齐。
 - union / cunion / bitfield 的布局分别见对应章节。
 - 跨 C ABI 的类型必须满足 C ABI 兼容规则。
+
+## 2.13 类型判等的 coinduction 语义
+
+类型判等与兼容沿类型图结构递归展开：struct 比字段表
+（名+类型按声明序）、attribute（名+值类型）、subtype；func 比
+签名（捕获表+参数+返回类型）；指针比 base。递归类型的图里有环——
+链表节点的 `next: *Node` 字段、方法签名首参指回自身
+（如 `__deref__(self: *T) -> *T`）——两个同构但不同实例的类型比较时，
+纯归纳展开会无限递归。
+
+判等按 coinduction（bisimulation）处理：比较路径上再遇**同一对**类型
+视为"假设相等"直接放行。类型图有限，最小反例必然在有限展开内出现，
+内层的不等结果会沿比较路径传播——假设不会把不等判成相等。
+
+- `equal` 是对称关系：回边按双向匹配（(A,B) 与 (B,A) 视为同对）。
+- `extends` 是方向敏感关系：回边仅同向匹配；指针协变递归
+  （`*D extends *B ⟺ D extends B`）由此接通。
+- `extends` 的字段逐位比较用 `equal`（不变式，可变字段协变在写方向
+  不健全）。**递归位因此不允许结构变异**：`struct IntList { next:
+  *IntList; value: i32; }` 不 `extends` `struct List { next: *List; }`
+  ——递归回环点要求结构同一。递归数据结构的变体节点用泛型表达：
+  `List[T] { next: *List[T]; value: T; }`，由参数化而非子类型承担
+  变化维度。

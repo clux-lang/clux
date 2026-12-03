@@ -79,6 +79,64 @@ void *clux_type_create_meta(clux_type_t *self, size_t meta_size) {
   return self->meta;
 }
 void *clux_type_get_meta(clux_type_t *self) { return self->meta; }
+/* ---- 判等/协变的 coinduction 环检测（递归类型图） ----
+   复合判等沿类型图递归展开（struct 字段/attr 值/subtype、func 签名、
+   ptr base），递归类型——链表节点字段 *self、方法签名首参指回自身——
+   在两个同构但不同实例的类型间比较时构成环，纯归纳比较会无限展开直至
+   栈溢出。按 bisimulation 惯例处理：比较路径上再遇同一对视为"假设
+   相等"直接放行——类型图有限且最小反例必然在有限展开内出现（内层
+   return false 会沿路径传播），假设不会把不等判成相等。equal 对称，
+   回边双向匹配；extends 方向敏感，仅同向匹配。比较是单线程纯函数，
+   引擎不在此处可达 context，用文件内静态栈；超容量时不登记（退化为
+   无环假设继续比较，仅理论上的超深路径受影响）。 */
+typedef enum {
+  TYPE_PAIR_EQUAL,
+  TYPE_PAIR_EXTENDS,
+} type_pair_kind_t;
+
+typedef struct {
+  type_pair_kind_t kind;
+  clux_type_t *left;
+  clux_type_t *right;
+} type_pair_t;
+
+#define TYPE_PAIR_STACK_CAP 256
+
+static type_pair_t g_type_pair_stack[TYPE_PAIR_STACK_CAP];
+static size_t g_type_pair_depth = 0;
+
+static bool type_pair_assumed(type_pair_kind_t kind,
+                              clux_type_t *left,
+                              clux_type_t *right) {
+  for (size_t idx = 0; idx < g_type_pair_depth; idx++) {
+    const type_pair_t *pair = &g_type_pair_stack[idx];
+    if (pair->kind != kind) {
+      continue;
+    }
+    if (kind == TYPE_PAIR_EQUAL) {
+      if ((pair->left == left && pair->right == right) ||
+          (pair->left == right && pair->right == left)) {
+        return true;
+      }
+    } else if (pair->left == left && pair->right == right) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool
+type_pair_push(type_pair_kind_t kind, clux_type_t *left, clux_type_t *right) {
+  if (g_type_pair_depth >= TYPE_PAIR_STACK_CAP) {
+    return false; /* 超容量：不登记，退化为无环比较 */
+  }
+  type_pair_t *pair = &g_type_pair_stack[g_type_pair_depth++];
+  pair->kind = kind;
+  pair->left = left;
+  pair->right = right;
+  return true;
+}
+
 bool clux_type_equal(clux_type_t *self, clux_type_t *other) {
   if (!self || !other) {
     return false;
@@ -86,8 +144,16 @@ bool clux_type_equal(clux_type_t *self, clux_type_t *other) {
   if (self == other) {
     return true;
   }
+  if (type_pair_assumed(TYPE_PAIR_EQUAL, self, other)) {
+    return true; /* 回边：比较路径上的祖先对，bisimulation 假设相等 */
+  }
+  bool pushed = type_pair_push(TYPE_PAIR_EQUAL, self, other);
   clux_vtable_t *vt = clux_type_get_vtable(self);
-  return vt && vt->type_equal && vt->type_equal(self, other);
+  bool result = vt && vt->type_equal && vt->type_equal(self, other);
+  if (pushed) {
+    g_type_pair_depth--;
+  }
+  return result;
 }
 bool clux_type_extends(clux_type_t *self, clux_type_t *base) {
   if (!self || !base) {
@@ -96,8 +162,16 @@ bool clux_type_extends(clux_type_t *self, clux_type_t *base) {
   if (self == base) {
     return true;
   }
+  if (type_pair_assumed(TYPE_PAIR_EXTENDS, self, base)) {
+    return true; /* 回边：同向祖先对（*A extends *B ⟺ A extends B） */
+  }
+  bool pushed = type_pair_push(TYPE_PAIR_EXTENDS, self, base);
   clux_vtable_t *vt = clux_type_get_vtable(self);
-  return vt && vt->type_extends && vt->type_extends(self, base);
+  bool result = vt && vt->type_extends && vt->type_extends(self, base);
+  if (pushed) {
+    g_type_pair_depth--;
+  }
+  return result;
 }
 clux_type_t *clux_type_find_child(clux_type_t *self,
                                   clux_type_kind_t kind,

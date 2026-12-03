@@ -8720,3 +8720,210 @@ TEST(ContextDiagTest, NullContextQueriesAreSafe) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* ---- 类型判等 coinduction 环检测（递归类型图） ----
+   同构但不同实例的递归 struct（字段 *self 指回自身）判等沿类型图
+   无限互递归（struct→ptr→struct 固定对成环），修复前栈溢出。回边经
+   bisimulation 假设放行。begin 通道不做结构去重，保证两个实例独立。 */
+
+/* 场景: 链表形态——NodeA/NodeB 字段逐项一致（next 指回 *self），经
+        deferred 壳 + complete 构造两个不同实例；反例：递归字段之外的
+        类型差异（value i32 vs i64）与字段数差异沿路径传播为 false
+   预期: 同构对 equal 双向 true 且不栈溢出；异构对 equal false */
+TEST(EngineTest, TypeEqualCoinductiveRecursiveFieldStructs) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+  clux_type_t *i64_type = clux_context_builtin_type(ctx, CLUX_TYPE_I64);
+
+  /* NodeA{next: *NodeA, value: i32}：壳先行，指针以未补完壳为 base */
+  clux_type_t *node_a = clux_context_create_struct_shell(ctx, "NodeA");
+  ASSERT_NE(node_a, nullptr);
+  clux_type_t *ptr_a = clux_context_get_ptr_type(ctx, node_a);
+  ASSERT_NE(ptr_a, nullptr);
+  clux_struct_field_t fields_a[] = {
+      {"next", ptr_a},
+      {"value", i32_type},
+  };
+  ASSERT_TRUE(clux_context_complete_struct_type(ctx, node_a, fields_a, 2));
+
+  /* NodeB 同构：begin 路径不做结构去重，实例不同 */
+  clux_type_t *node_b = clux_context_create_struct_shell(ctx, "NodeB");
+  ASSERT_NE(node_b, nullptr);
+  clux_type_t *ptr_b = clux_context_get_ptr_type(ctx, node_b);
+  ASSERT_NE(ptr_b, nullptr);
+  clux_struct_field_t fields_b[] = {
+      {"next", ptr_b},
+      {"value", i32_type},
+  };
+  ASSERT_TRUE(clux_context_complete_struct_type(ctx, node_b, fields_b, 2));
+
+  EXPECT_NE(node_a, node_b);
+  EXPECT_TRUE(clux_type_equal(node_a, node_b)) << "isomorphic recursive pair";
+  EXPECT_TRUE(clux_type_equal(node_b, node_a)) << "equal is symmetric";
+  EXPECT_TRUE(clux_type_equal(ptr_a, ptr_b)) << "ptr pair rides the cycle";
+
+  /* 反例 1：递归字段同构但 value 类型不同——内层 false 沿比较路径传播 */
+  clux_type_t *node_c = clux_context_create_struct_shell(ctx, "NodeC");
+  ASSERT_NE(node_c, nullptr);
+  clux_type_t *ptr_c = clux_context_get_ptr_type(ctx, node_c);
+  ASSERT_NE(ptr_c, nullptr);
+  clux_struct_field_t fields_c[] = {
+      {"next", ptr_c},
+      {"value", i64_type},
+  };
+  ASSERT_TRUE(clux_context_complete_struct_type(ctx, node_c, fields_c, 2));
+  EXPECT_FALSE(clux_type_equal(node_a, node_c)) << "field type differs";
+  EXPECT_FALSE(clux_type_equal(ptr_a, ptr_c)) << "ptr pair keeps the diff";
+
+  /* 反例 2：字段数量不同（缺 value）——回边放行不影响前缀外差异 */
+  clux_type_t *node_d = clux_context_create_struct_shell(ctx, "NodeD");
+  ASSERT_NE(node_d, nullptr);
+  clux_type_t *ptr_d = clux_context_get_ptr_type(ctx, node_d);
+  ASSERT_NE(ptr_d, nullptr);
+  clux_struct_field_t fields_d[] = {
+      {"next", ptr_d},
+  };
+  ASSERT_TRUE(clux_context_complete_struct_type(ctx, node_d, fields_d, 1));
+  EXPECT_FALSE(clux_type_equal(node_a, node_d)) << "field count differs";
+  EXPECT_FALSE(clux_type_equal(ptr_a, ptr_d));
+
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 场景: 方法签名形态——T1/T2 带 __deref__(self: *T) -> *T 方法，签名
+        首参指回自身（批 #373 曾以字段名互异规避的形态），attr 判等走
+        值类型 → func 签名 → ptr → struct 回环
+   预期: 同构方法对 equal 双向 true 且不栈溢出 */
+TEST(EngineTest, TypeEqualCoinductiveRecursiveMethodSignature) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+
+  /* T1{v: i32} + method __deref__(self: *T1) -> *T1：字段壳先行供签名
+     急切求值回指，三表经 install 收尾 */
+  clux_struct_field_t fields_1[] = {{"v", i32_type}};
+  clux_type_t *t1 = clux_context_begin_struct_type(ctx, "T1", fields_1, 1);
+  ASSERT_NE(t1, nullptr);
+  clux_type_t *ptr_t1 = clux_context_get_ptr_type(ctx, t1);
+  ASSERT_NE(ptr_t1, nullptr);
+  clux_type_t *params_1[] = {ptr_t1};
+  clux_type_t *hook_type_1 = clux_context_create_func_type(
+      ctx, "deref(T1)", NULL, 0, params_1, 1, ptr_t1);
+  ASSERT_NE(hook_type_1, nullptr);
+  /* func 值名走 context 全局值命名空间（互异避免 duplicate declaration），
+     attr/method 表名 "__deref__" 才是方法名（per-type，不冲突） */
+  clux_value_t *hook_1 =
+      clux_context_create_func(ctx, hook_type_1, "t1_deref_impl", NULL);
+  ASSERT_NE(hook_1, nullptr);
+  clux_struct_attr_t attrs_1[] = {{"__deref__", hook_1}};
+  const char *methods_1[] = {"__deref__"};
+  ASSERT_TRUE(clux_context_install_struct_tables(
+      ctx, t1, attrs_1, 1, methods_1, 1, NULL, 0));
+
+  /* T2 同构：值本体不同（两个 func 值），签名同构回环 */
+  clux_struct_field_t fields_2[] = {{"v", i32_type}};
+  clux_type_t *t2 = clux_context_begin_struct_type(ctx, "T2", fields_2, 1);
+  ASSERT_NE(t2, nullptr);
+  clux_type_t *ptr_t2 = clux_context_get_ptr_type(ctx, t2);
+  ASSERT_NE(ptr_t2, nullptr);
+  clux_type_t *params_2[] = {ptr_t2};
+  clux_type_t *hook_type_2 = clux_context_create_func_type(
+      ctx, "deref(T2)", NULL, 0, params_2, 1, ptr_t2);
+  ASSERT_NE(hook_type_2, nullptr);
+  clux_value_t *hook_2 =
+      clux_context_create_func(ctx, hook_type_2, "t2_deref_impl", NULL);
+  ASSERT_NE(hook_2, nullptr);
+  ASSERT_EQ(clux_type_get_kind(clux_value_get_type(hook_2)), CLUX_TYPE_FUNC)
+      << "hook must be a real func value, not a silent error value";
+  clux_struct_attr_t attrs_2[] = {{"__deref__", hook_2}};
+  const char *methods_2[] = {"__deref__"};
+  ASSERT_TRUE(clux_context_install_struct_tables(
+      ctx, t2, attrs_2, 1, methods_2, 1, NULL, 0));
+
+  EXPECT_NE(t1, t2);
+  EXPECT_NE(hook_1, hook_2) << "two distinct func values";
+  EXPECT_TRUE(clux_type_equal(t1, t2))
+      << "signature cycle: attr type -> func -> ptr -> struct";
+  EXPECT_TRUE(clux_type_equal(t2, t1));
+
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 场景: extends 递归对——(a) 同构递归对：*NodeA extends *NodeB 经指针
+        协变（unwrap 后 struct 前缀比较，字段判等命中回边假设）双向
+        成立，双重指针协变链同理；(b) 字段壳不同的加字段形态：Derived
+        含 *self 递归字段且比 Base 多一个字段——递归位字段判等要求
+        Derived 与 Base 结构相等，字段数差异传播为 false（前缀语义在
+        递归位天然拒绝加字段，回边假设不产生假正）
+   预期: (a) 同构对与双重指针对 extends 双向 true 且不栈溢出；
+         (b) 加字段 *self 形态 extends 为 false（比较终止且结论确定） */
+TEST(EngineTest, TypeExtendsWithCoinductiveRecursion) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+
+  clux_type_t *f32_type = clux_context_builtin_type(ctx, CLUX_TYPE_F32);
+
+  clux_type_t *node_a = clux_context_create_struct_shell(ctx, "ExtNodeA");
+  ASSERT_NE(node_a, nullptr);
+  clux_type_t *ptr_a = clux_context_get_ptr_type(ctx, node_a);
+  clux_struct_field_t fields_a[] = {
+      {"next", ptr_a},
+  };
+  ASSERT_TRUE(clux_context_complete_struct_type(ctx, node_a, fields_a, 1));
+
+  clux_type_t *node_b = clux_context_create_struct_shell(ctx, "ExtNodeB");
+  ASSERT_NE(node_b, nullptr);
+  clux_type_t *ptr_b = clux_context_get_ptr_type(ctx, node_b);
+  clux_struct_field_t fields_b[] = {
+      {"next", ptr_b},
+  };
+  ASSERT_TRUE(clux_context_complete_struct_type(ctx, node_b, fields_b, 1));
+
+  /* (a) 指针协变递归：*A extends *B ⟺ A extends B，回边假设命中 */
+  EXPECT_NE(node_a, node_b);
+  EXPECT_TRUE(clux_type_extends(ptr_a, ptr_b)) << "covariant recursive pair";
+  EXPECT_TRUE(clux_type_extends(ptr_b, ptr_a)) << "isomorphic: both directions";
+  EXPECT_TRUE(clux_type_extends(node_a, node_b));
+  clux_type_t *ptr_ptr_a = clux_context_get_ptr_type(ctx, ptr_a);
+  clux_type_t *ptr_ptr_b = clux_context_get_ptr_type(ctx, ptr_b);
+  EXPECT_TRUE(clux_type_extends(ptr_ptr_a, ptr_ptr_b))
+      << "double pointer rides the same cycle";
+
+  /* (b) Derived{next: *Derived, extra} vs Base{next: *Base}：递归位要求
+     结构相等，加字段即 false——假设只放行回边，不掩蔽前缀外差异 */
+  clux_type_t *derived = clux_context_create_struct_shell(ctx, "ExtDerived");
+  ASSERT_NE(derived, nullptr);
+  clux_type_t *ptr_derived = clux_context_get_ptr_type(ctx, derived);
+  clux_struct_field_t fields_derived[] = {
+      {"next", ptr_derived},
+      {"extra", f32_type},
+  };
+  ASSERT_TRUE(
+      clux_context_complete_struct_type(ctx, derived, fields_derived, 2));
+  EXPECT_FALSE(clux_type_extends(derived, node_a))
+      << "recursive field demands structural equality: extra field rejects";
+  EXPECT_FALSE(clux_type_extends(ptr_derived, ptr_a))
+      << "*D extends *B follows D extends B";
+  /* 声明基座形态：next 复用 Base 自身的递归指针（前缀位类型恒等），
+     extends 在无环路径仍正常成立 */
+  clux_struct_field_t fields_plain[] = {
+      {"next", ptr_a},
+      {"extra", f32_type},
+  };
+  clux_struct_decl_t plain_decl = {fields_plain, 2, NULL, 0, NULL, 0, NULL, 0};
+  clux_type_t *plain_type =
+      clux_context_create_struct_type(ctx, "ExtPlain", &plain_decl);
+  ASSERT_NE(plain_type, nullptr);
+  EXPECT_FALSE(clux_type_equal(plain_type, derived))
+      << "next:*ExtNodeA vs next:*ExtDerived: base structs differ";
+  EXPECT_TRUE(clux_type_extends(plain_type, node_a))
+      << "prefix over shared recursive base stays covariant";
+
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
