@@ -27,6 +27,9 @@
 #define MAGIC_CONST_DEREF "__const_deref__"
 #define MAGIC_INDEX "__index__"
 #define MAGIC_CONST_INDEX "__const_index__"
+#define MAGIC_SLICE "__slice__"
+#define MAGIC_CONST_SLICE "__const_slice__"
+#define MAGIC_LEN "__len__"
 
 typedef bool (*magic_accept_fn)(clux_type_t *unwrapped, const char *name);
 
@@ -286,4 +289,58 @@ clux_value_t *exec_magic_index_view(clux_context_t *ctx,
     return exec_magic_deref_once(ctx, next, loc);
   }
   return NULL;
+}
+
+/* `a[lo:hi]` 切片回退（白皮书 §3.15.4）：a[lo:hi] 等价
+   #typeof(a)::__slice__(a.&, lo, hi)——const 矩阵与 __index__ 成对
+   同款，lo/hi 按值作第二/三实参；缺省边界在此补全：lo 缺省补 0usize，
+   hi 缺省调用 __len__（一次性派发，单钩子，self 加 const 安全吸收），
+   无 __len__ 报错。结果不额外解引用（__slice__ 直接返回值，通常
+   []T）。一次性派发，不消耗 deref 深度。 */
+clux_value_t *exec_magic_slice_view(clux_context_t *ctx,
+                                    clux_value_t *receiver,
+                                    clux_value_t *lo,
+                                    clux_value_t *hi,
+                                    const location_t *loc) {
+  if (!receiver || clux_value_is_error(receiver)) {
+    return NULL;
+  }
+  clux_type_t *unwrapped = magic_unwrap(receiver);
+  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+    return NULL; /* 内建切片形态不归此处（引擎 slice 原通道优先） */
+  }
+  const char *hook = NULL;
+  clux_value_t *denied = magic_select_hook(
+      ctx, receiver, unwrapped, MAGIC_SLICE, MAGIC_CONST_SLICE, loc, &hook);
+  if (denied) {
+    return denied;
+  }
+  if (!hook) {
+    return NULL; /* 链断：调用方保留原切片错误 */
+  }
+  clux_value_t *low = lo;
+  if (!low) {
+    low = clux_context_create_usize(ctx, 0, NULL, loc);
+    if (!low || clux_value_is_error(low)) {
+      return low;
+    }
+  }
+  clux_value_t *high = hi;
+  if (!high) {
+    /* 省略上界 ⇒ #len(a)：__len__ 缺失按白皮书报错。 */
+    if (!clux_struct_is_method(unwrapped, MAGIC_LEN)) {
+      const char *type_name = clux_type_get_name(unwrapped);
+      return clux_context_create_error_message(
+          ctx,
+          loc,
+          "omitted upper bound requires '__len__' on type '%s'",
+          type_name ? type_name : "<unknown>");
+    }
+    high = magic_invoke_hook(ctx, receiver, MAGIC_LEN, NULL, 0, loc);
+    if (!high || clux_value_is_error(high)) {
+      return high;
+    }
+  }
+  clux_value_t *extra[2] = {low, high};
+  return magic_invoke_hook(ctx, receiver, hook, extra, 2, loc);
 }

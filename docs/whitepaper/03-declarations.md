@@ -476,7 +476,7 @@ test "Suite.Name" {
 | `a == b` / `a != b` | `__eq__` | `(self: *const T, rhs: *const R) -> bool`；`!=` 自动取反 |
 | `a < b` `<=` `>` `>=` | `__lt__` `__le__` `__gt__` `__ge__` | `(self: *const T, rhs: *const R) -> bool`，各自独立不互相推导 |
 | `a[i]` | `__index__` / `__const_index__`（const 矩阵成对，见 §3.15.5） | `(self: *const T, i: I) -> R`；`R` 必须可解引用（`*U` / `*const U` / 带 `__deref__` 的 struct） |
-| `a[lo:hi]` | `__slice__` | `(self: *const T, lo: usize, hi: usize) -> S`；两个边界总是有实参 |
+| `a[lo:hi]` | `__slice__` / `__const_slice__`（const 矩阵成对，见 §3.15.5） | `(self: *const T, lo: usize, hi: usize) -> S`；两个边界总是有实参 |
 | `#len(a)` | `__len__` | `(self: *const T) -> usize` |
 | `a.x` / `a.m()` / `a.*` 的回退 | `__deref__` / `__const_deref__` | `(self: *T) -> *T2` / `(self: *const T) -> *const T2`；返回值必须可解引用（`*U` 或再带 `__deref__` 的 struct）。双钩子按 const 矩阵选择（见 §3.15.5），语义对标 C++ `operator->`（链式递归推进） |
 | 真实析构的钩子段（自动析构 / `#dispose`） | `__dispose__` | `(self: *T) -> void`（**析构钩子**，不是完整析构：钩子先执行，编译器随后补全字段递归析构；见 §4.17） |
@@ -520,9 +520,18 @@ struct Vec2 {
   const 接收者仅认 `__const_index__`，仅有 `__index__` 时报错（丢 const
   撕毁写保护）；双钩子皆缺则保留原下标错误（链断，不是硬错误）。
 - `a[lo:hi]` 等价于 `#typeof(a)::__slice__(a.&, lo, hi)`，结果**不再**额外解引用
-  （`__slice__` 直接返回值，通常是 `[]T`）。
+  （`__slice__` 直接返回值，通常是 `[]T`）。派发规则与 `a[i]` 同款：只发生在
+  前导操作数为 struct 时（内建切片语义永远优先），一次性派发，不在链上递归
+  推进。
+- `__slice__` / `__const_slice__` 按 **const 矩阵**选择（与 `__index__` 成对
+  同款）：非 const 接收者优先 `__slice__`，仅有 `__const_slice__` 时降级调用
+  （加 const 安全方向）；const 接收者仅认 `__const_slice__`，仅有 `__slice__`
+  时报错（丢 const 撕毁写保护）；双钩子皆缺则保留原切片错误（链断，不是硬
+  错误）。
 - `__slice__` 的两个边界实参**一定有值**：省略下界时为 `0`，省略上界时为
-  `#len(a)`，所以省略上界要求该类型实现 `__len__`，否则报错。
+  `#len(a)`，所以省略上界要求该类型实现 `__len__`，否则报错。两个缺省值在
+  切片回退通道内补全——`#len(a)` 是一次 `__len__` 单钩子调用（self 加 const
+  安全吸收），运行期真实求值；check 影子层取其返回类型 shadow 同构推进。
 - 两个边界形参的类型必须是 `usize`（与原生切片一致）。源码里的整数字面量边界
   会自动补上 `usize` 后缀，`x[1:3]` 无需写成 `x[1usize:3usize]`；非字面量边界
   若是别的整数类型需显式 `as usize`。
@@ -561,10 +570,11 @@ var mid: []i32 = w[1:3];   // ⇒ w.__slice__(1, 3)
     （丢 const 会撕毁写保护，与 C++ const 原则同向：加 const 放行、
     丢 const 拒绝）；
   - 双钩子皆缺：链断（回退到常规错误报告，不是硬错误）。
-  `__index__` / `__const_index__` 按同款矩阵选择（见 §3.15.4），差异仅在
-  派发是一次性的（无链式推进）。
+  `__index__` / `__const_index__` 与 `__slice__` / `__const_slice__` 都按同款
+  矩阵选择（见 §3.15.4），差异仅在派发是一次性的（无链式推进）。
 - 链上钩子调用是真函数调用：`self` 形参与其余实参（如 `__index__` 的
-  `i`）都按 C++ const 原则交验——恒等直过、安全方向 safe_cast 吸收、
+  `i`、`__slice__` 的 `lo`/`hi`）都按 C++ const 原则交验——恒等直过、
+  安全方向 safe_cast 吸收、
   不安全方向拒绝，与 `a.m()` 的 `self` 通道完全一致（check 影子层与
   exec 的交验诊断逐字一致）。
 - `__dispose__` 是**析构钩子**，不是完整析构。类型的**真实析构** = 钩子

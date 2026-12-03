@@ -24498,3 +24498,504 @@ TEST_F(ExecLiteralTest, MagicIndexStructReturnDerefsViaDerefHook) {
   delete_node(&wo_decl);
   delete_node(&box_decl);
 }
+
+/* ---- __slice__/__const_slice__ 魔法方法切片回退（exec/magic.c，
+        白皮书 §3.15.4）：a[lo:hi] 等价 #typeof(a)::__slice__(a.&, lo, hi)
+        ——基本回退/const 矩阵/缺省边界补全/实参交验/链断保留原错误/
+        内建优先/结果不补解引用 ---- */
+
+/* 合成 []i32 切片类型节点（一元 "[]" 二元形态：LEFT 缺失与 [N]T 数组
+        类型区分，RIGHT 存元素，与 parser read_slice_type 产出同构）。 */
+static node_t *make_slice_i32_type_of(allocator_t *allocator) {
+  return make_binary_of(
+      allocator,
+      NULL,
+      make_static_node_of(allocator, CLUX_NODE_SYMBOL, "[]"),
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "i32"));
+}
+
+/* 合成 __slice__ 形钩子方法成员：
+        func <name>(self: *T | *const T, lo: usize, hi: usize): []i32
+        { return self.data[lo:hi]; }
+   const_self 控制 self 形参的 const 限定（__const_slice__ 取 true）。 */
+static node_t *make_slice_hook_member_of(allocator_t *allocator,
+                                         const char *name,
+                                         const char *struct_name,
+                                         bool const_self) {
+  node_t *params = create_func_params_node(allocator);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_type_ptr_to(allocator, struct_name, const_self)));
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "lo"),
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER,
+                              "usize")));
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "hi"),
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER,
+                              "usize")));
+  /* return self.data[lo:hi];（data 为 [3]i32 数组，走内建切片通道） */
+  node_t *self_data = make_binary_of(
+      allocator,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+      make_static_node_of(allocator, CLUX_NODE_SYMBOL, "."),
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "data"));
+  node_t *view = create_slice_node(allocator);
+  slice_node_set_base(view, self_data);
+  slice_node_set_lo(
+      view,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "lo"));
+  slice_node_set_hi(
+      view,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "hi"));
+  return make_stmt_func_of(
+      allocator,
+      make_func_decl_of(
+          allocator,
+          NULL,
+          NULL,
+          params,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, name),
+          make_slice_i32_type_of(allocator),
+          make_return_body_of(allocator, view)));
+}
+
+/* 合成 __len__ 钩子方法成员：
+        func __len__(self: *const T): usize { return <len_text>; }
+   len_text 须为带 usize 后缀的字符串字面量（如 "2usize"）。 */
+static node_t *make_len_hook_member_of(allocator_t *allocator,
+                                       const char *struct_name,
+                                       const char *len_text) {
+  node_t *params = create_func_params_node(allocator);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_type_ptr_to(allocator, struct_name, true)));
+  return make_stmt_func_of(
+      allocator,
+      make_func_decl_of(
+          allocator,
+          NULL,
+          NULL,
+          params,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER,
+                              "__len__"),
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER,
+                              "usize"),
+          make_return_body_of(
+              allocator,
+              make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC,
+                                  len_text))));
+}
+
+/* 安装 <Type>{data: [3]i32; [<slice_hook>][; __len__]} 并构造绑定
+        <bind> = .<Type>{.data = .[3]i32{10, 11, 12}}。
+   slice_hook 为 NULL 不装切片钩子（链断保留原切片错误测试）；
+   const_self 控制 slice_hook 的 self 形参限定（__const_slice__ 取
+   true）；len_text 为 NULL 不装 __len__（省略上界报错测试）。
+   struct 声明结点经 decl_out 返还调用方（方法体 AST 被函数值借用，
+   测试结束方可 delete）。 */
+static void magic_slice_install(clux_context_t *ctx,
+                                allocator_t *allocator,
+                                const char *type,
+                                const char *bind,
+                                const char *slice_hook,
+                                bool const_self,
+                                const char *len_text,
+                                node_t **decl_out) {
+  node_t *members = create_struct_members_node(allocator);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "data"),
+          make_array_i32_type_of(allocator, "3")));
+  if (slice_hook) {
+    struct_members_node_add_member(
+        members,
+        make_slice_hook_member_of(allocator, slice_hook, type, const_self));
+  }
+  if (len_text) {
+    struct_members_node_add_member(
+        members, make_len_hook_member_of(allocator, type, len_text));
+  }
+  *decl_out = make_struct_decl_of(allocator, type, NULL, members);
+  clux_value_t *type_value = exec_expr_struct_decl(ctx, *decl_out);
+  ASSERT_NE(type_value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(type_value)) << error_message_of(type_value);
+
+  node_t *data_ctor =
+      make_construct_of(allocator, make_array_i32_type_of(allocator, "3"));
+  construct_node_add_elem(
+      data_ctor,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC, "10"));
+  construct_node_add_elem(
+      data_ctor,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC, "11"));
+  construct_node_add_elem(
+      data_ctor,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC, "12"));
+  node_t *ctor = make_construct_of(
+      allocator,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, type));
+  construct_node_add_elem(
+      ctor, make_construct_field_of(allocator, "data", data_ctor));
+  clux_value_t *value = exec_expr_construct(ctx, ctor);
+  ASSERT_NE(value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(value)) << error_message_of(value);
+  ASSERT_FALSE(
+      clux_value_is_error(clux_context_declare_value(ctx, value, bind, NULL)));
+  delete_node(&ctor);
+}
+
+/* 场景: __slice__ 基本回退（显式边界）——ws1[1:3] 经钩子产 []i32 结果；
+        与 __index__ 返回指针补 deref 的关键差异：结果为钩子返回值直接
+        透传，类型即 []i32 胖指针，不额外解引用
+   预期: 类型等于引擎 []i32 切片类型；len 2；s[0]==11、s[1]==12 */
+TEST_F(ExecLiteralTest, MagicSliceFallsBackToHookForExplicitBounds) {
+  node_t *decl = nullptr;
+  magic_slice_install(
+      ctx, a, "WS1", "ws1", "__slice__", false, NULL, &decl);
+
+  node_t *node = make_slice_of(
+      "ws1[1usize:3usize]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws1"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "3usize"));
+  clux_value_t *s = exec_expr_slice(ctx, node);
+  ASSERT_NE(s, nullptr);
+  ASSERT_FALSE(clux_value_is_error(s)) << error_message_of(s);
+  EXPECT_EQ(clux_value_get_type(s),
+            clux_context_get_slice_type(
+                ctx, clux_context_builtin_type(ctx, CLUX_TYPE_I32)))
+      << "hook result must pass through without an extra deref";
+  EXPECT_EQ(read_usize(clux_context_slice_len(ctx, s, NULL)), 2u);
+  EXPECT_EQ(read_i32(clux_context_index(ctx,
+                                        s,
+                                        clux_context_create_usize(
+                                            ctx, 0, NULL, NULL),
+                                        NULL)),
+            11);
+  EXPECT_EQ(read_i32(clux_context_index(ctx,
+                                        s,
+                                        clux_context_create_usize(
+                                            ctx, 1, NULL, NULL),
+                                        NULL)),
+            12);
+
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: 缺省边界补全——w[:] 补 lo=0usize + hi=调 __len__（返回 2usize，
+        非 3 证明真实调用了用户钩子）；w[:1] 补 lo；w[1:] 补 hi
+   预期: w[:] len 2 首 10 次 11；w[:1] len 1 读 10；w[1:] s[0]==11 */
+TEST_F(ExecLiteralTest, MagicSliceOpenEndpointsFillDefaults) {
+  node_t *decl = nullptr;
+  magic_slice_install(
+      ctx, a, "WS2", "ws2", "__slice__", false, "2usize", &decl);
+
+  node_t *whole = make_slice_of(
+      "ws2[:]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws2"),
+      nullptr,
+      nullptr);
+  clux_value_t *whole_value = exec_expr_slice(ctx, whole);
+  ASSERT_NE(whole_value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(whole_value))
+      << error_message_of(whole_value);
+  EXPECT_EQ(read_usize(clux_context_slice_len(ctx, whole_value, NULL)), 2u)
+      << "omitted upper bound must call '__len__' (2), not the array length";
+  EXPECT_EQ(read_i32(clux_context_index(ctx,
+                                        whole_value,
+                                        clux_context_create_usize(
+                                            ctx, 0, NULL, NULL),
+                                        NULL)),
+            10);
+  EXPECT_EQ(read_i32(clux_context_index(ctx,
+                                        whole_value,
+                                        clux_context_create_usize(
+                                            ctx, 1, NULL, NULL),
+                                        NULL)),
+            11);
+  delete_node(&whole);
+
+  node_t *front = make_slice_of(
+      "ws2[:1]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws2"),
+      nullptr,
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"));
+  clux_value_t *front_value = exec_expr_slice(ctx, front);
+  ASSERT_NE(front_value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(front_value))
+      << error_message_of(front_value);
+  EXPECT_EQ(read_usize(clux_context_slice_len(ctx, front_value, NULL)), 1u)
+      << "omitted lower bound must default to 0usize";
+  EXPECT_EQ(read_i32(clux_context_index(ctx,
+                                        front_value,
+                                        clux_context_create_usize(
+                                            ctx, 0, NULL, NULL),
+                                        NULL)),
+            10);
+  delete_node(&front);
+
+  node_t *tail = make_slice_of(
+      "ws2[1:]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws2"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"),
+      nullptr);
+  clux_value_t *tail_value = exec_expr_slice(ctx, tail);
+  ASSERT_NE(tail_value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(tail_value))
+      << error_message_of(tail_value);
+  EXPECT_EQ(read_usize(clux_context_slice_len(ctx, tail_value, NULL)), 1u)
+      << "omitted upper bound must default to '__len__' (2)";
+  EXPECT_EQ(read_i32(clux_context_index(ctx,
+                                        tail_value,
+                                        clux_context_create_usize(
+                                            ctx, 0, NULL, NULL),
+                                        NULL)),
+            11);
+  delete_node(&tail);
+
+  delete_node(&decl);
+}
+
+/* 场景: 非 const 接收者仅有 __const_slice__ 时降级调用（self ref 后
+        safe_cast *T → *const T 加 const 吸收）——读可用；const 视图
+        接收者自身命中 __const_slice__（矩阵 (d)）
+   预期: 非 const ws3[1:3] 读回 [11, 12]；const 视图 ws3c[0:1] 读回 [10] */
+TEST_F(ExecLiteralTest, MagicSliceConstOnlyHookDegradesSafely) {
+  node_t *decl = nullptr;
+  magic_slice_install(
+      ctx, a, "WS3", "ws3", "__const_slice__", true, NULL, &decl);
+
+  node_t *degraded = make_slice_of(
+      "ws3[1usize:3usize]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws3"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "3usize"));
+  clux_value_t *degraded_value = exec_expr_slice(ctx, degraded);
+  ASSERT_NE(degraded_value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(degraded_value))
+      << error_message_of(degraded_value);
+  EXPECT_EQ(read_usize(clux_context_slice_len(ctx, degraded_value, NULL)), 2u)
+      << "non-const receiver must degrade to '__const_slice__'";
+  EXPECT_EQ(read_i32(clux_context_index(ctx,
+                                        degraded_value,
+                                        clux_context_create_usize(
+                                            ctx, 0, NULL, NULL),
+                                        NULL)),
+            11);
+  delete_node(&degraded);
+
+  /* const 视图接收者：self 形参 *const 直接命中，无需吸收。 */
+  magic_declare_const_view(ctx, "WS3", "ws3", "ws3c");
+  node_t *direct = make_slice_of(
+      "ws3c[0usize:1usize]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws3c"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0usize"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"));
+  clux_value_t *direct_value = exec_expr_slice(ctx, direct);
+  ASSERT_NE(direct_value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(direct_value))
+      << error_message_of(direct_value);
+  EXPECT_EQ(read_usize(clux_context_slice_len(ctx, direct_value, NULL)), 1u);
+  EXPECT_EQ(read_i32(clux_context_index(ctx,
+                                        direct_value,
+                                        clux_context_create_usize(
+                                            ctx, 0, NULL, NULL),
+                                        NULL)),
+            10);
+  delete_node(&direct);
+
+  delete_node(&decl);
+}
+
+/* 场景: const 接收者仅有 __slice__——丢 const 拒绝（硬错误优先传播）；
+        同款非 const 接收者正常（对照组）
+   预期: const 视图 ws4c[0:1] 报 "cannot drop 'const' to call '__slice__'
+         on type 'WS4'"；非 const ws4[0:1] 读回 [10] */
+TEST_F(ExecLiteralTest, MagicSliceConstReceiverCannotDropConst) {
+  node_t *decl = nullptr;
+  magic_slice_install(
+      ctx, a, "WS4", "ws4", "__slice__", false, NULL, &decl);
+  magic_declare_const_view(ctx, "WS4", "ws4", "ws4c");
+
+  node_t *denied = make_slice_of(
+      "ws4c[0usize:1usize]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws4c"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0usize"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"));
+  clux_value_t *rejected = exec_expr_slice(ctx, denied);
+  ASSERT_NE(rejected, nullptr);
+  EXPECT_TRUE(clux_value_is_error(rejected));
+  EXPECT_STREQ(error_message_of(rejected),
+               "cannot drop 'const' to call '__slice__' on type 'WS4'");
+  delete_node(&denied);
+
+  node_t *allowed = make_slice_of(
+      "ws4[0usize:1usize]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws4"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0usize"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"));
+  clux_value_t *ok = exec_expr_slice(ctx, allowed);
+  ASSERT_NE(ok, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ok)) << error_message_of(ok);
+  EXPECT_EQ(read_usize(clux_context_slice_len(ctx, ok, NULL)), 1u);
+  EXPECT_EQ(read_i32(clux_context_index(
+                        ctx, ok, clux_context_create_usize(ctx, 0, NULL, NULL),
+                        NULL)),
+            10);
+  delete_node(&allowed);
+
+  delete_node(&decl);
+}
+
+/* 场景: 有 __slice__ 无 __len__ 且省略上界——按白皮书报错；显式上界
+        不依赖 __len__（对照组）
+   预期: ws5[1:] 报 "omitted upper bound requires '__len__' on type
+         'WS5'"；ws5[0:1] 显式边界读回 [10] */
+TEST_F(ExecLiteralTest, MagicSliceOmittedUpperBoundRequiresLen) {
+  node_t *decl = nullptr;
+  magic_slice_install(
+      ctx, a, "WS5", "ws5", "__slice__", false, NULL, &decl);
+
+  node_t *omitted = make_slice_of(
+      "ws5[1:]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws5"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"),
+      nullptr);
+  clux_value_t *result = exec_expr_slice(ctx, omitted);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "omitted upper bound requires '__len__' on type 'WS5'");
+  delete_node(&omitted);
+
+  node_t *explicit_bounds = make_slice_of(
+      "ws5[0:1]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws5"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0usize"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"));
+  clux_value_t *ok = exec_expr_slice(ctx, explicit_bounds);
+  ASSERT_NE(ok, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ok)) << error_message_of(ok);
+  EXPECT_EQ(read_usize(clux_context_slice_len(ctx, ok, NULL)), 1u)
+      << "explicit bounds must not require '__len__'";
+  delete_node(&explicit_bounds);
+
+  delete_node(&decl);
+}
+
+/* 场景: lo 实参类型不安全（str 对 usize）——safe_cast 吸收失败，与
+        check 影子层 check_safe_cast_gap 诊断逐字一致
+   预期: ws6["s":1] 报 "type 'str' cannot be safely cast to 'usize'" */
+TEST_F(ExecLiteralTest, MagicSliceArgumentMismatchPropagatesInvokeError) {
+  node_t *decl = nullptr;
+  magic_slice_install(
+      ctx, a, "WS6", "ws6", "__slice__", false, NULL, &decl);
+
+  node_t *bad = make_slice_of(
+      "ws6[\"s\":1]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws6"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_STRING, "\"s\""),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"));
+  clux_value_t *result = exec_expr_slice(ctx, bad);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "type 'str' cannot be safely cast to 'usize'");
+
+  delete_node(&bad);
+  delete_node(&decl);
+}
+
+/* 场景: 双钩子皆缺（Plain struct 无 __slice__/__const_slice__）——一次性
+        派发链断，保留引擎原切片错误（不是硬错误）
+   预期: ws7[0:1] 与 const 视图 ws7c[0:1] 均报 "type 'WS7' does not
+         support slicing" */
+TEST_F(ExecLiteralTest, MagicSliceNoHooksKeepsOriginalSliceError) {
+  node_t *decl = nullptr;
+  magic_slice_install(ctx, a, "WS7", "ws7", NULL, false, NULL, &decl);
+
+  node_t *plain = make_slice_of(
+      "ws7[0:1]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws7"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0usize"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"));
+  clux_value_t *result = exec_expr_slice(ctx, plain);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "type 'WS7' does not support slicing");
+  delete_node(&plain);
+
+  /* const 接收者双钩皆缺同样链断，保留原切片错误。 */
+  magic_declare_const_view(ctx, "WS7", "ws7", "ws7c");
+  node_t *const_plain = make_slice_of(
+      "ws7c[0:1]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws7c"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0usize"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"));
+  clux_value_t *const_result = exec_expr_slice(ctx, const_plain);
+  ASSERT_NE(const_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(const_result));
+  EXPECT_STREQ(error_message_of(const_result),
+               "type 'WS7' does not support slicing");
+  delete_node(&const_plain);
+
+  delete_node(&decl);
+}
+
+/* 场景: 内建语义优先——元素为带 __slice__ 钩子 struct 的 [2]WS8 数组，
+        切片仍走引擎数组原通道（魔法方法只接管 struct base，非 struct
+        base 不派发）
+   预期: ws8_arr[0:1] 产 []WS8 切片：len 1，元素类型为 struct WS8 */
+TEST_F(ExecLiteralTest, MagicSliceBuiltinArrayOfHookedStructUnaffected) {
+  node_t *decl = nullptr;
+  magic_slice_install(
+      ctx, a, "WS8", "ws8", "__slice__", false, NULL, &decl);
+
+  clux_value_t *type_value = clux_context_lookup(ctx, "WS8", NULL);
+  ASSERT_NE(type_value, nullptr);
+  clux_type_t *elem_type = type_described_by(type_value);
+  ASSERT_NE(elem_type, nullptr);
+  clux_type_t *arr_type = clux_context_get_array_type(ctx, elem_type, 2);
+  ASSERT_NE(arr_type, nullptr);
+  clux_value_t *arr = clux_context_create_array(ctx, arr_type, "ws8_arr", NULL);
+  ASSERT_NE(arr, nullptr);
+
+  node_t *arr_slice = make_slice_of(
+      "ws8_arr[0:1]",
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws8_arr"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1"));
+  clux_value_t *view = exec_expr_slice(ctx, arr_slice);
+  ASSERT_NE(view, nullptr);
+  ASSERT_FALSE(clux_value_is_error(view)) << error_message_of(view);
+  EXPECT_EQ(read_usize(clux_context_slice_len(ctx, view, NULL)), 1u);
+  clux_value_t *elem = clux_context_index(
+      ctx, view, clux_context_create_usize(ctx, 0, NULL, NULL), NULL);
+  ASSERT_NE(elem, nullptr);
+  ASSERT_FALSE(clux_value_is_error(elem)) << error_message_of(elem);
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(elem)),
+            CLUX_TYPE_STRUCT)
+      << "array slicing must keep the builtin element view";
+  EXPECT_STREQ(clux_type_get_name(clux_type_unwrap(clux_value_get_type(elem))),
+               "WS8");
+
+  delete_node(&arr_slice);
+  delete_node(&decl);
+}

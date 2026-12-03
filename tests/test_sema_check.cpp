@@ -2693,3 +2693,200 @@ TEST(SemaCheckTest, MagicIndexNoHooksKeepsOriginalIndexError) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* §3.15.4 __slice__ 切片回退 check 影子层正测：struct 带切片钩子，
+   w[1:2] 静态同构走 check_magic_slice_once——钩子返回类型 shadow 推进，
+   r 锚点回填 []i32；w[:] 兼测缺省两端（lo 补 usize 影子 0、hi 走
+   __len__ 影子求值），q 锚点同型；与 exec 元素视图类型一致，结果为
+   钩子返回值直接透传不补 deref。 */
+TEST(SemaCheckTest, MagicSliceFallbackInfersSliceType) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct WS {\n"
+                           "  data: [3]i32;\n"
+                           "  func __slice__(self: *WS, lo: usize, "
+                           "hi: usize): []i32 {\n"
+                           "    return self.data[lo:hi];\n"
+                           "  }\n"
+                           "  func __len__(self: *const WS): usize {\n"
+                           "    return 2usize;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(w: WS): void {\n"
+                           "  var r = w[1usize:2usize];\n"
+                           "  var q = w[:];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[2];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "slice fallback through '__slice__' must produce no diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "[]i32");
+  clux_type_t *q_type = sema_get_node_type(sema, vars[1]);
+  ASSERT_NE(q_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(q_type), "[]i32")
+      << "omitted endpoints must fill defaults via '__len__' shadow";
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.4 非_const 接收者仅有 __const_slice__ 降级正测：self 形参
+   safe_cast *WS → *const WS 加 const 吸收（安全方向）——零诊断；
+   钩子返回 []i32 直接透传，r 锚点回填 []i32。 */
+TEST(SemaCheckTest, MagicSliceConstOnlyHookDegradesInShadow) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CW {\n"
+                           "  data: [3]i32;\n"
+                           "  func __const_slice__(self: *const CW, "
+                           "lo: usize, hi: usize): []i32 {\n"
+                           "    return self.data[lo:hi];\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(w: CW): void {\n"
+                           "  var r = w[0usize:1usize];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[1];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "degrading to '__const_slice__' must produce no diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "[]i32");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.4 const 接收者（const 限定形参）仅有 __slice__：静态同构即产出
+   丢 const 拒绝诊断——与 exec 层 magic_select_hook 逐字一致。 */
+TEST(SemaCheckTest, MagicSliceConstReceiverCannotDropConst) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct OW {\n"
+                           "  data: [3]i32;\n"
+                           "  func __slice__(self: *OW, lo: usize, "
+                           "hi: usize): []i32 {\n"
+                           "    return self.data[lo:hi];\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(co: const OW): void {\n"
+                           "  var r = co[0usize:1usize];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "cannot drop 'const' to call '__slice__' on type 'OW'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.4 有 __slice__ 无 __len__ 且省略上界：check 影子层同构报错
+   ——诊断与 exec 侧 exec_magic_slice_view 逐字一致。 */
+TEST(SemaCheckTest, MagicSliceOmittedUpperBoundRequiresLen) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct SW {\n"
+                           "  data: [3]i32;\n"
+                           "  func __slice__(self: *SW, lo: usize, "
+                           "hi: usize): []i32 {\n"
+                           "    return self.data[lo:hi];\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(w: SW): void {\n"
+                           "  var r = w[1usize:];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "omitted upper bound requires '__len__' on type 'SW'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.4 slice 实参对第二/三形参静态交验（check_safe_cast_gap）：str
+   对 usize 不可 safe_cast 吸收——诊断与引擎 safe_cast 失败文案逐字
+   一致（exec 侧 exec 层同文案）。 */
+TEST(SemaCheckTest, MagicSliceArgumentMismatchIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct AW {\n"
+                           "  data: [3]i32;\n"
+                           "  func __slice__(self: *AW, lo: usize, "
+                           "hi: usize): []i32 {\n"
+                           "    return self.data[lo:hi];\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(w: AW): void {\n"
+                           "  var r = w[\"s\":2usize];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "type 'str' cannot be safely cast to 'usize'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.4 双钩子皆缺：一次性派发链断，保留引擎原切片错误（内建
+   slice 槽位 miss 的文案），非魔法硬错误。 */
+TEST(SemaCheckTest, MagicSliceNoHooksKeepsOriginalSliceError) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct PS {\n"
+                           "  v: i32;\n"
+                           "}\n"
+                           "func f(p: PS): void {\n"
+                           "  var r = p[0usize:1usize];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "type 'PS' does not support slicing");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

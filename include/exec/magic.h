@@ -38,6 +38,18 @@ clux_value_t *exec_magic_index_view(clux_context_t *ctx,
                                     clux_value_t *receiver,
                                     clux_value_t *index,
                                     const location_t *loc);
+/* `a[lo:hi]` 切片回退（白皮书 §3.15.4）：引擎 slice 通道失败且 base 为
+   struct 时，按 const 矩阵调用一次 __slice__/__const_slice__，lo/hi 作
+   为普通实参按值传入；缺省边界在此补全——lo 缺省补 0usize，hi 缺省
+   调用 __len__（无 __len__ 报错，与白皮书"省略上界要求 __len__"
+   一致）。结果不额外解引用（__slice__ 直接返回值，通常是 []T）。
+   返回 NULL 表示链断（调用方保留原切片错误），error 值为链上硬错误
+   优先传播。 */
+clux_value_t *exec_magic_slice_view(clux_context_t *ctx,
+                                    clux_value_t *receiver,
+                                    clux_value_t *lo,
+                                    clux_value_t *hi,
+                                    const location_t *loc);
 #ifdef __cplusplus
 }
 #endif

@@ -633,7 +633,23 @@ clux_value_t *exec_expr_slice(clux_context_t *ctx, node_t *node) {
       return hi;
     }
   }
-  return clux_context_slice(ctx, base, lo, hi, node_get_location(node));
+  /* 切片：内建语义（数组/切片等）失败且 base 为 struct 时回退
+     __slice__/__const_slice__ 魔法方法（白皮书 §3.15.4，a[lo:hi] 等价
+     #typeof(a)::__slice__(a.&, lo, hi)）。缺省边界在回退通道内补全：
+     lo 缺省补 0usize，hi 缺省调 __len__（无则报错）。结果为钩子返回值
+     （通常 []T），不额外解引用。链断（NULL）保留原错误，链上硬错误
+     优先传播。 */
+  clux_value_t *result =
+      clux_context_slice(ctx, base, lo, hi, node_get_location(node));
+  if (result && !clux_value_is_error(result)) {
+    return result;
+  }
+  clux_value_t *view =
+      exec_magic_slice_view(ctx, base, lo, hi, node_get_location(node));
+  if (view && !clux_value_is_error(view)) {
+    return view;
+  }
+  return view ? view : result;
 }
 
 /* 参数包引用求值（白皮书 §6.4）：...Args 的 Args 求值为包绑定——
