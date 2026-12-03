@@ -19,6 +19,7 @@
 #include "engine/union.h"
 #include "exec/exec.h"
 #include "exec/generic.h"
+#include "exec/magic.h"
 #include "exec/stmt.h"
 #include "parser/node.h"
 #include "parser/node_assign.h"
@@ -469,7 +470,17 @@ clux_value_t *exec_expr_binary(clux_context_t *ctx, node_t *node) {
       return clux_context_ref(ctx, operand, op_loc);
     }
     if (location_is(op_loc, ".*")) {
-      return clux_context_deref(ctx, operand, op_loc);
+      clux_value_t *deref = clux_context_deref(ctx, operand, op_loc);
+      if ((!deref || clux_value_is_error(deref)) &&
+          !clux_value_is_error(operand)) {
+        /* 引擎无 deref 槽位（struct 接收者）时回退 __deref__ 魔法方法
+           （白皮书 §3.15.5）：一步钩子 + 返回指针补引擎 deref。 */
+        clux_value_t *magic = exec_magic_deref_once(ctx, operand, op_loc);
+        if (magic) {
+          return magic; /* 成功或链上硬错误（深度/const/钩子失败）优先 */
+        }
+      }
+      return deref; /* 链断：保留引擎 deref 的语义化错误 */
     }
     return clux_context_take(ctx, operand, op_loc);
   }
@@ -490,8 +501,22 @@ clux_value_t *exec_expr_binary(clux_context_t *ctx, node_t *node) {
     char *name = location_get(node_get_location(right_node),
                               clux_context_get_allocator(ctx));
     clux_value_t *view = clux_context_field(ctx, receiver, name, op_loc);
+    if ((!view || clux_value_is_error(view)) &&
+        !clux_value_is_error(receiver)) {
+      /* 直接成员永远优先；未命中时沿 __deref__/__const_deref__ 链推进
+         视图重试（白皮书 §3.15.5）——NULL 链断保留原 field 错误，
+         链上硬错误（深度/const/钩子失败）优先传播。 */
+      clux_value_t *target =
+          exec_magic_member_view(ctx, receiver, name, op_loc);
+      if (target && !clux_value_is_error(target)) {
+        view = clux_context_field(ctx, target, name, op_loc);
+      } else if (target && clux_value_is_error(target)) {
+        view = target;
+      }
+    }
+    clux_value_t *result = view;
     allocator_free(clux_context_get_allocator(ctx), (void **)&name);
-    return view;
+    return result;
   }
   /* 类型命名空间访问 Type::member（白皮书 §3.5.1/§3.6）：LEFT 须为
      type value，成员经引擎通道解析（struct attr/method/subtype、enum

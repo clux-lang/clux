@@ -241,6 +241,11 @@ clux_value_t *clux_context_create_array(clux_context_t *self,
 clux_value_t *clux_context_deref(clux_context_t *self,
                                  clux_value_t *ptr,
                                  const location_t *loc);
+/* `.`/`.*` 回退 __deref__/__const_deref__ 魔法方法的链深度护栏
+   （白皮书 §3.15.5）：读取当前上限（默认 8；0 表示禁用整条展开）。
+   setter 上限 clamp 到 31（白皮书取值域 0..31）。 */
+size_t clux_context_get_magic_deref_depth(const clux_context_t *self);
+void clux_context_set_magic_deref_depth(clux_context_t *self, size_t depth);
 /* 按载荷 base 取 "?<base>" 可选类型：children 表 find-or-create，
    同一 base 恒等返回同一实例。 */
 clux_type_t *clux_context_get_optional_type(clux_context_t *self,

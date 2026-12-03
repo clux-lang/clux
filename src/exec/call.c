@@ -15,6 +15,7 @@
 #include "engine/value.h"
 #include "exec/exec.h"
 #include "exec/generic.h"
+#include "exec/magic.h"
 #include "parser/node.h"
 #include "parser/node_binary.h"
 #include "parser/node_call.h"
@@ -356,15 +357,36 @@ static clux_value_t *exec_member_call(clux_context_t *ctx, node_t *node) {
   }
   if (clux_type_get_kind(receiver_type) != CLUX_TYPE_STRUCT ||
       !clux_struct_is_method(receiver_type, name)) {
-    const char *type_name = clux_type_get_name(receiver_type);
-    clux_value_t *fail =
-        clux_context_create_error_message(ctx,
-                                          op_loc,
-                                          "type '%s' has no method '%s'",
-                                          type_name ? type_name : "<unknown>",
-                                          name);
-    allocator_free(allocator, (void **)&name);
-    return fail;
+    /* __deref__/__const_deref__ 魔法方法链回退（白皮书 §3.15.5）：方法
+       名单 miss 时沿链推进视图，命中方法名单的视图成为新的 receiver
+       （C++ operator-> 语义：(p.operator->())->m()）；链断（NULL）保留
+       原报错，链上硬错误优先传播。 */
+    if (!clux_value_is_error(lookup)) {
+      clux_value_t *target = exec_magic_method_view(ctx, lookup, name, op_loc);
+      if (target && !clux_value_is_error(target)) {
+        receiver = target; /* argv[0] 换链产物（值接收者下方取址） */
+        lookup = target;
+        receiver_type = clux_type_unwrap(clux_value_get_type(lookup));
+        if (!receiver_type) {
+          receiver_type = clux_value_get_type(lookup);
+        }
+      } else if (target && clux_value_is_error(target)) {
+        allocator_free(allocator, (void **)&name);
+        return target;
+      }
+    }
+    if (clux_type_get_kind(receiver_type) != CLUX_TYPE_STRUCT ||
+        !clux_struct_is_method(receiver_type, name)) {
+      const char *type_name = clux_type_get_name(receiver_type);
+      clux_value_t *fail =
+          clux_context_create_error_message(ctx,
+                                            op_loc,
+                                            "type '%s' has no method '%s'",
+                                            type_name ? type_name : "<unknown>",
+                                            name);
+      allocator_free(allocator, (void **)&name);
+      return fail;
+    }
   }
   clux_value_t *method =
       clux_context_struct_attr(ctx, receiver_type, name, op_loc);

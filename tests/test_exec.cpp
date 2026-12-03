@@ -23322,3 +23322,647 @@ TEST_F(ExecLiteralTest, AssignDiscardBindingCompoundAssignErrors) {
   EXPECT_TRUE(clux_value_is_error(after));
   delete_node(&node);
 }
+
+/* ---- __deref__/__const_deref__ 魔法方法回退链（exec/magic.c，白皮书
+        §3.15.5）：. 字段回退 / member_call 回退 / .* 一步钩子 / const
+        矩阵 / 深度护栏 / 禁用开关 / 直接成员优先 / 链断保留原错误 ---- */
+
+/* 合成单 return 语句函数体（ret_value 结点由调用方构造并持有）。 */
+static node_t *make_return_body_of(allocator_t *allocator, node_t *ret_value) {
+  node_t *body = create_stmt_block_node(allocator);
+  node_t *ret = create_stmt_return_node(allocator);
+  stmt_return_node_set_value(ret, ret_value);
+  stmt_block_node_add_stmt(body, ret);
+  return body;
+}
+
+/* 合成 *name / *const name 指针类型结点（一元前缀形态：LEFT 为 NULL）。 */
+static node_t *
+make_type_ptr_to(allocator_t *allocator, const char *name, bool constant) {
+  node_t *pointee =
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, name);
+  if (constant) {
+    pointee = make_binary_of(
+        allocator,
+        NULL,
+        make_static_node_of(allocator, CLUX_NODE_SYMBOL, "const"),
+        pointee);
+  }
+  return make_binary_of(allocator,
+                        NULL,
+                        make_static_node_of(allocator, CLUX_NODE_SYMBOL, "*"),
+                        pointee);
+}
+
+/* 合成 func name(self: self_type): ret_type { return ret_value; } 的
+   struct 方法成员（STMT_FUNC 包装，delete struct 声明根时一并释放）。 */
+static node_t *make_method_member_of(allocator_t *allocator,
+                                     const char *name,
+                                     node_t *self_type,
+                                     node_t *ret_type,
+                                     node_t *ret_value) {
+  node_t *params = create_func_params_node(allocator);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          self_type));
+  return make_stmt_func_of(
+      allocator,
+      make_func_decl_of(
+          allocator,
+          NULL,
+          NULL,
+          params,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, name),
+          ret_type,
+          make_return_body_of(allocator, ret_value)));
+}
+
+/* 安装 Inner{<ifield>: i32; get(self: *Inner): i32} / Outer{[v: i32;]
+   p: *Inner; [hook(self: *Outer | *const Outer): *Inner]} 双 struct 并构造
+   声明 <ibind> = .Inner{.<ifield> = 7} 与
+   <obind> = .Outer{[.v = 99] [.p = <ibind>.&]}。
+   hook_name 为 NULL 时不装钩子；const_self 决定钩子 self 形参是否为
+   *const Outer；own_v 决定 Outer 是否自带 v 字段（直接成员优先测试）。
+   同一 ctx 安装多对时 <ifield> 已统一为 "v"：引擎判等内置 coinduction
+   环检测（假设对栈，type.c），两个同形且方法同名的 struct（签名经
+   *self 指回自身）判等经回边假设终止，历史规避（字段名互异使比较
+   在 fields 段先行终止）已放开。
+   两个 struct 声明结点经 decls 返还调用方（方法体 AST 被函数值借用，
+   测试结束方可 delete）。 */
+static void magic_install_pair(clux_context_t *ctx,
+                               allocator_t *allocator,
+                               const char *inner,
+                               const char *outer,
+                               const char *ibind,
+                               const char *obind,
+                               const char *hook_name,
+                               bool const_self,
+                               bool own_v,
+                               const char *ifield,
+                               node_t **decls) {
+  node_t *inner_members = create_struct_members_node(allocator);
+  struct_members_node_add_member(
+      inner_members,
+      make_field_member_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, ifield),
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      inner_members,
+      make_method_member_of(
+          allocator,
+          "get",
+          make_type_ptr_to(allocator, inner, false),
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+          make_binary_of(allocator,
+                         make_static_node_of(
+                             allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+                         make_static_node_of(allocator, CLUX_NODE_SYMBOL, "."),
+                         make_static_node_of(allocator,
+                                             CLUX_NODE_LITERAL_IDENTIFIER,
+                                             ifield))));
+  decls[0] = make_struct_decl_of(allocator, inner, NULL, inner_members);
+  clux_value_t *inner_type = exec_expr_struct_decl(ctx, decls[0]);
+  ASSERT_NE(inner_type, nullptr);
+  ASSERT_FALSE(clux_value_is_error(inner_type)) << error_message_of(inner_type);
+
+  node_t *outer_members = create_struct_members_node(allocator);
+  if (own_v) {
+    struct_members_node_add_member(
+        outer_members,
+        make_field_member_of(
+            allocator,
+            make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+            make_static_node_of(
+                allocator, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  }
+  struct_members_node_add_member(
+      outer_members,
+      make_field_member_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "p"),
+          make_type_ptr_to(allocator, inner, false)));
+  if (hook_name) {
+    struct_members_node_add_member(
+        outer_members,
+        make_method_member_of(
+            allocator,
+            hook_name,
+            make_type_ptr_to(allocator, outer, const_self),
+            make_type_ptr_to(allocator, inner, false),
+            make_binary_of(
+                allocator,
+                make_static_node_of(
+                    allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+                make_static_node_of(allocator, CLUX_NODE_SYMBOL, "."),
+                make_static_node_of(
+                    allocator, CLUX_NODE_LITERAL_IDENTIFIER, "p"))));
+  }
+  decls[1] = make_struct_decl_of(allocator, outer, NULL, outer_members);
+  clux_value_t *outer_type = exec_expr_struct_decl(ctx, decls[1]);
+  ASSERT_NE(outer_type, nullptr);
+  ASSERT_FALSE(clux_value_is_error(outer_type)) << error_message_of(outer_type);
+
+  node_t *inner_ctor = make_construct_of(
+      allocator,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, inner));
+  construct_node_add_elem(
+      inner_ctor,
+      make_construct_field_of(
+          allocator,
+          ifield,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC, "7")));
+  clux_value_t *mi = exec_expr_construct(ctx, inner_ctor);
+  ASSERT_NE(mi, nullptr);
+  ASSERT_FALSE(clux_value_is_error(mi)) << error_message_of(mi);
+  ASSERT_FALSE(
+      clux_value_is_error(clux_context_declare_value(ctx, mi, ibind, NULL)));
+
+  node_t *outer_ctor = make_construct_of(
+      allocator,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, outer));
+  if (own_v) {
+    construct_node_add_elem(
+        outer_ctor,
+        make_construct_field_of(
+            allocator,
+            "v",
+            make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC, "99")));
+  }
+  construct_node_add_elem(
+      outer_ctor,
+      make_construct_field_of(
+          allocator,
+          "p",
+          make_binary_of(allocator,
+                         make_static_node_of(
+                             allocator, CLUX_NODE_LITERAL_IDENTIFIER, ibind),
+                         make_static_node_of(allocator, CLUX_NODE_SYMBOL, ".&"),
+                         NULL)));
+  clux_value_t *mo = exec_expr_construct(ctx, outer_ctor);
+  ASSERT_NE(mo, nullptr);
+  ASSERT_FALSE(clux_value_is_error(mo)) << error_message_of(mo);
+  ASSERT_FALSE(
+      clux_value_is_error(clux_context_declare_value(ctx, mo, obind, NULL)));
+  delete_node(&inner_ctor);
+  delete_node(&outer_ctor);
+}
+
+/* 场景: o.v——Outer 无 v 字段，沿 __deref__ 链推进到 Inner 视图命中
+   链产物上的字段读取
+   预期: i32 视图读回 7（Inner 构造时 .v = 7） */
+TEST_F(ExecLiteralTest, MagicDerefDotFieldFallbackReadsPointeeField) {
+  node_t *decls[2];
+  magic_install_pair(
+      ctx, a, "IN1", "OU1", "i1", "o1", "__deref__", false, false, "v", decls);
+
+  node_t *field =
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o1"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"));
+  clux_value_t *result = exec_expr_binary(ctx, field);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(result), 7);
+
+  delete_node(&field);
+  delete_node(&decls[0]);
+  delete_node(&decls[1]);
+}
+
+/* 场景: o.get()——Outer 方法名单无 get，member_call 沿 __deref__ 链
+        推进，链产物 Inner 视图成为新 receiver（C++ operator-> 语义）
+   预期: Inner.get 经 self.v 读回 i32 7 */
+TEST_F(ExecLiteralTest, MagicDerefMemberCallFallbackInvokesPointeeMethod) {
+  node_t *decls[2];
+  magic_install_pair(
+      ctx, a, "IN2", "OU2", "i2", "o2", "__deref__", false, false, "v", decls);
+
+  node_t *call = make_call_of(
+      a,
+      make_binary_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o2"),
+          make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "get")),
+      0,
+      NULL);
+  clux_value_t *result = exec_expr_call(ctx, call);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(result), 7);
+
+  delete_node(&call);
+  delete_node(&decls[0]);
+  delete_node(&decls[1]);
+}
+
+/* 场景: const 矩阵三态——(a) 非 const 接收者仅有 __const_deref__ 降级
+        （safe_cast *T→*const T 加 const 吸收）；(b) const 接收者仅有
+        __deref__ 时丢 const 拒绝；(c) const 接收者走 __const_deref__
+        正常读回
+   预期: (a) 读回 7；(b) 精确错误 "cannot drop 'const' to call
+         '__deref__' on type 'OU3B'"；(c) 读回 7 */
+TEST_F(ExecLiteralTest, MagicDerefConstMatrixDegradesAndEnforces) {
+  node_t *pair_decl_w[2];
+  node_t *pair_decl_n[2];
+  magic_install_pair(ctx,
+                     a,
+                     "IN3",
+                     "OU3",
+                     "i3",
+                     "o3",
+                     "__const_deref__",
+                     true,
+                     false,
+                     "v",
+                     pair_decl_w);
+  magic_install_pair(ctx,
+                     a,
+                     "IN3B",
+                     "OU3B",
+                     "i3b",
+                     "o3b",
+                     "__deref__",
+                     false,
+                     false,
+                     "v",
+                     pair_decl_n);
+
+  /* (a) 非 const 接收者降级 __const_deref__：加 const 安全方向。 */
+  node_t *degrade =
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o3"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"));
+  clux_value_t *degraded = exec_expr_binary(ctx, degrade);
+  ASSERT_NE(degraded, nullptr);
+  ASSERT_FALSE(clux_value_is_error(degraded)) << error_message_of(degraded);
+  EXPECT_EQ(read_i32(degraded), 7) << "non-const receiver degrades safely";
+
+  /* (b) const 接收者（const 视图与源共享内存）仅有 __deref__：拒绝。 */
+  clux_value_t *o3b = clux_context_lookup(ctx, "o3b", NULL);
+  ASSERT_NE(o3b, nullptr);
+  clux_value_t *ou3b_type_value = clux_context_lookup(ctx, "OU3B", NULL);
+  ASSERT_NE(ou3b_type_value, nullptr);
+  clux_type_t *ou3b_type = type_described_by(ou3b_type_value);
+  ASSERT_NE(ou3b_type, nullptr);
+  clux_type_t *const_ou3b =
+      clux_type_get_qualified_type(ou3b_type, CLUX_TYPE_CONST);
+  ASSERT_NE(const_ou3b, nullptr);
+  clux_value_t *const_view = clux_context_create_value(
+      ctx, const_ou3b, clux_value_get_data(o3b), NULL, NULL);
+  ASSERT_NE(const_view, nullptr);
+  ASSERT_FALSE(clux_value_is_error(const_view)) << error_message_of(const_view);
+  ASSERT_FALSE(clux_value_is_error(
+      clux_context_declare_value(ctx, const_view, "o3c", NULL)));
+  node_t *denied = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o3c"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"));
+  clux_value_t *rejected = exec_expr_binary(ctx, denied);
+  ASSERT_NE(rejected, nullptr);
+  EXPECT_TRUE(clux_value_is_error(rejected));
+  EXPECT_STREQ(error_message_of(rejected),
+               "cannot drop 'const' to call '__deref__' on type 'OU3B'");
+
+  /* (c) const 接收者走 __const_deref__：self 形参 *const 直接命中。 */
+  clux_value_t *o3 = clux_context_lookup(ctx, "o3", NULL);
+  ASSERT_NE(o3, nullptr);
+  clux_value_t *ou3_type_value = clux_context_lookup(ctx, "OU3", NULL);
+  ASSERT_NE(ou3_type_value, nullptr);
+  clux_type_t *ou3_type = type_described_by(ou3_type_value);
+  ASSERT_NE(ou3_type, nullptr);
+  clux_type_t *const_ou3 =
+      clux_type_get_qualified_type(ou3_type, CLUX_TYPE_CONST);
+  ASSERT_NE(const_ou3, nullptr);
+  clux_value_t *const_view3 = clux_context_create_value(
+      ctx, const_ou3, clux_value_get_data(o3), NULL, NULL);
+  ASSERT_NE(const_view3, nullptr);
+  ASSERT_FALSE(clux_value_is_error(const_view3))
+      << error_message_of(const_view3);
+  ASSERT_FALSE(clux_value_is_error(
+      clux_context_declare_value(ctx, const_view3, "o3d", NULL)));
+  node_t *allowed = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o3d"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"));
+  clux_value_t *const_ok = exec_expr_binary(ctx, allowed);
+  ASSERT_NE(const_ok, nullptr);
+  ASSERT_FALSE(clux_value_is_error(const_ok)) << error_message_of(const_ok);
+  EXPECT_EQ(read_i32(const_ok), 7);
+
+  delete_node(&allowed);
+  delete_node(&denied);
+  delete_node(&degrade);
+  delete_node(&pair_decl_n[0]);
+  delete_node(&pair_decl_n[1]);
+  delete_node(&pair_decl_w[0]);
+  delete_node(&pair_decl_w[1]);
+}
+
+/* 场景: o.*——struct 接收者引擎无 deref 槽位，回退 __deref__ 一步钩子；
+        钩子返回 *Inner 由引擎补 deref 产 base 视图；无钩子 struct
+        保留引擎 deref 语义化错误
+   预期: o.* 产 Inner 视图（类型名命中）；o.*.v 链式读回 7；无钩子时
+         "type 'PD4' does not support operator '*'" */
+TEST_F(ExecLiteralTest, MagicDerefPostfixInvokesHookAndEngineDerefsResult) {
+  node_t *decls[2];
+  magic_install_pair(
+      ctx, a, "IN4", "OU4", "i4", "o4", "__deref__", false, false, "v", decls);
+
+  node_t *deref =
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o4"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, ".*"),
+                     NULL);
+  clux_value_t *base = exec_expr_binary(ctx, deref);
+  ASSERT_NE(base, nullptr);
+  ASSERT_FALSE(clux_value_is_error(base)) << error_message_of(base);
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(base)), CLUX_TYPE_STRUCT);
+  EXPECT_STREQ(clux_type_get_name(clux_type_unwrap(clux_value_get_type(base))),
+               "IN4");
+
+  node_t *chained = make_binary_of(
+      a,
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o4"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, ".*"),
+                     NULL),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"));
+  clux_value_t *value = exec_expr_binary(ctx, chained);
+  ASSERT_NE(value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(value)) << error_message_of(value);
+  EXPECT_EQ(read_i32(value), 7);
+
+  /* 无钩子 struct：.* 保留引擎 deref 原错误。 */
+  node_t *plain_members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      plain_members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *plain_decl = make_struct_decl_of(a, "PD4", NULL, plain_members);
+  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, plain_decl)));
+  node_t *plain_ctor = make_construct_of(
+      a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "PD4"));
+  construct_node_add_elem(
+      plain_ctor,
+      make_construct_field_of(
+          a, "x", make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1")));
+  clux_value_t *pd = exec_expr_construct(ctx, plain_ctor);
+  ASSERT_NE(pd, nullptr);
+  ASSERT_FALSE(clux_value_is_error(pd)) << error_message_of(pd);
+  ASSERT_FALSE(
+      clux_value_is_error(clux_context_declare_value(ctx, pd, "pd", NULL)));
+  node_t *plain_deref =
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "pd"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, ".*"),
+                     NULL);
+  clux_value_t *plain_result = exec_expr_binary(ctx, plain_deref);
+  ASSERT_NE(plain_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(plain_result));
+  EXPECT_STREQ(error_message_of(plain_result),
+               "type 'PD4' does not support operator '*'");
+
+  /* 非 struct 接收者（i32 字面量）不归 magic 通道：.* 保留引擎 deref
+     原错误，magic 回退链不介入。 */
+  node_t *num_deref =
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "5"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, ".*"),
+                     NULL);
+  clux_value_t *num_result = exec_expr_binary(ctx, num_deref);
+  ASSERT_NE(num_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(num_result));
+  EXPECT_STREQ(error_message_of(num_result),
+               "type 'i32' does not support operator '*'");
+
+  delete_node(&num_deref);
+  delete_node(&plain_deref);
+  delete_node(&plain_ctor);
+  delete_node(&plain_decl);
+  delete_node(&chained);
+  delete_node(&deref);
+  delete_node(&decls[0]);
+  delete_node(&decls[1]);
+}
+
+/* 场景: Loop.__deref__(self: *Loop): *Loop { return self; } 自环链——
+        l.zzz 查缺失字段驱动回退，链永不命中
+   预期: 深度护栏拦截，"deref chain of '__deref__' exceeds depth limit 8"
+         （默认深度 8 恰在文案中体现） */
+TEST_F(ExecLiteralTest, MagicDerefChainDepthLimitReportsError) {
+  EXPECT_EQ(clux_context_get_magic_deref_depth(ctx), 8u)
+      << "the default magic deref depth must be 8";
+
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_method_member_of(
+          a,
+          "__deref__",
+          make_type_ptr_to(a, "LOOP5", false),
+          make_type_ptr_to(a, "LOOP5", false),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "self")));
+  node_t *decl = make_struct_decl_of(a, "LOOP5", NULL, members);
+  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+
+  node_t *ctor = make_construct_of(
+      a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "LOOP5"));
+  clux_value_t *loop = exec_expr_construct(ctx, ctor);
+  ASSERT_NE(loop, nullptr);
+  ASSERT_FALSE(clux_value_is_error(loop)) << error_message_of(loop);
+  ASSERT_FALSE(
+      clux_value_is_error(clux_context_declare_value(ctx, loop, "l5", NULL)));
+
+  node_t *field = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "l5"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "zzz"));
+  clux_value_t *result = exec_expr_binary(ctx, field);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "deref chain of '__deref__' exceeds depth limit 8");
+
+  delete_node(&field);
+  delete_node(&ctor);
+  delete_node(&decl);
+}
+
+/* 场景: set_magic_deref_depth(ctx, 0) 禁用整条展开——字段/方法/.* 三路
+        均链断，保留各入口的原语义化错误
+   预期: o.v → "struct 'OU6' has no field 'v'"；o.get() → "type 'OU6'
+         has no method 'get'"；o.* → "type 'OU6' does not support
+         operator '*'"；恢复 8 后回退重新生效 */
+TEST_F(ExecLiteralTest, MagicDerefDepthZeroDisablesFallback) {
+  node_t *decls[2];
+  magic_install_pair(
+      ctx, a, "IN6", "OU6", "i6", "o6", "__deref__", false, false, "v", decls);
+  clux_context_set_magic_deref_depth(ctx, 0);
+
+  node_t *field =
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o6"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"));
+  clux_value_t *field_result = exec_expr_binary(ctx, field);
+  ASSERT_NE(field_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(field_result));
+  EXPECT_STREQ(error_message_of(field_result), "struct 'OU6' has no field 'v'");
+
+  node_t *call = make_call_of(
+      a,
+      make_binary_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o6"),
+          make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "get")),
+      0,
+      NULL);
+  clux_value_t *call_result = exec_expr_call(ctx, call);
+  ASSERT_NE(call_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(call_result));
+  EXPECT_STREQ(error_message_of(call_result), "type 'OU6' has no method 'get'");
+
+  node_t *deref =
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o6"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, ".*"),
+                     NULL);
+  clux_value_t *deref_result = exec_expr_binary(ctx, deref);
+  ASSERT_NE(deref_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(deref_result));
+  EXPECT_STREQ(error_message_of(deref_result),
+               "type 'OU6' does not support operator '*'");
+
+  /* 恢复默认深度后回退重新生效（配置开关无粘滞副作用）。 */
+  clux_context_set_magic_deref_depth(ctx, 8);
+  clux_value_t *recovered = exec_expr_binary(ctx, field);
+  ASSERT_NE(recovered, nullptr);
+  ASSERT_FALSE(clux_value_is_error(recovered)) << error_message_of(recovered);
+  EXPECT_EQ(read_i32(recovered), 7);
+
+  delete_node(&deref);
+  delete_node(&call);
+  delete_node(&field);
+  delete_node(&decls[0]);
+  delete_node(&decls[1]);
+}
+
+/* 场景: Outer 自带 v: i32 = 99 且有 __deref__ 钩子——直接成员优先，
+        链不被触发；自有成员 p 读取仍为直接命中
+   预期: o.v == 99（读 Outer 自身字段而非 Inner.v == 7） */
+TEST_F(ExecLiteralTest, MagicDerefDirectMemberShadowsChain) {
+  node_t *decls[2];
+  magic_install_pair(
+      ctx, a, "IN7", "OU7", "i7", "o7", "__deref__", false, true, "v", decls);
+
+  node_t *field =
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o7"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"));
+  clux_value_t *result = exec_expr_binary(ctx, field);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(read_i32(result), 99)
+      << "the direct member must shadow the deref chain";
+
+  node_t *ptr_field =
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "o7"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "p"));
+  clux_value_t *ptr_result = exec_expr_binary(ctx, ptr_field);
+  ASSERT_NE(ptr_result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ptr_result)) << error_message_of(ptr_result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(ptr_result)), CLUX_TYPE_PTR);
+
+  delete_node(&ptr_field);
+  delete_node(&field);
+  delete_node(&decls[0]);
+  delete_node(&decls[1]);
+}
+
+/* 场景: 双钩子皆缺（Plain Outer 无 __deref__/__const_deref__）——链断，
+        三路入口均保留原错误
+   预期: p.zzz → "struct 'OU8' has no field 'zzz'"；p.get() → "type
+         'OU8' has no method 'get'"（Inner.get 不可达） */
+TEST_F(ExecLiteralTest, MagicDerefNoHooksKeepsOriginalError) {
+  node_t *decls[2];
+  magic_install_pair(
+      ctx, a, "IN8", "OU8", "ni8", "no8", NULL, false, false, "v", decls);
+
+  node_t *field = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "no8"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "zzz"));
+  clux_value_t *field_result = exec_expr_binary(ctx, field);
+  ASSERT_NE(field_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(field_result));
+  EXPECT_STREQ(error_message_of(field_result),
+               "struct 'OU8' has no field 'zzz'");
+
+  node_t *call = make_call_of(
+      a,
+      make_binary_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "no8"),
+          make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "get")),
+      0,
+      NULL);
+  clux_value_t *call_result = exec_expr_call(ctx, call);
+  ASSERT_NE(call_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(call_result));
+  EXPECT_STREQ(error_message_of(call_result), "type 'OU8' has no method 'get'");
+
+  /* const 接收者且双钩皆缺：回退链首环即断（const 只认 __const_deref__），
+     保留字段缺失原错误。 */
+  clux_value_t *no8 = clux_context_lookup(ctx, "no8", NULL);
+  ASSERT_NE(no8, nullptr);
+  clux_value_t *ou8_type_value = clux_context_lookup(ctx, "OU8", NULL);
+  ASSERT_NE(ou8_type_value, nullptr);
+  clux_type_t *ou8_type = type_described_by(ou8_type_value);
+  ASSERT_NE(ou8_type, nullptr);
+  clux_type_t *const_ou8 =
+      clux_type_get_qualified_type(ou8_type, CLUX_TYPE_CONST);
+  ASSERT_NE(const_ou8, nullptr);
+  clux_value_t *const_view = clux_context_create_value(
+      ctx, const_ou8, clux_value_get_data(no8), NULL, NULL);
+  ASSERT_NE(const_view, nullptr);
+  ASSERT_FALSE(clux_value_is_error(const_view)) << error_message_of(const_view);
+  ASSERT_FALSE(clux_value_is_error(
+      clux_context_declare_value(ctx, const_view, "no8c", NULL)));
+  node_t *const_field = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "no8c"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "zzz"));
+  clux_value_t *const_result = exec_expr_binary(ctx, const_field);
+  ASSERT_NE(const_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(const_result));
+  EXPECT_STREQ(error_message_of(const_result),
+               "struct 'OU8' has no field 'zzz'");
+
+  delete_node(&const_field);
+  delete_node(&call);
+  delete_node(&field);
+  delete_node(&decls[0]);
+  delete_node(&decls[1]);
+}

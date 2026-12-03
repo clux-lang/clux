@@ -475,10 +475,10 @@ test "Suite.Name" {
 | `-a` / `!a` / `~a` | `__neg__` / `__not__` / `__bnot__` | `(self: *const T) -> V`（`__not__` 必须 `bool`） |
 | `a == b` / `a != b` | `__eq__` | `(self: *const T, rhs: *const R) -> bool`；`!=` 自动取反 |
 | `a < b` `<=` `>` `>=` | `__lt__` `__le__` `__gt__` `__ge__` | `(self: *const T, rhs: *const R) -> bool`，各自独立不互相推导 |
-| `a[i]` | `__index__` | `(self: *const T, i: I) -> R`；`R` 必须可解引用（`*U` / `*const U` / 带 `__deref__`） |
+| `a[i]` | `__index__`（const 场景预留 `__const_index__`，与 `__deref__`/`__const_deref__` 成对同理） | `(self: *const T, i: I) -> R`；`R` 必须可解引用（`*U` / `*const U` / 带 `__deref__`） |
 | `a[lo:hi]` | `__slice__` | `(self: *const T, lo: usize, hi: usize) -> S`；两个边界总是有实参 |
 | `#len(a)` | `__len__` | `(self: *const T) -> usize` |
-| `a.x` / `a.m()` / `a.*` 的回退 | `__deref__` | `(self: *const T) -> R`；`R` 必须可解引用 |
+| `a.x` / `a.m()` / `a.*` 的回退 | `__deref__` / `__const_deref__` | `(self: *T) -> *T2` / `(self: *const T) -> *const T2`；返回值必须可解引用（`*U` 或再带 `__deref__` 的 struct）。双钩子按 const 矩阵选择（见 §3.15.5），语义对标 C++ `operator->`（链式递归推进） |
 | 真实析构的钩子段（自动析构 / `#dispose`） | `__dispose__` | `(self: *T) -> void`（**析构钩子**，不是完整析构：钩子先执行，编译器随后补全字段递归析构；见 §4.17） |
 | `a = b;`（赋值） | `__assign__` | `(self: *T, rhs: *const R) -> void`；**初始化**（`var` / 实参 / 返回值 / 字段）不派发，见 `__init__` |
 | `.T{args}`（构造） | `__init__` | `(self: *T, ...任意参数...) -> void`；有它时禁用具名构造，`.T{args}` = 目标位 `undefined` + init（到位构造，§3.15.5）。**只有恰好一个非 `self` 形参时**，所有初始化位置（`var a: T = x`、实参、返回值、字段初始化）都改写成 `T::__init__(target.&, x)`；**同类型**源走 `__init_copy__` 而非 `__init__`（见下），因此 move-only 的禁止 copy 由 `__init_copy__` 的存在性决定 |
@@ -538,10 +538,26 @@ var mid: []i32 = w[1:3];   // ⇒ w.__slice__(1, 3)
 
 ### 3.15.5 访问回退与生命周期
 
-- `__deref__` 是 `.` 成员访问（读 / 写 / 调用）与 `.*` 的回退：直接成员永远
-  优先；链上每个类型都必须能给出指针或另一个 `__deref__`；环或超深报错
-  （深度默认 8：`--magic-deref-depth=N`（0..31）优先，环境变量
-  `CLUX_MAGIC_DEREF_DEPTH` 次之，`0` 表示禁用整条展开）。
+- `__deref__` / `__const_deref__` 是 `.` 成员访问（读 / 写 / 调用）、
+  `a.m()` 方法名单 miss 与 `.*` 的回退：直接成员永远优先；语义对标 C++
+  `operator->`——`p.x` 等价 `(p.__deref__()).x`，链式递归推进，链上每个
+  类型都必须能给出指针（自动补一步解引用）或再下一个钩子；环或超深
+  报错（深度默认 8，环境变量 `CLUX_MAGIC_DEREF_DEPTH`（0..31）覆盖，
+  `0` 表示禁用整条展开；命令行 flag `--magic-deref-depth` 待 `cmd
+  run/test` 实装后接入）。
+- **const 矩阵（钩子选择按接收者 const 状态单向门）**：clux 没有重载，
+  const 场景返 const、非 const 场景返非 const 无法用单钩子表达，故成对
+  提供双钩子：
+  - 非 const 接收者优先 `__deref__`；仅有 `__const_deref__` 时**降级**
+    调用之（`*T` 经安全转换吸收为 `*const T`——加 const 是安全方向）；
+  - const 接收者仅认 `__const_deref__`；仅有 `__deref__` 时**报错**
+    （丢 const 会撕毁写保护，与 C++ const 原则同向：加 const 放行、
+    丢 const 拒绝）；
+  - 双钩子皆缺：链断（回退到常规错误报告，不是硬错误）。
+  后续 `__index__` 的 const 场景将同款成对预留 `__const_index__`。
+- 链上钩子调用是真函数调用：`self` 形参按 C++ const 原则交验（恒等直过、
+  加 const 安全转换吸收、丢 const 拒绝），与 `a.m()` 的 `self` 通道完全
+  一致。
 - `__dispose__` 是**析构钩子**，不是完整析构。类型的**真实析构** = 钩子
   （若有）先执行 + 逆声明序递归析构"需要析构的字段"。自动插入（§4.17）
   与手动 `#dispose` 调用的都是真实析构。

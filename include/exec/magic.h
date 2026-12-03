@@ -1,0 +1,34 @@
+#ifndef _H_EXEC_MAGIC_
+#define _H_EXEC_MAGIC_
+#include "engine/interface.h"
+#include "parser/node.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* `.` 成员访问回退（白皮书 §3.15/§3.15.5）：直接成员永远优先，接收者
+   为 struct 且字段未命中时沿 __deref__/__const_deref__ 链推进视图，
+   返回"拥有字段 name 的视图"（调用方再走引擎 field 通道取值）。
+   返回 NULL 表示链断（无可推进钩子/非 struct/PTR 链尽头），调用方保留
+   原 field 错误；返回 error 值表示链上硬错误（深度超限/const 拒绝/
+   钩子调用失败），优先传播。 */
+clux_value_t *exec_magic_member_view(clux_context_t *ctx,
+                                     clux_value_t *receiver,
+                                     const char *name,
+                                     const location_t *loc);
+/* 成员方法调用回退（a.m()）：与 exec_magic_member_view 同构，命中判据
+   换为方法名单（clux_struct_is_method）。返回的视图兼作方法调用的
+   receiver（argv[0] 通道——回退发生后 receiver 换链产物）。 */
+clux_value_t *exec_magic_method_view(clux_context_t *ctx,
+                                     clux_value_t *receiver,
+                                     const char *name,
+                                     const location_t *loc);
+/* `.*` 解引用回退：指针接收者不走此处（引擎 deref 原通道）；struct
+   接收者按 const 矩阵调用一次 __deref__/__const_deref__，返回值为
+   指针时再补一次引擎 deref 产 base 视图。返回 NULL 表示无钩子可走。 */
+clux_value_t *exec_magic_deref_once(clux_context_t *ctx,
+                                    clux_value_t *operand,
+                                    const location_t *loc);
+#ifdef __cplusplus
+}
+#endif
+#endif

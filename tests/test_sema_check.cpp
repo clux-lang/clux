@@ -2430,28 +2430,108 @@ TEST(SemaCheckTest, LifecycleHookProgramChecksClean) {
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "struct Res {\n"
-                           "  v: i32;\n"
-                           "  func __init__(self: *Res, n: i32): void {\n"
-                           "    self.v = n;\n"
-                           "    return;\n"
-                           "  }\n"
-                           "  func __init_copy__(self: *Res, src: *Res): void {\n"
-                           "    self.v = src.v;\n"
-                           "    return;\n"
-                           "  }\n"
-                           "  func __dispose__(self: *Res): void { return; }\n"
-                           "}\n"
-                           "func main(): void {\n"
-                           "  var x: Res = .Res{ .v = 1 };\n"
-                           "  var y: Res = x;\n"
-                           "  return;\n"
-                           "}\n");
+  node_t *ast =
+      parse_clux(a,
+                 &p,
+                 "struct Res {\n"
+                 "  v: i32;\n"
+                 "  func __init__(self: *Res, n: i32): void {\n"
+                 "    self.v = n;\n"
+                 "    return;\n"
+                 "  }\n"
+                 "  func __init_copy__(self: *Res, src: *Res): void {\n"
+                 "    self.v = src.v;\n"
+                 "    return;\n"
+                 "  }\n"
+                 "  func __dispose__(self: *Res): void { return; }\n"
+                 "}\n"
+                 "func main(): void {\n"
+                 "  var x: Res = .Res{ .v = 1 };\n"
+                 "  var y: Res = x;\n"
+                 "  return;\n"
+                 "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.5 __deref__ 链 check 影子层负测：const 接收者（*const Outer 的
+   字段访问，const 随 pointee 保留）仅有 __deref__ 时，静态同构即产出
+   丢 const 拒绝诊断——与 exec 层 magic_select_hook 逐字一致。 */
+TEST(SemaCheckTest, MagicDerefConstReceiverCannotDropConst) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Inner { v: i32; }\n"
+                           "struct Outer {\n"
+                           "  p: *Inner;\n"
+                           "  func __deref__(self: *Outer): *Inner {\n"
+                           "    return self.p;\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(co: *const Outer): void {\n"
+                           "  var r = co.v;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "cannot drop 'const' to call '__deref__' on type "
+                    "'Outer'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.5 __deref__ 链 check 影子层正测：非 const 接收者的字段回退与
+   member_call 回退均走钩子返回类型的 shadow 推进——零诊断，r/g 锚点
+   类型表回填 i32。 */
+TEST(SemaCheckTest, MagicDerefFallbackInfersPointeeTypes) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Inner {\n"
+                           "  v: i32;\n"
+                           "  func get(self: *Inner): i32 {\n"
+                           "    return self.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "struct Outer {\n"
+                           "  p: *Inner;\n"
+                           "  func __deref__(self: *Outer): *Inner {\n"
+                           "    return self.p;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(o: Outer): void {\n"
+                           "  var r = o.v;\n"
+                           "  var g = o.get();\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[2];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "fallback through '__deref__' must produce no diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "i32");
+  clux_type_t *g_type = sema_get_node_type(sema, vars[1]);
+  ASSERT_NE(g_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(g_type), "i32");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);

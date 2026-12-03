@@ -64,6 +64,10 @@ struct _clux_context_t {
      上限默认 256，环境变量 CLUX_MAX_INSTANCE_DEPTH 覆盖。 */
   size_t instance_depth;
   size_t max_instance_depth;
+  /* `.`/`.*` 回退到 __deref__/__const_deref__ 魔法方法的链深度护栏
+     （白皮书 §3.15.5）：默认 8，环境变量 CLUX_MAGIC_DEREF_DEPTH 覆盖
+     （0..31，0 禁用整条展开）。 */
+  size_t max_magic_deref_depth;
   /* shadow 模式：块提升 pass 借执行器整树推断类型时开启——create_value
      拦截为 shadow 构造、invoke 拦截为返回类型 shadow（不执行函数体）。
      error 值不拦截，保证推断期错误照常传播。 */
@@ -147,6 +151,17 @@ clux_context_t *create_clux_context(allocator_t *allocator) {
     unsigned long long parsed = strtoull(instance_env, &end, 10);
     if (end != instance_env && parsed > 0) {
       ctx->max_instance_depth = (size_t)parsed;
+    }
+  }
+  /* 魔法 deref 链深度上限：环境变量 CLUX_MAGIC_DEREF_DEPTH 覆盖，
+     默认 8，取值 0..31（0 合法——禁用整条 __deref__ 展开）。 */
+  ctx->max_magic_deref_depth = 8;
+  const char *magic_depth_env = getenv("CLUX_MAGIC_DEREF_DEPTH");
+  if (magic_depth_env && *magic_depth_env) {
+    char *end = NULL;
+    unsigned long long parsed = strtoull(magic_depth_env, &end, 10);
+    if (end != magic_depth_env && parsed <= 31) {
+      ctx->max_magic_deref_depth = (size_t)parsed;
     }
   }
   ctx->builtin_types.type_error =
@@ -1192,9 +1207,7 @@ clux_type_t *clux_context_create_enum_shell(clux_context_t *self,
                                             clux_type_t *underlying) {
   if (!self || !name || !underlying) {
     (void)clux_context_create_error_message(
-        self,
-        NULL,
-        "enum requires a name and an underlying type");
+        self, NULL, "enum requires a name and an underlying type");
     return NULL;
   }
   switch (clux_type_kind_unwrap(underlying)) {
@@ -2037,16 +2050,13 @@ bool clux_context_complete_struct_type(clux_context_t *self,
                                        clux_type_t *type,
                                        const clux_struct_field_t *fields,
                                        size_t field_count) {
-  if (!self || !type ||
-      clux_type_get_kind(type) != CLUX_TYPE_STRUCT ||
+  if (!self || !type || clux_type_get_kind(type) != CLUX_TYPE_STRUCT ||
       clux_type_is_seal(type)) {
     return false;
   }
   const char *type_name = clux_type_get_name(type);
-  if (!struct_fields_valid(self,
-                           type_name ? type_name : "struct",
-                           fields,
-                           field_count)) {
+  if (!struct_fields_valid(
+          self, type_name ? type_name : "struct", fields, field_count)) {
     return false;
   }
   /* 零长度 VLA 是 UB，count 为 0 的表占位 1 个槽位（不会被读取）。 */
@@ -2450,6 +2460,15 @@ clux_value_t *clux_context_get_member(clux_context_t *self,
       loc,
       "type '%s' does not support namespace access",
       kind_name ? kind_name : "<unknown>");
+}
+size_t clux_context_get_magic_deref_depth(const clux_context_t *self) {
+  return self ? self->max_magic_deref_depth : 8;
+}
+void clux_context_set_magic_deref_depth(clux_context_t *self, size_t depth) {
+  if (!self) {
+    return;
+  }
+  self->max_magic_deref_depth = depth > 31 ? 31 : depth;
 }
 clux_value_t *clux_context_deref(clux_context_t *self,
                                  clux_value_t *ptr,
