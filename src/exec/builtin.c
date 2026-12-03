@@ -168,7 +168,8 @@ clux_value_t *exec_expr_builtin(clux_context_t *ctx, node_t *node) {
       return clux_context_create_usize(
           ctx, raw && *raw ? strlen(*raw) : 0, NULL, loc);
     }
-    /* struct（含指针指向 struct）走 __len__ 魔法派发；其余形态报错。 */
+    /* struct 走 __len__ 魔法派发（指针形态 *T 不自动解引用——魔法方法
+       严格适用 struct 本体）；其余形态报错。 */
     bool magic_dispatched = false;
     clux_value_t *len = exec_magic_len(ctx, value, loc, &magic_dispatched);
     if (!magic_dispatched) {
@@ -186,12 +187,7 @@ clux_value_t *exec_expr_builtin(clux_context_t *ctx, node_t *node) {
     /* 白皮书签名 (self: *const T) -> usize：非 usize 返回是签名违规
        （与 check-1 "len" 影子规则同文案）。 */
     if (clux_type_get_kind(clux_value_get_type(len)) != CLUX_TYPE_USIZE) {
-      clux_type_t *stype = type;
-      if (clux_type_get_kind(stype) == CLUX_TYPE_PTR) {
-        clux_type_t *base = clux_type_get_ptr_base(stype);
-        stype = base ? clux_type_unwrap(base) : NULL;
-      }
-      const char *type_name = clux_type_get_name(stype);
+      const char *type_name = clux_type_get_name(type);
       return clux_context_create_error_message(
           ctx,
           loc,

@@ -3055,6 +3055,82 @@ TEST(SemaCheckTest, MagicBinaryNoHooksKeepsOriginalOperatorError) {
   delete_allocator(&a);
 }
 
+/* 裁决固化：魔法方法也是方法——*T 接收者上可显式 member_call 调用
+   __add__（不走魔法自动派发链，走 member_call 语法糖通道，接收者
+   查找归一化 unwrap/deref 为既有独立决议）。零诊断；c 锚点回填 i32。
+   显式调用按普通调用通道交验签名：self/rhs 形参用 *EP 与 p/y.& 的
+   实形态精确匹配（*const 形参的 mismatch 见下例现状固化）。 */
+TEST(SemaCheckTest, MagicHookExplicitCallOnPointerReceiver) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct EP {\n"
+                           "  v: i32;\n"
+                           "  func __add__(self: *EP, rhs: *EP): i32 {\n"
+                           "    return self.v + rhs.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: EP, y: EP): void {\n"
+                           "  var p = x.&;\n"
+                           "  var c = p.__add__(y.&);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[2];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "explicit __add__ member_call on a pointer receiver must stay"
+         " silent at check";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
+  clux_type_t *c_type = sema_get_node_type(sema, vars[1]);
+  ASSERT_NE(c_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(c_type), "i32");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 现状固化：显式 member_call 走普通调用通道的精确签名交验——
+   *const EP 形参不吃 x.& 产的 *EP（无 safe_cast 吸收），按
+   "function argument N requires" 报参数 mismatch。与批D
+   MagicCallConstReceiverSelfGapIsReported 同属 const 接收者
+   语义缺口家族，待白皮书定夺，不改实现。 */
+TEST(SemaCheckTest, MagicHookExplicitCallConstSelfMismatchIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct EPC {\n"
+                           "  v: i32;\n"
+                           "  func __add__(self: *const EPC,"
+                           " rhs: *const EPC): i32 {\n"
+                           "    return self.v + rhs.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: EPC, y: EPC): void {\n"
+                           "  var p = x.&;\n"
+                           "  var c = p.__add__(y.&);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "function argument 1 requires type '*const EPC',"
+                    " got '*EPC'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
 /* §3.15.2 __neg__ 派发正测：一元减回退钩子后产出 rtype shadow——
    零诊断；r 锚点回填钩子返回类型 i32。 */
 TEST(SemaCheckTest, MagicPrefixFallbackInfersReturnType) {
@@ -3734,8 +3810,8 @@ TEST(SemaCheckTest, MagicAssignCrossTypeRejectedControl) {
 
 /* ---------- __call__ 调用魔法方法（批D） ---------- */
 
-/* 正例：带 __call__ 的 struct 值调用与指针形态调用均零诊断；
-   返回类型 shadow 正确登记——var r/q 标注消费放行。 */
+/* 正例：带 __call__ 的 struct 值调用零诊断；返回类型 shadow 正确
+   登记——var r 标注消费放行。指针形态 callee 不再派发（见下例）。 */
 TEST(SemaCheckTest, MagicCallSignatureChecksPass) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -3752,7 +3828,36 @@ TEST(SemaCheckTest, MagicCallSignatureChecksPass) {
                            "}\n"
                            "func main(x: CC1): void {\n"
                            "  var r: i32 = x(5);\n"
-                           "  var p: *CC1 = x.&;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 指针形态 callee：严格适用 struct 本体 T，*CC1 不自动解引用派发。
+   check 层对 PTR callee 返回 NULL 降级沉默（check_call_value 对
+   struct callee 非 FUNC 同样沉默）——check 零诊断放行，错误由
+   exec 运行期报出（见 ExecLiteralTest.MagicCallPointerCalleeDoesNotDispatch）。 */
+TEST(SemaCheckTest, MagicCallPointerCalleeStaysSilentAtCheck) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CC2 {\n"
+                           "  v: i32;\n"
+                           "  func __call__(self: *const CC2, a: i32)"
+                           ": i32 {\n"
+                           "    return self.v + a;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: CC2): void {\n"
+                           "  var p: *CC2 = x.&;\n"
                            "  var q: i32 = p(6);\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -3955,9 +4060,9 @@ TEST(SemaCheckTest, MagicCallReturnTypeFeedsVarInference) {
 
 /* ---------- #len 内建 + __len__ 魔法派发（批E，check_len_value） ---------- */
 
-/* 正例：slice/array/str 三内建形态 + struct 值/指针两钩子形态均产
-   usize 影子——var 标注消费放行；*const self 形参由 safe_cast 吸收
-   （值形态产 *WIN shadow，指针形态原样）。 */
+/* 正例：slice/array/str 三内建形态 + struct 本体钩子形态均产
+   usize 影子——var 标注消费放行；*const self 形参由 safe_cast 吸收。
+   指针形态 *T 不在正例内（不剥层派发，见负例）。 */
 TEST(SemaCheckTest, MagicLenSignatureChecksPass) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -3972,16 +4077,46 @@ TEST(SemaCheckTest, MagicLenSignatureChecksPass) {
                            "  }\n"
                            "}\n"
                            "func main(w: WIN, s: []i32, arr: [3]i32,"
-                           " t: str, p: *WIN): void {\n"
+                           " t: str): void {\n"
                            "  var a: usize = #len(w);\n"
                            "  var b: usize = #len(s);\n"
                            "  var c: usize = #len(arr);\n"
                            "  var d: usize = #len(t);\n"
-                           "  var e: usize = #len(p);\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 负例：#len(*WIN) 指针实参不剥层派发（严格适用 struct 本体 T），
+   check 层按内建非法实参诊断——与 exec 运行期文案逐字一致。 */
+TEST(SemaCheckTest, MagicLenPointerArgumentIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct WINP {\n"
+                           "  v: i32;\n"
+                           "  func __len__(self: *const WINP): usize {\n"
+                           "    return 4usize;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(p: *WINP): void {\n"
+                           "  var e: usize = #len(p);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "builtin '#len' requires a slice, array, string, or"
+                    " a struct with '__len__', got '*WINP'");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);

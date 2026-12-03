@@ -18434,6 +18434,119 @@ TEST_F(ExecLiteralTest, MemberCallPassesPointerReceiverAsIs) {
   delete_node(&decl);
 }
 
+/* 场景: 裁决固化——魔法方法也是方法：__add__ 在 struct 方法表里可经
+        指针接收者显式 member_call 调用（e1p.__add__(e2.&)，不走
+        魔法自动派发链），指针接收者原样前置为首参
+   预期: 返回 i32 42（self.v + rhs.v = 10 + 32） */
+TEST_F(ExecLiteralTest, MagicHookExplicitCallOnPointerReceiver) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *params = create_func_params_node(a);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_binary_of(
+              a,
+              NULL,
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "*"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "EPX"))));
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "rhs"),
+          make_binary_of(
+              a,
+              NULL,
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "*"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "EPX"))));
+  node_t *body = create_stmt_block_node(a);
+  node_t *ret = create_stmt_return_node(a);
+  stmt_return_node_set_value(
+      ret,
+      make_binary_of(
+          a,
+          make_binary_of(
+              a,
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v")),
+          make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+          make_binary_of(
+              a,
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "rhs"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"))));
+  stmt_block_node_add_stmt(body, ret);
+  node_t *add_decl = make_func_decl_of(
+      a,
+      NULL,
+      NULL,
+      params,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "__add__"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+      body);
+  struct_members_node_add_member(members, make_stmt_func_of(a, add_decl));
+  node_t *decl = make_struct_decl_of(a, "EPX", NULL, members);
+  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+
+  for (int idx = 0; idx < 2; idx++) {
+    node_t *ctor = make_construct_of(
+        a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "EPX"));
+    construct_node_add_elem(
+        ctor,
+        make_construct_field_of(a,
+                                "v",
+                                make_static_node_of(a,
+                                                    CLUX_NODE_LITERAL_NUMERIC,
+                                                    idx == 0 ? "10" : "32")));
+    clux_value_t *val = exec_expr_construct(ctx, ctor);
+    ASSERT_NE(val, nullptr);
+    ASSERT_FALSE(clux_value_is_error(val)) << error_message_of(val);
+    ASSERT_FALSE(clux_value_is_error(
+        clux_context_declare_value(ctx, val, idx == 0 ? "e1" : "e2", NULL)));
+    delete_node(&ctor);
+    if (idx == 0) {
+      clux_value_t *ptr = clux_context_ref(ctx, val, NULL);
+      ASSERT_NE(ptr, nullptr);
+      ASSERT_FALSE(clux_value_is_error(ptr)) << error_message_of(ptr);
+      ASSERT_FALSE(clux_value_is_error(
+          clux_context_declare_value(ctx, ptr, "e1p", NULL)));
+    }
+  }
+
+  node_t *args[1] = {
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "e2"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, ".&"),
+                     NULL)};
+  node_t *call = make_call_of(
+      a,
+      make_binary_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "e1p"),
+          make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "__add__")),
+      1,
+      args);
+  clux_value_t *result = exec_expr_call(ctx, call);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(result), 42)
+      << "explicit __add__ member_call must run the hook body via the"
+         " pointer receiver";
+  delete_node(&call);
+  delete_node(&decl);
+}
+
 /* 场景: T::member 命名空间访问——struct attribute 借用 / method 静态
         取值 / enum variant 产值，及各错误分支
    预期: attr 读回 7 且与 attribute 表中值指针恒等；method 取得 FUNC
@@ -26453,11 +26566,11 @@ TEST_F(ExecLiteralTest, MagicCallFiveArgsPassVlaWithoutCap) {
   delete_node(&decl);
 }
 
-/* 场景: 指针形态 callee——mcp_p: *MCP 为带 __call__ 的 struct 指针，
-        mcp_p(5) 派发时指针原样作 self（不再经 ref 取址），self 形参
-        *MCP 恒等直过
-   预期: 调用产 i32 15（钩子 self.v + x，self 经指针解引用读到底层 v） */
-TEST_F(ExecLiteralTest, MagicCallPointerCalleePassesPointerAsSelf) {
+/* 场景: 指针形态 callee 不派发——mcp_p: *MCP 即使底层 MCP 定义了
+        __call__，指针形态也走原调用通道（严格适用 struct 本体 T，
+        *T 不自动解引用派发）
+   预期: exec 产 error 值，报非函数值不可调用（含指针类型名 '*MCP'） */
+TEST_F(ExecLiteralTest, MagicCallPointerCalleeDoesNotDispatch) {
   node_t *members = create_struct_members_node(a);
   struct_members_node_add_member(
       members,
@@ -26501,10 +26614,10 @@ TEST_F(ExecLiteralTest, MagicCallPointerCalleePassesPointerAsSelf) {
       a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mcp_p"), 1, args);
   clux_value_t *result = exec_expr_call(ctx, call);
   ASSERT_NE(result, nullptr);
-  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
-  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_I32);
-  EXPECT_EQ(read_i32(result), 15)
-      << "pointer-form callee must pass the pointer as self unchanged";
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_TRUE(strstr(error_message_of(result),
+                     "invoke requires a function value, got '*MCP'") != nullptr)
+      << "actual: " << error_message_of(result);
 
   delete_node(&call);
   delete_node(&decl);
@@ -26829,11 +26942,11 @@ TEST_F(ExecLiteralTest, MagicLenStructValueDispatchesHook) {
   delete_node(&decl);
 }
 
-/* 场景: #len(*T 指针) 带 __len__ 派发——ml5_p: *ML5 指向带 __len__ 的
-        struct，基类型剥层后链通，派发时指针原样作 self（不再经 ref
-        取址），*const ML5 形参由 safe_cast 吸收
-   预期: 结果类型 usize，值 7（钩子返回值） */
-TEST_F(ExecLiteralTest, MagicLenPointerOperandDispatchesHook) {
+/* 场景: #len(*T 指针) 不派发——ml5_p: *ML5 即使底层 ML5 定义了
+        __len__，指针形态也不剥层派发（严格适用 struct 本体 T，
+        *T 与内建非法实参同文案）
+   预期: exec 产 error 值，报与内建非法实参逐字一致的错误 */
+TEST_F(ExecLiteralTest, MagicLenPointerOperandDoesNotDispatch) {
   node_t *members = create_struct_members_node(a);
   struct_members_node_add_member(
       members,
@@ -26860,10 +26973,11 @@ TEST_F(ExecLiteralTest, MagicLenPointerOperandDispatchesHook) {
       node, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ml5_p"));
   clux_value_t *result = exec_node(ctx, node);
   ASSERT_NE(result, nullptr);
-  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
-  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_USIZE);
-  EXPECT_EQ(read_usize(result), 7u)
-      << "pointer-form operand must pass the pointer as self unchanged";
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "builtin '#len' requires a slice, array, string, or a struct"
+               " with '__len__', got '*ML5'")
+      << "actual: " << error_message_of(result);
 
   delete_node(&node);
   delete_node(&decl);

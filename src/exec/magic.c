@@ -103,12 +103,6 @@ static clux_value_t *magic_invoke_hook(clux_context_t *ctx,
                                        size_t extra_count,
                                        const location_t *loc) {
   clux_type_t *unwrapped = magic_unwrap(current);
-  if (clux_type_get_kind(unwrapped) == CLUX_TYPE_PTR) {
-    /* 指针形态接收者（如 __call__ 的 *T callee）：钩子在 base struct
-       的方法表上，剥一层指针再查（接收者值本身仍原样作 self）。 */
-    clux_type_t *base = clux_type_get_ptr_base(unwrapped);
-    unwrapped = base ? clux_type_unwrap(base) : NULL;
-  }
   if (!unwrapped) {
     return NULL;
   }
@@ -579,7 +573,9 @@ clux_value_t *exec_magic_assign_view(clux_context_t *ctx,
    const 语义由 self 形参 safe_cast 吸收通道自然保持（*const T 接收者对
    *T self 被协变方向拒绝）。实参按值作 extra 传入（与 __index__ 同款，
    各自经 safe_cast 吸收）。函数值/闭包/FUNC_TEMPLATE 路径不经过此处
-   （调用方按 callee 类型分流）。一次性派发，不消耗 deref 深度。
+   （调用方按 callee 类型分流）；指针形态 callee（*T）不自动解引用
+   派发（魔法方法严格适用 struct 本体）——一律链断走原调用通道。
+   一次性派发，不消耗 deref 深度。
    *dispatched 区分"链断"与"钩子已执行但产 void（裸 NULL 产物）"：
    链断时 *dispatched 为 false（调用方走原调用通道），error 值与其余
    非 NULL 产物优先传播。 */
@@ -594,12 +590,6 @@ clux_value_t *exec_magic_call(clux_context_t *ctx,
     return NULL;
   }
   clux_type_t *unwrapped = magic_unwrap(callee);
-  if (clux_type_get_kind(unwrapped) == CLUX_TYPE_PTR) {
-    /* 指针形态 callee（*T 值带 __call__ 直接调用）：钩子检查在
-       base struct 上做，派发时指针原样作 self。 */
-    clux_type_t *base = clux_type_get_ptr_base(unwrapped);
-    unwrapped = base ? clux_type_unwrap(base) : NULL;
-  }
   if (!unwrapped || clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
     return NULL; /* 函数值/闭包等可调用形态不归魔法派发 */
   }
@@ -611,8 +601,9 @@ clux_value_t *exec_magic_call(clux_context_t *ctx,
 }
 
 /* #len(a) 魔法派发（白皮书 §3.15.2）：operand 类型 qualifier unwrap 后
-   （含指针 base 剥层，与批D __call__ 同款）为带 __len__ 的 struct 时派发
-   T::__len__(a.&)——self 形参 *const T 由 safe_cast 吸收通道兼容。
+   为带 __len__ 的 struct 时派发 T::__len__(a.&)——self 形参 *const T 由
+   safe_cast 吸收通道兼容。指针形态 operand（*T）不自动解引用派发
+   （魔法方法严格适用 struct 本体）——一律链断走内建错误通道。
    slice/array/str 的内建语义不经过此处（#len 内建入口内建优先）。
    *dispatched 为 false 表示链断（调用方走内建原生通道或报错），为 true
    时返回值即派发产物（error 值优先传播）。 */
@@ -625,12 +616,6 @@ clux_value_t *exec_magic_len(clux_context_t *ctx,
     return NULL;
   }
   clux_type_t *unwrapped = magic_unwrap(operand);
-  if (clux_type_get_kind(unwrapped) == CLUX_TYPE_PTR) {
-    /* 指针形态 operand（*T 值取长）：钩子检查在 base struct 上做，
-       派发时指针原样作 self。 */
-    clux_type_t *base = clux_type_get_ptr_base(unwrapped);
-    unwrapped = base ? clux_type_unwrap(base) : NULL;
-  }
   if (!unwrapped || clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
     return NULL;
   }
