@@ -98,6 +98,36 @@ static const struct {
     {"!", CLUX_OP_LNOT},
 };
 
+/* 复合赋值运算符文本→二元引擎槽位（a op= b ⇒ a = a op b）。 */
+static const struct {
+  const char *text;
+  clux_binary_op_t op;
+} k_compound_assign_ops[] = {
+    {"+=", CLUX_OP_ADD},
+    {"-=", CLUX_OP_SUB},
+    {"*=", CLUX_OP_MUL},
+    {"/=", CLUX_OP_DIV},
+    {"%=", CLUX_OP_MOD},
+    {"&=", CLUX_OP_AND},
+    {"|=", CLUX_OP_OR},
+    {"^=", CLUX_OP_XOR},
+    {"<<=", CLUX_OP_SHL},
+    {">>=", CLUX_OP_SHR},
+};
+
+static int exec_compound_assign_op_text(const location_t *op_loc,
+                                        clux_binary_op_t *out) {
+  for (size_t idx = 0;
+       idx < sizeof(k_compound_assign_ops) / sizeof(k_compound_assign_ops[0]);
+       idx++) {
+    if (location_is(op_loc, k_compound_assign_ops[idx].text)) {
+      *out = k_compound_assign_ops[idx].op;
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /* 复合类型定义的公共通道：求值操作数并要求 type value，返回被描述类型；
    失败返回 NULL 且 *out_err 携带 error 值（操作数 error 优先传播）。 */
 clux_type_t *
@@ -296,7 +326,19 @@ clux_value_t *exec_expr_binary(clux_context_t *ctx, node_t *node) {
       if (clux_value_is_error(operand)) {
         return operand;
       }
-      return clux_context_prefix(ctx, k_prefix_ops[i].op, operand, op_loc);
+      clux_value_t *result =
+          clux_context_prefix(ctx, k_prefix_ops[i].op, operand, op_loc);
+      /* 魔法回退（白皮书 §3.15.2）：引擎前缀槽位失败且操作数为带钩子
+         的 struct 时派发 __neg__/__bnot__/__not__——链断保留原运算
+         错误，链上硬错误优先传播。 */
+      if (!result || clux_value_is_error(result)) {
+        clux_value_t *magic =
+            exec_magic_prefix_view(ctx, operand, k_prefix_ops[i].op, op_loc);
+        if (magic) {
+          result = magic;
+        }
+      }
+      return result;
     }
     /* 类型定义前缀（*T / []T / ?T，白皮书 §2）：操作数须为 type value，
        经引擎 interning 后包装成 type value 返回（var x: *i32 由此落地）。 */
@@ -551,7 +593,19 @@ clux_value_t *exec_expr_binary(clux_context_t *ctx, node_t *node) {
     if (clux_value_is_error(right)) {
       return right;
     }
-    return clux_context_binary(ctx, k_binary_ops[i].op, left, right, op_loc);
+    clux_value_t *result =
+        clux_context_binary(ctx, k_binary_ops[i].op, left, right, op_loc);
+    /* 魔法回退（白皮书 §3.15.1/§3.15.2）：内建运算语义永远优先，引擎
+       binary 槽位失败且前导操作数为带钩子的 struct 时派发单钩子（rhs
+       按指针传）——链断保留原运算错误，链上硬错误优先传播。 */
+    if (!result || clux_value_is_error(result)) {
+      clux_value_t *magic =
+          exec_magic_binary_view(ctx, left, right, k_binary_ops[i].op, op_loc);
+      if (magic) {
+        result = magic;
+      }
+    }
+    return result;
   }
   char *op = location_get(op_loc, allocator);
   clux_value_t *err = clux_context_create_error_message(
@@ -3702,32 +3756,30 @@ clux_value_t *exec_expr_assign(clux_context_t *ctx, node_t *node) {
   if (location_is(op_loc, "=")) {
     value =
         clux_context_safe_cast(ctx, value, type, node_get_location(value_node));
-  } else if (location_is(op_loc, "+=")) {
-    value = clux_context_binary(ctx, CLUX_OP_ADD, target, value, op_loc);
-  } else if (location_is(op_loc, "-=")) {
-    value = clux_context_binary(ctx, CLUX_OP_SUB, target, value, op_loc);
-  } else if (location_is(op_loc, "*=")) {
-    value = clux_context_binary(ctx, CLUX_OP_MUL, target, value, op_loc);
-  } else if (location_is(op_loc, "/=")) {
-    value = clux_context_binary(ctx, CLUX_OP_DIV, target, value, op_loc);
-  } else if (location_is(op_loc, "%=")) {
-    value = clux_context_binary(ctx, CLUX_OP_MOD, target, value, op_loc);
-  } else if (location_is(op_loc, "&=")) {
-    value = clux_context_binary(ctx, CLUX_OP_AND, target, value, op_loc);
-  } else if (location_is(op_loc, "|=")) {
-    value = clux_context_binary(ctx, CLUX_OP_OR, target, value, op_loc);
-  } else if (location_is(op_loc, "^=")) {
-    value = clux_context_binary(ctx, CLUX_OP_XOR, target, value, op_loc);
-  } else if (location_is(op_loc, "<<=")) {
-    value = clux_context_binary(ctx, CLUX_OP_SHL, target, value, op_loc);
-  } else if (location_is(op_loc, ">>=")) {
-    value = clux_context_binary(ctx, CLUX_OP_SHR, target, value, op_loc);
   } else {
-    char *op = location_get(op_loc, allocator);
-    clux_value_t *err = clux_context_create_error_message(
-        ctx, op_loc, "unsupported assign operator '%s'", op);
-    allocator_free(allocator, (void **)&op);
-    return err;
+    /* 复合赋值（+= 等）按表映射二元槽位求值后走通用 assign；运算失败
+       时与二元表达式同款魔法回退（§3.15.2：a += b ⇒ a = a.__add__(b.&)
+       一类），链断保留原运算错误。 */
+    clux_binary_op_t bop;
+    if (!exec_compound_assign_op_text(op_loc, &bop)) {
+      char *op = location_get(op_loc, allocator);
+      clux_value_t *err = clux_context_create_error_message(
+          ctx, op_loc, "unsupported assign operator '%s'", op);
+      allocator_free(allocator, (void **)&op);
+      return err;
+    }
+    clux_value_t *result = clux_context_binary(ctx, bop, target, value, op_loc);
+    if (!result || clux_value_is_error(result)) {
+      clux_value_t *magic =
+          exec_magic_binary_view(ctx, target, value, bop, op_loc);
+      if (magic) {
+        result = magic;
+      }
+      if (!result || clux_value_is_error(result)) {
+        return result;
+      }
+    }
+    value = result;
   }
   return clux_context_assign(ctx, target, value, node_get_location(node));
 }

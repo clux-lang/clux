@@ -24534,15 +24534,15 @@ static node_t *make_slice_hook_member_of(allocator_t *allocator,
       make_named_param_of(
           allocator,
           make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "lo"),
-          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER,
-                              "usize")));
+          make_static_node_of(
+              allocator, CLUX_NODE_LITERAL_IDENTIFIER, "usize")));
   func_params_node_add_param(
       params,
       make_named_param_of(
           allocator,
           make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "hi"),
-          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER,
-                              "usize")));
+          make_static_node_of(
+              allocator, CLUX_NODE_LITERAL_IDENTIFIER, "usize")));
   /* return self.data[lo:hi];（data 为 [3]i32 数组，走内建切片通道） */
   node_t *self_data = make_binary_of(
       allocator,
@@ -24552,11 +24552,9 @@ static node_t *make_slice_hook_member_of(allocator_t *allocator,
   node_t *view = create_slice_node(allocator);
   slice_node_set_base(view, self_data);
   slice_node_set_lo(
-      view,
-      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "lo"));
+      view, make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "lo"));
   slice_node_set_hi(
-      view,
-      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "hi"));
+      view, make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "hi"));
   return make_stmt_func_of(
       allocator,
       make_func_decl_of(
@@ -24589,14 +24587,13 @@ static node_t *make_len_hook_member_of(allocator_t *allocator,
           NULL,
           NULL,
           params,
-          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER,
-                              "__len__"),
-          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER,
-                              "usize"),
-          make_return_body_of(
-              allocator,
-              make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC,
-                                  len_text))));
+          make_static_node_of(
+              allocator, CLUX_NODE_LITERAL_IDENTIFIER, "__len__"),
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "usize"),
+          make_return_body_of(allocator,
+                              make_static_node_of(allocator,
+                                                  CLUX_NODE_LITERAL_NUMERIC,
+                                                  len_text))));
 }
 
 /* 安装 <Type>{data: [3]i32; [<slice_hook>][; __len__]} 并构造绑定
@@ -24665,8 +24662,7 @@ static void magic_slice_install(clux_context_t *ctx,
    预期: 类型等于引擎 []i32 切片类型；len 2；s[0]==11、s[1]==12 */
 TEST_F(ExecLiteralTest, MagicSliceFallsBackToHookForExplicitBounds) {
   node_t *decl = nullptr;
-  magic_slice_install(
-      ctx, a, "WS1", "ws1", "__slice__", false, NULL, &decl);
+  magic_slice_install(ctx, a, "WS1", "ws1", "__slice__", false, NULL, &decl);
 
   node_t *node = make_slice_of(
       "ws1[1usize:3usize]",
@@ -24681,17 +24677,11 @@ TEST_F(ExecLiteralTest, MagicSliceFallsBackToHookForExplicitBounds) {
                 ctx, clux_context_builtin_type(ctx, CLUX_TYPE_I32)))
       << "hook result must pass through without an extra deref";
   EXPECT_EQ(read_usize(clux_context_slice_len(ctx, s, NULL)), 2u);
-  EXPECT_EQ(read_i32(clux_context_index(ctx,
-                                        s,
-                                        clux_context_create_usize(
-                                            ctx, 0, NULL, NULL),
-                                        NULL)),
+  EXPECT_EQ(read_i32(clux_context_index(
+                ctx, s, clux_context_create_usize(ctx, 0, NULL, NULL), NULL)),
             11);
-  EXPECT_EQ(read_i32(clux_context_index(ctx,
-                                        s,
-                                        clux_context_create_usize(
-                                            ctx, 1, NULL, NULL),
-                                        NULL)),
+  EXPECT_EQ(read_i32(clux_context_index(
+                ctx, s, clux_context_create_usize(ctx, 1, NULL, NULL), NULL)),
             12);
 
   delete_node(&node);
@@ -24706,29 +24696,29 @@ TEST_F(ExecLiteralTest, MagicSliceOpenEndpointsFillDefaults) {
   magic_slice_install(
       ctx, a, "WS2", "ws2", "__slice__", false, "2usize", &decl);
 
-  node_t *whole = make_slice_of(
-      "ws2[:]",
-      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws2"),
-      nullptr,
-      nullptr);
+  node_t *whole =
+      make_slice_of("ws2[:]",
+                    make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws2"),
+                    nullptr,
+                    nullptr);
   clux_value_t *whole_value = exec_expr_slice(ctx, whole);
   ASSERT_NE(whole_value, nullptr);
   ASSERT_FALSE(clux_value_is_error(whole_value))
       << error_message_of(whole_value);
   EXPECT_EQ(read_usize(clux_context_slice_len(ctx, whole_value, NULL)), 2u)
       << "omitted upper bound must call '__len__' (2), not the array length";
-  EXPECT_EQ(read_i32(clux_context_index(ctx,
-                                        whole_value,
-                                        clux_context_create_usize(
-                                            ctx, 0, NULL, NULL),
-                                        NULL)),
-            10);
-  EXPECT_EQ(read_i32(clux_context_index(ctx,
-                                        whole_value,
-                                        clux_context_create_usize(
-                                            ctx, 1, NULL, NULL),
-                                        NULL)),
-            11);
+  EXPECT_EQ(
+      read_i32(clux_context_index(ctx,
+                                  whole_value,
+                                  clux_context_create_usize(ctx, 0, NULL, NULL),
+                                  NULL)),
+      10);
+  EXPECT_EQ(
+      read_i32(clux_context_index(ctx,
+                                  whole_value,
+                                  clux_context_create_usize(ctx, 1, NULL, NULL),
+                                  NULL)),
+      11);
   delete_node(&whole);
 
   node_t *front = make_slice_of(
@@ -24742,31 +24732,30 @@ TEST_F(ExecLiteralTest, MagicSliceOpenEndpointsFillDefaults) {
       << error_message_of(front_value);
   EXPECT_EQ(read_usize(clux_context_slice_len(ctx, front_value, NULL)), 1u)
       << "omitted lower bound must default to 0usize";
-  EXPECT_EQ(read_i32(clux_context_index(ctx,
-                                        front_value,
-                                        clux_context_create_usize(
-                                            ctx, 0, NULL, NULL),
-                                        NULL)),
-            10);
+  EXPECT_EQ(
+      read_i32(clux_context_index(ctx,
+                                  front_value,
+                                  clux_context_create_usize(ctx, 0, NULL, NULL),
+                                  NULL)),
+      10);
   delete_node(&front);
 
-  node_t *tail = make_slice_of(
-      "ws2[1:]",
-      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws2"),
-      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"),
-      nullptr);
+  node_t *tail =
+      make_slice_of("ws2[1:]",
+                    make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws2"),
+                    make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"),
+                    nullptr);
   clux_value_t *tail_value = exec_expr_slice(ctx, tail);
   ASSERT_NE(tail_value, nullptr);
-  ASSERT_FALSE(clux_value_is_error(tail_value))
-      << error_message_of(tail_value);
+  ASSERT_FALSE(clux_value_is_error(tail_value)) << error_message_of(tail_value);
   EXPECT_EQ(read_usize(clux_context_slice_len(ctx, tail_value, NULL)), 1u)
       << "omitted upper bound must default to '__len__' (2)";
-  EXPECT_EQ(read_i32(clux_context_index(ctx,
-                                        tail_value,
-                                        clux_context_create_usize(
-                                            ctx, 0, NULL, NULL),
-                                        NULL)),
-            11);
+  EXPECT_EQ(
+      read_i32(clux_context_index(ctx,
+                                  tail_value,
+                                  clux_context_create_usize(ctx, 0, NULL, NULL),
+                                  NULL)),
+      11);
   delete_node(&tail);
 
   delete_node(&decl);
@@ -24792,12 +24781,12 @@ TEST_F(ExecLiteralTest, MagicSliceConstOnlyHookDegradesSafely) {
       << error_message_of(degraded_value);
   EXPECT_EQ(read_usize(clux_context_slice_len(ctx, degraded_value, NULL)), 2u)
       << "non-const receiver must degrade to '__const_slice__'";
-  EXPECT_EQ(read_i32(clux_context_index(ctx,
-                                        degraded_value,
-                                        clux_context_create_usize(
-                                            ctx, 0, NULL, NULL),
-                                        NULL)),
-            11);
+  EXPECT_EQ(
+      read_i32(clux_context_index(ctx,
+                                  degraded_value,
+                                  clux_context_create_usize(ctx, 0, NULL, NULL),
+                                  NULL)),
+      11);
   delete_node(&degraded);
 
   /* const 视图接收者：self 形参 *const 直接命中，无需吸收。 */
@@ -24812,12 +24801,12 @@ TEST_F(ExecLiteralTest, MagicSliceConstOnlyHookDegradesSafely) {
   ASSERT_FALSE(clux_value_is_error(direct_value))
       << error_message_of(direct_value);
   EXPECT_EQ(read_usize(clux_context_slice_len(ctx, direct_value, NULL)), 1u);
-  EXPECT_EQ(read_i32(clux_context_index(ctx,
-                                        direct_value,
-                                        clux_context_create_usize(
-                                            ctx, 0, NULL, NULL),
-                                        NULL)),
-            10);
+  EXPECT_EQ(
+      read_i32(clux_context_index(ctx,
+                                  direct_value,
+                                  clux_context_create_usize(ctx, 0, NULL, NULL),
+                                  NULL)),
+      10);
   delete_node(&direct);
 
   delete_node(&decl);
@@ -24829,8 +24818,7 @@ TEST_F(ExecLiteralTest, MagicSliceConstOnlyHookDegradesSafely) {
          on type 'WS4'"；非 const ws4[0:1] 读回 [10] */
 TEST_F(ExecLiteralTest, MagicSliceConstReceiverCannotDropConst) {
   node_t *decl = nullptr;
-  magic_slice_install(
-      ctx, a, "WS4", "ws4", "__slice__", false, NULL, &decl);
+  magic_slice_install(ctx, a, "WS4", "ws4", "__slice__", false, NULL, &decl);
   magic_declare_const_view(ctx, "WS4", "ws4", "ws4c");
 
   node_t *denied = make_slice_of(
@@ -24855,8 +24843,7 @@ TEST_F(ExecLiteralTest, MagicSliceConstReceiverCannotDropConst) {
   ASSERT_FALSE(clux_value_is_error(ok)) << error_message_of(ok);
   EXPECT_EQ(read_usize(clux_context_slice_len(ctx, ok, NULL)), 1u);
   EXPECT_EQ(read_i32(clux_context_index(
-                        ctx, ok, clux_context_create_usize(ctx, 0, NULL, NULL),
-                        NULL)),
+                ctx, ok, clux_context_create_usize(ctx, 0, NULL, NULL), NULL)),
             10);
   delete_node(&allowed);
 
@@ -24869,14 +24856,13 @@ TEST_F(ExecLiteralTest, MagicSliceConstReceiverCannotDropConst) {
          'WS5'"；ws5[0:1] 显式边界读回 [10] */
 TEST_F(ExecLiteralTest, MagicSliceOmittedUpperBoundRequiresLen) {
   node_t *decl = nullptr;
-  magic_slice_install(
-      ctx, a, "WS5", "ws5", "__slice__", false, NULL, &decl);
+  magic_slice_install(ctx, a, "WS5", "ws5", "__slice__", false, NULL, &decl);
 
-  node_t *omitted = make_slice_of(
-      "ws5[1:]",
-      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws5"),
-      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"),
-      nullptr);
+  node_t *omitted =
+      make_slice_of("ws5[1:]",
+                    make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ws5"),
+                    make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1usize"),
+                    nullptr);
   clux_value_t *result = exec_expr_slice(ctx, omitted);
   ASSERT_NE(result, nullptr);
   EXPECT_TRUE(clux_value_is_error(result));
@@ -24904,8 +24890,7 @@ TEST_F(ExecLiteralTest, MagicSliceOmittedUpperBoundRequiresLen) {
    预期: ws6["s":1] 报 "type 'str' cannot be safely cast to 'usize'" */
 TEST_F(ExecLiteralTest, MagicSliceArgumentMismatchPropagatesInvokeError) {
   node_t *decl = nullptr;
-  magic_slice_install(
-      ctx, a, "WS6", "ws6", "__slice__", false, NULL, &decl);
+  magic_slice_install(ctx, a, "WS6", "ws6", "__slice__", false, NULL, &decl);
 
   node_t *bad = make_slice_of(
       "ws6[\"s\":1]",
@@ -24938,8 +24923,7 @@ TEST_F(ExecLiteralTest, MagicSliceNoHooksKeepsOriginalSliceError) {
   clux_value_t *result = exec_expr_slice(ctx, plain);
   ASSERT_NE(result, nullptr);
   EXPECT_TRUE(clux_value_is_error(result));
-  EXPECT_STREQ(error_message_of(result),
-               "type 'WS7' does not support slicing");
+  EXPECT_STREQ(error_message_of(result), "type 'WS7' does not support slicing");
   delete_node(&plain);
 
   /* const 接收者双钩皆缺同样链断，保留原切片错误。 */
@@ -24965,8 +24949,7 @@ TEST_F(ExecLiteralTest, MagicSliceNoHooksKeepsOriginalSliceError) {
    预期: ws8_arr[0:1] 产 []WS8 切片：len 1，元素类型为 struct WS8 */
 TEST_F(ExecLiteralTest, MagicSliceBuiltinArrayOfHookedStructUnaffected) {
   node_t *decl = nullptr;
-  magic_slice_install(
-      ctx, a, "WS8", "ws8", "__slice__", false, NULL, &decl);
+  magic_slice_install(ctx, a, "WS8", "ws8", "__slice__", false, NULL, &decl);
 
   clux_value_t *type_value = clux_context_lookup(ctx, "WS8", NULL);
   ASSERT_NE(type_value, nullptr);
@@ -24990,12 +24973,748 @@ TEST_F(ExecLiteralTest, MagicSliceBuiltinArrayOfHookedStructUnaffected) {
       ctx, view, clux_context_create_usize(ctx, 0, NULL, NULL), NULL);
   ASSERT_NE(elem, nullptr);
   ASSERT_FALSE(clux_value_is_error(elem)) << error_message_of(elem);
-  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(elem)),
-            CLUX_TYPE_STRUCT)
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(elem)), CLUX_TYPE_STRUCT)
       << "array slicing must keep the builtin element view";
   EXPECT_STREQ(clux_type_get_name(clux_type_unwrap(clux_value_get_type(elem))),
                "WS8");
 
   delete_node(&arr_slice);
+  delete_node(&decl);
+}
+
+/* ---- 运算符魔法方法（exec/magic.c 尾部 + expr.c 前缀/二元/复合赋值
+        回退接入，白皮书 §3.15.1/§3.15.2）：a op b ⇒ T::__op__(a.&, b.&)
+        单钩子派发（rhs 按指针传，*R → *const R 经 safe_cast 吸收）；
+        前缀 -/~/! → __neg__/__bnot__/__not__——内建语义永远优先、
+        链断保留原运算错误、比较族强制 bool 返回、复合赋值表驱动 ---- */
+
+/* 合成 <base>.<field> 成员访问表达式（运算符钩子体的 self.v/rhs.v、
+   赋值后字段读回共用）。 */
+static node_t *
+make_dot_of(allocator_t *allocator, const char *base, const char *field) {
+  return make_binary_of(
+      allocator,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, base),
+      make_static_node_of(allocator, CLUX_NODE_SYMBOL, "."),
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, field));
+}
+
+/* 合成二元运算符钩子方法成员（单钩子，self 恒 *const T）：
+        func <name>(self: *const T, rhs: <rhs_type>): <ret_type>
+        { return <ret_value>; } */
+static node_t *make_binary_hook_member_of(allocator_t *allocator,
+                                          const char *name,
+                                          const char *struct_name,
+                                          node_t *rhs_type,
+                                          node_t *ret_type,
+                                          node_t *ret_value) {
+  node_t *params = create_func_params_node(allocator);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_type_ptr_to(allocator, struct_name, true)));
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "rhs"),
+          rhs_type));
+  return make_stmt_func_of(
+      allocator,
+      make_func_decl_of(
+          allocator,
+          NULL,
+          NULL,
+          params,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, name),
+          ret_type,
+          make_return_body_of(allocator, ret_value)));
+}
+
+/* 合成前缀一元钩子方法成员（单钩子，self 恒 *const T）：
+        func <name>(self: *const T): <ret_type> { return <ret_value>; } */
+static node_t *make_prefix_hook_member_of(allocator_t *allocator,
+                                          const char *name,
+                                          const char *struct_name,
+                                          node_t *ret_type,
+                                          node_t *ret_value) {
+  node_t *params = create_func_params_node(allocator);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_type_ptr_to(allocator, struct_name, true)));
+  return make_stmt_func_of(
+      allocator,
+      make_func_decl_of(
+          allocator,
+          NULL,
+          NULL,
+          params,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, name),
+          ret_type,
+          make_return_body_of(allocator, ret_value)));
+}
+
+/* 安装 <Type>{members}（members 含全部字段与钩子成员，所有权移交 decl）
+   并构造绑定 <bind> = .<Type>{.v = <v_text> [; extra]}（bind/extra 为
+   NULL 时跳过该绑定）。struct 声明结点经 decl_out 返还调用方（方法体
+   AST 被函数值借用，测试结束方可 delete）。 */
+static void magic_op_install(clux_context_t *ctx,
+                             allocator_t *allocator,
+                             const char *type,
+                             node_t *members,
+                             const char *bind_a,
+                             const char *va_text,
+                             node_t *extra_a,
+                             const char *bind_b,
+                             const char *vb_text,
+                             node_t *extra_b,
+                             node_t **decl_out) {
+  *decl_out = make_struct_decl_of(allocator, type, NULL, members);
+  clux_value_t *type_value = exec_expr_struct_decl(ctx, *decl_out);
+  ASSERT_NE(type_value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(type_value)) << error_message_of(type_value);
+
+  const char *binds[2] = {bind_a, bind_b};
+  const char *v_texts[2] = {va_text, vb_text};
+  node_t *extras[2] = {extra_a, extra_b};
+  for (size_t idx = 0; idx < 2; idx++) {
+    if (!binds[idx]) {
+      continue;
+    }
+    node_t *ctor = make_construct_of(
+        allocator,
+        make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, type));
+    construct_node_add_elem(
+        ctor,
+        make_construct_field_of(allocator,
+                                "v",
+                                make_static_node_of(allocator,
+                                                    CLUX_NODE_LITERAL_NUMERIC,
+                                                    v_texts[idx])));
+    if (extras[idx]) {
+      construct_node_add_elem(ctor, extras[idx]);
+    }
+    clux_value_t *value = exec_expr_construct(ctx, ctor);
+    ASSERT_NE(value, nullptr);
+    ASSERT_FALSE(clux_value_is_error(value)) << error_message_of(value);
+    ASSERT_FALSE(clux_value_is_error(
+        clux_context_declare_value(ctx, value, binds[idx], NULL)));
+    delete_node(&ctor);
+  }
+}
+
+/* 场景: __add__ 基本派发——mb1a + mb1b 引擎无 struct ADD 槽位，回退
+        MB1::__add__(mb1a.&, mb1b.&)，钩子体 self.v + rhs.v 交内建 i32 ADD
+   预期: 结果 i32 42（10 + 32），证明 self/rhs 双取址与 *const 吸收 */
+TEST_F(ExecLiteralTest, MagicBinaryAddFallsBackToHook) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_binary_hook_member_of(
+          a,
+          "__add__",
+          "MB1",
+          make_type_ptr_to(a, "MB1", true),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+          make_binary_of(a,
+                         make_dot_of(a, "self", "v"),
+                         make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+                         make_dot_of(a, "rhs", "v"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MB1", members, "mb1a", "10", NULL, "mb1b", "32", NULL, &decl);
+
+  node_t *node = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb1a"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb1b"));
+  clux_value_t *result = exec_expr_binary(ctx, node);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(result), 42);
+
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: 比较族 __lt__ 派发——struct 无内建 LT 槽位，回退钩子产 bool；
+        正反两向对照
+   预期: mb2a(1) < mb2b(2) 为 true；mb2b < mb2a 为 false，类型均 bool */
+TEST_F(ExecLiteralTest, MagicBinaryLtComparesThroughHook) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_binary_hook_member_of(
+          a,
+          "__lt__",
+          "MB2",
+          make_type_ptr_to(a, "MB2", true),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "bool"),
+          make_binary_of(a,
+                         make_dot_of(a, "self", "v"),
+                         make_static_node_of(a, CLUX_NODE_SYMBOL, "<"),
+                         make_dot_of(a, "rhs", "v"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MB2", members, "mb2a", "1", NULL, "mb2b", "2", NULL, &decl);
+
+  node_t *forward = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb2a"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "<"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb2b"));
+  clux_value_t *lt = exec_expr_binary(ctx, forward);
+  ASSERT_NE(lt, nullptr);
+  ASSERT_FALSE(clux_value_is_error(lt)) << error_message_of(lt);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(lt)), CLUX_TYPE_BOOL);
+  EXPECT_TRUE(read_bool(lt));
+
+  node_t *backward = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb2b"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "<"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb2a"));
+  clux_value_t *gt = exec_expr_binary(ctx, backward);
+  ASSERT_NE(gt, nullptr);
+  ASSERT_FALSE(clux_value_is_error(gt)) << error_message_of(gt);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(gt)), CLUX_TYPE_BOOL);
+  EXPECT_FALSE(read_bool(gt));
+
+  delete_node(&backward);
+  delete_node(&forward);
+  delete_node(&decl);
+}
+
+/* 场景: __eq__ 服务 == 与 !=——struct 内建 eq 槽位逐字段比较，enum 字段
+        （EQE 无 eq vtable）使内建失败回退 __eq__ 钩子；!= 对钩子 bool
+        结果经引擎逻辑非槽位取反
+   预期: mb3a == mb3b（v 相等）为 true；mb3a != mb3b 为 false（取反值），
+         两结果的 e 字段相等性不参与（证明比较经钩子而非内建） */
+TEST_F(ExecLiteralTest, MagicBinaryEqServesEqAndNe) {
+  node_t *variants = create_enum_variants_node(a);
+  enum_variants_node_add_variant(
+      variants, make_enum_variant_of(a, "A", CLUX_NODE_LITERAL_NUMERIC, "1"));
+  enum_variants_node_add_variant(
+      variants, make_enum_variant_of(a, "B", CLUX_NODE_LITERAL_NUMERIC, "2"));
+  node_t *enum_decl = make_enum_decl_of(a, "EQE", "u8", variants);
+  clux_value_t *enum_type = exec_expr_enum_decl(ctx, enum_decl);
+  ASSERT_NE(enum_type, nullptr);
+  ASSERT_FALSE(clux_value_is_error(enum_type)) << error_message_of(enum_type);
+
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "e"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "EQE")));
+  struct_members_node_add_member(
+      members,
+      make_binary_hook_member_of(
+          a,
+          "__eq__",
+          "MB3",
+          make_type_ptr_to(a, "MB3", true),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "bool"),
+          make_binary_of(a,
+                         make_dot_of(a, "self", "v"),
+                         make_static_node_of(a, CLUX_NODE_SYMBOL, "=="),
+                         make_dot_of(a, "rhs", "v"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx,
+      a,
+      "MB3",
+      members,
+      "mb3a",
+      "5",
+      make_construct_field_of(
+          a,
+          "e",
+          make_binary_of(
+              a,
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "EQE"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "::"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "A"))),
+      "mb3b",
+      "5",
+      make_construct_field_of(
+          a,
+          "e",
+          make_binary_of(
+              a,
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "EQE"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "::"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "B"))),
+      &decl);
+
+  node_t *eq_node = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb3a"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "=="),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb3b"));
+  clux_value_t *eq = exec_expr_binary(ctx, eq_node);
+  ASSERT_NE(eq, nullptr);
+  ASSERT_FALSE(clux_value_is_error(eq)) << error_message_of(eq);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(eq)), CLUX_TYPE_BOOL);
+  EXPECT_TRUE(read_bool(eq)) << "builtin struct-eq must fail on the enum field"
+                             << " and fall back to '__eq__'";
+
+  node_t *ne_node = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb3a"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "!="),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb3b"));
+  clux_value_t *ne = exec_expr_binary(ctx, ne_node);
+  ASSERT_NE(ne, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ne)) << error_message_of(ne);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(ne)), CLUX_TYPE_BOOL);
+  EXPECT_FALSE(read_bool(ne)) << "'!=' must negate the '__eq__' bool result";
+
+  delete_node(&ne_node);
+  delete_node(&eq_node);
+  delete_node(&decl);
+  delete_node(&enum_decl);
+}
+
+/* 场景: 比较族 bool 强制——__lt__ 挂钩但返回 i32，链上签名违规
+   预期: 报 "magic method '__lt__' on type 'MB4' must return 'bool'"
+        （与 check 影子层 check_magic_require_bool 逐字一致） */
+TEST_F(ExecLiteralTest, MagicCompareHookMustReturnBool) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_binary_hook_member_of(
+          a,
+          "__lt__",
+          "MB4",
+          make_type_ptr_to(a, "MB4", true),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+          make_dot_of(a, "self", "v")));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MB4", members, "mb4a", "1", NULL, "mb4b", "2", NULL, &decl);
+
+  node_t *node = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb4a"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "<"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb4b"));
+  clux_value_t *result = exec_expr_binary(ctx, node);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "magic method '__lt__' on type 'MB4' must return 'bool'");
+
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: 链断契约——struct 无 __add__ 钩子时回退链断，保留引擎原运算
+        错误；同款无 __eq__ 钩子的纯 i32 字段 struct `==` 走内建逐字段
+        比较成功（内建语义永远优先，无需钩子）
+   预期: mb5a + mb5b 报 "type 'MB5' does not support operator '+'"；
+         mb5a == mb5b 内建产 true */
+TEST_F(ExecLiteralTest, MagicBinaryNoHookKeepsOriginalOperatorError) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MB5", members, "mb5a", "7", NULL, "mb5b", "7", NULL, &decl);
+
+  node_t *add = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb5a"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb5b"));
+  clux_value_t *add_result = exec_expr_binary(ctx, add);
+  ASSERT_NE(add_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(add_result));
+  EXPECT_STREQ(error_message_of(add_result),
+               "type 'MB5' does not support operator '+'");
+
+  node_t *eq = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb5a"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "=="),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb5b"));
+  clux_value_t *eq_result = exec_expr_binary(ctx, eq);
+  ASSERT_NE(eq_result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(eq_result)) << error_message_of(eq_result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(eq_result)), CLUX_TYPE_BOOL);
+  EXPECT_TRUE(read_bool(eq_result))
+      << "builtin fieldwise struct-eq must answer without any hook";
+
+  delete_node(&eq);
+  delete_node(&add);
+  delete_node(&decl);
+}
+
+/* 场景: 内建优先——i32 二元运算不经魔法通道；无槽位的非 struct 左操作数
+        （f64 无位运算）回退链不介入，保留引擎原错误
+   预期: 3 + 4 产 i32 7；2.5f64 & 3.0f64 报 "type 'f64' does not support
+         operator '&'" */
+TEST_F(ExecLiteralTest, MagicBinaryBuiltinSemanticsHavePriority) {
+  node_t *num =
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "3"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "4"));
+  clux_value_t *sum = exec_expr_binary(ctx, num);
+  ASSERT_NE(sum, nullptr);
+  ASSERT_FALSE(clux_value_is_error(sum)) << error_message_of(sum);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(sum)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(sum), 7);
+  delete_node(&num);
+
+  node_t *bitwise = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "2.5f64"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "&"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "3.0f64"));
+  clux_value_t *result = exec_expr_binary(ctx, bitwise);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "type 'f64' does not support operator '&'");
+  delete_node(&bitwise);
+}
+
+/* 场景: rhs 指针协议——钩子形参 *const i32：右操作数为右值（i32 字面量）
+        时经 clux_context_ref 取址派发；右操作数已是 *i32 指针（t6.&）时
+        原样透传不再取址
+   预期: mb6a(40) + 2 产 42；mb6a + t6.&（t6 = 3）产 43 */
+TEST_F(ExecLiteralTest, MagicBinaryRhsPointerProtocol) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_binary_hook_member_of(
+          a,
+          "__add__",
+          "MB6",
+          make_type_ptr_to(a, "i32", true),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+          make_binary_of(
+              a,
+              make_dot_of(a, "self", "v"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+              make_binary_of(
+                  a,
+                  make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "rhs"),
+                  make_static_node_of(a, CLUX_NODE_SYMBOL, ".*"),
+                  NULL))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MB6", members, "mb6a", "40", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *rvalue = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb6a"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "2"));
+  clux_value_t *lit = exec_expr_binary(ctx, rvalue);
+  ASSERT_NE(lit, nullptr);
+  ASSERT_FALSE(clux_value_is_error(lit)) << error_message_of(lit);
+  EXPECT_EQ(read_i32(lit), 42)
+      << "an rvalue literal rhs must be addressed via 'clux_context_ref'";
+
+  clux_value_t *t6 = clux_context_create_i32(ctx, 3, "t6", NULL);
+  ASSERT_NE(t6, nullptr);
+  ASSERT_FALSE(clux_value_is_error(t6)) << error_message_of(t6);
+  node_t *pointer = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mb6a"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "t6"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, ".&"),
+                     NULL));
+  clux_value_t *ptr = exec_expr_binary(ctx, pointer);
+  ASSERT_NE(ptr, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ptr)) << error_message_of(ptr);
+  EXPECT_EQ(read_i32(ptr), 43)
+      << "an already-pointer rhs must pass through without a second ref";
+
+  delete_node(&pointer);
+  delete_node(&rvalue);
+  delete_node(&decl);
+}
+
+/* 场景: 复合赋值派发——mb7a += mb7b 表驱动映射 ADD 后运算失败接
+        exec_magic_binary_view：mb7a = mb7a.__add__(mb7b.&)，钩子产新
+        MB7 值经通用 assign 写回
+   预期: 无错误；赋值后 mb7a.v 读回 42（10 + 32） */
+TEST_F(ExecLiteralTest, MagicCompoundAssignFallsBackToHook) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *ret_ctor = make_construct_of(
+      a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "MB7"));
+  construct_node_add_elem(
+      ret_ctor,
+      make_construct_field_of(
+          a,
+          "v",
+          make_binary_of(a,
+                         make_dot_of(a, "self", "v"),
+                         make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+                         make_dot_of(a, "rhs", "v"))));
+  struct_members_node_add_member(
+      members,
+      make_binary_hook_member_of(
+          a,
+          "__add__",
+          "MB7",
+          make_type_ptr_to(a, "MB7", true),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "MB7"),
+          ret_ctor));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MB7", members, "mb7a", "10", NULL, "mb7b", "32", NULL, &decl);
+
+  node_t *assign =
+      make_assign(CLUX_NODE_LITERAL_IDENTIFIER, "+=", "mb7a", "mb7b");
+  clux_value_t *result = exec_expr_assign(ctx, assign);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+
+  node_t *read = make_dot_of(a, "mb7a", "v");
+  clux_value_t *field = exec_expr_binary(ctx, read);
+  ASSERT_NE(field, nullptr);
+  ASSERT_FALSE(clux_value_is_error(field)) << error_message_of(field);
+  EXPECT_EQ(read_i32(field), 42)
+      << "'+=' must dispatch '__add__' and assign the result back";
+
+  delete_node(&read);
+  delete_node(&assign);
+  delete_node(&decl);
+}
+
+/* 场景: 前缀一元三钩子——-a → __neg__、~a → __bnot__、!a → __not__
+        （比较/逻辑非强制 bool：__not__ 返回 v == 0）
+   预期: -mp1a(10) 产 -10；~mp1a 产 -11（按位取反）；!mp1a 产 false、
+         !mp1b(0) 产 true */
+TEST_F(ExecLiteralTest, MagicPrefixNegBnotNotDispatchHooks) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_prefix_hook_member_of(
+          a,
+          "__neg__",
+          "MP1",
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+          make_binary_of(a,
+                         NULL,
+                         make_static_node_of(a, CLUX_NODE_SYMBOL, "-"),
+                         make_dot_of(a, "self", "v"))));
+  struct_members_node_add_member(
+      members,
+      make_prefix_hook_member_of(
+          a,
+          "__bnot__",
+          "MP1",
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+          make_binary_of(a,
+                         NULL,
+                         make_static_node_of(a, CLUX_NODE_SYMBOL, "~"),
+                         make_dot_of(a, "self", "v"))));
+  struct_members_node_add_member(
+      members,
+      make_prefix_hook_member_of(
+          a,
+          "__not__",
+          "MP1",
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "bool"),
+          make_binary_of(
+              a,
+              make_dot_of(a, "self", "v"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "=="),
+              make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MP1", members, "mp1a", "10", NULL, "mp1b", "0", NULL, &decl);
+
+  node_t *neg = make_binary_of(
+      a,
+      NULL,
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "-"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mp1a"));
+  clux_value_t *negated = exec_expr_binary(ctx, neg);
+  ASSERT_NE(negated, nullptr);
+  ASSERT_FALSE(clux_value_is_error(negated)) << error_message_of(negated);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(negated)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(negated), -10);
+
+  node_t *bnot = make_binary_of(
+      a,
+      NULL,
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "~"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mp1a"));
+  clux_value_t *inverted = exec_expr_binary(ctx, bnot);
+  ASSERT_NE(inverted, nullptr);
+  ASSERT_FALSE(clux_value_is_error(inverted)) << error_message_of(inverted);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(inverted)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(inverted), -11);
+
+  node_t *lnot_a = make_binary_of(
+      a,
+      NULL,
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "!"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mp1a"));
+  clux_value_t *not_ten = exec_expr_binary(ctx, lnot_a);
+  ASSERT_NE(not_ten, nullptr);
+  ASSERT_FALSE(clux_value_is_error(not_ten)) << error_message_of(not_ten);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(not_ten)), CLUX_TYPE_BOOL);
+  EXPECT_FALSE(read_bool(not_ten));
+
+  node_t *lnot_b = make_binary_of(
+      a,
+      NULL,
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "!"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mp1b"));
+  clux_value_t *not_zero = exec_expr_binary(ctx, lnot_b);
+  ASSERT_NE(not_zero, nullptr);
+  ASSERT_FALSE(clux_value_is_error(not_zero)) << error_message_of(not_zero);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(not_zero)), CLUX_TYPE_BOOL);
+  EXPECT_TRUE(read_bool(not_zero));
+
+  delete_node(&lnot_b);
+  delete_node(&lnot_a);
+  delete_node(&bnot);
+  delete_node(&neg);
+  delete_node(&decl);
+}
+
+/* 场景: 前缀链断——struct 无 __neg__ 时 -a 保留引擎原错误；一元 + 无
+        钩子映射（不派发），+a 同样保留引擎原错误
+   预期: -mp2a 报 "type 'MP2' does not support operator '-'"；+mp2a 报
+         "type 'MP2' does not support operator '+'" */
+TEST_F(ExecLiteralTest, MagicPrefixNoHookKeepsOriginalError) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MP2", members, "mp2a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *neg = make_binary_of(
+      a,
+      NULL,
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "-"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mp2a"));
+  clux_value_t *negated = exec_expr_binary(ctx, neg);
+  ASSERT_NE(negated, nullptr);
+  EXPECT_TRUE(clux_value_is_error(negated));
+  EXPECT_STREQ(error_message_of(negated),
+               "type 'MP2' does not support operator '-'");
+
+  node_t *plus = make_binary_of(
+      a,
+      NULL,
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mp2a"));
+  clux_value_t *positive = exec_expr_binary(ctx, plus);
+  ASSERT_NE(positive, nullptr);
+  EXPECT_TRUE(clux_value_is_error(positive));
+  EXPECT_STREQ(error_message_of(positive),
+               "type 'MP2' does not support operator '+'")
+      << "unary '+' has no hook mapping and must not dispatch";
+
+  delete_node(&plus);
+  delete_node(&neg);
+  delete_node(&decl);
+}
+
+/* 场景: __not__ bool 强制——钩子挂 __not__ 但返回 i32，签名违规
+   预期: 报 "magic method '__not__' on type 'MP3' must return 'bool'"
+        （与 check 影子层 check_magic_require_bool 逐字一致） */
+TEST_F(ExecLiteralTest, MagicPrefixNotMustReturnBool) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_prefix_hook_member_of(
+          a,
+          "__not__",
+          "MP3",
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+          make_dot_of(a, "self", "v")));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MP3", members, "mp3a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *lnot = make_binary_of(
+      a,
+      NULL,
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "!"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mp3a"));
+  clux_value_t *result = exec_expr_binary(ctx, lnot);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "magic method '__not__' on type 'MP3' must return 'bool'");
+
+  delete_node(&lnot);
   delete_node(&decl);
 }

@@ -344,3 +344,165 @@ clux_value_t *exec_magic_slice_view(clux_context_t *ctx,
   clux_value_t *extra[2] = {low, high};
   return magic_invoke_hook(ctx, receiver, hook, extra, 2, loc);
 }
+
+/* ---- 运算符魔法（白皮书 §3.15.2）：op → 钩子名映射 ---- */
+
+static const char *magic_binary_hook(clux_binary_op_t op) {
+  switch (op) {
+  case CLUX_OP_ADD:
+    return "__add__";
+  case CLUX_OP_SUB:
+    return "__sub__";
+  case CLUX_OP_MUL:
+    return "__mul__";
+  case CLUX_OP_DIV:
+    return "__div__";
+  case CLUX_OP_MOD:
+    return "__mod__";
+  case CLUX_OP_AND:
+    return "__and__";
+  case CLUX_OP_OR:
+    return "__or__";
+  case CLUX_OP_XOR:
+    return "__xor__";
+  case CLUX_OP_SHL:
+    return "__shl__";
+  case CLUX_OP_SHR:
+    return "__shr__";
+  case CLUX_OP_EQ:
+  case CLUX_OP_NE:
+    return "__eq__";
+  case CLUX_OP_LT:
+    return "__lt__";
+  case CLUX_OP_LE:
+    return "__le__";
+  case CLUX_OP_GT:
+    return "__gt__";
+  case CLUX_OP_GE:
+    return "__ge__";
+  default:
+    return NULL;
+  }
+}
+
+static int magic_binary_is_compare(clux_binary_op_t op) {
+  return op == CLUX_OP_EQ || op == CLUX_OP_NE || op == CLUX_OP_LT ||
+         op == CLUX_OP_LE || op == CLUX_OP_GT || op == CLUX_OP_GE;
+}
+
+static const char *magic_prefix_hook(clux_prefix_op_t op) {
+  switch (op) {
+  case CLUX_OP_NEGATIVE:
+    return "__neg__";
+  case CLUX_OP_NOT:
+    return "__bnot__";
+  case CLUX_OP_LNOT:
+    return "__not__";
+  default:
+    return NULL; /* 一元 '+' 无对应钩子，不派发 */
+  }
+}
+
+/* 比较族/逻辑非钩子的 bool 返回强制：链上签名违规报硬错误（与 check-1
+   check_magic_*_once 同文案）。 */
+static clux_value_t *magic_require_bool(clux_context_t *ctx,
+                                        clux_value_t *result,
+                                        const char *hook,
+                                        clux_type_t *unwrapped,
+                                        const location_t *loc) {
+  if (clux_type_get_kind(clux_value_get_type(result)) == CLUX_TYPE_BOOL) {
+    return NULL;
+  }
+  const char *type_name = clux_type_get_name(unwrapped);
+  return clux_context_create_error_message(
+      ctx,
+      loc,
+      "magic method '%s' on type '%s' must return 'bool'",
+      hook,
+      type_name ? type_name : "<unknown>");
+}
+
+/* 二元运算符回退（白皮书 §3.15.1/§3.15.2）：引擎 binary 槽位失败且
+   前导操作数为 struct 时单钩子派发——算术/位运算 10 个、比较 4 个、
+   __eq__ 同时服务 == 与 !=（!= 对 bool 结果经引擎逻辑非槽位取反）。
+   rhs 按指针传（b.&）：值形态经 clux_context_ref 取址（非左值时引用
+   的是引擎值存储，语义等价物化临时副本），*R → *const R 由钩子调用的
+   safe_cast 吸收；self 通道与既有魔法一致（值接收者取址）。比较族
+   强制 bool 返回。一次性派发，不消耗 deref 深度。返回 NULL 表示链断
+   （调用方保留原运算错误），error 值为硬错误优先传播。 */
+clux_value_t *exec_magic_binary_view(clux_context_t *ctx,
+                                     clux_value_t *left,
+                                     clux_value_t *right,
+                                     clux_binary_op_t op,
+                                     const location_t *loc) {
+  if (!left || clux_value_is_error(left) || !right ||
+      clux_value_is_error(right)) {
+    return NULL;
+  }
+  clux_type_t *unwrapped = magic_unwrap(left);
+  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+    return NULL; /* 内建运算语义永远优先，其余形态不归此处 */
+  }
+  const char *hook = magic_binary_hook(op);
+  if (!hook || !clux_struct_is_method(unwrapped, hook)) {
+    return NULL; /* 链断：调用方保留原运算错误 */
+  }
+  clux_value_t *rhs = right;
+  if (clux_type_get_kind(clux_value_get_type(right)) != CLUX_TYPE_PTR) {
+    rhs = clux_context_ref(ctx, right, loc);
+    if (!rhs || clux_value_is_error(rhs)) {
+      return rhs;
+    }
+  }
+  clux_value_t *result = magic_invoke_hook(ctx, left, hook, &rhs, 1, loc);
+  if (!result || clux_value_is_error(result)) {
+    return result;
+  }
+  if (magic_binary_is_compare(op)) {
+    clux_value_t *denied =
+        magic_require_bool(ctx, result, hook, unwrapped, loc);
+    if (denied) {
+      return denied;
+    }
+    if (op == CLUX_OP_NE) {
+      /* != 自动取反：__eq__ 的 bool 结果走引擎逻辑非槽位（内建语义）。 */
+      result = clux_context_prefix(ctx, CLUX_OP_LNOT, result, loc);
+    }
+  }
+  return result;
+}
+
+/* 前缀一元回退（§3.15.2）：-a → __neg__、~a → __bnot__、!a → __not__
+   （强制 bool 返回）；一元 + 不派发。一次性派发，返回契约与二元回退
+   一致（NULL 链断 / error 硬错误）。 */
+clux_value_t *exec_magic_prefix_view(clux_context_t *ctx,
+                                     clux_value_t *operand,
+                                     clux_prefix_op_t op,
+                                     const location_t *loc) {
+  if (!operand || clux_value_is_error(operand)) {
+    return NULL;
+  }
+  const char *hook = magic_prefix_hook(op);
+  if (!hook) {
+    return NULL; /* 一元 '+' 无钩子 */
+  }
+  clux_type_t *unwrapped = magic_unwrap(operand);
+  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+    return NULL;
+  }
+  if (!clux_struct_is_method(unwrapped, hook)) {
+    return NULL; /* 链断：调用方保留原运算错误 */
+  }
+  clux_value_t *result = magic_invoke_hook(ctx, operand, hook, NULL, 0, loc);
+  if (!result || clux_value_is_error(result)) {
+    return result;
+  }
+  if (op == CLUX_OP_LNOT) {
+    clux_value_t *denied =
+        magic_require_bool(ctx, result, hook, unwrapped, loc);
+    if (denied) {
+      return denied;
+    }
+  }
+  return result;
+}

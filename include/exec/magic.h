@@ -50,6 +50,23 @@ clux_value_t *exec_magic_slice_view(clux_context_t *ctx,
                                     clux_value_t *lo,
                                     clux_value_t *hi,
                                     const location_t *loc);
+/* 二元运算符回退（白皮书 §3.15.2）：引擎 binary 槽位失败且前导操作数
+   为 struct 时单钩子派发（算术/位运算 __add__ 等十个、比较
+   __lt__/__le__/__gt__/__ge__、__eq__ 服务 == 与 !=——!= 对 bool 结果
+   取反）。rhs 按指针传（值形态取址，*const R 由 safe_cast 吸收）。
+   比较族强制 bool 返回。返回 NULL 表示链断（调用方保留原运算错误），
+   error 值为硬错误优先传播。 */
+clux_value_t *exec_magic_binary_view(clux_context_t *ctx,
+                                     clux_value_t *left,
+                                     clux_value_t *right,
+                                     clux_binary_op_t op,
+                                     const location_t *loc);
+/* 前缀一元回退：-a → __neg__、~a → __bnot__、!a → __not__（强制
+   bool）；一元 + 不派发。返回契约与二元回退一致。 */
+clux_value_t *exec_magic_prefix_view(clux_context_t *ctx,
+                                     clux_value_t *operand,
+                                     clux_prefix_op_t op,
+                                     const location_t *loc);
 #ifdef __cplusplus
 }
 #endif

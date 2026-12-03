@@ -2632,10 +2632,8 @@ TEST(SemaCheckTest, MagicIndexConstReceiverCannotDropConst) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(ctx,
-                    1u,
-                    0,
-                    "cannot drop 'const' to call '__index__' on type 'OW'");
+  expect_diag_count(
+      ctx, 1u, 0, "cannot drop 'const' to call '__index__' on type 'OW'");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -2662,8 +2660,7 @@ TEST(SemaCheckTest, MagicIndexArgumentMismatchIsReported) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(
-      ctx, 1u, 0, "type 'str' cannot be safely cast to 'i32'");
+  expect_diag_count(ctx, 1u, 0, "type 'str' cannot be safely cast to 'i32'");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -2799,10 +2796,8 @@ TEST(SemaCheckTest, MagicSliceConstReceiverCannotDropConst) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(ctx,
-                    1u,
-                    0,
-                    "cannot drop 'const' to call '__slice__' on type 'OW'");
+  expect_diag_count(
+      ctx, 1u, 0, "cannot drop 'const' to call '__slice__' on type 'OW'");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -2885,6 +2880,238 @@ TEST(SemaCheckTest, MagicSliceNoHooksKeepsOriginalSliceError) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx, 1u, 0, "type 'PS' does not support slicing");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.1 __add__ 派发正测：check 影子层交验签名后产出 rtype 的
+   shadow value——零诊断；r 锚点回填钩子返回类型 i32。 */
+TEST(SemaCheckTest, MagicBinaryFallbackInfersResultType) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct VA {\n"
+                           "  v: i32;\n"
+                           "  func __add__(self: *const VA, rhs: *const VA)"
+                           ": i32 {\n"
+                           "    return self.v + rhs.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: VA, y: VA): void {\n"
+                           "  var r = x + y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[1];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "'__add__' fallback in shadow layer must produce no diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "i32");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.1 比较族 __lt__/__ge__ 派发正测：rtype 为 bool 的钩子产出
+   bool shadow——p/q 锚点均回填 bool。 */
+TEST(SemaCheckTest, MagicBinaryLtGeInferBool) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct LT {\n"
+                           "  v: i32;\n"
+                           "  func __lt__(self: *const LT, rhs: *const LT)"
+                           ": bool {\n"
+                           "    return self.v < rhs.v;\n"
+                           "  }\n"
+                           "  func __ge__(self: *const LT, rhs: *const LT)"
+                           ": bool {\n"
+                           "    return self.v >= rhs.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: LT, y: LT): void {\n"
+                           "  var p = x < y;\n"
+                           "  var q = x >= y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[2];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "compare hooks returning bool must produce no diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
+  clux_type_t *p_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(p_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(p_type), "bool");
+  clux_type_t *q_type = sema_get_node_type(sema, vars[1]);
+  ASSERT_NE(q_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(q_type), "bool");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.1 rhs 指针交验：值形态右操作数在影子层造 *i32 ptr shadow，
+   *i32 → *const i32 由 safe_cast 吸收——零诊断；r 锚点回填 i32。 */
+TEST(SemaCheckTest, MagicBinaryRhsPointerShadowIsAccepted) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct RV {\n"
+                           "  v: i32;\n"
+                           "  func __add__(self: *const RV, "
+                           "rhs: *const i32): i32 {\n"
+                           "    return self.v + rhs.*;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: RV): void {\n"
+                           "  var r = x + 5;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[1];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "value-form rhs must be refed and absorbed by safe_cast";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "i32");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.2 比较族 bool 强制：__lt__ 返回 i32——静态同构产出诊断，
+   与 exec 侧 exec_magic_require_bool 逐字一致。 */
+TEST(SemaCheckTest, MagicBinaryCompareMustReturnBoolIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CB {\n"
+                           "  v: i32;\n"
+                           "  func __lt__(self: *const CB, rhs: *const CB)"
+                           ": i32 {\n"
+                           "    return self.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: CB, y: CB): void {\n"
+                           "  var r = x < y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "magic method '__lt__' on type 'CB' must return 'bool'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.1 无钩子链断：内建加法槽位 miss 后派发链断，保留引擎原
+   运算错误（非魔法硬错误）——check 影子层与 exec 同构。 */
+TEST(SemaCheckTest, MagicBinaryNoHooksKeepsOriginalOperatorError) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct PV {\n"
+                           "  v: i32;\n"
+                           "}\n"
+                           "func main(x: PV, y: PV): void {\n"
+                           "  var r = x + y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "type 'PV' does not support operator '+'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.2 __neg__ 派发正测：一元减回退钩子后产出 rtype shadow——
+   零诊断；r 锚点回填钩子返回类型 i32。 */
+TEST(SemaCheckTest, MagicPrefixFallbackInfersReturnType) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct NG {\n"
+                           "  v: i32;\n"
+                           "  func __neg__(self: *const NG): i32 {\n"
+                           "    return -self.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: NG): void {\n"
+                           "  var r = -x;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[1];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "'__neg__' fallback in shadow layer must produce no diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "i32");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.2 __not__ bool 强制：返回 i32——静态同构产出诊断，与
+   exec 侧 exec_magic_require_bool 逐字一致。 */
+TEST(SemaCheckTest, MagicPrefixNotMustReturnBoolIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct NB {\n"
+                           "  v: i32;\n"
+                           "  func __not__(self: *const NB): i32 {\n"
+                           "    return self.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: NB): void {\n"
+                           "  var r = !x;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "magic method '__not__' on type 'NB' must return 'bool'");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);

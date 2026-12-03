@@ -2259,8 +2259,21 @@ static clux_value_t *check_lookup_value(clux_sema_t *sema, node_t *node) {
   return found;
 }
 
+/* 运算符魔法回退（定义见魔法区）：引擎槽位失败时按 §3.15.2 静态
+   同构派发 struct 钩子。 */
+static clux_value_t *check_magic_binary_once(clux_sema_t *sema,
+                                             clux_value_t *left,
+                                             clux_value_t *right,
+                                             clux_binary_op_t op,
+                                             node_t *node);
+static clux_value_t *check_magic_prefix_once(clux_sema_t *sema,
+                                             clux_value_t *operand,
+                                             clux_prefix_op_t op,
+                                             node_t *node);
+
 /* 前缀一元：操作数 error 自传播；类型族/不可知操作数降级；其余交给
-   引擎 prefix 槽位（shadow 演算，不支持报 error 值）。 */
+   引擎 prefix 槽位（shadow 演算，不支持报 error 值）；引擎失败且
+   操作数为带钩子的 struct 时魔法回退（§3.15.2，链断保留原错误）。 */
 static clux_value_t *
 check_prefix_value(clux_sema_t *sema, node_t *operand, clux_prefix_op_t op) {
   clux_value_t *value = check_expr(sema, operand);
@@ -2270,11 +2283,21 @@ check_prefix_value(clux_sema_t *sema, node_t *operand, clux_prefix_op_t op) {
   if (check_is_opaque_value(value)) {
     return NULL;
   }
-  return clux_context_prefix(sema->ctx, op, value, node_get_location(operand));
+  clux_value_t *result =
+      clux_context_prefix(sema->ctx, op, value, node_get_location(operand));
+  if (!result || check_is_real_error(result)) {
+    clux_value_t *magic = check_magic_prefix_once(sema, value, op, operand);
+    if (magic) {
+      result = magic;
+    }
+  }
+  return result;
 }
 
 /* 槽位二元：类型族操作数（type/模板/占位）不可演算降级；其余交给引擎
-   binary 槽位（shadow 演算，槽位缺失报 "does not support operator"）。 */
+   binary 槽位（shadow 演算，槽位缺失报 "does not support operator"）；
+   引擎失败且前导操作数为带钩子的 struct 时魔法回退（§3.15.2，链断
+   保留原错误）。 */
 static clux_value_t *check_binary_value(clux_sema_t *sema,
                                         clux_value_t *left,
                                         clux_value_t *right,
@@ -2286,8 +2309,15 @@ static clux_value_t *check_binary_value(clux_sema_t *sema,
   if (check_is_opaque_value(left) || check_is_opaque_value(right)) {
     return NULL;
   }
-  return clux_context_binary(
-      sema->ctx, op, left, right, node_get_location(node));
+  clux_value_t *result =
+      clux_context_binary(sema->ctx, op, left, right, node_get_location(node));
+  if (!result || check_is_real_error(result)) {
+    clux_value_t *magic = check_magic_binary_once(sema, left, right, op, node);
+    if (magic) {
+      result = magic;
+    }
+  }
+  return result;
 }
 
 /* 逻辑 &&/||（无引擎槽位）：两支须 bool——可演算类型非 bool 报
@@ -2459,6 +2489,165 @@ static clux_value_t *check_magic_invoke_hook(clux_sema_t *sema,
     return NULL; /* 钩子签名未定局：链断 */
   }
   return clux_context_create_shadow_value(ctx, rtype);
+}
+
+/* ---- 运算符魔法静态同构（白皮书 §3.15.2）：op → 钩子名映射 ---- */
+
+static const char *check_magic_binary_hook(clux_binary_op_t op) {
+  switch (op) {
+  case CLUX_OP_ADD:
+    return "__add__";
+  case CLUX_OP_SUB:
+    return "__sub__";
+  case CLUX_OP_MUL:
+    return "__mul__";
+  case CLUX_OP_DIV:
+    return "__div__";
+  case CLUX_OP_MOD:
+    return "__mod__";
+  case CLUX_OP_AND:
+    return "__and__";
+  case CLUX_OP_OR:
+    return "__or__";
+  case CLUX_OP_XOR:
+    return "__xor__";
+  case CLUX_OP_SHL:
+    return "__shl__";
+  case CLUX_OP_SHR:
+    return "__shr__";
+  case CLUX_OP_EQ:
+  case CLUX_OP_NE:
+    return "__eq__";
+  case CLUX_OP_LT:
+    return "__lt__";
+  case CLUX_OP_LE:
+    return "__le__";
+  case CLUX_OP_GT:
+    return "__gt__";
+  case CLUX_OP_GE:
+    return "__ge__";
+  default:
+    return NULL;
+  }
+}
+
+static int check_magic_is_compare_op(clux_binary_op_t op) {
+  return op == CLUX_OP_EQ || op == CLUX_OP_NE || op == CLUX_OP_LT ||
+         op == CLUX_OP_LE || op == CLUX_OP_GT || op == CLUX_OP_GE;
+}
+
+static const char *check_magic_prefix_hook(clux_prefix_op_t op) {
+  switch (op) {
+  case CLUX_OP_NEGATIVE:
+    return "__neg__";
+  case CLUX_OP_NOT:
+    return "__bnot__";
+  case CLUX_OP_LNOT:
+    return "__not__";
+  default:
+    return NULL; /* 一元 '+' 无对应钩子，不派发 */
+  }
+}
+
+/* 比较族/逻辑非钩子的 bool 返回强制（与 exec/magic.c 的
+   magic_require_bool 同文案）。 */
+static clux_value_t *check_magic_require_bool(clux_context_t *ctx,
+                                              clux_type_t *rtype,
+                                              const char *hook,
+                                              clux_type_t *unwrapped,
+                                              const location_t *loc) {
+  if (clux_type_get_kind(rtype) == CLUX_TYPE_BOOL) {
+    return NULL;
+  }
+  const char *type_name = clux_type_get_name(unwrapped);
+  return clux_context_create_error_message(
+      ctx,
+      loc,
+      "magic method '%s' on type '%s' must return 'bool'",
+      hook,
+      type_name ? type_name : "<unknown>");
+}
+
+/* 二元运算符回退静态同构（§3.15.2）：前导操作数为 struct 且带单钩子时
+   派发——rhs 按指针传（值形态造 *R 影子，与 exec clux_context_ref
+   同构），*R → *const R 经 check_safe_cast_gap 判定；rtype shadow 即
+   结果类型。比较族（含 ==/!=，NE 影子类型即 bool 无需取反）强制
+   bool 返回。NULL = 链断（调用方保留原运算错误），真 error 优先
+   传播。 */
+static clux_value_t *check_magic_binary_once(clux_sema_t *sema,
+                                             clux_value_t *left,
+                                             clux_value_t *right,
+                                             clux_binary_op_t op,
+                                             node_t *node) {
+  if (!left || !right || check_is_real_error(left) ||
+      check_is_real_error(right)) {
+    return NULL;
+  }
+  clux_context_t *ctx = sema->ctx;
+  const location_t *loc = node_get_location(node);
+  clux_type_t *unwrapped = check_magic_unwrap(left);
+  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+    return NULL; /* 内建运算语义永远优先，其余形态不归此处 */
+  }
+  const char *hook = check_magic_binary_hook(op);
+  if (!hook || !clux_struct_is_method(unwrapped, hook)) {
+    return NULL; /* 链断：调用方保留原运算错误 */
+  }
+  clux_value_t *rhs = right;
+  if (clux_type_get_kind(clux_value_get_type(right)) != CLUX_TYPE_PTR) {
+    rhs = clux_context_create_shadow_value(
+        ctx, clux_context_get_ptr_type(ctx, clux_value_get_type(right)));
+  }
+  clux_value_t *result =
+      check_magic_invoke_hook(sema, left, hook, &rhs, 1, loc);
+  if (!result || check_is_real_error(result)) {
+    return result;
+  }
+  if (check_magic_is_compare_op(op)) {
+    clux_value_t *denied = check_magic_require_bool(
+        ctx, clux_value_get_type(result), hook, unwrapped, loc);
+    if (denied) {
+      return denied;
+    }
+  }
+  return result;
+}
+
+/* 前缀一元回退静态同构：-a → __neg__、~a → __bnot__、!a → __not__
+   （强制 bool 返回）；一元 + 不派发。返回契约与二元回退一致。 */
+static clux_value_t *check_magic_prefix_once(clux_sema_t *sema,
+                                             clux_value_t *operand,
+                                             clux_prefix_op_t op,
+                                             node_t *node) {
+  if (!operand || check_is_real_error(operand)) {
+    return NULL;
+  }
+  const char *hook = check_magic_prefix_hook(op);
+  if (!hook) {
+    return NULL; /* 一元 '+' 无钩子 */
+  }
+  clux_context_t *ctx = sema->ctx;
+  const location_t *loc = node_get_location(node);
+  clux_type_t *unwrapped = check_magic_unwrap(operand);
+  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+    return NULL;
+  }
+  if (!clux_struct_is_method(unwrapped, hook)) {
+    return NULL; /* 链断：调用方保留原运算错误 */
+  }
+  clux_value_t *result =
+      check_magic_invoke_hook(sema, operand, hook, NULL, 0, loc);
+  if (!result || check_is_real_error(result)) {
+    return result;
+  }
+  if (op == CLUX_OP_LNOT) {
+    clux_value_t *denied = check_magic_require_bool(
+        ctx, clux_value_get_type(result), hook, unwrapped, loc);
+    if (denied) {
+      return denied;
+    }
+  }
+  return result;
 }
 
 /* 链驱动（成员查找型静态同构）：指针经引擎 deref 影子一步（不消耗钩子
