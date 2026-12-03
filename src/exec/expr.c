@@ -3754,6 +3754,13 @@ clux_value_t *exec_expr_assign(clux_context_t *ctx, node_t *node) {
     return value;
   }
   if (location_is(op_loc, "=")) {
+    /* __assign__ 魔法回退（§3.15.2）：带钩子的 struct 目标改由钩子定义
+       赋值语义；链断（无钩子/非 struct/const）走原 safe_cast + memcpy
+       通道。复合赋值的运算回退已在下方分支处理。 */
+    clux_value_t *magic = exec_magic_assign_view(ctx, target, value, op_loc);
+    if (magic) {
+      return magic; /* 成功产 target / 硬错误，二者都终结表达式 */
+    }
     value =
         clux_context_safe_cast(ctx, value, type, node_get_location(value_node));
   } else {

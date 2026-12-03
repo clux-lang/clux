@@ -416,9 +416,19 @@ static clux_value_t *struct_safe_cast(clux_context_t *ctx,
   }
   const char *source_name = clux_type_get_name(source);
   const char *target_name = clux_type_get_name(target);
-  clux_struct_meta_t *source_meta = struct_meta(source);
+  /* meta 访问统一走 unwrapped 类型：限定类型的 meta 是 qualifier_meta
+     （仅 base 指针），直接按 struct_meta 读 ->count 会越界（ASAN 抓到，
+     Windows 被 malloc 对齐掩盖）。名字与 view 类型仍用原形态。 */
+  clux_type_t *source_unwrapped = clux_type_unwrap(source);
+  clux_type_t *target_unwrapped = clux_type_unwrap(target);
+  clux_struct_meta_t *source_meta =
+      struct_kind(clux_type_get_kind(source_unwrapped))
+          ? struct_meta(source_unwrapped)
+          : NULL;
   clux_struct_meta_t *target_meta =
-      struct_kind(clux_type_kind_unwrap(target)) ? struct_meta(target) : NULL;
+      struct_kind(clux_type_get_kind(target_unwrapped))
+          ? struct_meta(target_unwrapped)
+          : NULL;
   bool duck =
       source_meta && target_meta && source_meta->count == target_meta->count;
   if (duck) {

@@ -1533,6 +1533,21 @@ check_dfa_consume(clux_sema_t *sema, node_t *node, const char *name) {
   }
 }
 
+/* const 静态检查的 TDZ 豁免探针：name-form 目标命中未赋条目（对齐
+   运行期 TDZ 首赋值旁路 mutable 检查）。必须在 check_dfa_assign_target
+   置位前调用；非 name-form/无条目（模块级 var/形参）视为已赋。 */
+static int check_dfa_target_is_unassigned(clux_sema_t *sema, node_t *left) {
+  if (!sema->dfa_frames || !check_is_name_form(left)) {
+    return 0;
+  }
+  allocator_t *allocator = clux_context_get_allocator(sema->ctx);
+  char *name = check_name_of(allocator, left);
+  sema_dfa_entry_t *entry = check_dfa_find(sema, name);
+  int unassigned = entry && !entry->assigned;
+  allocator_free(allocator, (void **)&name);
+  return unassigned;
+}
+
 /* 赋值标记：EXPR_ASSIGN 左操作数 name-form 时先置位（赋值目标不是
    消费点；先置位再求值左侧，查表天然不再误报）。非 name-form 目标
    （member/subscript）不标记——其 base 读取按正常消费点检查。 */
@@ -2382,6 +2397,7 @@ static clux_value_t *check_logic_value(clux_sema_t *sema,
 #define CHECK_MAGIC_SLICE "__slice__"
 #define CHECK_MAGIC_CONST_SLICE "__const_slice__"
 #define CHECK_MAGIC_LEN "__len__"
+#define CHECK_MAGIC_ASSIGN "__assign__"
 
 typedef int (*check_magic_accept_fn)(clux_type_t *, const char *);
 
@@ -2648,6 +2664,86 @@ static clux_value_t *check_magic_prefix_once(clux_sema_t *sema,
     }
   }
   return result;
+}
+
+/* 纯 '=' 赋值回退静态同构（白皮书 §3.15.2）：target 为带 __assign__ 的
+   struct 且非 const 时影子验签——self *T gap + rhs *R gap（值形态造
+   指针影子，*R → *const R 由交验吸收），返回类型必须 VOID。
+   void 永不 seal（engine 唯一例外），故不能复用 check_magic_invoke_hook
+   的 seal 门禁，独立验签。返回 NULL 表示链断（调用方走原 safe_cast
+   判定通道），真 error 为硬错误，其余非 NULL 即成功哨兵 value（赋值
+   表达式产右值 shadow，值语义与原通道一致）。初始化位置不经过此处。 */
+static clux_value_t *check_magic_assign_once(clux_sema_t *sema,
+                                             clux_value_t *target,
+                                             clux_value_t *value,
+                                             node_t *node) {
+  if (!target || !value || check_is_real_error(target) ||
+      check_is_real_error(value) || check_is_opaque_value(target) ||
+      check_is_opaque_value(value)) {
+    return NULL;
+  }
+  clux_context_t *ctx = sema->ctx;
+  const location_t *loc = node_get_location(node);
+  if (clux_type_is_const(clux_value_get_type(target))) {
+    return NULL; /* const 目标走原通道报错不在钩子层撕毁写保护 */
+  }
+  clux_type_t *unwrapped = check_magic_unwrap(target);
+  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+    return NULL; /* 只有 struct 归魔法派发 */
+  }
+  if (!clux_struct_is_method(unwrapped, CHECK_MAGIC_ASSIGN)) {
+    return NULL; /* 链断：调用方走原 safe_cast 判定 */
+  }
+  clux_value_t *method =
+      clux_context_struct_attr(ctx, unwrapped, CHECK_MAGIC_ASSIGN, loc);
+  if (!method || check_is_real_error(method)) {
+    return method;
+  }
+  /* self：值形态造 *T 影子（指针原样），对 param0 走同一交验。 */
+  clux_value_t *first = target;
+  if (clux_type_get_kind(clux_value_get_type(target)) != CLUX_TYPE_PTR) {
+    first = clux_context_create_shadow_value(
+        ctx, clux_context_get_ptr_type(ctx, clux_value_get_type(target)));
+  }
+  clux_type_t *self_param = clux_func_get_param(clux_value_get_type(method), 0);
+  if (self_param) {
+    clux_value_t *gap = check_safe_cast_gap(sema, first, self_param);
+    if (gap) {
+      return gap;
+    }
+  }
+  /* rhs：值形态造 *R 影子（指针原样），对 param1 交验。 */
+  clux_value_t *rhs = value;
+  if (clux_type_get_kind(clux_value_get_type(value)) != CLUX_TYPE_PTR) {
+    rhs = clux_context_create_shadow_value(
+        ctx, clux_context_get_ptr_type(ctx, clux_value_get_type(value)));
+  }
+  clux_type_t *rhs_param = clux_func_get_param(clux_value_get_type(method), 1);
+  if (!rhs_param) {
+    const char *type_name = clux_type_get_name(unwrapped);
+    return clux_context_create_error_message(
+        ctx,
+        loc,
+        "magic method '__assign__' on type '%s' takes too few arguments",
+        type_name ? type_name : "<unknown>");
+  }
+  clux_value_t *rhs_gap = check_safe_cast_gap(sema, rhs, rhs_param);
+  if (rhs_gap) {
+    return rhs_gap;
+  }
+  clux_type_t *rtype = clux_func_get_return_type(clux_value_get_type(method));
+  if (!rtype) {
+    return NULL; /* 签名未定局：链断 */
+  }
+  if (clux_type_get_kind(rtype) != CLUX_TYPE_VOID) {
+    const char *type_name = clux_type_get_name(unwrapped);
+    return clux_context_create_error_message(
+        ctx,
+        loc,
+        "magic method '__assign__' on type '%s' must return 'void'",
+        type_name ? type_name : "<unknown>");
+  }
+  return value; /* 成功：表达式值语义与原通道一致 */
 }
 
 /* 链驱动（成员查找型静态同构）：指针经引擎 deref 影子一步（不消耗钩子
@@ -3437,6 +3533,10 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
        值可演算时走 safe_cast 判定（与运行期 assign 同一通道），不兼容
        产真 error 沿表达式上抛（stmt 边界转 diag）。P10：左操作数
        name-form 时先置位再求值（赋值目标不是消费点）。 */
+    /* P10（const 补）：TDZ 探针须在置位前捕获——const 静态检查的首赋值
+       豁免依赖"未赋"状态，check_dfa_assign_target 会先置位。 */
+    int target_tdz =
+        check_dfa_target_is_unassigned(sema, assign_node_get_left(node));
     check_dfa_assign_target(sema, assign_node_get_left(node));
     clux_value_t *target = check_expr(sema, assign_node_get_left(node));
     clux_value_t *value = check_expr(sema, assign_node_get_value(node));
@@ -3446,12 +3546,37 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     if (check_is_real_error(value)) {
       return value;
     }
+    if (target &&
+        location_is(node_get_location(assign_node_get_symbol(node)), "=")) {
+      /* __assign__ 魔法回退影子验签（§3.15.2）：带钩子的 struct 目标改由
+         钩子定义赋值语义；链断（无钩子/非 struct/const）走原 safe_cast
+         判定。复合赋值不经此处（运算回退在 binary/once 通道）。 */
+      clux_value_t *hook = check_magic_assign_once(sema, target, value, node);
+      if (hook) {
+        return hook; /* 成功产 value / 硬错误，二者都终结表达式 */
+      }
+    }
     if (target) {
       clux_value_t *gap =
           check_safe_cast_gap(sema, value, clux_value_get_type(target));
       if (gap) {
         return gap;
       }
+    }
+    /* const 静态拒绝（与运行期 context_assign 同语义同文案，顺序同样在
+       safe_cast 之后）：目标限定链含 const 即拒写入（volatile 放行由
+       is_const 只认 const 限定自然涵盖）；TDZ 首赋值豁免；opaque 降级。
+       纯 '=' 与复合赋值同拒（运行期两路都经 context_assign）。 */
+    if (target && !target_tdz && !check_is_opaque_value(target) &&
+        clux_type_is_const(clux_value_get_type(target))) {
+      clux_type_t *target_type = clux_value_get_type(target);
+      const char *target_name = clux_type_get_name(target_type);
+      return clux_context_create_error_message(sema->ctx,
+                                               node_get_location(node),
+                                               "cannot assign to a value of "
+                                               "type '%s'",
+                                               target_name ? target_name
+                                                           : "<unknown>");
     }
     return value;
   }

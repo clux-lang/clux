@@ -17,6 +17,7 @@
 #include "engine/value.h"
 #include "exec/exec.h"
 #include "exec/expr.h"
+#include "exec/magic.h"
 #include "exec/literal.h"
 #include "exec/stmt.h"
 #include "parser/node.h"
@@ -25717,4 +25718,549 @@ TEST_F(ExecLiteralTest, MagicPrefixNotMustReturnBool) {
 
   delete_node(&lnot);
   delete_node(&decl);
+}
+
+/* ---- __assign__ 赋值魔法方法（exec/magic.c 尾部 + expr.c 纯 "="
+        回退接入，白皮书 §3.15.2 L483）：a = b ⇒ T::__assign__(a.&, b.&)
+        ——void 钩子定义赋值语义（跳过通用 memcpy）、成功后清 TDZ 并产
+        target；const 目标/非 struct/无钩子链断走原 safe_cast + memcpy
+        通道；复合赋值与初始化不经此处 ---- */
+
+/* 合成赋值钩子方法成员（void 单钩子，self 恒 *T）：
+        func __assign__(self: *T, rhs: <rhs_type>): void
+        { <sink> = <v_src_expr>; }
+   exec 的赋值目标仅支持 name 形态（字段写暂无 exec 通道），钩子副作用
+   经模块级 sink 变量观测（调用方预先声明 i32）；v_src_expr 由调用方
+   构造（通常读取 rhs）。 */
+static node_t *make_assign_hook_member_of(allocator_t *allocator,
+                                          const char *struct_name,
+                                          node_t *rhs_type,
+                                          const char *sink,
+                                          node_t *v_src_expr) {
+  node_t *params = create_func_params_node(allocator);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_type_ptr_to(allocator, struct_name, false)));
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "rhs"),
+          rhs_type));
+  node_t *body = create_stmt_block_node(allocator);
+  node_t *write = create_assign_node(allocator);
+  assign_node_set_left(
+      write,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, sink));
+  assign_node_set_symbol(write,
+                         make_static_node_of(allocator, CLUX_NODE_SYMBOL, "="));
+  assign_node_set_value(write, v_src_expr);
+  stmt_block_node_add_stmt(body, make_stmt_expr_of(allocator, write));
+  /* void 体仍需显式 return;（exec 的 missing-return 检查不区分 rtype） */
+  stmt_block_node_add_stmt(body, create_stmt_return_node(allocator));
+  return make_stmt_func_of(
+      allocator,
+      make_func_decl_of(
+          allocator,
+          NULL,
+          NULL,
+          params,
+          make_static_node_of(
+              allocator, CLUX_NODE_LITERAL_IDENTIFIER, "__assign__"),
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "void"),
+          body));
+}
+
+/* 场景: __assign__ 基本派发——ma1a = ma1b 纯 "=" 分支回退
+        MA1::__assign__(ma1a.&, ma1b.&)，钩子体 gsn1 = rhs.v + 1000
+   预期: 赋值表达式产 target 本身；gsn1 读回 1032（派发已发生）；
+         ma1a.v 保持 10——void 钩子跳过通用 memcpy，赋值语义完全
+         由钩子定义（白皮书 §3.15.2；NULL 是帧出口对裸 return; 的
+         void 协议产物，不与链断混同） */
+TEST_F(ExecLiteralTest, MagicAssignFallsBackToHook) {
+  clux_value_t *gsn1 = clux_context_create_i32(ctx, 0, "gsn1", NULL);
+  ASSERT_NE(gsn1, nullptr);
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_assign_hook_member_of(
+          a,
+          "MA1",
+          make_type_ptr_to(a, "MA1", true),
+          "gsn1",
+          make_binary_of(
+              a,
+              make_dot_of(a, "rhs", "v"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1000"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MA1", members, "ma1a", "10", NULL, "ma1b", "32", NULL, &decl);
+
+  node_t *node = make_assign(CLUX_NODE_LITERAL_IDENTIFIER, "=", "ma1a", "ma1b");
+  clux_value_t *result = exec_expr_assign(ctx, node);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  clux_value_t *target = clux_context_lookup(ctx, "ma1a", NULL);
+  ASSERT_NE(target, nullptr);
+  EXPECT_EQ(result, target) << "'=' through the hook must yield the target";
+  EXPECT_EQ(read_i32(gsn1), 1032)
+      << "the hook side effect (rhs.v + 1000) proves the dispatch happened";
+
+  /* void 钩子跳过通用 memcpy：ma1a.v 维持构造值 10（赋值语义由钩子定义，
+     钩子只写 gsn1 不写字段）。 */
+  node_t *read = make_dot_of(a, "ma1a", "v");
+  clux_value_t *field = exec_expr_binary(ctx, read);
+  ASSERT_NE(field, nullptr);
+  ASSERT_FALSE(clux_value_is_error(field)) << error_message_of(field);
+  EXPECT_EQ(read_i32(field), 10)
+      << "the hook defines assignment semantics: no generic memcpy runs";
+
+  delete_node(&read);
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: TDZ 首赋值经钩子——ma2a 为 TDZ struct 目标，纯 "=" 派发
+        __assign__ 成功后清除 TDZ
+   预期: 赋值产 target 本身；TDZ 清除；钩子副作用可见（gsn2 == 1032）；
+         随后 exec_operand 可正常消费 ma2a（不报 before initialization） */
+TEST_F(ExecLiteralTest, MagicAssignClearsTdzAfterHookDispatch) {
+  clux_value_t *gsn2 = clux_context_create_i32(ctx, 0, "gsn2", NULL);
+  ASSERT_NE(gsn2, nullptr);
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_assign_hook_member_of(
+          a,
+          "MA2",
+          make_type_ptr_to(a, "MA2", true),
+          "gsn2",
+          make_binary_of(
+              a,
+              make_dot_of(a, "rhs", "v"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1000"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MA2", members, "ma2a", "10", NULL, "ma2b", "32", NULL, &decl);
+
+  clux_value_t *target = clux_context_lookup(ctx, "ma2a", NULL);
+  ASSERT_NE(target, nullptr);
+  clux_value_set_tdz(target, true);
+
+  node_t *node = make_assign(CLUX_NODE_LITERAL_IDENTIFIER, "=", "ma2a", "ma2b");
+  clux_value_t *result = exec_expr_assign(ctx, node);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(result, target) << "'=' through the hook must yield the target";
+  EXPECT_FALSE(clux_value_is_tdz(target))
+      << "hook dispatch must clear the TDZ flag like the generic assign";
+  EXPECT_EQ(read_i32(gsn2), 1032) << "the hook side effect must be visible";
+
+  node_t *use = make_node(CLUX_NODE_LITERAL_IDENTIFIER, "ma2a");
+  EXPECT_EQ(exec_operand(ctx, use), target)
+      << "after the hook assign the variable becomes consumable";
+  delete_node(&use);
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: 链断回退原通道——无钩子普通 struct 与内建 i32 的纯 "=" 均
+        不经魔法派发
+   预期: mo_a = mo_b 走 safe_cast + memcpy，v 读回 32 且产 target；
+         i32 目标赋值照常覆写为 7 */
+TEST_F(ExecLiteralTest, MagicAssignNoHookKeepsMemcpyPath) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MO", members, "mo_a", "10", NULL, "mo_b", "32", NULL, &decl);
+
+  node_t *node = make_assign(CLUX_NODE_LITERAL_IDENTIFIER, "=", "mo_a", "mo_b");
+  clux_value_t *result = exec_expr_assign(ctx, node);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  clux_value_t *target = clux_context_lookup(ctx, "mo_a", NULL);
+  ASSERT_NE(target, nullptr);
+  EXPECT_EQ(result, target) << "plain '=' must still yield the target";
+
+  node_t *read = make_dot_of(a, "mo_a", "v");
+  clux_value_t *field = exec_expr_binary(ctx, read);
+  ASSERT_NE(field, nullptr);
+  ASSERT_FALSE(clux_value_is_error(field)) << error_message_of(field);
+  EXPECT_EQ(read_i32(field), 32)
+      << "hookless struct assign must take the plain memcpy path";
+  delete_node(&read);
+  delete_node(&node);
+  delete_node(&decl);
+
+  clux_value_t *num = clux_context_create_i32(ctx, 1, "mo_n", NULL);
+  ASSERT_NE(num, nullptr);
+  node_t *num_node = make_assign(CLUX_NODE_LITERAL_NUMERIC, "=", "mo_n", "7");
+  clux_value_t *num_result = exec_expr_assign(ctx, num_node);
+  ASSERT_NE(num_result, nullptr);
+  EXPECT_EQ(num_result, num) << "builtin '=' must yield the target value";
+  EXPECT_EQ(read_i32(num), 7)
+      << "builtin i32 assign must stay on the generic path";
+  delete_node(&num_node);
+}
+
+/* 场景: const struct 目标不派发——const 视图共享实例内存，纯 "=" 不走
+        __assign__ 钩子，写保护不被钩子层撕毁；MC → const MC 鸭子 cast
+        合法通过（engine meta 解包修复后），拒绝由 context_assign 的
+        静态 const 检查兜底
+   预期: mca_c = mcb 报 "cannot assign to a value of type 'const MC'"；
+         钩子副作用未发生（gsn4 保持 0）；底层实例 v 保持 7 */
+TEST_F(ExecLiteralTest, MagicAssignConstTargetKeepsOriginalError) {
+  clux_value_t *gsn4 = clux_context_create_i32(ctx, 0, "gsn4", NULL);
+  ASSERT_NE(gsn4, nullptr);
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_assign_hook_member_of(
+          a,
+          "MC",
+          make_type_ptr_to(a, "MC", true),
+          "gsn4",
+          make_binary_of(
+              a,
+              make_dot_of(a, "rhs", "v"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MC", members, "mca", "7", NULL, "mcb", "9", NULL, &decl);
+
+  clux_value_t *origin = clux_context_lookup(ctx, "mca", NULL);
+  ASSERT_NE(origin, nullptr);
+  clux_type_t *const_type = clux_type_get_qualified_type(
+      clux_value_get_type(origin), CLUX_TYPE_CONST);
+  ASSERT_NE(const_type, nullptr);
+  clux_value_t *const_view = clux_context_create_value(
+      ctx, const_type, clux_value_get_data(origin), "mca_c", NULL);
+  ASSERT_NE(const_view, nullptr);
+  ASSERT_FALSE(clux_value_is_error(const_view)) << error_message_of(const_view);
+
+  node_t *node = make_assign(CLUX_NODE_LITERAL_IDENTIFIER, "=", "mca_c", "mcb");
+  clux_value_t *result = exec_expr_assign(ctx, node);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  /* engine 修复后 MC→const MC 鸭子 cast 合法通过（字段表一致），真正的
+     拒绝来自 context_assign 的静态 const 检查——语义化文案取代修复前
+     误报的 "cannot safely cast"（struct meta 越界读 garbage 的症状）。 */
+  EXPECT_STREQ(error_message_of(result),
+               "cannot assign to a value of type 'const MC'")
+      << "actual: " << error_message_of(result);
+  EXPECT_EQ(read_i32(gsn4), 0)
+      << "the hook must not run for a const target (write protection stays)";
+
+  node_t *read = make_dot_of(a, "mca", "v");
+  clux_value_t *field = exec_expr_binary(ctx, read);
+  ASSERT_NE(field, nullptr);
+  ASSERT_FALSE(clux_value_is_error(field)) << error_message_of(field);
+  EXPECT_EQ(read_i32(field), 7) << "the failed assign must not write";
+
+  delete_node(&read);
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: __assign__ void 强制——钩子挂 __assign__ 但返回 i32，签名违规
+   预期: 报 "magic method '__assign__' on type 'MX' must return 'void'"
+        （与 check 影子层 check_magic_assign_once 逐字一致） */
+TEST_F(ExecLiteralTest, MagicAssignHookMustReturnVoid) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_binary_hook_member_of(
+          a,
+          "__assign__",
+          "MX",
+          make_type_ptr_to(a, "MX", true),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+          make_dot_of(a, "self", "v")));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MX", members, "mxa", "10", NULL, "mxb", "32", NULL, &decl);
+
+  node_t *node = make_assign(CLUX_NODE_LITERAL_IDENTIFIER, "=", "mxa", "mxb");
+  clux_value_t *result = exec_expr_assign(ctx, node);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "magic method '__assign__' on type 'MX' must return 'void'");
+
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: rhs 指针协议——钩子形参 *const i32：右值为 i32 字面量时经
+        clux_context_ref 取址派发；右值已是 *i32 指针（t8.&）时原样
+        透传不再取址；同型 struct 值 rhs 与钩子形参不匹配（safe_cast
+        拒绝）报错
+   预期: 前两路钩子派发且成功（gsn6 依次 10、4——取址/透传协议成立；
+         NULL 是帧出口 void 协议产物，按成功处理不回退通用通道）；
+         第三路错误来自钩子实参吸收 '*MG' → '*const i32' */
+TEST_F(ExecLiteralTest, MagicAssignRhsPointerProtocol) {
+  clux_value_t *gsn6 = clux_context_create_i32(ctx, 0, "gsn6", NULL);
+  ASSERT_NE(gsn6, nullptr);
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_assign_hook_member_of(
+          a,
+          "MG",
+          make_type_ptr_to(a, "i32", true),
+          "gsn6",
+          make_binary_of(
+              a,
+              make_binary_of(
+                  a,
+                  make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "rhs"),
+                  make_static_node_of(a, CLUX_NODE_SYMBOL, ".*"),
+                  NULL),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MG", members, "mga", "100", NULL, "mgb", "55", NULL, &decl);
+
+  node_t *literal = make_assign(CLUX_NODE_LITERAL_NUMERIC, "=", "mga", "9");
+  clux_value_t *lit_result = exec_expr_assign(ctx, literal);
+  ASSERT_NE(lit_result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(lit_result)) << error_message_of(lit_result);
+  EXPECT_EQ(read_i32(gsn6), 10)
+      << "an rvalue literal rhs must be addressed via 'clux_context_ref'";
+  delete_node(&literal);
+
+  clux_value_t *t8 = clux_context_create_i32(ctx, 3, "t8", NULL);
+  ASSERT_NE(t8, nullptr);
+  ASSERT_FALSE(clux_value_is_error(t8)) << error_message_of(t8);
+  node_t *pointer = create_assign_node(a);
+  assign_node_set_left(
+      pointer, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mga"));
+  assign_node_set_symbol(pointer,
+                         make_static_node_of(a, CLUX_NODE_SYMBOL, "="));
+  assign_node_set_value(
+      pointer,
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "t8"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, ".&"),
+                     NULL));
+  clux_value_t *ptr_result = exec_expr_assign(ctx, pointer);
+  ASSERT_NE(ptr_result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ptr_result)) << error_message_of(ptr_result);
+  EXPECT_EQ(read_i32(gsn6), 4)
+      << "an already-pointer rhs must pass through without a second ref";
+  delete_node(&pointer);
+
+  node_t *mismatch =
+      make_assign(CLUX_NODE_LITERAL_IDENTIFIER, "=", "mga", "mgb");
+  clux_value_t *bad = exec_expr_assign(ctx, mismatch);
+  ASSERT_NE(bad, nullptr);
+  EXPECT_TRUE(clux_value_is_error(bad));
+  EXPECT_STREQ(error_message_of(bad),
+               "cannot safely cast '*MG' to '*const i32'")
+      << "actual: " << error_message_of(bad);
+  delete_node(&mismatch);
+  delete_node(&decl);
+}
+
+/* 场景: 复合赋值不派发 __assign__——mb8a += mb8b 运算回退归 __add__
+        （产新 MB8，批#380 通道），写回走通用 memcpy；同型 __assign__
+        钩子（若被误派发将把 gsn8 改写为 rhs.v + 999）不参与
+   预期: 无错误；mb8a.v 读回 42（10 + 32）；gsn8 保持 0（钩子未跑） */
+TEST_F(ExecLiteralTest, MagicAssignNotDispatchedForCompoundAssign) {
+  clux_value_t *gsn8 = clux_context_create_i32(ctx, 0, "gsn8", NULL);
+  ASSERT_NE(gsn8, nullptr);
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *ret_ctor = make_construct_of(
+      a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "MB8"));
+  construct_node_add_elem(
+      ret_ctor,
+      make_construct_field_of(
+          a,
+          "v",
+          make_binary_of(a,
+                         make_dot_of(a, "self", "v"),
+                         make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+                         make_dot_of(a, "rhs", "v"))));
+  struct_members_node_add_member(
+      members,
+      make_binary_hook_member_of(
+          a,
+          "__add__",
+          "MB8",
+          make_type_ptr_to(a, "MB8", true),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "MB8"),
+          ret_ctor));
+  struct_members_node_add_member(
+      members,
+      make_assign_hook_member_of(
+          a,
+          "MB8",
+          make_type_ptr_to(a, "MB8", true),
+          "gsn8",
+          make_binary_of(
+              a,
+              make_dot_of(a, "rhs", "v"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "999"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MB8", members, "mb8a", "10", NULL, "mb8b", "32", NULL, &decl);
+
+  node_t *assign =
+      make_assign(CLUX_NODE_LITERAL_IDENTIFIER, "+=", "mb8a", "mb8b");
+  clux_value_t *result = exec_expr_assign(ctx, assign);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+
+  node_t *read = make_dot_of(a, "mb8a", "v");
+  clux_value_t *field = exec_expr_binary(ctx, read);
+  ASSERT_NE(field, nullptr);
+  ASSERT_FALSE(clux_value_is_error(field)) << error_message_of(field);
+  EXPECT_EQ(read_i32(field), 42)
+      << "'+=' must dispatch '__add__' and write back via memcpy";
+  EXPECT_EQ(read_i32(gsn8), 0)
+      << "the '__assign__' hook must not run for compound assignment";
+
+  delete_node(&read);
+  delete_node(&assign);
+  delete_node(&decl);
+}
+
+/* 场景: 入参守卫——exec_magic_assign_view 对 NULL/error 操作数直接链断
+   预期: 四路 NULL/error 组合均返回 NULL（不进入钩子查找，无副作用） */
+TEST_F(ExecLiteralTest, MagicAssignViewGuardRejectsNullAndErrorOperands) {
+  clux_value_t *v = clux_context_create_i32(ctx, 7, "mag_guard_v", NULL);
+  ASSERT_NE(v, nullptr);
+  clux_value_t *err =
+      clux_context_create_error_message(ctx, NULL, "probe error");
+  ASSERT_NE(err, nullptr);
+
+  EXPECT_EQ(exec_magic_assign_view(ctx, NULL, v, NULL), nullptr)
+      << "a NULL target must short-circuit before hook lookup";
+  EXPECT_EQ(exec_magic_assign_view(ctx, v, NULL, NULL), nullptr)
+      << "a NULL rhs must short-circuit before hook lookup";
+  EXPECT_EQ(exec_magic_assign_view(ctx, err, v, NULL), nullptr)
+      << "an error target must short-circuit before hook lookup";
+  EXPECT_EQ(exec_magic_assign_view(ctx, v, err, NULL), nullptr)
+      << "an error rhs must short-circuit before hook lookup";
+}
+
+/* 场景: shadow 模式下纯 "=" 派发——clux_context_invoke 的 shadow 拦截
+        对 void 返回类型调用 create_shadow_value 失败（void 是 incomplete
+        type 不可造值），错误经 invoke 返回值上传
+   预期（现状固化）: 赋值产错误 "cannot create a value of incomplete
+        type 'void'"；钩子体未执行（gsn9 保持 0）。由此证明
+        exec_magic_assign_view 的 "result 非 NULL 且为 void kind" 成功
+        分支（void 值先于本函数不存在）为事实不可达 */
+TEST_F(ExecLiteralTest, MagicAssignShadowInvokeVoidShadowFails) {
+  clux_value_t *gsn9 = clux_context_create_i32(ctx, 0, "gsn9", NULL);
+  ASSERT_NE(gsn9, nullptr);
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_assign_hook_member_of(
+          a,
+          "MSH",
+          make_type_ptr_to(a, "MSH", true),
+          "gsn9",
+          make_binary_of(
+              a,
+              make_dot_of(a, "rhs", "v"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1000"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MSH", members, "msha", "10", NULL, "mshb", "32", NULL, &decl);
+
+  clux_context_set_shadow_mode(ctx, true);
+  node_t *node = make_assign(CLUX_NODE_LITERAL_IDENTIFIER, "=", "msha", "mshb");
+  clux_value_t *result = exec_expr_assign(ctx, node);
+  clux_context_set_shadow_mode(ctx, false);
+
+  ASSERT_NE(result, nullptr);
+  ASSERT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "cannot create a value of incomplete type 'void'")
+      << "actual: " << error_message_of(result);
+  EXPECT_EQ(read_i32(gsn9), 0)
+      << "the hook body must not really run under shadow interception";
+
+  delete_node(&node);
+  delete_node(&decl);
+}
+
+/* 场景: type-value 作赋值 rhs（x = Alias）的运行期行为
+   预期: safe_cast 拒绝 'type' 类型到数值/struct 目标——运行期有防御，
+   check 层的零诊断静默（opaque 链断，MagicAssignOpaqueRhsValue 已固化）
+   不是穿透性缺口 */
+TEST_F(ExecLiteralTest, AssignTypeValueAsRhsIsRejectedBySafeCast) {
+  clux_value_t *target = clux_context_create_i32(ctx, 0, "tv_target", NULL);
+  ASSERT_NE(target, nullptr);
+  clux_value_t *alias = clux_context_create_type_value(
+      ctx, clux_context_builtin_type(ctx, CLUX_TYPE_I32), "tv_alias", NULL);
+  ASSERT_NE(alias, nullptr);
+
+  clux_value_t *result = clux_context_assign(ctx, target, alias, NULL);
+  ASSERT_NE(result, nullptr);
+  ASSERT_TRUE(clux_value_is_error(result))
+      << "safe_cast must reject a type value as numeric rhs";
+  EXPECT_STREQ(error_message_of(result),
+               "type 'type' cannot be safely cast to 'i32'")
+      << "actual: " << error_message_of(result);
+  EXPECT_EQ(read_i32(target), 0) << "the failed assign must not write";
 }

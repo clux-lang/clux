@@ -3117,3 +3117,617 @@ TEST(SemaCheckTest, MagicPrefixNotMustReturnBoolIsReported) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* §3.15.2 __assign__ 派发正测：check 影子层影子验签（self 值形态造
+   *AS shadow 对 param0 交验、rhs *AS → *const const 吸收、rtype VOID）
+   ——零诊断；值形态与指针形态 rhs 均交验通过。 */
+TEST(SemaCheckTest, MagicAssignFallbackSignatureChecksPass) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct AS {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *AS, rhs: *const AS)"
+                           ": void {\n"
+                           "    self.v = rhs.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: AS, y: AS): void {\n"
+                           "  x = y;\n"
+                           "  x = y.&;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "'__assign__' shadow verification must produce no diagnostics for "
+         "both value-form and pointer-form rhs";
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.2 param1 缺失：__assign__ 只有 self 形参——静态同构产出
+   "takes too few arguments" 诊断，与 exec 层契约一致。 */
+TEST(SemaCheckTest, MagicAssignTakesTooFewArgumentsIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct TF {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *TF): void {\n"
+                           "    self.v = 1;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: TF, y: TF): void {\n"
+                           "  x = y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx,
+      1u,
+      0,
+      "magic method '__assign__' on type 'TF' takes too few arguments");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.2 void 强制：__assign__ 返回 i32——静态同构产出诊断，与
+   exec 侧 exec_magic_assign_view 逐字一致。 */
+TEST(SemaCheckTest, MagicAssignMustReturnVoidIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct NVX {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *NVX, rhs: *const NVX)"
+                           ": i32 {\n"
+                           "    return self.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: NVX, y: NVX): void {\n"
+                           "  x = y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "magic method '__assign__' on type 'NVX' must return 'void'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.2 self 交验失败：self 形参 *i32，target 影子 *SG 经
+   check_safe_cast_gap 拒绝（pointee 不匹配）。 */
+TEST(SemaCheckTest, MagicAssignSelfGapIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct SG {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *i32, rhs: *const SG)"
+                           ": void {\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: SG, y: SG): void {\n"
+                           "  x = y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot safely cast '*SG' to '*i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.2 rhs 交验失败：rhs 形参 *const i32，rhs 影子 *RG 拒绝
+   （pointee 不匹配，*const 吸收不救点积类型差异）。 */
+TEST(SemaCheckTest, MagicAssignRhsGapIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct RG {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *RG, rhs: *const i32)"
+                           ": void {\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: RG, y: RG): void {\n"
+                           "  x = y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot safely cast '*RG' to '*const i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.2 const 目标链断 + check 层 const 静态拒绝：const 限定形参不
+   走 __assign__ 派发（写保护不被钩子层撕毁），链断落回原通道——CS→
+   const CS 鸭子 cast 合法通过，赋值被 EXPR_ASSIGN 的 const 静态检查按
+   与运行期 context_assign 一致的文案拒绝。非 void 钩子探针保持静默
+   （无 "must return 'void'" 诊断）即证明派发未发生。 */
+TEST(SemaCheckTest, MagicAssignConstTargetBypassesHook) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CS {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *CS, rhs: *const CS)"
+                           ": i32 {\n"
+                           "    return self.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(co: const CS, y: CS): void {\n"
+                           "  co = y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot assign to a value of type 'const CS'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* const 静态检查基础面：const 标量赋值拒绝（文案与运行期一致）、
+   volatile 放行、const volatile 链含 const 即拒。 */
+TEST(SemaCheckTest, ConstAssignStaticCheckBasics) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(co: const i32, vo: volatile i32,"
+                           " cv: const volatile i32): void {\n"
+                           "  co = 1;\n"
+                           "  vo = 2;\n"
+                           "  cv = 3;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  /* co: 形参无 DFA 条目（天然已赋）→ 拒；vo: 限定链无 const → 放行；
+     cv: 链含 const → 拒。 */
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  ASSERT_EQ(clux_context_diag_count(ctx), 2u);
+  expect_diag_count(ctx, 2u, 0, "cannot assign to a value of type 'const i32'");
+  expect_diag_count(
+      ctx, 2u, 1, "cannot assign to a value of type 'const volatile i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* const TDZ 首赋值豁免：无初值 const 局部变量首次赋值放行（对齐运行期
+   context_assign 的 TDZ 旁路），第二次赋值拒绝。 */
+TEST(SemaCheckTest, ConstAssignTdzFirstAssignmentExempt) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  var x: const i32;\n"
+                           "  x = 5;\n"
+                           "  x = 6;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot assign to a value of type 'const i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* const 复合赋值同样拒绝：+= 读取并写回，运行期也经 context_assign
+   的 const 检查。 */
+TEST(SemaCheckTest, ConstAssignCompoundRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(c: const i32): void {\n"
+                           "  c += 2;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot assign to a value of type 'const i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 模块级 const var 赋值拒绝：模块级不参与 DFA（无条目视为已赋），
+   无 TDZ 豁免。 */
+TEST(SemaCheckTest, ConstAssignModuleVarRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "var m: const i32 = 1;\n"
+                           "func f(): void {\n"
+                           "  m = 2;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot assign to a value of type 'const i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.2 初始化不派发：var 声明不经 EXPR_ASSIGN 通道——非 void
+   __assign__ 探针钩子保持静默，零诊断。 */
+TEST(SemaCheckTest, MagicAssignNotUsedForInitialization) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct IN {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *IN, rhs: *const IN)"
+                           ": i32 {\n"
+                           "    return self.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(y: IN): void {\n"
+                           "  var b: IN = y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "var initialization must not dispatch '__assign__'";
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.2 复合赋值不派发 __assign__：x += y 运算回退走 __add__
+   （批#380 通道）；非 void __assign__ 探针钩子保持静默——零诊断。 */
+TEST(SemaCheckTest, MagicAssignNotUsedForCompoundAssign) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CA {\n"
+                           "  v: i32;\n"
+                           "  func __add__(self: *const CA, rhs: *const CA)"
+                           ": CA {\n"
+                           "    return .CA{ .v = self.v + rhs.v };\n"
+                           "  }\n"
+                           "  func __assign__(self: *CA, rhs: *const CA)"
+                           ": i32 {\n"
+                           "    return self.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: CA, y: CA): void {\n"
+                           "  x += y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "'+=' must dispatch '__add__', not '__assign__'";
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 场景: 无 __assign__ 钩子的 struct——check_magic_assign_once 链断
+        （is_method 为假返回 NULL），同型赋值走原 safe_cast 判定
+   预期: 零诊断——钩子查找 miss 不得把好赋值误报为错误 */
+TEST(SemaCheckTest, MagicAssignNoHookStructPureAssignFallsBack) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct NH {\n"
+                           "  v: i32;\n"
+                           "}\n"
+                           "func main(x: NH, y: NH): void {\n"
+                           "  x = y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "a hookless struct assign must chain-break to safe_cast, which "
+         "accepts the same type";
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 场景: 类型别名作 rhs——`x = Alias` 中 Alias 在值命名空间不可解析，
+        check_expr 产 NULL（或类型族值），check_magic_assign_once 入参
+        守卫对其链断返回 NULL，原通道亦不出诊断（类型名不在值空间）
+   预期（现状固化）: 零诊断——守卫链断不产生 '__assign__' 侧报错 */
+TEST(SemaCheckTest, MagicAssignOpaqueRhsValueShortCircuitsHook) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct AS {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *AS, rhs: *const AS)"
+                           ": void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "type Alias = i32;\n"
+                           "func main(x: AS): void {\n"
+                           "  x = Alias;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  (void)final_tree;
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "the opaque/NULL-value guard must chain-break silently: no hook "
+         "diagnostic and no cast diagnostic for a type-alias rhs";
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* ---- 类型别名透明性（#383）：别名 Value 名在所有消费点解析到事实 type ----
+   （check_type_find 经 scope 解引用 type-value；诊断消息与具体类型逐字一致） */
+
+/* 别名形参消费：f(x: A) 接受 i32 实参——A 事实 type 为 i32。 */
+TEST(SemaCheckTest, AliasParamAcceptsFactTypeValue) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "type A = i32;\n"
+                           "func f(x: A): void {\n"
+                           "  return;\n"
+                           "}\n"
+                           "func main(): void {\n"
+                           "  f(1);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 别名形参拒绝异型实参：f(1.0f64) 报参数类型不匹配，消息中报事实 type。 */
+TEST(SemaCheckTest, AliasParamRejectsMismatchedValue) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "type A = i32;\n"
+                           "func f(x: A): void {\n"
+                           "  return;\n"
+                           "}\n"
+                           "func main(): void {\n"
+                           "  f(1.0f64);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "function argument 0 requires type 'i32', "
+                    "got 'f64'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 对照组：具体类型形参 g(x: i32) 收 1.0f64——消息与别名场景逐字一致。 */
+TEST(SemaCheckTest, ConcreteParamMismatchControl) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func g(x: i32): void {\n"
+                           "  return;\n"
+                           "}\n"
+                           "func main(): void {\n"
+                           "  g(1.0f64);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "function argument 0 requires type 'i32', "
+                    "got 'f64'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 别名标注 var 的赋值消费：var a: A = 1 后 a = 2 放行。 */
+TEST(SemaCheckTest, AliasVarAssignCompatible) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "type A = i32;\n"
+                           "func main(): void {\n"
+                           "  var a: A = 1;\n"
+                           "  a = 2;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 别名标注 var 的负向消费：a = 1.0f64 报 safe_cast 错误（事实 type i32）。 */
+TEST(SemaCheckTest, AliasVarAssignMismatchRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "type A = i32;\n"
+                           "func main(): void {\n"
+                           "  var a: A = 1;\n"
+                           "  a = 1.0f64;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot safely cast 'f64' to 'i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 魔法签名中的别名遵循 C 风格声明顺序：struct 方法签名在 struct 声明处
+   解析，其后定义的别名（type SA = S）不可见——报 undeclared 而非静默。 */
+TEST(SemaCheckTest, AliasInMagicSignatureRequiresDeclarationBeforeUse) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *S, rhs: *const SA)"
+                           ": void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "type SA = S;\n"
+                           "func main(x: S, y: S): void {\n"
+                           "  x = y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'SA'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 魔法签名 rhs 形参用标量别名：签名解析到事实 type *const i32，struct
+   rhs 赋值报 cast 错误——证明别名在魔法签名中透明到事实 type。 */
+TEST(SemaCheckTest, AliasInMagicSignatureResolvesToFactType) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "type IA = i32;\n"
+                           "struct S {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *S, rhs: *const IA)"
+                           ": void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: S, y: S): void {\n"
+                           "  x = y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot safely cast '*S' to '*const i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 魔法签名对照：具体类型签名 + 跨型 rhs——struct T 值赋给 S 变量被拒。 */
+TEST(SemaCheckTest, MagicAssignCrossTypeRejectedControl) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S {\n"
+                           "  v: i32;\n"
+                           "  func __assign__(self: *S, rhs: *const S)"
+                           ": void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "struct T {\n"
+                           "  w: i32;\n"
+                           "}\n"
+                           "func main(x: S, t: T): void {\n"
+                           "  x = t;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot safely cast '*T' to '*const S'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

@@ -67,6 +67,16 @@ clux_value_t *exec_magic_prefix_view(clux_context_t *ctx,
                                      clux_value_t *operand,
                                      clux_prefix_op_t op,
                                      const location_t *loc);
+/* 纯 '=' 赋值回退（白皮书 §3.15.2）：target 为带 __assign__ 的 struct
+   且非 const 时派发 T::__assign__(target.&, rhs.&)，强制 void 返回；
+   成功后跳过通用 memcpy（语义由钩子定义），清 TDZ 并产 target。
+   初始化（var/实参/返回值/字段）不经过此处（归 __init__）。
+   返回 NULL 表示链断（调用方走原 assign 通道），error 值为硬错误
+   优先传播，其余非 NULL 即成功产物 target。 */
+clux_value_t *exec_magic_assign_view(clux_context_t *ctx,
+                                     clux_value_t *target,
+                                     clux_value_t *rhs,
+                                     const location_t *loc);
 #ifdef __cplusplus
 }
 #endif

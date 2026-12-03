@@ -30,6 +30,7 @@
 #define MAGIC_SLICE "__slice__"
 #define MAGIC_CONST_SLICE "__const_slice__"
 #define MAGIC_LEN "__len__"
+#define MAGIC_ASSIGN "__assign__"
 
 typedef bool (*magic_accept_fn)(clux_type_t *unwrapped, const char *name);
 
@@ -505,4 +506,63 @@ clux_value_t *exec_magic_prefix_view(clux_context_t *ctx,
     }
   }
   return result;
+}
+
+/* 赋值回退（白皮书 §3.15.2：a = b; → T::__assign__(a.&, b.&)）：
+   target 为带 __assign__ 的 struct 且非 const 时派发一次，rhs 按指针
+   传（值形态取址，*R → *const R 由钩子调用的 safe_cast 吸收）。钩子
+   必须返回 void（非 void 报硬错误，与 check-1 同文案）。派发成功后
+   跳过通用 assign 的 memcpy（赋值语义完全由钩子定义），但副作用对齐：
+   清除 TDZ 标记、表达式产 target（与通用 assign 返回左值一致）。
+   返回 NULL 表示链断（调用方走原 assign 通道：safe_cast + memcpy），
+   error 值为硬错误优先传播，其余非 NULL 即成功产物 target。 */
+clux_value_t *exec_magic_assign_view(clux_context_t *ctx,
+                                     clux_value_t *target,
+                                     clux_value_t *rhs,
+                                     const location_t *loc) {
+  if (!target || clux_value_is_error(target) || !rhs ||
+      clux_value_is_error(rhs)) {
+    return NULL;
+  }
+  clux_type_t *type = clux_value_get_type(target);
+  if (clux_type_is_const(type)) {
+    return NULL; /* const 目标走原通道报错，不在钩子层撕毁写保护 */
+  }
+  clux_type_t *unwrapped = magic_unwrap(target);
+  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+    return NULL; /* 只有 struct 归魔法派发 */
+  }
+  if (!clux_struct_is_method(unwrapped, MAGIC_ASSIGN)) {
+    return NULL; /* 链断：调用方走原 assign 通道 */
+  }
+  clux_value_t *src = rhs;
+  if (clux_type_get_kind(clux_value_get_type(rhs)) != CLUX_TYPE_PTR) {
+    src = clux_context_ref(ctx, rhs, loc);
+    if (!src || clux_value_is_error(src)) {
+      return src;
+    }
+  }
+  clux_value_t *result =
+      magic_invoke_hook(ctx, target, MAGIC_ASSIGN, &src, 1, loc);
+  if (!result) {
+    /* 帧出口协议：裸 return; 的 void 产物就是 NULL——invoke 返回 NULL
+       意味着钩子已成功跑完（失败一律产 error 值），不是链断。 */
+    clux_value_set_tdz(target, false);
+    return target;
+  }
+  if (clux_value_is_error(result)) {
+    return result;
+  }
+  /* __assign__ 是 void 钩子：非 void 返回是签名违规（硬错误）。 */
+  if (clux_type_get_kind(clux_value_get_type(result)) != CLUX_TYPE_VOID) {
+    const char *type_name = clux_type_get_name(unwrapped);
+    return clux_context_create_error_message(
+        ctx,
+        loc,
+        "magic method '__assign__' on type '%s' must return 'void'",
+        type_name ? type_name : "<unknown>");
+  }
+  /* 赋值语义已由钩子完成：清 TDZ 与通用 assign 对齐，表达式产 target。 */
+  clux_value_set_tdz(target, false);
+  return target;
 }
