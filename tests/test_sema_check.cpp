@@ -3731,3 +3731,224 @@ TEST(SemaCheckTest, MagicAssignCrossTypeRejectedControl) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* ---------- __call__ 调用魔法方法（批D） ---------- */
+
+/* 正例：带 __call__ 的 struct 值调用与指针形态调用均零诊断；
+   返回类型 shadow 正确登记——var r/q 标注消费放行。 */
+TEST(SemaCheckTest, MagicCallSignatureChecksPass) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CC1 {\n"
+                           "  v: i32;\n"
+                           "  func __call__(self: *const CC1, a: i32)"
+                           ": i32 {\n"
+                           "    return self.v + a;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: CC1): void {\n"
+                           "  var r: i32 = x(5);\n"
+                           "  var p: *CC1 = x.&;\n"
+                           "  var q: i32 = p(6);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 实参个数不足：期望 pcount=3（含 self）、实收 argc+1=2——复数措辞。 */
+TEST(SemaCheckTest, MagicCallTooFewArgumentsIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CA {\n"
+                           "  v: i32;\n"
+                           "  func __call__(self: *const CA, a: i32,"
+                           " b: i32): void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: CA): void {\n"
+                           "  x(1);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "function expects 3 arguments, got 2");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 实参个数过多且 pcount==1：单数措辞 "argument"（got 锚定 argc+1 含 self）。 */
+TEST(SemaCheckTest, MagicCallTooManyArgumentsSingularIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CB {\n"
+                           "  v: i32;\n"
+                           "  func __call__(self: *const CB): void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: CB): void {\n"
+                           "  x(1);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "function expects 1 argument, got 2");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 实参类型不匹配：严格判等拒绝，锚定从用户实参 1 起（self 占位 0）。 */
+TEST(SemaCheckTest, MagicCallArgumentTypeMismatchIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CM {\n"
+                           "  v: i32;\n"
+                           "  func __call__(self: *const CM, a: i32)"
+                           ": void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: CM): void {\n"
+                           "  x(1.0f64);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "function argument 1 requires type 'i32', got 'f64'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* const 接收者对非 const self 形参：safe_cast gap 诊断，
+   消息与运行期 ptr_safe_cast 一致（协变方向单向门）。 */
+TEST(SemaCheckTest, MagicCallConstReceiverSelfGapIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct KC {\n"
+                           "  v: i32;\n"
+                           "  func __call__(self: *KC): void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(co: const KC): void {\n"
+                           "  co();\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot safely cast '*const KC' to '*KC'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 无 __call__ 的 struct callee：降级 check_call_value 原路径，
+   非 FUNC 沉默（现状固化探针）。 */
+TEST(SemaCheckTest, MagicCallNoHookStructCalleeStaysSilent) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct NH {\n"
+                           "  v: i32;\n"
+                           "}\n"
+                           "func main(y: NH): void {\n"
+                           "  y(1);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* void 返回 __call__：rtype seal 后产 void shadow 前降级返回 NULL，
+   语句调用零诊断。 */
+TEST(SemaCheckTest, MagicCallVoidReturnResultIsNotUsable) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CV {\n"
+                           "  v: i32;\n"
+                           "  func __call__(self: *const CV, a: i32)"
+                           ": void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: CV): void {\n"
+                           "  x(1);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 返回类型 shadow 登记经 var 标注消费验证：i32 标注放行，
+   f64 标注报 i32→f64 的 safe_cast 错误。 */
+TEST(SemaCheckTest, MagicCallReturnTypeFeedsVarInference) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct RC {\n"
+                           "  v: i32;\n"
+                           "  func __call__(self: *const RC, a: i32)"
+                           ": i32 {\n"
+                           "    return a;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: RC): void {\n"
+                           "  var r: i32 = x(5);\n"
+                           "  var bad: f64 = x(6);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot safely cast 'i32' to 'f64'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

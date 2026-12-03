@@ -471,6 +471,19 @@ clux_value_t *exec_expr_call(clux_context_t *ctx, node_t *node) {
       return argv[idx];
     }
   }
+  /* __call__ 调用魔法（白皮书 §3.15.2）：被调用者是带 __call__ 的 struct
+     时派发钩子（dispatched 区分链断与 void 裸 NULL 产物）；函数值/闭包/
+     FUNC_TEMPLATE 路径不受影响。 */
+  bool magic_dispatched = false;
+  clux_value_t *called = exec_magic_call(ctx,
+                                         callee,
+                                         argc ? argv : NULL,
+                                         argc,
+                                         node_get_location(node),
+                                         &magic_dispatched);
+  if (magic_dispatched) {
+    return called;
+  }
   /* 调用点推导（白皮书 §6.7）：只有函数调用触发推断——callee 是 func
      模板时从实参类型推断类型参数绑定，产出 func 实例后再走普通 invoke。
      推断不出/值参数由实例化核心走默认值回退（无默认值报 missing）。 */

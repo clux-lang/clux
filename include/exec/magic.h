@@ -77,6 +77,18 @@ clux_value_t *exec_magic_assign_view(clux_context_t *ctx,
                                      clux_value_t *target,
                                      clux_value_t *rhs,
                                      const location_t *loc);
+/* 调用回退（白皮书 §3.15.2）：x(args) 在被调用者类型为带 __call__ 的
+   struct 时派发 T::__call__(x.&, args...)——单钩子（无 const 对偶），
+   const 语义由 self 形参 safe_cast 吸收通道保持；实参按值作 extra，
+   各自经 safe_cast 吸收。函数值/闭包/FUNC_TEMPLATE 路径不经过此处。
+   *dispatched 为 false 表示链断（调用方走原调用通道）；为 true 时返回
+   值即派发产物（NULL 是钩子的合法 void 产物，error 值优先传播）。 */
+clux_value_t *exec_magic_call(clux_context_t *ctx,
+                              clux_value_t *callee,
+                              clux_value_t **argv,
+                              size_t argc,
+                              const location_t *loc,
+                              bool *dispatched);
 #ifdef __cplusplus
 }
 #endif

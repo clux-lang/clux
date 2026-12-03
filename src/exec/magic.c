@@ -15,6 +15,7 @@
 #include "engine/context.h"
 #include "engine/func.h"
 #include "engine/error.h"
+#include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/struct.h"
 #include "engine/type.h"
@@ -31,6 +32,7 @@
 #define MAGIC_CONST_SLICE "__const_slice__"
 #define MAGIC_LEN "__len__"
 #define MAGIC_ASSIGN "__assign__"
+#define MAGIC_CALL "__call__"
 
 typedef bool (*magic_accept_fn)(clux_type_t *unwrapped, const char *name);
 
@@ -101,15 +103,20 @@ static clux_value_t *magic_invoke_hook(clux_context_t *ctx,
                                        size_t extra_count,
                                        const location_t *loc) {
   clux_type_t *unwrapped = magic_unwrap(current);
+  if (clux_type_get_kind(unwrapped) == CLUX_TYPE_PTR) {
+    /* 指针形态接收者（如 __call__ 的 *T callee）：钩子在 base struct
+       的方法表上，剥一层指针再查（接收者值本身仍原样作 self）。 */
+    clux_type_t *base = clux_type_get_ptr_base(unwrapped);
+    unwrapped = base ? clux_type_unwrap(base) : NULL;
+  }
+  if (!unwrapped) {
+    return NULL;
+  }
   clux_value_t *method = clux_context_struct_attr(ctx, unwrapped, hook, loc);
   if (!method || clux_value_is_error(method)) {
     return method;
   }
-  clux_value_t *argv[1 + 4];
-  if (extra_count > 4) {
-    return clux_context_create_error_message(
-        ctx, loc, "magic method takes too many arguments");
-  }
+  clux_value_t *argv[extra_count + 1];
   clux_value_t *first = current;
   if (clux_type_get_kind(clux_value_get_type(current)) != CLUX_TYPE_PTR) {
     first = clux_context_ref(ctx, current, loc);
@@ -565,4 +572,40 @@ clux_value_t *exec_magic_assign_view(clux_context_t *ctx,
   /* 赋值语义已由钩子完成：清 TDZ 与通用 assign 对齐，表达式产 target。 */
   clux_value_set_tdz(target, false);
   return target;
+}
+
+/* 调用回退（白皮书 §3.15.2）：x(args) 在被调用者类型为带 __call__ 的
+   struct 时派发 T::__call__(x.&, args...)——单钩子（无 const 对偶），
+   const 语义由 self 形参 safe_cast 吸收通道自然保持（*const T 接收者对
+   *T self 被协变方向拒绝）。实参按值作 extra 传入（与 __index__ 同款，
+   各自经 safe_cast 吸收）。函数值/闭包/FUNC_TEMPLATE 路径不经过此处
+   （调用方按 callee 类型分流）。一次性派发，不消耗 deref 深度。
+   *dispatched 区分"链断"与"钩子已执行但产 void（裸 NULL 产物）"：
+   链断时 *dispatched 为 false（调用方走原调用通道），error 值与其余
+   非 NULL 产物优先传播。 */
+clux_value_t *exec_magic_call(clux_context_t *ctx,
+                              clux_value_t *callee,
+                              clux_value_t **argv,
+                              size_t argc,
+                              const location_t *loc,
+                              bool *dispatched) {
+  *dispatched = false;
+  if (!callee || clux_value_is_error(callee)) {
+    return NULL;
+  }
+  clux_type_t *unwrapped = magic_unwrap(callee);
+  if (clux_type_get_kind(unwrapped) == CLUX_TYPE_PTR) {
+    /* 指针形态 callee（*T 值带 __call__ 直接调用）：钩子检查在
+       base struct 上做，派发时指针原样作 self。 */
+    clux_type_t *base = clux_type_get_ptr_base(unwrapped);
+    unwrapped = base ? clux_type_unwrap(base) : NULL;
+  }
+  if (!unwrapped || clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+    return NULL; /* 函数值/闭包等可调用形态不归魔法派发 */
+  }
+  if (!clux_struct_is_method(unwrapped, MAGIC_CALL)) {
+    return NULL; /* 链断：调用方走原调用通道 */
+  }
+  *dispatched = true;
+  return magic_invoke_hook(ctx, callee, MAGIC_CALL, argv, argc, loc);
 }

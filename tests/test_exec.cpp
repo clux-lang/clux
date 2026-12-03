@@ -26264,3 +26264,473 @@ TEST_F(ExecLiteralTest, AssignTypeValueAsRhsIsRejectedBySafeCast) {
       << "actual: " << error_message_of(result);
   EXPECT_EQ(read_i32(target), 0) << "the failed assign must not write";
 }
+
+/* ---- __call__ 调用魔法方法（exec/magic.c 尾部 + call.c EXPR_CALL
+        分流，白皮书 §3.15.2）：x(args) 在被调用者类型（qualifier unwrap
+        后）为带 __call__ 的 struct 时派发 T::__call__(x.&, args...)——
+        单钩子（无 const 对偶），const 语义由 self 形参 safe_cast 吸收通道
+        保持；值接收者取址前置，指针形态原样；实参各自经 safe_cast 吸收
+        （VLA 化后无个数上限）；NULL 是 void 钩子裸 return; 的合法产物，
+        *dispatched==false 才是链断（调用方走原调用通道） ---- */
+
+/* 合成 __call__ 钩子方法成员：func __call__(self: [*const]<struct>,
+   <arg_names[k]: arg_types[k]>...): <ret_type> { <body> }。body 结点由
+   调用方构造（返回值钩子用 make_return_body_of；void 钩子含副作用语句
+   + 显式 return;——exec 的 missing-return 检查不区分 rtype）。 */
+static node_t *make_call_hook_member_of(allocator_t *allocator,
+                                        const char *struct_name,
+                                        bool const_self,
+                                        size_t arg_count,
+                                        const char **arg_names,
+                                        const char **arg_types,
+                                        const char *ret_type,
+                                        node_t *body) {
+  node_t *params = create_func_params_node(allocator);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_type_ptr_to(allocator, struct_name, const_self)));
+  for (size_t idx = 0; idx < arg_count; idx++) {
+    func_params_node_add_param(
+        params,
+        make_named_param_of(
+            allocator,
+            make_static_node_of(
+                allocator, CLUX_NODE_LITERAL_IDENTIFIER, arg_names[idx]),
+            make_static_node_of(
+                allocator, CLUX_NODE_LITERAL_IDENTIFIER, arg_types[idx])));
+  }
+  return make_stmt_func_of(
+      allocator,
+      make_func_decl_of(allocator,
+                        NULL,
+                        NULL,
+                        params,
+                        make_static_node_of(allocator,
+                                            CLUX_NODE_LITERAL_IDENTIFIER,
+                                            "__call__"),
+                        make_static_node_of(
+                            allocator, CLUX_NODE_LITERAL_IDENTIFIER, ret_type),
+                        body));
+}
+
+/* 场景: __call__ 零实参基本派发——mc1a() 回退 MC1::__call__(mc1a.&)，
+        钩子体 return self.v
+   预期: 调用产 i32 10；值接收者经 ref 取址为 *MC1，self 形参 *const MC1
+         由 safe_cast 吸收（加 const 安全方向）不报错 */
+TEST_F(ExecLiteralTest, MagicCallZeroArgFallsBackToHook) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_call_hook_member_of(
+          a,
+          "MC1",
+          true,
+          0,
+          NULL,
+          NULL,
+          "i32",
+          make_return_body_of(a, make_dot_of(a, "self", "v"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MC1", members, "mc1a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *call =
+      make_call_of(a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mc1a"), 0, NULL);
+  clux_value_t *result = exec_expr_call(ctx, call);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(result), 10)
+      << "the hook (return self.v) proves the dispatch happened";
+
+  delete_node(&call);
+  delete_node(&decl);
+}
+
+/* 场景: __call__ 单实参派发——mc2a(5) 回退 MC2::__call__(mc2a.&, 5)，
+        钩子体 return self.v + x
+   预期: 调用产 i32 15；实参 x 经 safe_cast 恒等直过 */
+TEST_F(ExecLiteralTest, MagicCallOneArgFallsBackToHook) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  const char *names[1] = {"x"};
+  const char *types[1] = {"i32"};
+  struct_members_node_add_member(
+      members,
+      make_call_hook_member_of(
+          a,
+          "MC2",
+          true,
+          1,
+          names,
+          types,
+          "i32",
+          make_return_body_of(
+              a,
+              make_binary_of(
+                  a,
+                  make_dot_of(a, "self", "v"),
+                  make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+                  make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x")))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MC2", members, "mc2a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *args[1] = {make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "5")};
+  node_t *call =
+      make_call_of(a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mc2a"), 1, args);
+  clux_value_t *result = exec_expr_call(ctx, call);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(result), 15)
+      << "the hook (self.v + x) proves the argument channel works";
+
+  delete_node(&call);
+  delete_node(&decl);
+}
+
+/* 场景: __call__ 五实参派发（≥4，VLA 化回归）——mc3a(1,2,3,4,5) 回退
+        MC3::__call__(mc3a.&, 1..5)，钩子体 return self.v + a0..a4；
+        magic_invoke_hook 的 argv 由固定 [1+4] 改为 VLA 后无实参上限，
+        本用例 5 个 extra 超旧上限 4，旧实现报 "takes too many arguments"
+   预期: 调用产 i32 25（10 + 1+2+3+4+5） */
+TEST_F(ExecLiteralTest, MagicCallFiveArgsPassVlaWithoutCap) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  const char *names[5] = {"a0", "a1", "a2", "a3", "a4"};
+  const char *types[5] = {"i32", "i32", "i32", "i32", "i32"};
+  node_t *sum = make_dot_of(a, "self", "v");
+  for (size_t idx = 0; idx < 5; idx++) {
+    sum = make_binary_of(
+        a,
+        sum,
+        make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+        make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, names[idx]));
+  }
+  struct_members_node_add_member(
+      members,
+      make_call_hook_member_of(
+          a, "MC3", true, 5, names, types, "i32", make_return_body_of(a, sum)));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MC3", members, "mc3a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *args[5] = {make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1"),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "2"),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "3"),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "4"),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "5")};
+  node_t *call =
+      make_call_of(a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mc3a"), 5, args);
+  clux_value_t *result = exec_expr_call(ctx, call);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(result), 25)
+      << "five extra args must dispatch without the old fixed-array cap";
+
+  delete_node(&call);
+  delete_node(&decl);
+}
+
+/* 场景: 指针形态 callee——mcp_p: *MCP 为带 __call__ 的 struct 指针，
+        mcp_p(5) 派发时指针原样作 self（不再经 ref 取址），self 形参
+        *MCP 恒等直过
+   预期: 调用产 i32 15（钩子 self.v + x，self 经指针解引用读到底层 v） */
+TEST_F(ExecLiteralTest, MagicCallPointerCalleePassesPointerAsSelf) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  const char *names[1] = {"x"};
+  const char *types[1] = {"i32"};
+  struct_members_node_add_member(
+      members,
+      make_call_hook_member_of(
+          a,
+          "MCP",
+          false,
+          1,
+          names,
+          types,
+          "i32",
+          make_return_body_of(
+              a,
+              make_binary_of(
+                  a,
+                  make_dot_of(a, "self", "v"),
+                  make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+                  make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x")))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MCP", members, "mcp_a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  clux_value_t *origin = clux_context_lookup(ctx, "mcp_a", NULL);
+  ASSERT_NE(origin, nullptr);
+  clux_value_t *ptr = clux_context_ref(ctx, origin, NULL);
+  ASSERT_NE(ptr, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ptr)) << error_message_of(ptr);
+  ASSERT_FALSE(
+      clux_value_is_error(clux_context_declare_value(ctx, ptr, "mcp_p", NULL)));
+
+  node_t *args[1] = {make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "5")};
+  node_t *call = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mcp_p"), 1, args);
+  clux_value_t *result = exec_expr_call(ctx, call);
+  ASSERT_NE(result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(result)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(result), 15)
+      << "pointer-form callee must pass the pointer as self unchanged";
+
+  delete_node(&call);
+  delete_node(&decl);
+}
+
+/* 场景: void 返回 __call__——mcv_a(5) 派发后钩子跑到裸 return;，帧出口
+        协议产 NULL（合法 void 产物，*dispatched 为 true 非 error 值）
+   预期: 调用结果为 NULL 且钩子副作用可见（mcv_snk == 15） */
+TEST_F(ExecLiteralTest, MagicCallVoidHookYieldsNullProduct) {
+  clux_value_t *snk = clux_context_create_i32(ctx, 0, "mcv_snk", NULL);
+  ASSERT_NE(snk, nullptr);
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *body = create_stmt_block_node(a);
+  node_t *write = create_assign_node(a);
+  assign_node_set_left(
+      write, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mcv_snk"));
+  assign_node_set_symbol(write, make_static_node_of(a, CLUX_NODE_SYMBOL, "="));
+  assign_node_set_value(
+      write,
+      make_binary_of(
+          a,
+          make_dot_of(a, "self", "v"),
+          make_static_node_of(a, CLUX_NODE_SYMBOL, "+"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x")));
+  stmt_block_node_add_stmt(body, make_stmt_expr_of(a, write));
+  stmt_block_node_add_stmt(body, create_stmt_return_node(a));
+  const char *names[1] = {"x"};
+  const char *types[1] = {"i32"};
+  struct_members_node_add_member(
+      members,
+      make_call_hook_member_of(a, "MCV", true, 1, names, types, "void", body));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MCV", members, "mcv_a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *args[1] = {make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "5")};
+  node_t *call = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mcv_a"), 1, args);
+  clux_value_t *result = exec_expr_call(ctx, call);
+  EXPECT_EQ(result, nullptr)
+      << "bare 'return;' in a void hook must yield NULL, not an error";
+  EXPECT_EQ(read_i32(snk), 15)
+      << "the hook side effect must be visible (dispatch really happened)";
+
+  delete_node(&call);
+  delete_node(&decl);
+}
+
+/* 场景: const 接收者 + 非 const self——mcc_c 为 const MCC 视图，钩子
+        self 形参 *MCC；单钩子派发后 ref 产 *const MCC 对 *MCC 形参被
+        safe_cast 协变方向拒绝（丢 const 撕毁写保护）
+   预期: 报 "cannot safely cast '*const MCC' to '*MCC'"（消息逐字对齐
+         ptr_safe_cast 与 check 层 check_safe_cast_gap） */
+TEST_F(ExecLiteralTest, MagicCallConstReceiverRejectedBySafeCast) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      members,
+      make_call_hook_member_of(
+          a,
+          "MCC",
+          false,
+          0,
+          NULL,
+          NULL,
+          "i32",
+          make_return_body_of(a, make_dot_of(a, "self", "v"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MCC", members, "mcc_a", "7", NULL, NULL, NULL, NULL, &decl);
+
+  clux_value_t *origin = clux_context_lookup(ctx, "mcc_a", NULL);
+  ASSERT_NE(origin, nullptr);
+  clux_type_t *const_type = clux_type_get_qualified_type(
+      clux_value_get_type(origin), CLUX_TYPE_CONST);
+  ASSERT_NE(const_type, nullptr);
+  clux_value_t *const_view = clux_context_create_value(
+      ctx, const_type, clux_value_get_data(origin), "mcc_c", NULL);
+  ASSERT_NE(const_view, nullptr);
+  ASSERT_FALSE(clux_value_is_error(const_view)) << error_message_of(const_view);
+
+  node_t *call = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mcc_c"), 0, NULL);
+  clux_value_t *result = exec_expr_call(ctx, call);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "cannot safely cast '*const MCC' to '*MCC'")
+      << "actual: " << error_message_of(result);
+
+  delete_node(&call);
+  delete_node(&decl);
+}
+
+/* 场景: 实参类型不匹配——mct_a(true) 对钩子形参 x: i32，extra 实参经
+        safe_cast 吸收通道拒绝（bool → i32 无安全方向）
+   预期: 报 "cannot safely cast 'bool' to 'i32'"（与 check 层
+         "function argument 1 requires type 'i32', got 'bool'" 同锚定） */
+TEST_F(ExecLiteralTest, MagicCallArgumentTypeMismatchRejected) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  const char *names[1] = {"x"};
+  const char *types[1] = {"i32"};
+  struct_members_node_add_member(
+      members,
+      make_call_hook_member_of(
+          a,
+          "MCT",
+          true,
+          1,
+          names,
+          types,
+          "i32",
+          make_return_body_of(
+              a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MCT", members, "mct_a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *args[1] = {make_static_node_of(a, CLUX_NODE_LITERAL_BOOLEAN, "true")};
+  node_t *call = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mct_a"), 1, args);
+  clux_value_t *result = exec_expr_call(ctx, call);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result), "cannot safely cast 'bool' to 'i32'")
+      << "actual: " << error_message_of(result);
+
+  delete_node(&call);
+  delete_node(&decl);
+}
+
+/* 场景: 链断回退原调用通道——MCN 无 __call__，mcn_a() 不经魔法派发，
+        落回 clux_context_invoke 的非函数 callee 原错误
+   预期: 报 "invoke requires a function value, got 'MCN'" */
+TEST_F(ExecLiteralTest, MagicCallNoHookKeepsOriginalError) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MCN", members, "mcn_a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *call = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mcn_a"), 0, NULL);
+  clux_value_t *result = exec_expr_call(ctx, call);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "invoke requires a function value, got 'MCN'")
+      << "actual: " << error_message_of(result);
+
+  delete_node(&call);
+  delete_node(&decl);
+}
+
+/* 场景: 实参个数不匹配（运行期）——mca_a(1, 2) 与 mca_a() 派发后由
+        invoke 签名交验拒绝（个数锚定含 self 在内：期望 pcount、实收
+        extra_count+1），与 check 层 check_magic_call_value 同文案
+   预期: 多参报 "function expects 2 arguments, got 3"；缺参报
+         "function expects 2 arguments, got 1" */
+TEST_F(ExecLiteralTest, MagicCallArityMismatchReportedAtRuntime) {
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  const char *names[1] = {"x"};
+  const char *types[1] = {"i32"};
+  struct_members_node_add_member(
+      members,
+      make_call_hook_member_of(
+          a,
+          "MCA",
+          true,
+          1,
+          names,
+          types,
+          "i32",
+          make_return_body_of(
+              a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x"))));
+  node_t *decl = nullptr;
+  magic_op_install(
+      ctx, a, "MCA", members, "mca_a", "10", NULL, NULL, NULL, NULL, &decl);
+
+  node_t *args[2] = {make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1"),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "2")};
+  node_t *many = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mca_a"), 2, args);
+  clux_value_t *result = exec_expr_call(ctx, many);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result), "function expects 2 arguments, got 3")
+      << "actual: " << error_message_of(result);
+  delete_node(&many);
+
+  node_t *few = make_call_of(
+      a, make_node(CLUX_NODE_LITERAL_IDENTIFIER, "mca_a"), 0, NULL);
+  clux_value_t *short_result = exec_expr_call(ctx, few);
+  ASSERT_NE(short_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(short_result));
+  EXPECT_STREQ(error_message_of(short_result),
+               "function expects 2 arguments, got 1")
+      << "actual: " << error_message_of(short_result);
+  delete_node(&few);
+  delete_node(&decl);
+}

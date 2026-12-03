@@ -25,6 +25,7 @@
 #include "engine/bitfield.h"
 #include "engine/enum.h"
 #include "engine/error.h"
+#include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/scope.h"
 #include "engine/cunion.h"
@@ -3295,6 +3296,97 @@ static clux_value_t *check_member_call_value(clux_sema_t *sema, node_t *node) {
   return result;
 }
 
+/* __call__ 调用魔法影子检查（白皮书 §3.15.2，与 exec_magic_call 同构）：
+   callee 类型 qualifier unwrap 后为带 __call__ 的 struct 时交验钩子签名
+   ——callee 前置为 self（值形态产 *T shadow，指针原样），个数锚定
+   argc+1，self 经 check_safe_cast_gap（const 接收者产 *const T 对 *T
+   self 被协变方向拒绝），其余实参严格判等（锚定 idx+1），返回 seal
+   rtype shadow。非 struct / 无 __call__ / 不可演算形态返回 NULL 降级
+   check_call_value（struct callee 非 FUNC 在彼处沉默，通道互不干扰）。 */
+static clux_value_t *check_magic_call_value(clux_sema_t *sema,
+                                            node_t *node,
+                                            clux_value_t *callee,
+                                            clux_value_t **argv,
+                                            size_t argc) {
+  if (!callee || check_is_opaque_value(callee)) {
+    return NULL; /* callee 不可演算：整调用降级 */
+  }
+  clux_context_t *ctx = sema->ctx;
+  clux_type_t *callee_type = clux_type_unwrap(clux_value_get_type(callee));
+  if (!callee_type) {
+    callee_type = clux_value_get_type(callee);
+  }
+  if (clux_type_get_kind(callee_type) == CLUX_TYPE_PTR) {
+    /* 指针形态 callee（*T 值带 __call__ 直接调用）：钩子检查在
+       base struct 上做，self 前置时指针原样。 */
+    clux_type_t *base = clux_type_get_ptr_base(callee_type);
+    callee_type = base ? clux_type_unwrap(base) : NULL;
+  }
+  if (!callee_type || clux_type_get_kind(callee_type) != CLUX_TYPE_STRUCT) {
+    return NULL; /* 函数值/闭包等可调用形态不归魔法派发 */
+  }
+  if (!clux_struct_is_method(callee_type, "__call__")) {
+    return NULL; /* 无钩子：降级原调用通道（非 FUNC callee 维持沉默） */
+  }
+  clux_value_t *method = clux_context_struct_attr(
+      ctx, callee_type, "__call__", node_get_location(node));
+  if (check_is_real_error(method)) {
+    return method;
+  }
+  /* callee 前置为 self：值形态产 *T shadow，指针原样。 */
+  clux_value_t *first = callee;
+  if (clux_type_get_kind(clux_value_get_type(callee)) != CLUX_TYPE_PTR) {
+    first = clux_context_create_shadow_value(
+        ctx, clux_context_get_ptr_type(ctx, clux_value_get_type(callee)));
+  }
+  clux_type_t *ftype = clux_value_get_type(method);
+  size_t pcount = clux_func_param_count(ftype);
+  if (argc + 1 != pcount) {
+    clux_context_diag(ctx,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(node),
+                      "function expects %zu argument%s, got %zu",
+                      pcount,
+                      pcount == 1 ? "" : "s",
+                      argc + 1);
+    return NULL;
+  }
+  /* self 形参安全转换兼容判定（与 check_member_call_value 同款）。 */
+  clux_type_t *self_param = clux_func_get_param(ftype, 0);
+  if (self_param) {
+    clux_value_t *gap = check_safe_cast_gap(sema, first, self_param);
+    if (gap) {
+      return gap;
+    }
+  }
+  /* 其余实参严格判等（与 check_call_value 同规则，锚定形参 idx+1）。 */
+  for (size_t idx = 0; idx < argc; idx++) {
+    clux_value_t *arg = argv[idx];
+    if (!arg || check_is_opaque_value(arg)) {
+      continue; /* 不可演算实参不硬报 */
+    }
+    clux_type_t *ptype = clux_func_get_param(ftype, idx + 1);
+    clux_type_t *atype = clux_value_get_type(arg);
+    if (!ptype || !clux_type_equal(atype, ptype)) {
+      const char *pname = ptype ? clux_type_get_name(ptype) : NULL;
+      const char *aname = clux_type_get_name(atype);
+      clux_context_diag(ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(node),
+                        "function argument %zu requires type '%s', got '%s'",
+                        idx + 1,
+                        pname ? pname : "<unknown>",
+                        aname ? aname : "<unknown>");
+      return NULL;
+    }
+  }
+  clux_type_t *rtype = clux_func_get_return_type(ftype);
+  if (!rtype || !clux_type_is_seal(rtype)) {
+    return NULL; /* void/未定局返回类型：调用结果不可用 */
+  }
+  return clux_context_create_shadow_value(ctx, rtype);
+}
+
 static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
   if (!node) {
     return NULL;
@@ -3703,7 +3795,13 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
           goto call_done;
         }
       }
-      result = check_call_value(sema, node, callee, argv, argc);
+      /* __call__ 调用魔法优先分流：struct callee 命中则整调按钩子签名
+         交验；降级 NULL 走普通调用通道（struct callee 非 FUNC 在彼处
+         沉默，诊断不重复）。 */
+      result = check_magic_call_value(sema, node, callee, argv, argc);
+      if (!result) {
+        result = check_call_value(sema, node, callee, argv, argc);
+      }
     }
   call_done:
     /* 类型结果表锚点：CALL 返回类型（§4.17 P3 clone 期临时根判定按
