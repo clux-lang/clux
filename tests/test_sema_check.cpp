@@ -2537,3 +2537,159 @@ TEST(SemaCheckTest, MagicDerefFallbackInfersPointeeTypes) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* §3.15.4 __index__ 下标回退 check 影子层正测：struct 带下标钩子，
+   w[1] 静态同构走 check_magic_index_once——钩子返回类型 shadow 推进后
+   补 deref 影子，r 锚点类型表回填 i32（与 exec 元素视图类型一致）。 */
+TEST(SemaCheckTest, MagicIndexFallbackInfersElementType) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct WI {\n"
+                           "  data: [3]i32;\n"
+                           "  func __index__(self: *WI, i: i32): *i32 {\n"
+                           "    return self.data[i].&;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(w: WI): void {\n"
+                           "  var r = w[1];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[1];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "subscript fallback through '__index__' must produce no diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "i32");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.4 非_const 接收者仅有 __const_index__ 降级正测：safe_cast
+   *T → *const T 加 const 吸收（安全方向）——零诊断；钩子返回 *const i32
+   经 deref 影子 const 保留，r 锚点回填 'const i32'。 */
+TEST(SemaCheckTest, MagicIndexConstOnlyHookDegradesInShadow) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct CW {\n"
+                           "  data: [3]i32;\n"
+                           "  func __const_index__(self: *const CW, "
+                           "i: i32): *const i32 {\n"
+                           "    return self.data[i].&;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(w: CW): void {\n"
+                           "  var r = w[0];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[1];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "degrading to '__const_index__' must produce no diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "const i32")
+      << "deref shadow of '*const i32' must keep the const qualification";
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.4 const 接收者（const 限定形参）仅有 __index__：静态同构即产出
+   丢 const 拒绝诊断——与 exec 层 magic_select_hook 逐字一致。 */
+TEST(SemaCheckTest, MagicIndexConstReceiverCannotDropConst) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct OW {\n"
+                           "  data: [3]i32;\n"
+                           "  func __index__(self: *OW, i: i32): *i32 {\n"
+                           "    return self.data[i].&;\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(co: const OW): void {\n"
+                           "  var r = co[0];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "cannot drop 'const' to call '__index__' on type 'OW'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.4 index 实参对第二形参静态交验（check_safe_cast_gap）：str 对
+   i32 不可 safe_cast 吸收——诊断与引擎 safe_cast 失败文案逐字一致。 */
+TEST(SemaCheckTest, MagicIndexArgumentMismatchIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct AW {\n"
+                           "  data: [3]i32;\n"
+                           "  func __index__(self: *AW, i: i32): *i32 {\n"
+                           "    return self.data[i].&;\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(w: AW): void {\n"
+                           "  var r = w[\"s\"];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "type 'str' cannot be safely cast to 'i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §3.15.4 双钩子皆缺：一次性派发链断，保留引擎原下标错误（内建
+   index 槽位 miss 的文案），非魔法硬错误。 */
+TEST(SemaCheckTest, MagicIndexNoHooksKeepsOriginalIndexError) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct PI {\n"
+                           "  v: i32;\n"
+                           "}\n"
+                           "func f(p: PI): void {\n"
+                           "  var r = p[1];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "type 'PI' does not support indexing");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

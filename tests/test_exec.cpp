@@ -23966,3 +23966,535 @@ TEST_F(ExecLiteralTest, MagicDerefNoHooksKeepsOriginalError) {
   delete_node(&decls[0]);
   delete_node(&decls[1]);
 }
+
+/* ---- __index__/__const_index__ 魔法方法下标回退（exec/magic.c，
+        白皮书 §3.15.4）：a[i] 等价 (#typeof(a)::__index__(a.&, i)).*
+        ——基本回退/const 矩阵/实参交验/链断保留原错误/内建优先/R 形态 ---- */
+
+/* 合成 [<len_text>]i32 数组类型节点（二元 "[]" 形态：LEFT 长度，RIGHT
+        元素，与 parser read_array_type 产出同构）。len_text 须为字符串
+        字面量等静态存储——节点 location 借用该文本指针。 */
+static node_t *make_array_i32_type_of(allocator_t *allocator,
+                                      const char *len_text) {
+  return make_binary_of(
+      allocator,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC, len_text),
+      make_static_node_of(allocator, CLUX_NODE_SYMBOL, "[]"),
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "i32"));
+}
+
+/* 合成 __index__ 形钩子方法成员：
+        func <name>(self: *T | *const T, i: i32): *i32 | *const i32
+        { return &(self.data[i]); }
+   const_self / ret_const 分别控制 self 形参与返回类型的 const 限定。 */
+static node_t *make_index_hook_member_of(allocator_t *allocator,
+                                         const char *name,
+                                         const char *struct_name,
+                                         bool const_self,
+                                         bool ret_const) {
+  node_t *params = create_func_params_node(allocator);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_type_ptr_to(allocator, struct_name, const_self)));
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "i"),
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  /* return &(self.data[i])：下标取项后接后缀 .& 取址。 */
+  node_t *self_data = make_binary_of(
+      allocator,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+      make_static_node_of(allocator, CLUX_NODE_SYMBOL, "."),
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "data"));
+  node_t *elem = create_subscript_node(allocator);
+  subscript_node_set_base(elem, self_data);
+  subscript_node_add_arg(
+      elem, make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "i"));
+  node_t *ret_value =
+      make_binary_of(allocator,
+                     elem,
+                     make_static_node_of(allocator, CLUX_NODE_SYMBOL, ".&"),
+                     NULL);
+  return make_stmt_func_of(
+      allocator,
+      make_func_decl_of(
+          allocator,
+          NULL,
+          NULL,
+          params,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, name),
+          make_type_ptr_to(allocator, "i32", ret_const),
+          make_return_body_of(allocator, ret_value)));
+}
+
+/* 安装 <Type>{data: [3]i32; [<hook>]} 并构造绑定
+        <bind> = .<Type>{.data = .[3]i32{10, 11, 12}}。
+   hook_name 为 NULL 不装钩子（链断保留原下标错误测试）；
+   const_self / ret_const 传入钩子合成。struct 声明结点经 decl_out 返还
+   调用方（方法体 AST 被函数值借用，测试结束方可 delete）。 */
+static void magic_index_install(clux_context_t *ctx,
+                                allocator_t *allocator,
+                                const char *type,
+                                const char *bind,
+                                const char *hook_name,
+                                bool const_self,
+                                bool ret_const,
+                                node_t **decl_out) {
+  node_t *members = create_struct_members_node(allocator);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          allocator,
+          make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "data"),
+          make_array_i32_type_of(allocator, "3")));
+  if (hook_name) {
+    struct_members_node_add_member(
+        members,
+        make_index_hook_member_of(
+            allocator, hook_name, type, const_self, ret_const));
+  }
+  *decl_out = make_struct_decl_of(allocator, type, NULL, members);
+  clux_value_t *type_value = exec_expr_struct_decl(ctx, *decl_out);
+  ASSERT_NE(type_value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(type_value)) << error_message_of(type_value);
+
+  node_t *data_ctor =
+      make_construct_of(allocator, make_array_i32_type_of(allocator, "3"));
+  construct_node_add_elem(
+      data_ctor,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC, "10"));
+  construct_node_add_elem(
+      data_ctor,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC, "11"));
+  construct_node_add_elem(
+      data_ctor,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_NUMERIC, "12"));
+  node_t *ctor = make_construct_of(
+      allocator,
+      make_static_node_of(allocator, CLUX_NODE_LITERAL_IDENTIFIER, type));
+  construct_node_add_elem(
+      ctor, make_construct_field_of(allocator, "data", data_ctor));
+  clux_value_t *value = exec_expr_construct(ctx, ctor);
+  ASSERT_NE(value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(value)) << error_message_of(value);
+  ASSERT_FALSE(
+      clux_value_is_error(clux_context_declare_value(ctx, value, bind, NULL)));
+  delete_node(&ctor);
+}
+
+/* 以 <bind> 的内存造 const 限定视图并注册为 <const_bind>
+        （const 视图与源共享内存，同 #373 deref 矩阵构造）。 */
+static void magic_declare_const_view(clux_context_t *ctx,
+                                     const char *type,
+                                     const char *bind,
+                                     const char *const_bind) {
+  clux_value_t *type_value = clux_context_lookup(ctx, type, NULL);
+  ASSERT_NE(type_value, nullptr);
+  clux_type_t *described = type_described_by(type_value);
+  ASSERT_NE(described, nullptr);
+  clux_type_t *qualified =
+      clux_type_get_qualified_type(described, CLUX_TYPE_CONST);
+  ASSERT_NE(qualified, nullptr);
+  clux_value_t *source = clux_context_lookup(ctx, bind, NULL);
+  ASSERT_NE(source, nullptr);
+  clux_value_t *view = clux_context_create_value(
+      ctx, qualified, clux_value_get_data(source), NULL, NULL);
+  ASSERT_NE(view, nullptr);
+  ASSERT_FALSE(clux_value_is_error(view)) << error_message_of(view);
+  ASSERT_FALSE(clux_value_is_error(
+      clux_context_declare_value(ctx, view, const_bind, NULL)));
+}
+
+/* 场景: __index__ 基本回退——w[i] 经钩子产 *i32 元素视图再补引擎 deref
+        读元素；写穿（assign 穿视图）；复合赋值 += 1 经 engine binary 通道
+   预期: w[1]/w[2] 读回 11/12（i32）；w[0] 写 5 后原数组元素可见 5；
+         w[1] += 1 后读回 12 */
+TEST_F(ExecLiteralTest, MagicIndexFallsBackToHookForReadWrite) {
+  node_t *decl = nullptr;
+  magic_index_install(ctx, a, "WI1", "wi1", "__index__", false, false, &decl);
+
+  node_t *one = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi1"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1"));
+  clux_value_t *elem1 = exec_expr_subscript(ctx, one);
+  ASSERT_NE(elem1, nullptr);
+  ASSERT_FALSE(clux_value_is_error(elem1)) << error_message_of(elem1);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(elem1)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(elem1), 11)
+      << "w[1] must resolve through '__index__' to element 1";
+
+  node_t *two = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi1"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "2"));
+  clux_value_t *elem2 = exec_expr_subscript(ctx, two);
+  ASSERT_NE(elem2, nullptr);
+  EXPECT_EQ(read_i32(elem2), 12);
+
+  /* 写穿：钩子视图与数组本体共享内存，assign 后再经下标读可见。 */
+  node_t *zero = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi1"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"));
+  clux_value_t *elem0 = exec_expr_subscript(ctx, zero);
+  ASSERT_NE(elem0, nullptr);
+  ASSERT_FALSE(clux_value_is_error(elem0)) << error_message_of(elem0);
+  clux_value_t *five = clux_context_create_i32(ctx, 5, NULL, NULL);
+  ASSERT_NE(five, nullptr);
+  EXPECT_EQ(clux_context_assign(ctx, elem0, five, NULL), elem0);
+  clux_value_t *recheck = exec_expr_subscript(ctx, zero);
+  ASSERT_NE(recheck, nullptr);
+  EXPECT_EQ(read_i32(recheck), 5) << "assignment must write through the view";
+
+  /* 复合赋值通道（w[1] += 1）：engine binary ADD 后 assign 穿视图。 */
+  clux_value_t *inc = clux_context_create_i32(ctx, 1, NULL, NULL);
+  ASSERT_NE(inc, nullptr);
+  clux_value_t *sum = clux_context_binary(ctx, CLUX_OP_ADD, elem1, inc, NULL);
+  ASSERT_NE(sum, nullptr);
+  ASSERT_FALSE(clux_value_is_error(sum)) << error_message_of(sum);
+  EXPECT_EQ(clux_context_assign(ctx, elem1, sum, NULL), elem1);
+  clux_value_t *after = exec_expr_subscript(ctx, one);
+  ASSERT_NE(after, nullptr);
+  EXPECT_EQ(read_i32(after), 12) << "'+=' must write through the view";
+
+  delete_node(&zero);
+  delete_node(&one);
+  delete_node(&two);
+  delete_node(&decl);
+}
+
+/* 场景: 非 const 接收者仅有 __const_index__ 时降级调用（safe_cast *T →
+        *const T 加 const 吸收）——读可用；const self 的钩子返回 *const i32
+        只读视图，写被 const 拒绝；同款 const 接收者自身读正常（矩阵 (c)）
+   预期: 非 const wi2[0] 读回 10；视图写穿报 "cannot assign to a value of
+         type 'const i32'"；const 视图 wi2c[1] 读回 11 */
+TEST_F(ExecLiteralTest, MagicIndexConstOnlyHookDegradesSafely) {
+  node_t *decl = nullptr;
+  magic_index_install(
+      ctx, a, "WI2", "wi2", "__const_index__", true, true, &decl);
+
+  node_t *zero = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi2"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"));
+  clux_value_t *elem0 = exec_expr_subscript(ctx, zero);
+  ASSERT_NE(elem0, nullptr);
+  ASSERT_FALSE(clux_value_is_error(elem0)) << error_message_of(elem0);
+  EXPECT_EQ(read_i32(elem0), 10)
+      << "non-const receiver must degrade to '__const_index__'";
+
+  /* 钩子返回 *const i32：视图只读，assign 被 const 拒绝。 */
+  clux_value_t *val = clux_context_create_i32(ctx, 99, NULL, NULL);
+  ASSERT_NE(val, nullptr);
+  clux_value_t *written = clux_context_assign(ctx, elem0, val, NULL);
+  ASSERT_NE(written, nullptr);
+  EXPECT_TRUE(clux_value_is_error(written));
+  EXPECT_STREQ(error_message_of(written),
+               "cannot assign to a value of type 'const i32'");
+
+  /* const 接收者走 __const_index__：self 形参 *const 直接命中。 */
+  magic_declare_const_view(ctx, "WI2", "wi2", "wi2c");
+  node_t *one = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi2c"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1"));
+  clux_value_t *elem1 = exec_expr_subscript(ctx, one);
+  ASSERT_NE(elem1, nullptr);
+  ASSERT_FALSE(clux_value_is_error(elem1)) << error_message_of(elem1);
+  EXPECT_EQ(read_i32(elem1), 11);
+
+  delete_node(&zero);
+  delete_node(&one);
+  delete_node(&decl);
+}
+
+/* 场景: const 接收者仅有 __index__——丢 const 拒绝（硬错误优先传播）；
+        同款非 const 接收者正常（对照组）
+   预期: const 视图 wi3c[0] 报 "cannot drop 'const' to call '__index__' on
+         type 'WI3'"；非 const wi3[0] 读回 10 */
+TEST_F(ExecLiteralTest, MagicIndexConstReceiverCannotDropConst) {
+  node_t *decl = nullptr;
+  magic_index_install(ctx, a, "WI3", "wi3", "__index__", false, false, &decl);
+  magic_declare_const_view(ctx, "WI3", "wi3", "wi3c");
+
+  node_t *denied = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi3c"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"));
+  clux_value_t *rejected = exec_expr_subscript(ctx, denied);
+  ASSERT_NE(rejected, nullptr);
+  EXPECT_TRUE(clux_value_is_error(rejected));
+  EXPECT_STREQ(error_message_of(rejected),
+               "cannot drop 'const' to call '__index__' on type 'WI3'");
+
+  node_t *allowed = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi3"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"));
+  clux_value_t *ok = exec_expr_subscript(ctx, allowed);
+  ASSERT_NE(ok, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ok)) << error_message_of(ok);
+  EXPECT_EQ(read_i32(ok), 10);
+
+  delete_node(&allowed);
+  delete_node(&denied);
+  delete_node(&decl);
+}
+
+/* 场景: __index__ 返回 *const i32——引擎 deref 后产只读元素视图
+   预期: wi4[2] 读回 12；视图写穿报 "cannot assign to a value of type
+         'const i32'" */
+TEST_F(ExecLiteralTest, MagicIndexConstPointerReturnYieldsReadOnlyView) {
+  node_t *decl = nullptr;
+  magic_index_install(ctx, a, "WI4", "wi4", "__index__", false, true, &decl);
+
+  node_t *two = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi4"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "2"));
+  clux_value_t *view = exec_expr_subscript(ctx, two);
+  ASSERT_NE(view, nullptr);
+  ASSERT_FALSE(clux_value_is_error(view)) << error_message_of(view);
+  EXPECT_EQ(read_i32(view), 12);
+  EXPECT_TRUE(clux_type_is_const(clux_value_get_type(view)))
+      << "deref of '*const i32' must keep the const qualification";
+
+  clux_value_t *val = clux_context_create_i32(ctx, 1, NULL, NULL);
+  ASSERT_NE(val, nullptr);
+  clux_value_t *written = clux_context_assign(ctx, view, val, NULL);
+  ASSERT_NE(written, nullptr);
+  EXPECT_TRUE(clux_value_is_error(written));
+  EXPECT_STREQ(error_message_of(written),
+               "cannot assign to a value of type 'const i32'");
+
+  delete_node(&two);
+  delete_node(&decl);
+}
+
+/* 场景: index 实参类型与第二形参不一致（str 对 i32）——safe_cast 吸收失败
+   预期: 报 "type 'str' cannot be safely cast to 'i32'"（与 check 影子层
+        check_safe_cast_gap 诊断逐字一致） */
+TEST_F(ExecLiteralTest, MagicIndexArgumentMismatchPropagatesInvokeError) {
+  node_t *decl = nullptr;
+  magic_index_install(ctx, a, "WI5", "wi5", "__index__", false, false, &decl);
+
+  node_t *bad = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi5"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_STRING, "\"s\""));
+  clux_value_t *result = exec_expr_subscript(ctx, bad);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "type 'str' cannot be safely cast to 'i32'");
+
+  delete_node(&bad);
+  delete_node(&decl);
+}
+
+/* 场景: 双钩子皆缺（Plain struct 无 __index__/__const_index__）——一次性
+        派发链断，保留引擎原下标错误（不是硬错误）
+   预期: 报 "type 'WI6' does not support indexing" */
+TEST_F(ExecLiteralTest, MagicIndexNoHooksKeepsOriginalIndexError) {
+  node_t *decl = nullptr;
+  magic_index_install(ctx, a, "WI6", "wi6", NULL, false, false, &decl);
+
+  node_t *plain = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi6"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"));
+  clux_value_t *result = exec_expr_subscript(ctx, plain);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(result));
+  EXPECT_STREQ(error_message_of(result),
+               "type 'WI6' does not support indexing");
+
+  /* const 接收者双钩皆缺同样链断，保留原下标错误。 */
+  magic_declare_const_view(ctx, "WI6", "wi6", "wi6c");
+  node_t *const_plain = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi6c"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"));
+  clux_value_t *const_result = exec_expr_subscript(ctx, const_plain);
+  ASSERT_NE(const_result, nullptr);
+  EXPECT_TRUE(clux_value_is_error(const_result));
+  EXPECT_STREQ(error_message_of(const_result),
+               "type 'WI6' does not support indexing");
+
+  delete_node(&const_plain);
+  delete_node(&plain);
+  delete_node(&decl);
+}
+
+/* 场景: 内建语义优先——元素为带 __index__ 钩子 struct 的 [2]WI7 数组与
+        []WI7 切片，下标仍走引擎数组/切片原通道，魔法方法不劫持
+   预期: 数组/切片下标均产 WI7 struct 元素视图（而非钩子的 i32 结果） */
+TEST_F(ExecLiteralTest, MagicIndexBuiltinArrayAndSliceAreUnaffected) {
+  node_t *decl = nullptr;
+  magic_index_install(ctx, a, "WI7", "wi7", "__index__", false, false, &decl);
+
+  clux_value_t *type_value = clux_context_lookup(ctx, "WI7", NULL);
+  ASSERT_NE(type_value, nullptr);
+  clux_type_t *elem_type = type_described_by(type_value);
+  ASSERT_NE(elem_type, nullptr);
+  clux_type_t *arr_type = clux_context_get_array_type(ctx, elem_type, 2);
+  ASSERT_NE(arr_type, nullptr);
+  clux_value_t *arr = clux_context_create_array(ctx, arr_type, "wi7_arr", NULL);
+  ASSERT_NE(arr, nullptr);
+
+  node_t *arr_sub = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi7_arr"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1"));
+  clux_value_t *arr_elem = exec_expr_subscript(ctx, arr_sub);
+  ASSERT_NE(arr_elem, nullptr);
+  ASSERT_FALSE(clux_value_is_error(arr_elem)) << error_message_of(arr_elem);
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(arr_elem)),
+            CLUX_TYPE_STRUCT)
+      << "array subscript must keep the builtin element view";
+  EXPECT_STREQ(
+      clux_type_get_name(clux_type_unwrap(clux_value_get_type(arr_elem))),
+      "WI7");
+
+  /* 切片 []WI7 下标同样不受钩子影响。 */
+  clux_value_t *slice = clux_context_slice(ctx, arr, NULL, NULL, NULL);
+  ASSERT_NE(slice, nullptr);
+  ASSERT_FALSE(clux_value_is_error(slice)) << error_message_of(slice);
+  ASSERT_FALSE(clux_value_is_error(
+      clux_context_declare_value(ctx, slice, "wi7_slice", NULL)));
+  node_t *slice_sub = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi7_slice"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"));
+  clux_value_t *slice_elem = exec_expr_subscript(ctx, slice_sub);
+  ASSERT_NE(slice_elem, nullptr);
+  ASSERT_FALSE(clux_value_is_error(slice_elem)) << error_message_of(slice_elem);
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(slice_elem)),
+            CLUX_TYPE_STRUCT)
+      << "slice subscript must keep the builtin element view";
+  EXPECT_STREQ(
+      clux_type_get_name(clux_type_unwrap(clux_value_get_type(slice_elem))),
+      "WI7");
+
+  delete_node(&slice_sub);
+  delete_node(&arr_sub);
+  delete_node(&decl);
+}
+
+/* 场景: R 为带 __deref__ 的 struct——复用 exec_magic_deref_once 一步钩子
+        产视图：w[0] → __index__ 返回 Box 值 → Box.__deref__ 返回 *i32 →
+        引擎 deref 产 i32 视图（读 + 写穿）
+   预期: w[0] 读回 5（bi8 初值）；写 6 后读回 6 */
+TEST_F(ExecLiteralTest, MagicIndexStructReturnDerefsViaDerefHook) {
+  /* bi8 = 5（Box.__deref__ 的指向目标）。 */
+  clux_value_t *target = clux_context_create_i32(ctx, 5, "bi8", NULL);
+  ASSERT_NE(target, nullptr);
+
+  /* Box{p: *i32; __deref__(self: *Box): *i32 { return self.p; }} */
+  node_t *box_members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      box_members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "p"),
+          make_type_ptr_to(a, "i32", false)));
+  struct_members_node_add_member(
+      box_members,
+      make_method_member_of(
+          a,
+          "__deref__",
+          make_type_ptr_to(a, "BOX8", false),
+          make_type_ptr_to(a, "i32", false),
+          make_binary_of(
+              a,
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "p"))));
+  node_t *box_decl = make_struct_decl_of(a, "BOX8", NULL, box_members);
+  clux_value_t *box_type = exec_expr_struct_decl(ctx, box_decl);
+  ASSERT_NE(box_type, nullptr);
+  ASSERT_FALSE(clux_value_is_error(box_type)) << error_message_of(box_type);
+
+  /* WO8{box: Box; __index__(self: *WO8, i: i32): Box { return self.box; }} */
+  node_t *wo_members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      wo_members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "box"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "BOX8")));
+  node_t *params = create_func_params_node(a);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_type_ptr_to(a, "WO8", false)));
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  struct_members_node_add_member(
+      wo_members,
+      make_stmt_func_of(
+          a,
+          make_func_decl_of(
+              a,
+              NULL,
+              NULL,
+              params,
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "__index__"),
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "BOX8"),
+              make_return_body_of(
+                  a,
+                  make_binary_of(
+                      a,
+                      make_static_node_of(
+                          a, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+                      make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
+                      make_static_node_of(
+                          a, CLUX_NODE_LITERAL_IDENTIFIER, "box"))))));
+  node_t *wo_decl = make_struct_decl_of(a, "WO8", NULL, wo_members);
+  clux_value_t *wo_type = exec_expr_struct_decl(ctx, wo_decl);
+  ASSERT_NE(wo_type, nullptr);
+  ASSERT_FALSE(clux_value_is_error(wo_type)) << error_message_of(wo_type);
+
+  /* wo8 = .WO8{.box = .BOX8{.p = bi8.&}} */
+  node_t *box_ctor = make_construct_of(
+      a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "BOX8"));
+  construct_node_add_elem(
+      box_ctor,
+      make_construct_field_of(
+          a,
+          "p",
+          make_binary_of(
+              a,
+              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "bi8"),
+              make_static_node_of(a, CLUX_NODE_SYMBOL, ".&"),
+              NULL)));
+  node_t *wo_ctor = make_construct_of(
+      a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "WO8"));
+  construct_node_add_elem(wo_ctor, make_construct_field_of(a, "box", box_ctor));
+  clux_value_t *wo = exec_expr_construct(ctx, wo_ctor);
+  ASSERT_NE(wo, nullptr);
+  ASSERT_FALSE(clux_value_is_error(wo)) << error_message_of(wo);
+  ASSERT_FALSE(
+      clux_value_is_error(clux_context_declare_value(ctx, wo, "wo8", NULL)));
+
+  /* w[0] → Box → __deref__ → *i32 → 引擎 deref → bi8 视图。 */
+  node_t *zero = make_subscript_of(
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wo8"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"));
+  clux_value_t *view = exec_expr_subscript(ctx, zero);
+  ASSERT_NE(view, nullptr);
+  ASSERT_FALSE(clux_value_is_error(view)) << error_message_of(view);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(view)), CLUX_TYPE_I32);
+  EXPECT_EQ(read_i32(view), 5);
+
+  clux_value_t *six = clux_context_create_i32(ctx, 6, NULL, NULL);
+  ASSERT_NE(six, nullptr);
+  EXPECT_EQ(clux_context_assign(ctx, view, six, NULL), view);
+  clux_value_t *again = exec_expr_subscript(ctx, zero);
+  ASSERT_NE(again, nullptr);
+  EXPECT_EQ(read_i32(again), 6) << "write must pierce to the Box target";
+
+  delete_node(&zero);
+  delete_node(&wo_ctor);
+  delete_node(&wo_decl);
+  delete_node(&box_decl);
+}

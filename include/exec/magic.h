@@ -28,6 +28,16 @@ clux_value_t *exec_magic_method_view(clux_context_t *ctx,
 clux_value_t *exec_magic_deref_once(clux_context_t *ctx,
                                     clux_value_t *operand,
                                     const location_t *loc);
+/* `a[i]` 下标回退（白皮书 §3.15.4）：引擎 index 通道（数组/切片等
+   内建语义）失败且 base 为 struct 时，按 const 矩阵调用一次
+   __index__/__const_index__，i 作为普通实参按值传入；钩子返回指针 R
+   再补一次引擎 deref 产元素视图（读写都作用于该视图），R 为带
+   __deref__ 的 struct 时走 deref_once。返回 NULL 表示链断（调用方
+   保留原错误），error 值为链上硬错误优先传播。 */
+clux_value_t *exec_magic_index_view(clux_context_t *ctx,
+                                    clux_value_t *receiver,
+                                    clux_value_t *index,
+                                    const location_t *loc);
 #ifdef __cplusplus
 }
 #endif

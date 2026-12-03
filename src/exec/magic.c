@@ -25,6 +25,8 @@
 
 #define MAGIC_DEREF "__deref__"
 #define MAGIC_CONST_DEREF "__const_deref__"
+#define MAGIC_INDEX "__index__"
+#define MAGIC_CONST_INDEX "__const_index__"
 
 typedef bool (*magic_accept_fn)(clux_type_t *unwrapped, const char *name);
 
@@ -42,40 +44,43 @@ static clux_type_t *magic_unwrap(clux_value_t *value) {
   return unwrapped ? unwrapped : type;
 }
 
-/* const 矩阵选钩子：返回选中钩子名；链断返回 NULL 并按需产出硬错误
-   （const 接收者仅有 __deref__——丢 const 拒绝）。 */
+/* const 矩阵选钩子（prefer/fallback 构成钩子名对）：返回选中钩子名；
+   链断返回 NULL 并按需产出硬错误（const 接收者仅有非 const 钩子——
+   丢 const 拒绝）。 */
 static clux_value_t *magic_select_hook(clux_context_t *ctx,
                                        clux_value_t *current,
                                        clux_type_t *unwrapped,
+                                       const char *prefer,
+                                       const char *fallback,
                                        const location_t *loc,
                                        const char **hook) {
   bool is_const = clux_type_is_const(clux_value_get_type(current));
-  bool has_deref = clux_struct_is_method(unwrapped, MAGIC_DEREF);
-  bool has_const = clux_struct_is_method(unwrapped, MAGIC_CONST_DEREF);
+  bool has_prefer = clux_struct_is_method(unwrapped, prefer);
+  bool has_fallback = clux_struct_is_method(unwrapped, fallback);
   if (is_const) {
-    if (has_const) {
-      *hook = MAGIC_CONST_DEREF;
+    if (has_fallback) {
+      *hook = fallback;
       return NULL;
     }
-    if (has_deref) {
-      /* C++ const 原则单向门：const 接收者不可经 __deref__ 丢 const。 */
+    if (has_prefer) {
+      /* C++ const 原则单向门：const 接收者不可经非 const 钩子丢 const。 */
       const char *type_name = clux_type_get_name(unwrapped);
       return clux_context_create_error_message(
           ctx,
           loc,
           "cannot drop 'const' to call '%s' on type '%s'",
-          MAGIC_DEREF,
+          prefer,
           type_name ? type_name : "<unknown>");
     }
     return NULL; /* 双钩子皆缺：链断 */
   }
-  if (has_deref) {
-    *hook = MAGIC_DEREF;
+  if (has_prefer) {
+    *hook = prefer;
     return NULL;
   }
-  if (has_const) {
+  if (has_fallback) {
     /* 非 const 接收者降级：加 const 安全，safe_cast 吸收。 */
-    *hook = MAGIC_CONST_DEREF;
+    *hook = fallback;
     return NULL;
   }
   return NULL; /* 链断 */
@@ -83,15 +88,23 @@ static clux_value_t *magic_select_hook(clux_context_t *ctx,
 
 /* 钩子调用一步：receiver 前置为一般首参（值接收者取址，指针原样），
    self 形参经 safe_cast 吸收（与 exec_member_call 同款 C++ const
-   原则通道），invoke 帧协议执行。返回链上下一视图。 */
+   原则通道），extra 为追加实参（如 __index__ 的 i，按值传入），
+   invoke 帧协议执行。返回链上下一视图。 */
 static clux_value_t *magic_invoke_hook(clux_context_t *ctx,
                                        clux_value_t *current,
                                        const char *hook,
+                                       clux_value_t **extra,
+                                       size_t extra_count,
                                        const location_t *loc) {
   clux_type_t *unwrapped = magic_unwrap(current);
   clux_value_t *method = clux_context_struct_attr(ctx, unwrapped, hook, loc);
   if (!method || clux_value_is_error(method)) {
     return method;
+  }
+  clux_value_t *argv[1 + 4];
+  if (extra_count > 4) {
+    return clux_context_create_error_message(
+        ctx, loc, "magic method takes too many arguments");
   }
   clux_value_t *first = current;
   if (clux_type_get_kind(clux_value_get_type(current)) != CLUX_TYPE_PTR) {
@@ -109,8 +122,25 @@ static clux_value_t *magic_invoke_hook(clux_context_t *ctx,
     }
     first = absorbed;
   }
+  argv[0] = first;
+  for (size_t idx = 0; idx < extra_count; idx++) {
+    /* extra 实参与 self 同款走 safe_cast 吸收（恒等直过、安全方向
+       吸收、不安全拒绝），与 check 影子层的 check_safe_cast_gap 对齐，
+       消除"check 放行而 exec 拒绝"的缝隙。 */
+    clux_value_t *arg = extra[idx];
+    clux_type_t *param =
+        clux_func_get_param(clux_value_get_type(method), idx + 1);
+    if (arg && param && !clux_type_equal(clux_value_get_type(arg), param)) {
+      clux_value_t *absorbed = clux_context_safe_cast(ctx, arg, param, loc);
+      if (!absorbed || clux_value_is_error(absorbed)) {
+        return absorbed;
+      }
+      arg = absorbed;
+    }
+    argv[idx + 1] = arg;
+  }
   exec_call_install_executor(ctx);
-  return clux_context_invoke(ctx, method, 1, &first, loc);
+  return clux_context_invoke(ctx, method, extra_count + 1, argv, loc);
 }
 
 /* 链驱动（成员查找型）：视图上 accept 命中即返回该视图；指针自动
@@ -153,15 +183,15 @@ static clux_value_t *magic_walk(clux_context_t *ctx,
     }
     depth++;
     const char *hook = NULL;
-    clux_value_t *denied =
-        magic_select_hook(ctx, current, unwrapped, loc, &hook);
+    clux_value_t *denied = magic_select_hook(
+        ctx, current, unwrapped, MAGIC_DEREF, MAGIC_CONST_DEREF, loc, &hook);
     if (denied) {
       return denied;
     }
     if (!hook) {
       return NULL; /* 链断 */
     }
-    current = magic_invoke_hook(ctx, current, hook, loc);
+    current = magic_invoke_hook(ctx, current, hook, NULL, 0, loc);
     if (!current || clux_value_is_error(current)) {
       return current;
     }
@@ -196,14 +226,15 @@ clux_value_t *exec_magic_deref_once(clux_context_t *ctx,
     return NULL; /* 禁用整条展开 */
   }
   const char *hook = NULL;
-  clux_value_t *denied = magic_select_hook(ctx, operand, unwrapped, loc, &hook);
+  clux_value_t *denied = magic_select_hook(
+      ctx, operand, unwrapped, MAGIC_DEREF, MAGIC_CONST_DEREF, loc, &hook);
   if (denied) {
     return denied;
   }
   if (!hook) {
     return NULL;
   }
-  clux_value_t *next = magic_invoke_hook(ctx, operand, hook, loc);
+  clux_value_t *next = magic_invoke_hook(ctx, operand, hook, NULL, 0, loc);
   if (!next || clux_value_is_error(next)) {
     return next;
   }
@@ -212,4 +243,47 @@ clux_value_t *exec_magic_deref_once(clux_context_t *ctx,
     return clux_context_deref(ctx, next, loc);
   }
   return next;
+}
+
+/* `a[i]` 下标回退（白皮书 §3.15.4）：a[i] 等价
+   (#typeof(a)::__index__(a.&, i)).*——const 矩阵与 __deref__ 成对同款，
+   i 按值作第二实参；钩子返回指针 R 再补引擎 deref 产元素视图（读写
+   都作用于该视图，写穿由通用 assign 完成）。index 是一次性派发
+   （无链式推进），不消耗 deref 深度；R 为带 __deref__ 的 struct 时
+   走 deref_once（其护栏自然生效）。 */
+clux_value_t *exec_magic_index_view(clux_context_t *ctx,
+                                    clux_value_t *receiver,
+                                    clux_value_t *index,
+                                    const location_t *loc) {
+  if (!receiver || clux_value_is_error(receiver) || !index ||
+      clux_value_is_error(index)) {
+    return NULL;
+  }
+  clux_type_t *unwrapped = magic_unwrap(receiver);
+  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+    return NULL; /* 内建下标形态不归此处（引擎 index 原通道优先） */
+  }
+  const char *hook = NULL;
+  clux_value_t *denied = magic_select_hook(
+      ctx, receiver, unwrapped, MAGIC_INDEX, MAGIC_CONST_INDEX, loc, &hook);
+  if (denied) {
+    return denied;
+  }
+  if (!hook) {
+    return NULL; /* 链断：调用方保留原下标错误 */
+  }
+  clux_value_t *next = magic_invoke_hook(ctx, receiver, hook, &index, 1, loc);
+  if (!next || clux_value_is_error(next)) {
+    return next;
+  }
+  /* R 必须可解引用（§3.15.2 表）：指针补 deref 产元素视图；带
+     __deref__ 的 struct 走 deref_once；其余形态链断（原错误保留）。 */
+  clux_type_t *next_unwrapped = magic_unwrap(next);
+  if (clux_type_get_kind(next_unwrapped) == CLUX_TYPE_PTR) {
+    return clux_context_deref(ctx, next, loc);
+  }
+  if (clux_type_get_kind(next_unwrapped) == CLUX_TYPE_STRUCT) {
+    return exec_magic_deref_once(ctx, next, loc);
+  }
+  return NULL;
 }

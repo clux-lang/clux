@@ -592,8 +592,22 @@ clux_value_t *exec_expr_subscript(clux_context_t *ctx, node_t *node) {
   if (clux_value_is_error(index)) {
     return index;
   }
-  /* 下标取项：返回 base 类型 view，写穿由通用 assign 完成。 */
-  return clux_context_index(ctx, base, index, node_get_location(node));
+  /* 下标取项：返回 base 类型 view，写穿由通用 assign 完成。内建语义
+     （数组/切片等）失败且 base 为 struct 时回退 __index__/
+     __const_index__ 魔法方法（白皮书 §3.15.4，a[i] 等价
+     (#typeof(a)::__index__(a.&, i)).*）。链断（NULL）保留原错误，
+     链上硬错误优先传播。 */
+  clux_value_t *result =
+      clux_context_index(ctx, base, index, node_get_location(node));
+  if (result && !clux_value_is_error(result)) {
+    return result;
+  }
+  clux_value_t *view =
+      exec_magic_index_view(ctx, base, index, node_get_location(node));
+  if (view && !clux_value_is_error(view)) {
+    return view;
+  }
+  return view ? view : result;
 }
 
 /* 切片 base[lo?:hi?]：parser 允许两端省略（开放端点为 NULL 子节点），

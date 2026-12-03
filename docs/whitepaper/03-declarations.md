@@ -475,7 +475,7 @@ test "Suite.Name" {
 | `-a` / `!a` / `~a` | `__neg__` / `__not__` / `__bnot__` | `(self: *const T) -> V`（`__not__` 必须 `bool`） |
 | `a == b` / `a != b` | `__eq__` | `(self: *const T, rhs: *const R) -> bool`；`!=` 自动取反 |
 | `a < b` `<=` `>` `>=` | `__lt__` `__le__` `__gt__` `__ge__` | `(self: *const T, rhs: *const R) -> bool`，各自独立不互相推导 |
-| `a[i]` | `__index__`（const 场景预留 `__const_index__`，与 `__deref__`/`__const_deref__` 成对同理） | `(self: *const T, i: I) -> R`；`R` 必须可解引用（`*U` / `*const U` / 带 `__deref__`） |
+| `a[i]` | `__index__` / `__const_index__`（const 矩阵成对，见 §3.15.5） | `(self: *const T, i: I) -> R`；`R` 必须可解引用（`*U` / `*const U` / 带 `__deref__` 的 struct） |
 | `a[lo:hi]` | `__slice__` | `(self: *const T, lo: usize, hi: usize) -> S`；两个边界总是有实参 |
 | `#len(a)` | `__len__` | `(self: *const T) -> usize` |
 | `a.x` / `a.m()` / `a.*` 的回退 | `__deref__` / `__const_deref__` | `(self: *T) -> *T2` / `(self: *const T) -> *const T2`；返回值必须可解引用（`*U` 或再带 `__deref__` 的 struct）。双钩子按 const 矩阵选择（见 §3.15.5），语义对标 C++ `operator->`（链式递归推进） |
@@ -510,8 +510,15 @@ struct Vec2 {
 ### 3.15.4 下标与切片
 
 - `a[i]` 等价于 `(#typeof(a)::__index__(a.&, i)).*`：`__index__` 返回指向元素的
-  指针，读 / 写 / 复合赋值都作用于该指针目标；返回 `*const U` 即只读。越界检查
-  由 `__index__` 自己决定（可直接 `#panic`）。
+  指针 `R`，编译器再补一步解引用产元素视图，读 / 写 / 复合赋值都作用于该视图
+  （写穿由通用 assign 完成）；返回 `*const U` 即只读；`R` 为带 `__deref__` 的
+  struct 时复用访问回退链产视图。越界检查由 `__index__` 自己决定（可直接
+  `#panic`）。派发只发生在前导操作数为 struct 时（内建 `[N]T`/切片下标语义
+  永远优先）；`__index__` 派发是一次性的，不在链上递归推进。
+- **const 矩阵（与 `__deref__` 成对同款）**：非 const 接收者优先
+  `__index__`，仅有 `__const_index__` 时降级调用（加 const 安全方向）；
+  const 接收者仅认 `__const_index__`，仅有 `__index__` 时报错（丢 const
+  撕毁写保护）；双钩子皆缺则保留原下标错误（链断，不是硬错误）。
 - `a[lo:hi]` 等价于 `#typeof(a)::__slice__(a.&, lo, hi)`，结果**不再**额外解引用
   （`__slice__` 直接返回值，通常是 `[]T`）。
 - `__slice__` 的两个边界实参**一定有值**：省略下界时为 `0`，省略上界时为
@@ -554,10 +561,12 @@ var mid: []i32 = w[1:3];   // ⇒ w.__slice__(1, 3)
     （丢 const 会撕毁写保护，与 C++ const 原则同向：加 const 放行、
     丢 const 拒绝）；
   - 双钩子皆缺：链断（回退到常规错误报告，不是硬错误）。
-  后续 `__index__` 的 const 场景将同款成对预留 `__const_index__`。
-- 链上钩子调用是真函数调用：`self` 形参按 C++ const 原则交验（恒等直过、
-  加 const 安全转换吸收、丢 const 拒绝），与 `a.m()` 的 `self` 通道完全
-  一致。
+  `__index__` / `__const_index__` 按同款矩阵选择（见 §3.15.4），差异仅在
+  派发是一次性的（无链式推进）。
+- 链上钩子调用是真函数调用：`self` 形参与其余实参（如 `__index__` 的
+  `i`）都按 C++ const 原则交验——恒等直过、安全方向 safe_cast 吸收、
+  不安全方向拒绝，与 `a.m()` 的 `self` 通道完全一致（check 影子层与
+  exec 的交验诊断逐字一致）。
 - `__dispose__` 是**析构钩子**，不是完整析构。类型的**真实析构** = 钩子
   （若有）先执行 + 逆声明序递归析构"需要析构的字段"。自动插入（§4.17）
   与手动 `#dispose` 调用的都是真实析构。
