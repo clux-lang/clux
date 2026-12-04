@@ -4326,3 +4326,164 @@ TEST(SemaCheckTest, LifecycleImplicitInitConservativePassthroughChecksClean) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* ---- 批 #402（补F-3 欠账）：到位位置构造 check-1 三槽放行/拒绝 ---- */
+
+/* form 3 同型位置构造三槽齐用：var 初值构造（var 槽直捕获）、实参站
+   构造（按形参判位）、return 构造（前置 return_type）、字段槽构造
+   （var VALUE 一层构造按字段名判位）——check-1 四放行站放行后 N5
+   退化产物经全管线零诊断（钩子形参交验由 phase_c 承接）。 */
+TEST(SemaCheckTest, LifecycleConstructThreeSlotProgramChecksClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Res {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *Res, n: i32): void {\n"
+                           "    self.v = n;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "  func __dispose__(self: *Res): void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "struct Outer {\n"
+                           "  r: Res;\n"
+                           "  w: i32;\n"
+                           "}\n"
+                           "func g(r: Res): void { return; }\n"
+                           "func f(n: i32): Res {\n"
+                           "  var o: Outer = .Outer{ .r = .Res{ n }, .w = "
+                           "n };\n"
+                           "  g(.Res{ n });\n"
+                           "  return .Res{ n };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 具名字段构造与钩子互斥（白皮书 §3.15 L630）：var 槽到位目标即使
+   判位成立（slot_target == T），具名元素仍拒绝——有 __init__ 的类型
+   初始化必须经钩子协议到位。 */
+TEST(SemaCheckTest, LifecycleConstructNamedFieldsWithHookIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Res {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *Res, n: i32): void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(n: i32): void {\n"
+                           "  var r: Res = .Res{ .v = n };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "cannot construct 'Res' with named fields: '__init__' "
+                    "is present");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 非构造初值不继承 var 目标位（#402 真 bug 回归）：var o: Outer =
+   g(.Outer{...}) 初值是调用而非构造——字段槽 gap 门（in_var_value &&
+   slot_target == type）不得触发，嵌套在实参构造字段值里的 .Res{ n }
+   无到位目标位，报到位要求。修复前该源静默通过且 N5 的 fields plan
+   只扫 var VALUE 一层构造、永不拆包嵌套在调用实参里的构造（check
+   放行面 ⊄ N5 退化面），修复后精确拒绝。拒绝后缺字段检查不感知已
+   拒绝，追加二级「missing field」诊断（级联诊断现状，随实现钉住）。*/
+TEST(SemaCheckTest, LifecycleConstructNonConstructInitNoTargetLeakIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Res {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *Res, n: i32): void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "struct Outer {\n"
+                           "  r: Res;\n"
+                           "  w: i32;\n"
+                           "}\n"
+                           "func g(o: Outer): Outer { return o; }\n"
+                           "func f(n: i32): void {\n"
+                           "  var o: Outer = g(.Outer{ .r = .Res{ n }, .w = "
+                           "n });\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    2u,
+                    0,
+                    "cannot construct 'Res' here: '__init__' requires an "
+                    "initialization target");
+  expect_diag_count(ctx, 2u, 1, "missing field 'v' in construction of 'Res'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* form 4 匿名字段源 check 层零诊断且不崩溃（#402 修复二回归）：
+   var o: Outer = .Outer{ .r = .{ .m = n }, .w = n }——check-1 字段槽
+   gap 判定对匿名构造源 values[idx] NULL 曾直接 clux_value_get_type(NULL)
+   解引用 SEH 0xc0000005 崩溃；修复后 NULL 守卫维持历史 !value 静默
+   放行（check_safe_cast_gap 的 !value 早退，不扩大放行面），N5
+   退化面内全管线零诊断。 */
+TEST(SemaCheckTest, LifecycleConstructForm4FieldChecksClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Inner {\n"
+                           "  m: i32;\n"
+                           "}\n"
+                           "struct Res {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *Res, src: Inner): void {\n"
+                           "    self.v = src.m;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "  func __dispose__(self: *Res): void {\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "struct Outer {\n"
+                           "  r: Res;\n"
+                           "  w: i32;\n"
+                           "}\n"
+                           "func f(n: i32): void {\n"
+                           "  var o: Outer = .Outer{ .r = .{ .m = n }, .w = "
+                           "n };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

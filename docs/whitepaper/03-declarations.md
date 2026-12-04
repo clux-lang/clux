@@ -602,10 +602,16 @@ var mid: []i32 = w[1:3];   // ⇒ w.__slice__(1, 3)
   |---|---|---|
   | `.V{args}`，`V` 就是 `T` | `T` 有 `__init__` | `var a: T = undefined; T::__init__(a.&, args);`（到位构造） |
   | `.V{args}`，`V` 就是 `T` | 无 `__init__` | 零初始化 + 具名字段填充（§5.10 构造表达式） |
-  | `.V{args}`，`V` 上行到 `T`（需转换） | `T` 有 `__init_copy__` | `var a: T = undefined; var $tmp$init$N: V = undefined; V::__init__($tmp$init$N.&, args); T::__init_copy__(a.&, $tmp$init$N.&)`；`$tmp` 登记析构 |
   | 已有值 `x: T` | `T` 有 `__init_copy__` | `var a: T = undefined; T::__init_copy__(a.&, x.&);` |
   | 已有值 `x: U`（`U` 非 `T`） | 单参 `__init__(u: U)` | `var a: T = undefined; T::__init__(a.&, x);`（**隐式构造**） |
   | 位兼容转换（§5.7 类型转换） | safe_cast 通道 | 零初始化 + 位模式转换（不经钩子） |
+
+  **向上转换不出现在值场景**：`__init_copy__` 的源类型必须**严格等于**
+  转换目标类型；clux 没有 `extends` 关键字（`extends` 是类型层运算关系
+  §2.11/§2.13，复用声明用鸭子类型 + `...` 展开，不构成子类型关系）。向上
+  转换只发生在**指针**场景（指针协变递归 `*D extends *B ⟺ D extends B`，
+  §2.13），而指针**不自动派发魔法方法**（§3.15.2），两者互不相交——不存在
+  "`.V{args}` 上行到 `T` 触发 `__init_copy__` 中转"的形态。
 
   通道都没有命中 → **回退 memcpy 位拷贝通道**（零初始化 + 位模式拷贝）。
   clux 数据严格兼容 `memcpy`：没有 `__init_copy__` 的类型，其同类型初始化按

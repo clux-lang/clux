@@ -1712,3 +1712,597 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitLiteralSourceNotNameLeaf) {
   delete_parser(&p); /* 输入树已被 pass 链消耗，不释放 */
   golden_env_destroy(&env);
 }
+
+/* ---- 批 #402（补F-3 欠账）：构造源 form 3 到位退化三槽 golden ---- */
+
+/* form 3 实参槽：同型具名位置构造（.Res{ n }）+ 指针 self 单参
+   __init__ → 到位 unpack 退化——$tmp 提升（undefined + 钩子调用
+   unpack 移入）、实参替换为 $tmp 名字叶、块尾 unwind 析构（$tmp
+   所有权经 unwind 登记活到块尾）。复跑 2 轮断言退化产物确定性
+   （$ 前缀合成名 hit_check user_named=0 豁免）。 */
+TEST(PassN5GoldenTest, LifecycleConstructArgForm3Desugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func g(r: Res): void { return; }\n"
+                    "func f(n: i32): void {\n"
+                    "  g(.Res{ n });\n"
+                    "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "var $f$2: $closure$2 = .$closure$2{$callee = $f$2};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, Res) -> void;\n"
+                       "}\n"
+                       "struct $closure$2 {\n"
+                       "  $callee: func (*$closure$2, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, r: Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$2($env: *$closure$2, n: i32): void {\n"
+                       "  var $tmp$0: Res = undefined;\n"
+                       "  $f$3($tmp$0.&, n);\n"
+                       "  $f$1.$callee($f$1.&, $tmp$0);\n"
+                       "  $dispose$Res($tmp$0.&);\n"
+                       "}\n"
+                       "func $f$3(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$4(self);\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* form 3 return 槽：return .Res{ n } —— ret plan skip_top=1 构造永不
+   被 lift 提升，单段直扩：$tmp$init$N 到位 + 钩子调用 + return 替换；
+   $tmp 所有权随 return 流出不登记 unwind、不析构。 */
+TEST(PassN5GoldenTest, LifecycleConstructRetForm3Desugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func f(n: i32): Res {\n"
+                    "  return .Res{ n };\n"
+                    "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> Res;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): Res {\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$2($tmp$init$0.&, n);\n"
+                       "  return $tmp$init$0;\n"
+                       "}\n"
+                       "func $f$2(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* form 3 字段槽：var o: Outer = .Outer{ .r = .Res{ n }, .w = n } ——
+   字段槽退化 pre 段（$tmp var 先于 var o 声明发射）：$tmp 提升 +
+   钩子调用 + 字段值替换 $tmp 名字叶；$tmp unwind 析构先于
+   $dispose$Outer，$dispose$Outer 内递归 $dispose$Res(self.r.&)。 */
+TEST(PassN5GoldenTest, LifecycleConstructFieldForm3Desugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "struct Outer {\n"
+                    "  r: Res;\n"
+                    "  w: i32;\n"
+                    "}\n"
+                    "func f(n: i32): void {\n"
+                    "  var o: Outer = .Outer{ .r = .Res{ n }, .w = n };\n"
+                    "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "struct Outer {\n"
+                       "  r: Res;\n"
+                       "  w: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): void {\n"
+                       "  var $tmp$0: Res = undefined;\n"
+                       "  $f$2($tmp$0.&, n);\n"
+                       "  var o: Outer = .Outer{r = $tmp$0, w = n};\n"
+                       "  $dispose$Res($tmp$0.&);\n"
+                       "  $dispose$Outer(o.&);\n"
+                       "}\n"
+                       "func $f$2(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Outer(self: *Outer): void {\n"
+                       "  $dispose$Res(self.r.&);\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$3(self);\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* ---- 批 #402 form 4（匿名构造 + 单参 __init__ → $tmp 中转）验收面
+   ---- */
+
+/* form 4 验收面：匿名构造（TYPE 槽 NULL）+ 单参 __init__（param 类型
+   经 safe_cast 兼容构造源）应经双 $tmp 中转退化（$src:U 构造移入 +
+   $tmp:init:T undefined + init 调用 + 槽位替换）。本组测试钉住验收
+   面：管线产物非空且零错误诊断（check-1 对匿名字段源 values[idx]
+   NULL 走 !value 静默放行，N5 退化面内）。字段槽形态已修复 check 层
+   NULL 解引用崩溃（check1.c values[idx] 守卫），见批 #402。 */
+static void p402_form4_expect_clean(const char *tag, const char *src) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "golden.clux", src);
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr) << tag << " src=" << src;
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << tag << " src=" << src;
+  node_t *out = pipeline_run_upto(env.sema, ast, 6);
+  string_t *diag =
+      clux_context_diag_count(env.ctx) > 0
+          ? clux_diag_to_string(
+                (clux_diag_t *)clux_context_get_diag(env.ctx, 0), a)
+          : NULL;
+  EXPECT_NE(out, nullptr)
+      << tag << ": N5 must consume the anonymous construct; first diag: "
+      << (diag ? string_get_data(diag) : "<none>") << "\nsrc=" << src;
+  EXPECT_FALSE(clux_context_diag_has_error(env.ctx))
+      << tag << ": diag=" << (diag ? string_get_data(diag) : "<none>");
+  delete_string(&diag);
+  delete_parser(&p); /* 输入树已被 pass 链消耗，不释放 */
+  golden_env_destroy(&env);
+}
+
+/* form 4 var 槽存量对照（批F-3 INIT_ARG 退化面回归）：匿名构造 var
+   初值在 #402 前即应退化——form 4 中转变量改名 $src$init$N（#402 修复
+   一：不占 $tmp$init$ 目标位名字域）后 N5 正常消费匿名构造。 */
+TEST(PassN5GoldenTest, LifecycleConstructForm4VarAccepted) {
+  p402_form4_expect_clean(
+      "form4-var",
+      "struct Inner {\n"
+      "  m: i32;\n"
+      "}\n"
+      "struct Res {\n"
+      "  v: i32;\n"
+      "  func __init__(self: *Res, src: Inner): void { return; }\n"
+      "  func __dispose__(self: *Res): void { return; }\n"
+      "}\n"
+      "func f(n: i32): void {\n"
+      "  var a: Res = .{ .m = n };\n"
+      "}\n");
+}
+
+/* ---- form 4 三槽精确 golden（#402 修复后转绿）：$src$init$N 中转变量
+   （匿名构造移入，nonamed$N 合成类型标注）+ $tmp$init$N 到位目标
+   （undefined）+ __init__ 调用 + 槽位替换 ---- */
+
+/* form 4 实参槽：g(.{ .m = n }) —— $src$init$0: Inner 构造移入 +
+   $tmp$init$1: Res undefined + $f$3($tmp$init$1.&, $src$init$0) +
+   实参替换 $tmp$init$1 名字叶 + unwind 析构。nonamed$1 合成 struct
+   追加 PROGRAM 末尾。 */
+TEST(PassN5GoldenTest, LifecycleConstructArgForm4Desugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src =
+      "struct Inner {\n"
+      "  m: i32;\n"
+      "}\n"
+      "struct Res {\n"
+      "  v: i32;\n"
+      "  func __init__(self: *Res, src: Inner): void { return; }\n"
+      "  func __dispose__(self: *Res): void { return; }\n"
+      "}\n"
+      "func g(r: Res): void { return; }\n"
+      "func f(n: i32): void {\n"
+      "  g(.{ .m = n });\n"
+      "}\n";
+  const char *expect = "struct Inner {\n"
+                       "  m: i32;\n"
+                       "}\n"
+                       "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "var $f$2: $closure$2 = .$closure$2{$callee = $f$2};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, Res) -> void;\n"
+                       "}\n"
+                       "struct $closure$2 {\n"
+                       "  $callee: func (*$closure$2, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, r: Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$2($env: *$closure$2, n: i32): void {\n"
+                       "  var $src$init$0: Inner = .nonamed$1{m = n};\n"
+                       "  var $tmp$init$1: Res = undefined;\n"
+                       "  $f$3($tmp$init$1.&, $src$init$0);\n"
+                       "  $f$1.$callee($f$1.&, $tmp$init$1);\n"
+                       "  $dispose$Res($tmp$init$1.&);\n"
+                       "}\n"
+                       "func $f$3(self: *Res, src: Inner): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "struct nonamed$1 {\n"
+                       "  m;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$4(self);\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* form 4 return 槽：return .{ .m = n } —— $src$init$0 构造移入 +
+   $tmp$init$1 undefined + init 调用 + return $tmp$init$1；$src/$tmp
+   均不登记 unwind（所有权随 return 流出）。 */
+TEST(PassN5GoldenTest, LifecycleConstructRetForm4Desugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src =
+      "struct Inner {\n"
+      "  m: i32;\n"
+      "}\n"
+      "struct Res {\n"
+      "  v: i32;\n"
+      "  func __init__(self: *Res, src: Inner): void { return; }\n"
+      "  func __dispose__(self: *Res): void { return; }\n"
+      "}\n"
+      "func f(n: i32): Res {\n"
+      "  return .{ .m = n };\n"
+      "}\n";
+  const char *expect = "struct Inner {\n"
+                       "  m: i32;\n"
+                       "}\n"
+                       "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> Res;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): Res {\n"
+                       "  var $src$init$0: Inner = .nonamed$1{m = n};\n"
+                       "  var $tmp$init$1: Res = undefined;\n"
+                       "  $f$2($tmp$init$1.&, $src$init$0);\n"
+                       "  return $tmp$init$1;\n"
+                       "}\n"
+                       "func $f$2(self: *Res, src: Inner): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "struct nonamed$1 {\n"
+                       "  m;\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* form 4 字段槽：var o: Outer = .Outer{ .r = .{ .m = n }, .w = n } ——
+   匿名字段源（此前 check1 字段槽 gap 判定 values[idx] NULL 解引用
+   SEH 0xc0000005 崩溃，#402 修复二：NULL 守卫维持 !value 静默放行）。
+   $src$init$0 + $tmp$init$1 双 var 先于 var o 声明（pre 段），字段值
+   替换 $tmp$init$1 名字叶，$dispose$Res($tmp$init$1.&) 先于
+   $dispose$Outer(o.&)。 */
+TEST(PassN5GoldenTest, LifecycleConstructFieldForm4Desugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src =
+      "struct Inner {\n"
+      "  m: i32;\n"
+      "}\n"
+      "struct Res {\n"
+      "  v: i32;\n"
+      "  func __init__(self: *Res, src: Inner): void { return; }\n"
+      "  func __dispose__(self: *Res): void { return; }\n"
+      "}\n"
+      "struct Outer {\n"
+      "  r: Res;\n"
+      "  w: i32;\n"
+      "}\n"
+      "func f(n: i32): void {\n"
+      "  var o: Outer = .Outer{ .r = .{ .m = n }, .w = n };\n"
+      "}\n";
+  const char *expect = "struct Inner {\n"
+                       "  m: i32;\n"
+                       "}\n"
+                       "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "struct Outer {\n"
+                       "  r: Res;\n"
+                       "  w: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): void {\n"
+                       "  var $src$init$0: Inner = .nonamed$1{m = n};\n"
+                       "  var $tmp$init$1: Res = undefined;\n"
+                       "  $f$2($tmp$init$1.&, $src$init$0);\n"
+                       "  var o: Outer = .Outer{r = $tmp$init$1, w = n};\n"
+                       "  $dispose$Res($tmp$init$1.&);\n"
+                       "  $dispose$Outer(o.&);\n"
+                       "}\n"
+                       "func $f$2(self: *Res, src: Inner): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "struct nonamed$1 {\n"
+                       "  m;\n"
+                       "}\n"
+                       "func $dispose$Outer(self: *Outer): void {\n"
+                       "  $dispose$Res(self.r.&);\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$3(self);\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* ---- 批 #403：N5 args 槽嵌套调用实参递归退化（外部铺平裁决）——
+   h(g(.Res{ n })) 的内层 g 实参构造 plan 期递归下钻
+   （n5_lc_args_scan_call，path/depth 记录外→内实参下标路径），发射期
+   克隆树上重放路径（n5_lc_args_locate_call，lift 条目间接跳）；嵌套
+   命中经提升路径时前段完整发射（$tmp 先于提升 var），emitted 标记驱动
+   post 段跳过 ---- */
+
+/* 核心用例：h(g(.Res{ n })) —— 内层 g 实参的 $tmp$init$0 声明与
+   __init__ 调用先于提升 var $tmp$0（外部铺平，h 与 g 地位相当）；
+   h 调用实参为提升 var $tmp$0 合成名；析构逆序（$tmp$0 先于
+   $tmp$init$0）。 */
+TEST(PassN5GoldenTest, LifecycleNestedArgForm3Desugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func g(r: Res): Res { return r; }\n"
+                    "func h(r: Res): void { return; }\n"
+                    "func f(n: i32): void {\n"
+                    "  h(g(.Res{ n }));\n"
+                    "}\n";
+  const char *expect =
+      "struct Res {\n"
+      "  v: i32;\n"
+      "}\n"
+      "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+      "var $f$2: $closure$2 = .$closure$2{$callee = $f$2};\n"
+      "var $f$3: $closure$3 = .$closure$3{$callee = $f$3};\n"
+      "struct $closure$1 {\n"
+      "  $callee: func (*$closure$1, Res) -> Res;\n"
+      "}\n"
+      "struct $closure$2 {\n"
+      "  $callee: func (*$closure$2, Res) -> void;\n"
+      "}\n"
+      "struct $closure$3 {\n"
+      "  $callee: func (*$closure$3, i32) -> void;\n"
+      "}\n"
+      "func $f$1($env: *$closure$1, r: Res): Res {\n"
+      "  return r;\n"
+      "}\n"
+      "func $f$2($env: *$closure$2, r: Res): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $f$3($env: *$closure$3, n: i32): void {\n"
+      "  var $tmp$init$0: Res = undefined;\n"
+      "  $f$4($tmp$init$0.&, n);\n"
+      "  var $tmp$0: Res = $f$1.$callee($f$1.&, $tmp$init$0);\n"
+      "  $f$2.$callee($f$2.&, $tmp$0);\n"
+      "  $dispose$Res($tmp$0.&);\n"
+      "  $dispose$Res($tmp$init$0.&);\n"
+      "}\n"
+      "func $f$4(self: *Res, n: i32): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $f$5(self: *Res): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $dispose$Res(self: *Res): void {\n"
+      "  $f$5(self);\n"
+      "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* 变体一（三层嵌套）：k(h(g(.Res{ n }))) —— path/depth 递归到第
+   二层调用实参；k 的可弃实参 h(g(...)) 整体提升为单 $tmp$0，内层
+   g 调用在提升 var 初值内保持内联嵌套调用形态，最深处的构造源
+   $tmp$init$0 仍先于提升 var 发射（外部铺平），析构逆序。
+   三层深度在 N5_LC_NEST_MAX 防御阈值内，退化不受误伤。 */
+TEST(PassN5GoldenTest, LifecycleNestedArgThreeLevelsForm3Desugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func g(r: Res): Res { return r; }\n"
+                    "func h(r: Res): Res { return r; }\n"
+                    "func k(r: Res): void { return; }\n"
+                    "func f(n: i32): void {\n"
+                    "  k(h(g(.Res{ n })));\n"
+                    "}\n";
+  const char *expect =
+      "struct Res {\n"
+      "  v: i32;\n"
+      "}\n"
+      "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+      "var $f$2: $closure$2 = .$closure$2{$callee = $f$2};\n"
+      "var $f$3: $closure$3 = .$closure$3{$callee = $f$3};\n"
+      "var $f$4: $closure$4 = .$closure$4{$callee = $f$4};\n"
+      "struct $closure$1 {\n"
+      "  $callee: func (*$closure$1, Res) -> Res;\n"
+      "}\n"
+      "struct $closure$2 {\n"
+      "  $callee: func (*$closure$2, Res) -> Res;\n"
+      "}\n"
+      "struct $closure$3 {\n"
+      "  $callee: func (*$closure$3, Res) -> void;\n"
+      "}\n"
+      "struct $closure$4 {\n"
+      "  $callee: func (*$closure$4, i32) -> void;\n"
+      "}\n"
+      "func $f$1($env: *$closure$1, r: Res): Res {\n"
+      "  return r;\n"
+      "}\n"
+      "func $f$2($env: *$closure$2, r: Res): Res {\n"
+      "  return r;\n"
+      "}\n"
+      "func $f$3($env: *$closure$3, r: Res): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $f$4($env: *$closure$4, n: i32): void {\n"
+      "  var $tmp$init$0: Res = undefined;\n"
+      "  $f$5($tmp$init$0.&, n);\n"
+      "  var $tmp$0: Res = $f$2.$callee($f$2.&, $f$1.$callee($f$1.&, "
+      "$tmp$init$0));\n"
+      "  $f$3.$callee($f$3.&, $tmp$0);\n"
+      "  $dispose$Res($tmp$0.&);\n"
+      "  $dispose$Res($tmp$init$0.&);\n"
+      "}\n"
+      "func $f$5(self: *Res, n: i32): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $f$6(self: *Res): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $dispose$Res(self: *Res): void {\n"
+      "  $f$6(self);\n"
+      "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* 变体二（混合实参）：h(1, g(.Res{ n })) —— 外层 h 同时收名字叶
+   实参（1）与嵌套调用实参（g(...)）：path 首下标定位到实参 1 而非
+   实参 0；直接实参原位保留（1 字面量），嵌套构造源 $tmp$init$0 铺平
+   先于提升 var $tmp$0，h 调用按 (1, $tmp$0) 形态发射。 */
+TEST(PassN5GoldenTest, LifecycleNestedArgMixedDirectForm3Desugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func g(r: Res): Res { return r; }\n"
+                    "func h(a: i32, r: Res): void { return; }\n"
+                    "func f(n: i32): void {\n"
+                    "  h(1, g(.Res{ n }));\n"
+                    "}\n";
+  const char *expect =
+      "struct Res {\n"
+      "  v: i32;\n"
+      "}\n"
+      "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+      "var $f$2: $closure$2 = .$closure$2{$callee = $f$2};\n"
+      "var $f$3: $closure$3 = .$closure$3{$callee = $f$3};\n"
+      "struct $closure$1 {\n"
+      "  $callee: func (*$closure$1, Res) -> Res;\n"
+      "}\n"
+      "struct $closure$2 {\n"
+      "  $callee: func (*$closure$2, i32, Res) -> void;\n"
+      "}\n"
+      "struct $closure$3 {\n"
+      "  $callee: func (*$closure$3, i32) -> void;\n"
+      "}\n"
+      "func $f$1($env: *$closure$1, r: Res): Res {\n"
+      "  return r;\n"
+      "}\n"
+      "func $f$2($env: *$closure$2, a: i32, r: Res): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $f$3($env: *$closure$3, n: i32): void {\n"
+      "  var $tmp$init$0: Res = undefined;\n"
+      "  $f$4($tmp$init$0.&, n);\n"
+      "  var $tmp$0: Res = $f$1.$callee($f$1.&, $tmp$init$0);\n"
+      "  $f$2.$callee($f$2.&, 1, $tmp$0);\n"
+      "  $dispose$Res($tmp$0.&);\n"
+      "  $dispose$Res($tmp$init$0.&);\n"
+      "}\n"
+      "func $f$4(self: *Res, n: i32): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $f$5(self: *Res): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $dispose$Res(self: *Res): void {\n"
+      "  $f$5(self);\n"
+      "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}

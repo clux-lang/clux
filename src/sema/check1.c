@@ -1889,9 +1889,11 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
     }
     clux_type_t *type = check_type_eval(sema, stmt_var_node_get_type(stmt), 1);
     node_t *value_node = stmt_var_node_get_value(stmt);
-    /* 批F-2：初值上下文标志（CONSTRUCT 字段槽放行面见 EXPR_CONSTRUCT），
-       初值检查完即清——后续兄弟语句的构造不再享受。 */
-    if (value_node) {
+    /* 批F-2/F-3（#402 修复）：初值上下文标志仅在初值本身是构造时置位
+       （CONSTRUCT 字段槽放行面见 EXPR_CONSTRUCT）——非构造初值（如
+       g(.S{f: y}) 的调用）不得让嵌套构造错误继承 var 目标位；初值检
+       查完即清——后续兄弟语句的构造不再享受。 */
+    if (value_node && node_get_kind(value_node) == CLUX_NODE_EXPR_CONSTRUCT) {
       sema->construct_in_var_value = 1;
       sema->construct_slot_target = type; /* 批F-3 到位判定：第一层构造可判位 */
     }
@@ -1902,12 +1904,11 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
       /* 异型源命中 __init__ 隐式构造（名字叶源，N5 INIT_SINGLE 退化面
   内）或构造源命中（匿名/异型 .V{args}，N5 INIT_ARG 退化面内）免报；
          先判再查避免产生 gap error 值（§3.15 矩阵，批F-2/批F-3）。 */
-      int init_hit =
-          check_implicit_init_hit(type, clux_value_get_type(value),
-                                  value_node) ||
-          (value_node &&
-           node_get_kind(value_node) == CLUX_NODE_EXPR_CONSTRUCT &&
-           check_construct_init_hit(type));
+      int init_hit = check_implicit_init_hit(
+                         type, clux_value_get_type(value), value_node) ||
+                     (value_node &&
+                      node_get_kind(value_node) == CLUX_NODE_EXPR_CONSTRUCT &&
+                      check_construct_init_hit(type));
       clux_value_t *gap =
           init_hit ? NULL : check_safe_cast_gap(sema, value, type);
       if (gap) {
@@ -2102,7 +2103,14 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
        运行期 cast 同一通道）。return_type 上下文 NULL（不在函数体/
        void/未定局）或值不可演算时放行。 */
     node_t *value_node = stmt_return_node_get_value(stmt);
+    /* 批F-3（#402）：return 槽到位目标位（N5 ret plan construct_hit
+       退化面）——构造值检查前置 slot_target，捕获即清。 */
+    if (value_node && node_get_kind(value_node) == CLUX_NODE_EXPR_CONSTRUCT &&
+        sema->return_type) {
+      sema->construct_slot_target = sema->return_type;
+    }
     clux_value_t *value = check_expr_checked(sema, value_node);
+    sema->construct_slot_target = NULL;
     if (value && sema->return_type) {
       /* 异型源命中单参 __init__ 隐式构造（N5 ret plan 退化面内）免报。 */
       clux_value_t *gap =
@@ -3270,11 +3278,32 @@ static clux_value_t *check_member_call_value(clux_sema_t *sema, node_t *node) {
   if (!name_node || node_get_kind(name_node) != CLUX_NODE_LITERAL_IDENTIFIER) {
     return NULL; /* 非 name 形态方法名（P9 不硬报） */
   }
+  char *name = location_get(node_get_location(name_node), allocator);
+  /* 批F-3（#402）：闭包实例调用（N2 退化形 c.$callee(c.$env, args)）实参
+     站到位目标位——receiver 是 FUNC 钩子签名时构造实参按形参下标判位
+     （实参 0 为 $env 借用，与形参 0 同为 $env，下标对齐，N5 arg_base=1
+     同构）。 */
+  clux_type_t *closure_ftype =
+      name && strcmp(name, "$callee") == 0 &&
+              clux_type_get_kind(clux_value_get_type(receiver)) ==
+                  CLUX_TYPE_FUNC
+          ? clux_value_get_type(receiver)
+          : NULL;
   size_t argc = call_node_get_arg_count(node);
   clux_value_t **argv =
       argc ? allocator_alloc(allocator, argc * sizeof(clux_value_t *)) : NULL;
   for (size_t idx = 0; idx < argc; idx++) {
-    argv[idx] = check_expr(sema, call_node_get_arg(node, idx));
+    node_t *arg_node = call_node_get_arg(node, idx);
+    clux_type_t *param =
+        closure_ftype && idx < clux_func_param_count(closure_ftype)
+            ? clux_func_get_param(closure_ftype, idx)
+            : NULL;
+    if (param && arg_node &&
+        node_get_kind(arg_node) == CLUX_NODE_EXPR_CONSTRUCT) {
+      sema->construct_slot_target = param;
+    }
+    argv[idx] = check_expr(sema, arg_node);
+    sema->construct_slot_target = NULL; /* 捕获即清——逐实参独立判位 */
   }
   clux_value_t *arg_error = NULL;
   for (size_t idx = 0; idx < argc; idx++) {
@@ -3284,10 +3313,10 @@ static clux_value_t *check_member_call_value(clux_sema_t *sema, node_t *node) {
     }
   }
   if (arg_error) {
+    allocator_free(allocator, (void **)&name);
     allocator_free(allocator, (void **)&argv);
     return arg_error; /* 实参错误按序传播（receiver 已先行检查） */
   }
-  char *name = location_get(node_get_location(name_node), allocator);
   /* 指针接收者先 deref 产 base 作查找通道（与 exec 同构：argv[0] 仍用
      原接收者，deref 只管名单查找）。 */
   clux_value_t *lookup = receiver;
@@ -3963,10 +3992,37 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     }
     clux_value_t *callee = check_expr(sema, callee_node);
     size_t argc = call_node_get_arg_count(node);
+    /* 批F-3（#402）：实参站到位目标位（N5 args plan construct_hit 退化
+       面）——callee 形态门控镜像 N5（$defer$ 协议调用跳过；member call
+       早退不设、闭包实例 "$callee" 形态走 member 通道自身实参站）。 */
+    clux_type_t *call_ftype =
+        callee && !check_is_real_error(callee) &&
+                clux_type_get_kind(clux_value_get_type(callee)) ==
+                    CLUX_TYPE_FUNC
+            ? clux_value_get_type(callee)
+            : NULL;
+    if (call_ftype && check_is_name_form(callee_node)) {
+      char *cname = check_name_of(allocator, callee_node);
+      if (cname && strncmp(cname, "$defer$", 7) == 0) {
+        call_ftype = NULL; /* N1 defer 退出点协议调用：不设目标位 */
+      }
+      allocator_free(allocator, (void **)&cname);
+    } else {
+      call_ftype = NULL; /* 仅名字形态直调与 N5 退化面同构 */
+    }
     clux_value_t **argv =
         argc ? allocator_alloc(allocator, argc * sizeof(clux_value_t *)) : NULL;
     for (size_t idx = 0; idx < argc; idx++) {
-      argv[idx] = check_expr(sema, call_node_get_arg(node, idx));
+      node_t *arg_node = call_node_get_arg(node, idx);
+      clux_type_t *param = call_ftype && idx < clux_func_param_count(call_ftype)
+                               ? clux_func_get_param(call_ftype, idx)
+                               : NULL;
+      if (param && arg_node &&
+          node_get_kind(arg_node) == CLUX_NODE_EXPR_CONSTRUCT) {
+        sema->construct_slot_target = param;
+      }
+      argv[idx] = check_expr(sema, arg_node);
+      sema->construct_slot_target = NULL; /* 捕获即清——逐实参独立判位 */
     }
     /* 错误全收集后按序传播：callee 先于实参。 */
     clux_value_t *result = NULL;
@@ -4083,7 +4139,38 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
           elem && node_get_kind(elem) == CLUX_NODE_EXPR_CONSTRUCT_FIELD
               ? construct_field_node_get_value(elem)
               : elem;
+      /* 批F-3（#402）：字段槽到位目标位（N5 fields plan construct_hit
+         退化面）——var VALUE 一层构造（in_var_value && slot_target ==
+         type 门控，精确对齐 N5 退化面）的字段值是构造时按字段名查
+         field_type 判位，捕获即清。 */
+      int field_slot = 0;
+      if (in_var_value && slot_target == type && type &&
+          clux_type_is_seal(type) &&
+          clux_type_get_kind(type) == CLUX_TYPE_STRUCT && elem &&
+          node_get_kind(elem) == CLUX_NODE_EXPR_CONSTRUCT_FIELD && value_node &&
+          node_get_kind(value_node) == CLUX_NODE_EXPR_CONSTRUCT) {
+        node_t *fname = construct_field_node_get_name(elem);
+        if (fname) {
+          char *fstr = location_get(node_get_location(fname), allocator);
+          if (fstr) {
+            size_t fcount = clux_struct_field_count(type);
+            for (size_t fidx = 0; fidx < fcount; fidx++) {
+              const clux_struct_field_t *field =
+                  clux_struct_get_field(type, fidx);
+              if (field && field->name && strcmp(field->name, fstr) == 0) {
+                sema->construct_slot_target = field->type;
+                field_slot = 1;
+                break;
+              }
+            }
+            allocator_free(allocator, (void **)&fstr);
+          }
+        }
+      }
       clux_value_t *value = check_expr(sema, value_node);
+      if (field_slot) {
+        sema->construct_slot_target = NULL; /* 捕获即清——逐元素独立判位 */
+      }
       values[idx] = value;
       if (check_is_real_error(value) && !first_error) {
         first_error = value;
@@ -4105,13 +4192,14 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       const char *type_name = clux_type_get_name(type);
       type_name = type_name ? type_name : "<anonymous>";
       size_t field_count = clux_struct_field_count(type);
-      /* 批F-3 到位位置构造：T 带指针 self __init__ 且本构造就是 var 槽
-         的到位目标（同类型表指针相等，EXPR_CONSTRUCT 一层捕获）→ 位置
-         构造放行（N5_LC_INIT unpack 退化面），缺字段循环一并跳过。
-         钩子形参交验后置到 phase_c（裁决三：有钩子必须用钩子）。 */
+      /* 批F-3 到位位置构造（#402 扩三槽）：T 带指针 self __init__ 且本
+         构造是 var/实参/return 槽的到位目标（同类型表指针相等，
+         EXPR_CONSTRUCT 一层捕获）→ 位置构造放行（N5_LC_INIT unpack
+         /construct_hit 退化面），缺字段循环一并跳过。in_var_value 不
+         参与判定（ret/args 槽无 var 上下文），仅保留字段槽 gap 门控
+         职责。钩子形参交验后置到 phase_c（裁决三）。 */
       int init_hooked = check_init_hook_present(type);
-      int positional_ok =
-          init_hooked && in_var_value && slot_target == type;
+      int positional_ok = init_hooked && slot_target == type;
       unsigned char covered[field_count ? field_count : 1];
       memset(covered, 0, sizeof(covered));
       for (size_t idx = 0; idx < elem_count; idx++) {
@@ -4190,8 +4278,11 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
            的异型字段值命中单参 __init__ 隐式构造（N5 fields plan 退化面
            内）免报；其余位置构造不退不放行。 */
         clux_type_t *field_type = clux_struct_get_field(type, midx)->type;
+        /* values[idx] NULL 守卫：匿名构造字段源（form 4）不可静态演算，
+           历史行为即 !value 静默放行（与 var 槽匿名构造同通道）——
+           check_implicit_init_hit 只覆盖名字叶源，构造源不在此放行。 */
         clux_value_t *gap =
-            (in_var_value &&
+            (in_var_value && values[idx] &&
              check_implicit_init_hit(field_type,
                                      clux_value_get_type(values[idx]),
                                      construct_field_node_get_value(elem)))
