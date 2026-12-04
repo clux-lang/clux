@@ -845,7 +845,7 @@ TEST(PassN5GoldenTest, LifecycleInitAndCopyDesugar) {
       "  func __dispose__(self: *Res): void { return; }\n"
       "}\n"
       "func f(n: i32): void {\n"
-      "  var x: Res = .Res{ .v = n };\n"
+      "  var x: Res = .Res{ n };\n"
       "  var y: Res = x;\n"
       "}\n";
   const char *expect = "struct Res {\n"
@@ -919,7 +919,7 @@ TEST(PassN5IdempotentTest, LifecycleDesugarRerunKeepsSameText) {
                     "  func __dispose__(self: *Res): void { return; }\n"
                     "}\n"
                     "func f(n: i32): void {\n"
-                    "  var x: Res = .Res{ .v = n };\n"
+                    "  var x: Res = .Res{ n };\n"
                     "}\n";
   const char *expect = "struct Res {\n"
                        "  v: i32;\n"
@@ -965,7 +965,7 @@ TEST(PassN5GoldenTest, LifecycleArgPassingDesugar) {
                     "  func __dispose__(self: *Res): void { return; }\n"
                     "}\n"
                     "func f(n: i32): void {\n"
-                    "  var x: Res = .Res{ .v = n };\n"
+                    "  var x: Res = .Res{ n };\n"
                     "  g(x);\n"
                     "}\n"
                     "func g(r: Res): void { return; }\n";
@@ -1025,7 +1025,7 @@ TEST(PassN5GoldenTest, LifecycleReturnDesugar) {
       "  func __dispose__(self: *Res): void { return; }\n"
       "}\n"
       "func f(n: i32): Res {\n"
-      "  var x: Res = .Res{ .v = n };\n"
+      "  var x: Res = .Res{ n };\n"
       "  return x;\n"
       "}\n";
   const char *expect = "struct Res {\n"
@@ -1092,7 +1092,7 @@ TEST(PassN5IdempotentTest, LifecycleReturnRerunKeepsSameText) {
       "  func __dispose__(self: *Res): void { return; }\n"
       "}\n"
       "func f(n: i32): Res {\n"
-      "  var x: Res = .Res{ .v = n };\n"
+      "  var x: Res = .Res{ n };\n"
       "  return x;\n"
       "}\n";
   const char *expect = "struct Res {\n"
@@ -1152,7 +1152,7 @@ TEST(PassN5GoldenTest, LifecycleFieldDesugar) {
       "  w: i32;\n"
       "}\n"
       "func f(n: i32): void {\n"
-      "  var x: Res = .Res{ .v = n };\n"
+      "  var x: Res = .Res{ n };\n"
       "  var o: Outer = .Outer{ .r = x, .w = n };\n"
       "}\n";
   const char *expect = "struct Res {\n"
@@ -1251,7 +1251,7 @@ TEST(PassN5IdempotentTest, LifecycleFieldRerunKeepsSameText) {
       "  w: i32;\n"
       "}\n"
       "func f(n: i32): void {\n"
-      "  var x: Res = .Res{ .v = n };\n"
+      "  var x: Res = .Res{ n };\n"
       "  var o: Outer = .Outer{ .r = x, .w = n };\n"
       "}\n";
   const char *expect = "struct Res {\n"
@@ -1294,5 +1294,421 @@ TEST(PassN5IdempotentTest, LifecycleFieldRerunKeepsSameText) {
     SCOPED_TRACE(round);
     golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
   }
+  golden_env_destroy(&env);
+}
+
+/* ---- 生命周期隐式构造退化（§3.15.5 批F-2）：异型源 + 单参 __init__
+        —— 同型 COPY 优先，仅异型名字叶源退化 __init__(self, src)
+        直传（src_ptr=0 不加 .&），$tmp$init$N 中转与 __init_copy__
+        同款结构 ---- */
+
+/* var w: Res = n（n: i32 异型名字叶、Res 有指针 self + 单参 __init__）
+   → var w: Res = undefined; __init__(w.&, n)——源直传不加 .&
+   （区别于 __init_copy__ 的 x.&）。同型 __init_copy__ 存在但不参与
+   （异型源不走 copy 槽）。 */
+TEST(PassN5GoldenTest, LifecycleImplicitInitVarDesugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __init_copy__(self: *Res, src: *Res): void "
+                    "{ return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func f(n: i32): void {\n"
+                    "  var w: Res = n;\n"
+                    "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): void {\n"
+                       "  var w: Res = undefined;\n"
+                       "  $f$2(w.&, n);\n"
+                       "  $dispose$Res(w.&);\n"
+                       "}\n"
+                       "func $f$2(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res, src: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$4(self);\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* g(n)（形参 r: Res、实参 n: i32 异型名字叶）→ var $tmp$init$N:
+   Res = undefined; __init__($tmp.&, n); g($tmp$init$N)——实参槽中转
+   与 __init_copy__ 同款，仅钩子与源包裹不同（源直传）。 */
+TEST(PassN5GoldenTest, LifecycleImplicitInitArgDesugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __init_copy__(self: *Res, src: *Res): void "
+                    "{ return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func f(n: i32): void {\n"
+                    "  g(n);\n"
+                    "}\n"
+                    "func g(r: Res): void { return; }\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "var $f$2: $closure$2 = .$closure$2{$callee = $f$2};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> void;\n"
+                       "}\n"
+                       "struct $closure$2 {\n"
+                       "  $callee: func (*$closure$2, Res) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): void {\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$3($tmp$init$0.&, n);\n"
+                       "  $f$2.$callee($f$2.&, $tmp$init$0);\n"
+                       "  $dispose$Res($tmp$init$0.&);\n"
+                       "}\n"
+                       "func $f$2($env: *$closure$2, r: Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res, src: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$5(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$5(self);\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* return n（返回类型 Res、n: i32 异型名字叶）→ var $tmp$init$N:
+   Res = undefined; __init__($tmp.&, n); return $tmp$init$N——$tmp
+   不入 unwind（所有权随 return 流出）。 */
+TEST(PassN5GoldenTest, LifecycleImplicitInitReturnDesugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src =
+      "struct Res {\n"
+      "  v: i32;\n"
+      "  func __init__(self: *Res, n: i32): void { return; }\n"
+      "  func __init_copy__(self: *Res, src: *Res): void { return; }\n"
+      "  func __dispose__(self: *Res): void { return; }\n"
+      "}\n"
+      "func f(n: i32): Res {\n"
+      "  return n;\n"
+      "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> Res;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): Res {\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$2($tmp$init$0.&, n);\n"
+                       "  return $tmp$init$0;\n"
+                       "}\n"
+                       "func $f$2(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res, src: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* .Outer{ .r = n, .w = n }（字段 r: Res、n: i32 异型名字叶）→
+   先 var $tmp$init$N: Res = undefined; __init__($tmp.&, n);
+   再 .Outer{r = $tmp$init$N, w = n}——字段槽中转同款。 */
+TEST(PassN5GoldenTest, LifecycleImplicitInitFieldDesugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src =
+      "struct Res {\n"
+      "  v: i32;\n"
+      "  func __init__(self: *Res, n: i32): void { return; }\n"
+      "  func __init_copy__(self: *Res, src: *Res): void { return; }\n"
+      "  func __dispose__(self: *Res): void { return; }\n"
+      "}\n"
+      "struct Outer {\n"
+      "  r: Res;\n"
+      "  w: i32;\n"
+      "}\n"
+      "func f(n: i32): void {\n"
+      "  var o: Outer = .Outer{ .r = n, .w = n };\n"
+      "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "struct Outer {\n"
+                       "  r: Res;\n"
+                       "  w: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): void {\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$2($tmp$init$0.&, n);\n"
+                       "  var o: Outer = .Outer{r = $tmp$init$0, w = n};\n"
+                       "  $dispose$Res($tmp$init$0.&);\n"
+                       "  $dispose$Outer(o.&);\n"
+                       "}\n"
+                       "func $f$2(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res, src: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Outer(self: *Outer): void {\n"
+                       "  $dispose$Res(self.r.&);\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$4(self);\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* 优先级（§3.15.5 矩阵第五行）：同型源 x: Res 走 __init_copy__
+   （源加 .&），异型源 n: i32 走单参 __init__（源直传）——同一
+   struct 双钩子并存时按源形态分派，不混用。 */
+TEST(PassN5GoldenTest, LifecycleImplicitInitCopyPriority) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src =
+      "struct Res {\n"
+      "  v: i32;\n"
+      "  func __init__(self: *Res, n: i32): void { return; }\n"
+      "  func __init_copy__(self: *Res, src: *Res): void { return; }\n"
+      "  func __dispose__(self: *Res): void { return; }\n"
+      "}\n"
+      "func f(n: i32, x: Res): void {\n"
+      "  var a: Res = x;\n"
+      "  var b: Res = n;\n"
+      "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32, Res) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32, x: Res): "
+                       "void {\n"
+                       "  var a: Res = undefined;\n"
+                       "  $f$3(a.&, x.&);\n"
+                       "  var b: Res = undefined;\n"
+                       "  $f$2(b.&, n);\n"
+                       "  $dispose$Res(b.&);\n"
+                       "  $dispose$Res(a.&);\n"
+                       "}\n"
+                       "func $f$2(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res, src: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$4(self);\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* 保守面——钩子形状不资格：__init__ 0 非 self 形参（W0）/ 2 非
+   self 形参（W2）/ self 非指针（WV）均不退化。异型源（n: i32）不
+   命中单参 __init__ 谓词即无合法初始化通道——check-1 门禁按
+   safe_cast 通道拒绝（2026-12-04 裁决：memcpy 位拷贝直通只限
+   同型），管线失败并产 cast 诊断；同型直通另见
+   ConservativePassthroughChecksClean。 */
+TEST(PassN5GoldenTest, LifecycleImplicitInitConservativeHookShapes) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct W0 {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *W0): void { return; }\n"
+                    "}\n"
+                    "struct W2 {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *W2, a: i32, b: i32): void "
+                    "{ return; }\n"
+                    "}\n"
+                    "struct WV {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: WV, n: i32): void { return; }\n"
+                    "}\n"
+                    "func f(n: i32): void {\n"
+                    "  var a: W0 = n;\n"
+                    "  var b: W2 = n;\n"
+                    "  var c: WV = n;\n"
+                    "}\n";
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "golden.clux", src);
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr) << "src=" << src;
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
+  node_t *out = pipeline_run_upto(env.sema, ast, 6);
+  EXPECT_EQ(out, nullptr) << "src=" << src;
+  ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  ASSERT_NE(diag, nullptr);
+  EXPECT_TRUE(strstr(string_get_data(diag), "cannot safely cast") != nullptr)
+      << "diag=" << string_get_data(diag);
+  delete_string(&diag);
+  delete_parser(&p); /* 输入树已被 pass 链消耗，不释放 */
+  golden_env_destroy(&env);
+}
+
+/* 保守面——源/形参形态不资格：字面量源（5，i32 vs f64 形参不
+   判等）/ 异型形参源（m: i32）/ 成员访问源（o.w）均不退化，异型
+   不命中谓词无合法初始化通道——check-1 按 safe_cast 通道拒绝
+   （cast 诊断），管线失败。同型源直通见 check 侧
+   ConservativePassthroughChecksClean。 */
+TEST(PassN5GoldenTest, LifecycleImplicitInitConservativeSourceForms) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Wrap {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Wrap, x: f64): void { return; }\n"
+                    "}\n"
+                    "struct Outer {\n"
+                    "  w: i32;\n"
+                    "}\n"
+                    "func f(o: Outer, m: i32): void {\n"
+                    "  var a: Wrap = 5;\n"
+                    "  var b: Wrap = o.w;\n"
+                    "  var c: Wrap = m;\n"
+                    "}\n";
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "golden.clux", src);
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr) << "src=" << src;
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
+  node_t *out = pipeline_run_upto(env.sema, ast, 6);
+  EXPECT_EQ(out, nullptr) << "src=" << src;
+  ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  ASSERT_NE(diag, nullptr);
+  EXPECT_TRUE(strstr(string_get_data(diag), "cannot safely cast") != nullptr)
+      << "diag=" << string_get_data(diag);
+  delete_string(&diag);
+  delete_parser(&p); /* 输入树已被 pass 链消耗，不释放 */
+  golden_env_destroy(&env);
+}
+
+/* 幂等复跑：退化产物 $f$N callee + $tmp$init$N 合成名（$ 前缀豁免），
+   var VALUE=undefined（可退化形态消失），复跑原样。 */
+TEST(PassN5IdempotentTest, LifecycleImplicitInitRerunKeepsSameText) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { return; }\n"
+                    "  func __init_copy__(self: *Res, src: *Res): void "
+                    "{ return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func f(n: i32): void {\n"
+                    "  var w: Res = n;\n"
+                    "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, n: i32): void {\n"
+                       "  var w: Res = undefined;\n"
+                       "  $f$2(w.&, n);\n"
+                       "  $dispose$Res(w.&);\n"
+                       "}\n"
+                       "func $f$2(self: *Res, n: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Res, src: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$4(self);\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* 保守面缺口验收（check ⊄ N5，2026-12-04 复核发现）：字面量源 5 +
+   __init__ 形参类型恰好判等（x: i32）——check-1 的
+   check_implicit_init_hit 只查类型不查源形态（字面量非用户名字叶），
+   N5 退化面包在 n5_is_name_form 内不退化。按「check 放行面严格 ⊆
+   N5 退化面」不变量，此形态无合法初始化通道应报 cast 诊断；当前实现
+   check 放行 + N5 直通，管线静默产出 var w: WL = 5（位拷贝垃圾初始化
+   无诊断）。期望诊断即本测试为红——check1 四放行点补源形态判定
+   （用户名字叶）后转绿。 */
+TEST(PassN5GoldenTest, LifecycleImplicitInitLiteralSourceNotNameLeaf) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct WL {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *WL, x: i32): void { return; }\n"
+                    "}\n"
+                    "func f(): void {\n"
+                    "  var w: WL = 5;\n"
+                    "}\n";
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "golden.clux", src);
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr) << "src=" << src;
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
+  node_t *out = pipeline_run_upto(env.sema, ast, 6);
+  EXPECT_EQ(out, nullptr)
+      << "literal source must not silently pass check-1 (check subset of N5)";
+  ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  ASSERT_NE(diag, nullptr);
+  EXPECT_TRUE(strstr(string_get_data(diag), "cannot safely cast") != nullptr)
+      << "diag=" << string_get_data(diag);
+  delete_string(&diag);
+  delete_parser(&p); /* 输入树已被 pass 链消耗，不释放 */
   golden_env_destroy(&env);
 }

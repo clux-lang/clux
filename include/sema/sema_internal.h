@@ -36,7 +36,16 @@ struct _clux_sema_t {
                           函数体帧内活动（dfa_frames>0），帧进出整体换栈 */
   size_t dfa_frames; /* 函数体帧嵌套层数：>0 时 DFA 消费点生效（模块级
                           语句与预扫描不启用，§8.6 只管函数体局部 var） */
-  vec_t *dfa_marks;         /* size_t 水位标记栈：scope 进出配对截断 entries */
+  vec_t *dfa_marks; /* size_t 水位标记栈：scope 进出配对截断 entries */
+  int construct_in_var_value; /* var VALUE 槽构造上下文（批F-2 字段槽放行）：
+                                 STMT_VAR 检查初值前置 1、检查完清 0；
+                                 CONSTRUCT 分支持第一层捕获后即清——放行面
+                                 精确对齐 N5 fields plan（只退 var VALUE 槽
+                                 一层构造的直接字段，嵌套/其余位置不退）。 */
+  clux_type_t *construct_slot_target; /* 槽位目标类型（批F-3 到位判定）：
+                                         STMT_VAR 检查初值前置=标注类型、
+                                         检查完清 NULL；EXPR_CONSTRUCT 捕获
+                                         即清——位置构造只有第一层可判位。 */
   sema_fixpoint_t fixpoint; /* 不动点表（2.11）：语义期 id/展示名分离的
                                元数据侧，check-1 收尾挂载器写入，N2/N3/N4
                                消费（display 改写），输出期消解。 */
@@ -124,8 +133,8 @@ typedef struct {
   char *base;         /* 泛型名（ctx allocator），rename 匹配键 */
   char *name;         /* 实例名（ctx allocator），如 List$i32 */
   vec_t *param_names; /* char* 按序形参名（无名参数记 NULL） */
-  vec_t *args; /* 拥有：实参深克隆，与形参同序（包槽=聚合 TUPLE 克隆） */
-  node_t *pack_arg; /* 防御保留（恒 NULL）：包槽克隆已入 args */
+  vec_t *args;        /* 拥有：实参深克隆，与形参同序（包槽=聚合 TUPLE 克隆） */
+  node_t *pack_arg;   /* 防御保留（恒 NULL）：包槽克隆已入 args */
   node_t *inst_stmt; /* 借用：固化树中的物化体指针（T12 修④ 按名回填），
                          NULL=回填未命中（防御态，跳过） */
 } sema_instance_body_t;

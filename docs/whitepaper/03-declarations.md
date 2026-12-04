@@ -481,9 +481,9 @@ test "Suite.Name" {
 | `a.x` / `a.m()` / `a.*` 的回退 | `__deref__` / `__const_deref__` | `(self: *T) -> *T2` / `(self: *const T) -> *const T2`；返回值必须可解引用（`*U` 或再带 `__deref__` 的 struct）。双钩子按 const 矩阵选择（见 §3.15.5），语义对标 C++ `operator->`（链式递归推进） |
 | 真实析构的钩子段（自动析构 / `#dispose`） | `__dispose__` | `(self: *T) -> void`（**析构钩子**，不是完整析构：钩子先执行，编译器随后补全字段递归析构；见 §4.17） |
 | `a = b;`（赋值） | `__assign__` | `(self: *T, rhs: *const R) -> void`；**初始化**（`var` / 实参 / 返回值 / 字段）不派发，见 `__init__` |
-| `.T{args}`（构造） | `__init__` | `(self: *T, ...任意参数...) -> void`；有它时禁用具名构造，`.T{args}` = 目标位 `undefined` + init（到位构造，§3.15.5）。**只有恰好一个非 `self` 形参时**，所有初始化位置（`var a: T = x`、实参、返回值、字段初始化）都改写成 `T::__init__(target.&, x)`；**同类型**源走 `__init_copy__` 而非 `__init__`（见下），因此 move-only 的禁止 copy 由 `__init_copy__` 的存在性决定 |
+| `.T{args}`（构造） | `__init__` | `(self: *T, ...任意参数...) -> void`；有它时禁用具名构造，`.T{args}` = 目标位 `undefined` + init（到位构造，§3.15.5）。**只有恰好一个非 `self` 形参时**，所有初始化位置（`var a: T = x`、实参、返回值、字段初始化）都改写成 `T::__init__(target.&, x)`；**同类型**源走 `__init_copy__` 而非 `__init__`（见下） |
 | `x(args)`（调用） | `__call__` | `(self: *T, ...任意形参...) -> R`；形参与返回类型由实现者决定。被调用者类型是带 `__call__` 的 struct 时派发；函数值 / 闭包的调用路径不受影响 |
-| 同类型初始化（`var b: T = a;` / 实参 / 返回值 / 字段） | `__init_copy__` | `(self: *T, src: *T) -> void`；固定签名，形参是**指针**，所以"参数传递 = 构造"不会自递归。初始化位置把源作为**地址**传入（与 `__assign__` 的 rhs 对齐），构造里可以置空源对象 ⇒ move。没有它时同类型初始化按"不可 copy"拒绝 |
+| 同类型初始化（`var b: T = a;` / 实参 / 返回值 / 字段） | `__init_copy__` | `(self: *T, src: *T) -> void`；固定签名，形参是**指针**，所以"参数传递 = 构造"不会自递归。初始化位置把源作为**地址**传入（与 `__assign__` 的 rhs 对齐），构造里可以置空源对象 ⇒ move。没有它时同类型初始化保持 **memcpy 位拷贝**——clux 数据严格兼容 memcpy，copy 指针字段造成的 UAF / double-free 由实现者自己负责；move-only 类型只需提供 `__init_copy__` 并在实现里置空源对象 |
 
 ### 3.15.3 运算符
 
@@ -607,9 +607,12 @@ var mid: []i32 = w[1:3];   // ⇒ w.__slice__(1, 3)
   | 已有值 `x: U`（`U` 非 `T`） | 单参 `__init__(u: U)` | `var a: T = undefined; T::__init__(a.&, x);`（**隐式构造**） |
   | 位兼容转换（§5.7 类型转换） | safe_cast 通道 | 零初始化 + 位模式转换（不经钩子） |
 
-  通道都没有命中 → 编译错误。同类型值初始化没有 `__init_copy__` 按
-  "**不可 copy**"拒绝——double-free 被静态关闭；**move-only 类型**（`Fatal` /
-  `Own`）的实现方式就是只提供 `__init_copy__` 并在实现里置空源对象。
+  通道都没有命中 → **回退 memcpy 位拷贝通道**（零初始化 + 位模式拷贝）。
+  clux 数据严格兼容 `memcpy`：没有 `__init_copy__` 的类型，其同类型初始化按
+  位拷贝直通；copy 指针字段造成的 UAF / double-free 由实现者自己负责，
+  编译器不做静态拦截。**move-only 类型**（`Fatal` / `Own`）的实现方式就是
+  提供 `__init_copy__` 并在实现里置空源对象——钩子一旦存在，位拷贝通道即被
+  钩子接管，move 语义由此达成。
 - **实参传递与返回值同构**：形参本质是函数帧上的临时变量定义。
   `foo(a)`（`a: B`，形参类型 `B`）退化为
   `var $tmp$init$N: B = undefined; B::__init_copy__($tmp$init$N.&, a.&); foo($tmp$init$N);`。
@@ -675,7 +678,8 @@ var mid: []i32 = w[1:3];   // ⇒ w.__slice__(1, 3)
   }
   var a: Fatal[T] = b;   // 合法：__init_copy__ 把 b 置 none（move）
   a = b;                 // 合法：__assign__ 把 b 置 none（move）
-  // 没有 __init_copy__ 时：var a: Fatal[T] = b; 报"不可 copy"
+  // 没有 __init_copy__ 时：var a: Fatal[T] = b; memcpy 位拷贝（指针别名
+  //                              风险由实现者自负——move-only 必须提供钩子）
   ```
 
 ### 3.15.6 限制与诊断

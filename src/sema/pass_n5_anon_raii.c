@@ -129,6 +129,12 @@ typedef struct {
   char *id_name;     /* channel：方法名叶 $f$N 文本 */
   int self_ptr;      /* self 形参类型为指针形态 → self 直传 */
   int src_ptr;       /* __init_copy__ 第二形参指针形态 → 源取 .& */
+  int init_single;   /* __init__ 有非 self 形参（param1 TYPE 槽已记录，
+                        批F-3 裁决三：有钩子必须用钩子，形参个数与匹配
+                        由退化产物的调用交验报错） */
+  node_t *init_param_type; /* __init__ 首个非 self 形参 TYPE 槽（输入树借用，
+                              plan 时惰性求值——scan 期类型面未定型，任意
+                              形参个数都记录，$tmp:U 中转标注用） */
 } n5_hook_t;
 
 /* 匿名构造条目（预扫描收集，输入树借用）。 */
@@ -570,6 +576,22 @@ n5_find_hook(n5_env_t *env, const char *struct_name, const char *method) {
     }
   }
   return NULL;
+}
+
+/* 隐式构造匹配（§3.15.5，批F-3 裁决三统一钩子协议：有钩子必须用
+   钩子）：名字形态源 x: U，T 有指针 self 的 __init__ 即命中退化；形参
+   个数与类型匹配不是此处的特判，而是退化为 T::__init__(a.&, x) 调用后
+   由 phase_c 调用交验报错（"function expects N arguments, got M" /
+   "function argument 1 requires type ..."）。值 self 钩子维持非合法
+   形态（不退化）。无 __init__ 的类型不命中 → memcpy 默认通道。 */
+static n5_hook_t *n5_implicit_init_hook(n5_env_t *env,
+                                        const char *struct_name,
+                                        clux_type_t *src) {
+  if (!struct_name || !src) {
+    return NULL;
+  }
+  n5_hook_t *hook = n5_find_hook(env, struct_name, "__init__");
+  return hook && hook->self_ptr ? hook : NULL;
 }
 
 /* disposable 谓词（§4.17.1，dispose.c 同构）：限定包裹走 kind_unwrap，
@@ -1175,6 +1197,22 @@ static int n5_scan_hooks(n5_env_t *env, node_t *program) {
       hook->src_ptr = strcmp(tail, "__init_copy__") == 0
                           ? n5_param_is_ptr(env, decl, 1)
                           : 0;
+      hook->init_single = 0;
+      hook->init_param_type = NULL;
+      if (strcmp(tail, "__init__") == 0) {
+        /* 隐式构造资格（§3.15.5，批F-3 裁决三）：有非 self 形参即记录
+           首个 TYPE 槽（输入树借用，plan 时惰性求值）——退化本身不再
+           以形参个数/类型为前提，$tmp:U 中转标注按 param1 取。 */
+        node_t *params = func_decl_node_get_params(decl);
+        if (params && func_params_node_get_param_count(params) >= 2) {
+          node_t *param = func_params_node_get_param(params, 1);
+          node_t *ptype = param ? func_param_node_get_type(param) : NULL;
+          if (ptype) {
+            hook->init_single = 1;
+            hook->init_param_type = ptype;
+          }
+        }
+      }
       if (!vec_push(env->hooks, hook)) {
         allocator_free(env->channel, (void **)&hook->struct_name);
         allocator_free(env->channel, (void **)&hook->method);
@@ -2194,19 +2232,38 @@ typedef enum {
   N5_LC_NONE = 0,
   N5_LC_INIT, /* 同型构造 + __init__ → 到位构造 */
   N5_LC_COPY, /* 同型已有值 + __init_copy__ → 复制构造 */
+  N5_LC_INIT_SINGLE, /* 异型已有值 + __init__ → 隐式构造 */
+  N5_LC_INIT_ARG, /* 匿名/异型构造源 + 带 param1 的 __init__ → $tmp:U
+                     中转（批F-3 裁决一/三：V→U 兼容经 var 初始化
+                     safe_cast 通道，钩子实参靠 $tmp 与 U 严格判等） */
 } n5_lc_kind_t;
 
 typedef struct {
   n5_lc_kind_t kind;
   n5_hook_t *hook; /* __init__ / __init_copy__（指针 self） */
+  clux_type_t *param_type; /* INIT_ARG：__init__ param1 实例化类型
+                              （中转 var 标注，引擎类型借用）；其余
+                              kind 未用 */
 } n5_lc_plan_t;
 
 /* 退化规划：STMT_VAR 定义槽形态 → 退化方案（N5_LC_NONE = 不退化）。 */
 static void n5_lc_plan(n5_env_t *env, node_t *stmt, n5_lc_plan_t *plan) {
   plan->kind = N5_LC_NONE;
   plan->hook = NULL;
+  plan->param_type = NULL;
   node_t *value = stmt_var_node_get_value(stmt);
   if (!value) {
+    return;
+  }
+  /* 合成名豁免（单遍封口幂等，批F-3）：$tmp$init$N 等中转变量复跑
+     不再退化——退化产物以用户名为实参的形态已消失，此处豁免保证
+     重复扫描稳定。 */
+  char *stmt_text = n5_leaf_text(env, stmt_var_node_get_name(stmt));
+  int synth_named = stmt_text && stmt_text[0] == '$';
+  if (stmt_text) {
+    allocator_free(env->channel, (void **)&stmt_text);
+  }
+  if (synth_named) {
     return;
   }
   clux_type_t *type = n5_type_eval(env, stmt_var_node_get_type(stmt));
@@ -2217,30 +2274,51 @@ static void n5_lc_plan(n5_env_t *env, node_t *stmt, n5_lc_plan_t *plan) {
   if (!struct_name) {
     return;
   }
-  if (node_get_kind(value) == CLUX_NODE_EXPR_CONSTRUCT &&
-      node_get_child(value, CLUX_EXPR_CONSTRUCT_TYPE)) {
-    /* 同型构造：构造 base 类型 == 目标类型（引擎类型指针相等）。 */
-    clux_type_t *base =
-        n5_type_eval(env, node_get_child(value, CLUX_EXPR_CONSTRUCT_TYPE));
-    if (base != type) {
+  if (node_get_kind(value) == CLUX_NODE_EXPR_CONSTRUCT) {
+    node_t *type_slot = node_get_child(value, CLUX_EXPR_CONSTRUCT_TYPE);
+    if (type_slot) {
+      /* 同型构造：构造 base 类型 == 目标类型（引擎类型指针相等）。 */
+      clux_type_t *base = n5_type_eval(env, type_slot);
+      if (base != type) {
+        return;
+      }
+      n5_hook_t *hook = n5_find_hook(env, struct_name, "__init__");
+      if (hook && hook->self_ptr) {
+        plan->kind = N5_LC_INIT;
+        plan->hook = hook;
+      }
       return;
     }
+    /* 匿名构造源（TYPE 槽 NULL，克隆期回填 nonamed$N）与异型构造源
+       （base != type）：T 有指针 self 且带 param1 的 __init__ →
+       $tmp:U 中转退化（批F-3 裁决一/三）。param1 缺失（0 非 self
+       形参）不退化——无值可传，交给检查通道报错。 */
     n5_hook_t *hook = n5_find_hook(env, struct_name, "__init__");
-    if (hook && hook->self_ptr) {
-      plan->kind = N5_LC_INIT;
-      plan->hook = hook;
+    if (hook && hook->self_ptr && hook->init_param_type) {
+      clux_type_t *ptype = n5_type_eval(env, hook->init_param_type);
+      if (ptype) {
+        plan->kind = N5_LC_INIT_ARG;
+        plan->hook = hook;
+        plan->param_type = ptype;
+      }
     }
     return;
   }
   if (n5_is_name_form(value)) {
-    n5_hook_t *hook = n5_find_hook(env, struct_name, "__init_copy__");
-    if (!hook || !hook->self_ptr) {
-      return;
-    }
-    /* 源值类型可重放且同为 T（binds/scope 查无名 → 保守不退化）。 */
+    /* 源值类型可重放（binds/scope 查无名 → 保守不退化）。 */
     clux_type_t *src = n5_expr_type(env, value);
     if (src == type) {
-      plan->kind = N5_LC_COPY;
+      n5_hook_t *hook = n5_find_hook(env, struct_name, "__init_copy__");
+      if (hook && hook->self_ptr) {
+        plan->kind = N5_LC_COPY;
+        plan->hook = hook;
+      }
+      return;
+    }
+    /* 隐式构造（§3.15.5 矩阵：已有值 x: U）→ 到位构造，源直传。 */
+    n5_hook_t *hook = n5_implicit_init_hook(env, struct_name, src);
+    if (hook) {
+      plan->kind = N5_LC_INIT_SINGLE;
       plan->hook = hook;
     }
   }
@@ -2276,6 +2354,7 @@ static int n5_set_text_loc(n5_env_t *env,
 }
 
 static int n5_lc_emit(n5_env_t *env,
+                      node_t *out,
                       node_t *clone,
                       const n5_lc_plan_t *plan,
                       node_t **call_out) {
@@ -2305,7 +2384,66 @@ static int n5_lc_emit(n5_env_t *env,
   n5_synth_loc(call, loc);
   call_node_set_callee(call, callee);
   call_node_add_arg(call, self_arg);
-  if (plan->kind == N5_LC_INIT) {
+  if (plan->kind == N5_LC_INIT_ARG) {
+    /* 匿名/异型构造源 → $tmp:U 中转（批F-3 裁决一/三）：
+         var $tmp$init$N: U = <构造>;   ← 构造自克隆 var 移入，V→U
+                                          兼容经 var 初始化 safe_cast 通道
+         var a: T = undefined;          ← 公共尾部统一置位
+         T::__init__(a.&, $tmp$init$N); ← $tmp 与形参 U 严格判等
+       $tmp 活到块尾：binds 登记 + disposable 时 unwind 入栈（与实参
+       槽中转同款）。 */
+    char buf[32];
+    int written =
+        snprintf(buf, sizeof(buf), "$tmp$init$%zu", env->init_counter);
+    if (written <= 0 || (size_t)written >= sizeof(buf)) {
+      return 0;
+    }
+    env->init_counter++;
+    node_t *tvar = create_stmt_var_node(env->facade);
+    node_t *tkw = tvar ? n5_symbol(env, "var", loc) : NULL;
+    node_t *tname = tkw ? n5_ident(env, buf, loc) : NULL;
+    node_t *ttype = tname ? n5_render_type(env, plan->param_type, loc) : NULL;
+    if (!tvar || !tkw || !tname || !ttype) {
+      return 0;
+    }
+    n5_synth_loc(tvar, loc);
+    stmt_var_node_set_keyword(tvar, tkw);
+    stmt_var_node_set_name(tvar, tname);
+    stmt_var_node_set_type(tvar, ttype);
+    stmt_var_node_set_value(tvar, cval); /* 构造移动（arena 所有权） */
+    stmt_var_node_set_export(tvar, NULL);
+    stmt_var_node_set_comptime(tvar, NULL);
+    node_add_child(out, tvar);
+    node_t *src_ref = n5_ident(env, buf, loc);
+    if (!src_ref) {
+      return 0;
+    }
+    call_node_add_arg(call, src_ref);
+    if (!n5_bind_push(env, buf, plan->param_type)) {
+      return 0;
+    }
+    if (n5_type_needs_dispose(env, plan->param_type)) {
+      n5_ref_t *ref = allocator_alloc(env->channel, sizeof(n5_ref_t));
+      char *ref_name =
+          ref ? allocator_alloc(env->channel, (size_t)written + 1) : NULL;
+      if (!ref || !ref_name) {
+        allocator_free(env->channel, (void **)&ref_name);
+        allocator_free(env->channel, (void **)&ref);
+        return 0;
+      }
+      memcpy(ref_name, buf, (size_t)written + 1);
+      ref->is_defer = 0;
+      ref->type = plan->param_type;
+      ref->loc = loc;
+      ref->name = ref_name;
+      ref->callee = n5_dispose_register(env, plan->param_type, loc);
+      if (!ref->callee || !vec_push(env->stack, ref)) {
+        allocator_free(env->channel, (void **)&ref->name);
+        allocator_free(env->channel, (void **)&ref);
+        return 0;
+      }
+    }
+  } else if (plan->kind == N5_LC_INIT) {
     size_t count = construct_node_get_elem_count(cval);
     for (size_t idx = 0; idx < count; idx++) {
       node_t *elem = construct_node_get_elem(cval, idx);
@@ -2319,7 +2457,8 @@ static int n5_lc_emit(n5_env_t *env,
       call_node_add_arg(call, arg);
     }
   } else {
-    /* 复制构造：源值名字叶直取（src 指针形态 → .& 包裹）。 */
+    /* 复制构造（__init_copy__）源按 src 形态 .& 包裹；隐式构造
+       （单参 __init__）源直传（形参指针形态时源本就是指针类型）。 */
     if (!cval) {
       return 0;
     }
@@ -2371,10 +2510,12 @@ static void n5_lc_args_plan_free(n5_env_t *env, n5_lc_args_plan_t *plan) {
   plan->count = 0;
 }
 
-/* 实参命中判定（纯查询）：实参为用户名字叶 + 对应形参类型为 struct T
-   且 T 有指针 self 的 __init_copy__ + 实参树上类型重放同型。实参与
-   形参下标天然对齐：闭包形态声明含 $env（param 0）与 call 实参 0
-   （env 借用）一一对应，直调形态无 env 亦对齐——不做偏移扣减。 */
+/* 实参命中判定（纯查询）：实参为用户名字叶 + 对应形参类型为 struct T。
+   返回命中形态：0 = 不命中；1 = 复制构造（T 有指针 self 的
+   __init_copy__ + 实参树上类型重放同型）；2 = 隐式构造（异型源与 T 的
+   单参 __init__ 形参判等，§3.15.5）。实参与形参下标天然对齐：闭包
+   形态声明含 $env（param 0）与 call 实参 0（env 借用）一一对应，
+   直调形态无 env 亦对齐——不做偏移扣减。 */
 static int n5_lc_arg_hit_check(n5_env_t *env,
                                node_t *call,
                                n5_func_t *fn,
@@ -2398,12 +2539,13 @@ static int n5_lc_arg_hit_check(n5_env_t *env,
     return 0;
   }
   const char *struct_name = clux_type_get_name(type);
-  n5_hook_t *hook =
-      struct_name ? n5_find_hook(env, struct_name, "__init_copy__") : NULL;
-  if (!hook || !hook->self_ptr) {
-    return 0;
+  clux_type_t *src = n5_expr_type(env, arg);
+  if (src == type) {
+    n5_hook_t *hook =
+        struct_name ? n5_find_hook(env, struct_name, "__init_copy__") : NULL;
+    return hook && hook->self_ptr ? 1 : 0;
   }
-  return n5_expr_type(env, arg) == type;
+  return n5_implicit_init_hook(env, struct_name, src) ? 2 : 0;
 }
 
 /* 退化规划：STMT_EXPR(EXPR_CALL) → 命中实参集合（count 0 = 不退化；
@@ -2472,8 +2614,15 @@ n5_lc_args_plan(n5_env_t *env, node_t *stmt, n5_lc_args_plan_t *plan) {
       plan->count++;
     }
   }
-  /* 命中条目的 type/hook 复查填充（判定纯查询，两轮一致）。 */
+  /* 命中条目的 type/hook 复查填充（判定纯查询，两轮一致）。按命中形态
+     填对应钩子：1 = __init_copy__（同型 copy），2 = __init__（异型隐式
+     构造，源直传——src_ptr 恒 0）。 */
   for (size_t idx = 0; idx < plan->count; idx++) {
+    int form = n5_lc_arg_hit_check(env, call, fn, plan->hits[idx].arg_idx);
+    if (form == 0) {
+      n5_lc_args_plan_free(env, plan); /* 判定与填充应一致，防御 */
+      return;
+    }
     node_t *param =
         func_params_node_get_param(fn->params, plan->hits[idx].arg_idx);
     node_t *ptype = param ? func_param_node_get_type(param) : NULL;
@@ -2481,7 +2630,8 @@ n5_lc_args_plan(n5_env_t *env, node_t *stmt, n5_lc_args_plan_t *plan) {
     plan->hits[idx].type = type;
     plan->hits[idx].hook =
         type && clux_type_get_name(type)
-            ? n5_find_hook(env, clux_type_get_name(type), "__init_copy__")
+            ? n5_find_hook(env, clux_type_get_name(type),
+                           form == 1 ? "__init_copy__" : "__init__")
             : NULL;
     if (!plan->hits[idx].type || !plan->hits[idx].hook) {
       n5_lc_args_plan_free(env, plan); /* 判定与填充应一致，防御 */
@@ -2553,7 +2703,8 @@ static int n5_lc_args_emit(n5_env_t *env,
     stmt_var_node_set_export(var, NULL);
     stmt_var_node_set_comptime(var, NULL);
     node_add_child(out, var);
-    /* T::__init_copy__($tmp.&, <原实参>[.&])（原实参自克隆树移入） */
+    /* T::<生命周期钩子>($tmp.&, <原实参>[.&])（原实参自克隆树移入）：
+       __init_copy__ 时 src 按 .& 包裹；单参 __init__（隐式构造）直传。 */
     node_t *callee = n5_ident(env, hit->hook->id_name, loc);
     node_t *self_base = callee ? n5_ident(env, buf, loc) : NULL;
     node_t *self_arg = self_base ? n5_wrap_postfix(env, self_base, ".&") : NULL;
@@ -2626,12 +2777,13 @@ static int n5_lc_args_emit(n5_env_t *env,
 
 typedef struct {
   clux_type_t *type; /* 返回类型（引擎类型借用） */
-  n5_hook_t *hook;   /* __init_copy__ 钩子（指针 self） */
+  n5_hook_t *hook;   /* 命中钩子：__init_copy__（同型）/ __init__（隐式） */
 } n5_lc_ret_plan_t;
 
 /* 退化规划（纯查询）：STMT_RETURN 值为用户名字叶 + 当前函数 RETURN
-   槽类型为 struct T 且 T 有指针 self 的 __init_copy__ + 值树上类型
-   重放同型。cur_ret_expr 由 n5_clone 函数边界配对维护。 */
+   槽类型为 struct T。命中形态与实参槽同款（§3.15.5）：同型 → T 的
+   __init_copy__；异型 → 单参 __init__ 隐式构造。cur_ret_expr 由
+   n5_clone 函数边界配对维护。 */
 static void
 n5_lc_ret_plan(n5_env_t *env, node_t *stmt, n5_lc_ret_plan_t *plan) {
   plan->type = NULL;
@@ -2657,14 +2809,20 @@ n5_lc_ret_plan(n5_env_t *env, node_t *stmt, n5_lc_ret_plan_t *plan) {
     return;
   }
   const char *struct_name = clux_type_get_name(type);
-  n5_hook_t *hook =
-      struct_name ? n5_find_hook(env, struct_name, "__init_copy__") : NULL;
-  if (!hook || !hook->self_ptr) {
+  clux_type_t *src = n5_expr_type(env, value);
+  if (src == type) {
+    n5_hook_t *hook =
+        struct_name ? n5_find_hook(env, struct_name, "__init_copy__") : NULL;
+    if (hook && hook->self_ptr) {
+      plan->type = type;
+      plan->hook = hook;
+    }
     return;
   }
-  if (n5_expr_type(env, value) == type) {
+  n5_hook_t *init = n5_implicit_init_hook(env, struct_name, src);
+  if (init) {
     plan->type = type;
-    plan->hook = hook;
+    plan->hook = init;
   }
 }
 
@@ -2749,7 +2907,7 @@ static int n5_lc_ret_emit(n5_env_t *env,
 typedef struct {
   size_t elem_idx;   /* CONSTRUCT 构造元素下标 */
   clux_type_t *type; /* 字段类型（引擎类型借用） */
-  n5_hook_t *hook;   /* __init_copy__ 钩子（指针 self） */
+  n5_hook_t *hook;   /* 命中钩子：__init_copy__（同型）/ __init__（隐式） */
 } n5_lc_field_hit_t;
 
 typedef struct {
@@ -2766,8 +2924,10 @@ static void n5_lc_fields_plan_free(n5_env_t *env, n5_lc_fields_plan_t *plan) {
 }
 
 /* 字段命中判定（纯查询）：构造元素为 CONSTRUCT_FIELD + 字段名经
-   base 类型字段表查得类型 U + U 为 struct 且有指针 self 的
-   __init_copy__ + 值为用户名字叶且树上类型重放 == U。 */
+   base 类型字段表查得类型 U（struct）+ 值为用户名字叶。返回命中形态
+   （与实参槽同款，§3.15.5）：0 = 不命中；1 = 复制构造（U 有指针 self
+   的 __init_copy__ + 值树上类型重放同型）；2 = 隐式构造（异型源与 U
+   的单参 __init__ 形参判等）。 */
 static int
 n5_lc_field_hit_check(n5_env_t *env, clux_type_t *base, node_t *elem) {
   if (!elem || node_get_kind(elem) != CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
@@ -2803,12 +2963,13 @@ n5_lc_field_hit_check(n5_env_t *env, clux_type_t *base, node_t *elem) {
     return 0;
   }
   const char *struct_name = clux_type_get_name(field_type);
-  n5_hook_t *hook =
-      struct_name ? n5_find_hook(env, struct_name, "__init_copy__") : NULL;
-  if (!hook || !hook->self_ptr) {
-    return 0;
+  clux_type_t *src = n5_expr_type(env, value);
+  if (src == field_type) {
+    n5_hook_t *hook =
+        struct_name ? n5_find_hook(env, struct_name, "__init_copy__") : NULL;
+    return hook && hook->self_ptr ? 1 : 0;
   }
-  return n5_expr_type(env, value) == field_type;
+  return n5_implicit_init_hook(env, struct_name, src) ? 2 : 0;
 }
 
 /* 退化规划：STMT_VAR VALUE 为带 TYPE 槽的同型构造（base == var
@@ -2846,7 +3007,8 @@ n5_lc_fields_plan(n5_env_t *env, node_t *stmt, n5_lc_fields_plan_t *plan) {
   }
   for (size_t idx = 0; idx < elem_count; idx++) {
     node_t *elem = construct_node_get_elem(value, idx);
-    if (!n5_lc_field_hit_check(env, base, elem)) {
+    int form = n5_lc_field_hit_check(env, base, elem);
+    if (form == 0) {
       continue;
     }
     /* 命中条目的 type/hook 复查填充（判定纯查询，两轮一致）。 */
@@ -2870,7 +3032,7 @@ n5_lc_fields_plan(n5_env_t *env, node_t *stmt, n5_lc_fields_plan_t *plan) {
         plan->hits[plan->count].type
             ? n5_find_hook(env,
                            clux_type_get_name(plan->hits[plan->count].type),
-                           "__init_copy__")
+                           form == 1 ? "__init_copy__" : "__init__")
             : NULL;
     if (!plan->hits[plan->count].type || !plan->hits[plan->count].hook) {
       n5_lc_fields_plan_free(env, plan); /* 判定与填充应一致，防御 */
@@ -3158,7 +3320,7 @@ static int n5_process_stmt_children(n5_env_t *env,
           goto done;
         }
         node_t *lc_call = NULL;
-        if (!n5_lc_emit(env, clone, &lc, &lc_call)) {
+        if (!n5_lc_emit(env, out, clone, &lc, &lc_call)) {
           result = 0;
           goto done;
         }

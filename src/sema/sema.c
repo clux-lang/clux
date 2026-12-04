@@ -37,6 +37,8 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->type_results = create_vec(allocator);
   sema->final_tree = NULL; /* pipeline_run 成功后由 final_arena 持有 */
   sema->return_type = NULL;
+  sema->construct_in_var_value = 0; /* check-1 按槽位置位/清零（批F-2） */
+  sema->construct_slot_target = NULL; /* 批F-3 到位判定：捕获即清 */
   sema->dfa_entries = create_vec(allocator);
   sema->dfa_marks = create_vec(allocator);
   sema->dfa_frames = 0;

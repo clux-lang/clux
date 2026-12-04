@@ -27116,3 +27116,122 @@ TEST_F(ExecLiteralTest, MagicLenNonUsizeHookRejected) {
   delete_node(&node);
   delete_node(&decl);
 }
+
+/* ---- 生命周期隐式构造退化产物（§3.15.5 批F-2）运行期形态复刻 ---- */
+
+/* 场景: N5 退化产物 var w: WI1 = undefined; wi_init(w.&, wis) 的运行期
+        形态——self: *WI1 指针形参接受 TDZ struct 变量的后缀 .&（
+        §3.15.5a 运行期取址豁免 + TDZ 随取址清除），源名字叶直传（单参
+        __init__ src_ptr=0，不加 .&）；钩子体副作用经模块级 sink 观测
+        （exec 赋值目标仅支持 name 形态，字段写暂无 exec 通道）
+   预期: 调用后 sink 读回 42（n * 2 证钩子体已执行）；wiw 的 TDZ 已被
+         首参 .& 清除——identifier 读取放行且产 wiw 本身（非 error） */
+TEST_F(ExecLiteralTest, LifecycleImplicitInitHookBodyExecutes) {
+  /* struct WI1 { v: i32 } */
+  node_t *members = create_struct_members_node(a);
+  struct_members_node_add_member(
+      members,
+      make_field_member_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *decl = make_struct_decl_of(a, "WI1", NULL, members);
+  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+
+  /* 模块级 sink（钩子副作用观测） */
+  clux_value_t *sink = clux_context_create_i32(ctx, 0, "wii_sink", NULL);
+  ASSERT_NE(sink, nullptr);
+
+  /* 自由函数 wi_init(self: *WI1, n: i32): void { wii_sink = n * 2;
+     return; }——提升后的 __init__ 静态调用形态 */
+  node_t *params = create_func_params_node(a);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
+          make_type_ptr_to(a, "WI1", false)));
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "n"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *body = create_stmt_block_node(a);
+  node_t *write = create_assign_node(a);
+  assign_node_set_left(
+      write, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wii_sink"));
+  assign_node_set_symbol(write, make_static_node_of(a, CLUX_NODE_SYMBOL, "="));
+  assign_node_set_value(
+      write,
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "n"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, "*"),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "2")));
+  stmt_block_node_add_stmt(body, make_stmt_expr_of(a, write));
+  /* void 体仍需显式 return;（exec 的 missing-return 检查不区分 rtype） */
+  stmt_block_node_add_stmt(body, create_stmt_return_node(a));
+  node_t *init_decl = make_func_decl_of(
+      a,
+      NULL,
+      NULL,
+      params,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi_init"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "void"),
+      body);
+  clux_value_t *init_fn = exec_expr_func_decl(ctx, init_decl);
+  ASSERT_NE(init_fn, nullptr);
+  ASSERT_FALSE(clux_value_is_error(init_fn)) << error_message_of(init_fn);
+  /* exec_expr_func_decl 已按名登记进作用域（lookup 可达，无需再
+     declare_value——重复声明会被拒） */
+  EXPECT_EQ(clux_context_lookup(ctx, "wi_init", NULL), init_fn);
+
+  /* TDZ 目标位：var wiw: WI1 = undefined */
+  node_t *tdz_decl = make_stmt_var("wiw",
+                                   CLUX_NODE_LITERAL_IDENTIFIER,
+                                   "WI1",
+                                   CLUX_NODE_LITERAL_UNDEFINED,
+                                   kUndefinedText);
+  clux_value_t *wiw = exec_stmt_var(ctx, tdz_decl);
+  ASSERT_NE(wiw, nullptr);
+  ASSERT_TRUE(clux_value_is_tdz(wiw));
+  delete_node(&tdz_decl);
+
+  /* 源：i32 名字叶 wis = 21 */
+  clux_value_t *wis = clux_context_create_i32(ctx, 21, "wis", NULL);
+  ASSERT_NE(wis, nullptr);
+
+  /* 退化产物调用：wi_init(wiw.&, wis)——首参取址豁免 TDZ，源直传
+     （NULL 是帧出口对裸 return; 的 void 协议产物，按成功处理） */
+  node_t *args[2] = {
+      make_binary_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wiw"),
+          make_static_node_of(a, CLUX_NODE_SYMBOL, ".&"),
+          NULL),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wis")};
+  node_t *call = make_call_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wi_init"),
+      2,
+      args);
+  clux_value_t *call_result = exec_expr_call(ctx, call);
+  ASSERT_TRUE(call_result == nullptr || !clux_value_is_error(call_result))
+      << (call_result ? error_message_of(call_result)
+                      : "void frame exit produced NULL");
+
+  /* 钩子体已执行（sink = 21 * 2）；TDZ 已被取址清除 */
+  EXPECT_EQ(read_i32(sink), 42)
+      << "hook body (n * 2) proves the implicit-init call ran";
+  EXPECT_FALSE(clux_value_is_tdz(wiw))
+      << "address-of in the init call must clear TDZ";
+  node_t *read = make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "wiw");
+  clux_value_t *after = exec_operand(ctx, read);
+  ASSERT_NE(after, nullptr);
+  EXPECT_FALSE(clux_value_is_error(after)) << error_message_of(after);
+  EXPECT_EQ(after, wiw);
+  delete_node(&read);
+  delete_node(&call);
+  delete_node(&init_decl);
+  delete_node(&decl);
+}

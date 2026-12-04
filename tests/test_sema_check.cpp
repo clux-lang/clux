@@ -2350,7 +2350,7 @@ TEST(SemaCheckTest, LifecycleHookFieldReadBeforeAssign) {
                            "  }\n"
                            "}\n"
                            "func main(): void {\n"
-                           "  var x: Res = .Res{ .v = 0, .w = 0 };\n"
+                           "  var x: Res = .Res{};\n"
                            "  return;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -2381,7 +2381,7 @@ TEST(SemaCheckTest, LifecycleHookFieldExitCheck) {
                            "  func __dispose__(self: *Res): void { return; }\n"
                            "}\n"
                            "func main(): void {\n"
-                           "  var x: Res = .Res{ .v = 0, .w = 0 };\n"
+                           "  var x: Res = .Res{};\n"
                            "  return;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -2412,7 +2412,7 @@ TEST(SemaCheckTest, LifecycleHookFieldCompoundAssignReads) {
                            "  }\n"
                            "}\n"
                            "func main(): void {\n"
-                           "  var x: Res = .Res{ .v = 0 };\n"
+                           "  var x: Res = .Res{};\n"
                            "  return;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -2446,7 +2446,7 @@ TEST(SemaCheckTest, LifecycleHookProgramChecksClean) {
                  "  func __dispose__(self: *Res): void { return; }\n"
                  "}\n"
                  "func main(): void {\n"
-                 "  var x: Res = .Res{ .v = 1 };\n"
+                 "  var x: Res = .Res{};\n"
                  "  var y: Res = x;\n"
                  "  return;\n"
                  "}\n");
@@ -4227,6 +4227,100 @@ TEST(SemaCheckTest, MagicLenIntArgumentIsReported) {
       0,
       "builtin '#len' requires a slice, array, string, or a struct with "
       "'__len__', got 'i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* ---- 生命周期隐式构造退化（§3.15.5 批F-2）：异型源 + 单参 __init__ ---- */
+
+/* 四槽齐用异型名字叶源（var/实参/返回/字段）全部退化为隐式构造调用
+   后，全管线（N5 退化 + phase_c/check）零诊断——$f$N 钩子调用经
+   fixpoint 尾段 {__init__, __init_copy__} 豁免 TDZ 层1，$tmp$init$N
+   被 $ 前缀豁免，退化产物 check 干净。 */
+TEST(SemaCheckTest, LifecycleImplicitInitProgramChecksClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct Res {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *Res, n: i32): void {\n"
+                           "    self.v = n;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "  func __init_copy__(self: *Res, src: *Res): "
+                           "void {\n"
+                           "    self.v = src.v;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "  func __dispose__(self: *Res): void { "
+                           "return; }\n"
+                           "}\n"
+                           "struct Outer {\n"
+                           "  r: Res;\n"
+                           "  w: i32;\n"
+                           "}\n"
+                           "func g(r: Res): void { return; }\n"
+                           "func f(n: i32): Res {\n"
+                           "  var a: Res = n;\n"
+                           "  g(n);\n"
+                           "  var o: Outer = .Outer{ .r = n, .w = n };\n"
+                           "  return n;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 保守直通面全管线零诊断：钩子形状不资格（0 参/2 参 __init__、值
+   self）时同型源 memcpy 位拷贝直通（2026-12-04 裁决：无 __init_copy__
+   不拒绝）——check 层对直通产物不产诊断。 */
+TEST(SemaCheckTest, LifecycleImplicitInitConservativePassthroughChecksClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct W0 {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *W0): void {\n"
+                           "    self.v = 0;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "struct W2 {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *W2, a: i32, b: i32): "
+                           "void {\n"
+                           "    self.v = a;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "struct WV {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: WV, n: i32): void {\n"
+                           "    self.v = n;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func f(x: W0, y: W2, z: WV): void {\n"
+                           "  var a: W0 = x;\n"
+                           "  var b: W2 = y;\n"
+                           "  var c: WV = z;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
