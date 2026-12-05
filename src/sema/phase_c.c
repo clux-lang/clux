@@ -32,6 +32,8 @@
 #include "parser/node_bitfield_field.h"
 #include "parser/node_builtin.h"
 #include "parser/node_call.h"
+#include "parser/node_class_decl.h"
+#include "parser/node_class_member.h"
 #include "parser/node_construct.h"
 
 #include "parser/node_construct_field.h"
@@ -50,6 +52,7 @@
 #include "parser/node_slice.h"
 #include "parser/node_stmt_assert.h"
 #include "parser/node_stmt_bitfield.h"
+#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_block.h"
 #include "parser/node_stmt_defer.h"
 #include "parser/node_stmt_do_while.h"
@@ -1528,6 +1531,32 @@ static void pc_walk_module_stmt(pc_env_t *env, node_t *stmt) {
     }
     return;
   }
+  case CLUX_NODE_STMT_CLASS: {
+    node_t *decl = stmt_class_node_get_class_decl(stmt);
+    pc_check_decl_name(env, decl ? class_decl_node_get_name(decl) : NULL);
+    if (!decl || class_decl_node_get_generics(decl)) {
+      return;
+    }
+    node_t *members = class_decl_node_get_body(decl);
+    size_t count = members ? class_members_node_get_member_count(members) : 0;
+    for (size_t idx = 0; idx < count; idx++) {
+      node_t *member = class_members_node_get_member(members, idx);
+      if (!member) {
+        continue;
+      }
+      switch (node_get_kind(member)) {
+      case CLUX_NODE_FIELD:
+        pc_walk_type(env, field_node_get_type(member));
+        break;
+      case CLUX_NODE_STMT_VAR:
+        pc_walk_type(env, stmt_var_node_get_type(member));
+        break;
+      default:
+        break; /* 方法/钩子体已由 N4 全局化，防御跳过 */
+      }
+    }
+    return;
+  }
   case CLUX_NODE_STMT_BITFIELD: {
     node_t *decl = stmt_bitfield_node_get_bitfield_decl(stmt);
     pc_check_decl_name(env, decl ? bitfield_decl_node_get_name(decl) : NULL);
@@ -1780,6 +1809,38 @@ static void pc_declare_module(pc_env_t *env, node_t *stmt) {
                    1,
                    PC_CHAN_TYPE,
                    CLUX_NODE_STMT_STRUCT,
+                   has_def ? 0 : 1);
+    }
+    return;
+  }
+  case CLUX_NODE_STMT_CLASS: {
+    node_t *decl = stmt_class_node_get_class_decl(stmt);
+    node_t *name_node = decl ? class_decl_node_get_name(decl) : NULL;
+    const location_t *loc = node_get_location(name_node);
+    const char *text = NULL;
+    size_t len = 0;
+    if (name_node && pc_name_text(loc, &text, &len)) {
+      int has_def = decl && class_decl_node_get_body(decl) ? 1 : 0;
+      pc_bind_t *hit = pc_find(env->module, text, len);
+      if (hit) {
+        pc_dup_or_complete(env,
+                           hit,
+                           PC_CHAN_TYPE,
+                           CLUX_NODE_STMT_CLASS,
+                           has_def,
+                           loc,
+                           text,
+                           len);
+        return;
+      }
+      pc_bind_name(env,
+                   env->module,
+                   text,
+                   len,
+                   1,
+                   1,
+                   PC_CHAN_TYPE,
+                   CLUX_NODE_STMT_CLASS,
                    has_def ? 0 : 1);
     }
     return;

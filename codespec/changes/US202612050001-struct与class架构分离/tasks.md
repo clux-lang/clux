@@ -95,12 +95,31 @@
 
 ### #411 sema 语义期：位置构造改写 `__init__` 调用
 
-- [ ] `.C{1,2}` 语义期改写为 `C.__init__(dst, 1, 2)` 调用形态（实参→形参→字段）
-- [ ] 构造协议错误在改写时诊断：缺参/多参/类型不符按 `__init__` 签名报错（含签名错误文案）
-- [ ] 构造源 class 字段槽字面异型直通拒绝（只允许 `.C{...}` 经 `__init__` 或同类型值经 `__init_copy__`）
-- [ ] struct 不受影响：字段构造两形态原样保留
-- [ ] 验收：delta-spec §5.16.1-2（位置构造合法、签名不符报错）、§5.16.5-4（字面直通报错）、§5.16.8-7
-- 测试：test_sema_check.cpp 构造协议用例组（位置/签名/直通拒绝）——**注意该文件有未提交改动，开工前确认基线**
+- [x] `.C{1,2}` 语义期改写为 `C.__init__(dst, 1, 2)` 调用形态（实参→形参→字段）——dst 物化归 #413 N5 槽位通道（开 class 门禁），本任务落 check 层协议诊断
+- [x] 构造协议错误在改写时诊断：缺参/多参/类型不符按 `__init__` 签名报错（含签名错误文案）
+- [x] 构造源 class 字段槽字面异型直通拒绝（只允许 `.C{...}` 经 `__init__` 或同类型值经 `__init_copy__`）
+- [x] struct 不受影响：字段构造两形态原样保留
+- [x] 验收：delta-spec §5.16.1-2（位置构造合法、签名不符报错）、§5.16.5-4（字面直通报错）、§5.16.8-7
+- 测试：test_sema_check.cpp 构造协议用例组 8 例（Positional/TooFew/TooMany/ArgTypeMismatch/InnerConstruct/SameTypeValue/NamedFields/FieldSlotLiteral）
+
+> **#411 修订注记（2026-12-05 实现落地）**：
+> - 实现落点：check1.c `check_class_init_protocol`——`.C{...}` 构造点按合成 `__init__`
+>   签名交验（pcount-1 期待实参），缺参/多参/类型不符报构造签名诊断；具名元素与
+>   `__init__` 互斥报错后 named_rejected gate 跳过收尾个数检查（避免双报）。
+> - dst 物化改写归 #413 N5 槽位通道（开 class 门禁后落地），本任务收口 check 层协议。
+> - class 字段槽字面异型直通拒绝文案："class field of type 'P' must be initialized by
+>   positional construction 'P{...}' or a same-type value"（§5.16.5-4）。
+> - 连带通道（class 进 exec-1/phase_c 必经基建）：① src/exec/stmt.c `exec_stmt_class`
+>   ——exec-1 CTFE 模块级 class 注册通道（字段类型 exec_operand_type 求值一次定局+
+>   即时 seal；无体前向声明壳静默跳过交检查期声明/定义分离终态，与 struct 的
+>   deferred shell+complete 协议不同）；② phase_a_is_decl_stmt 白名单补 STMT_CLASS；
+>   ③ exec.c 分派表 STMT_CLASS 槽位接线；④ phase_c.c 模块名表补 declare/walk 双 case
+>   （Phase 1 pc_bind_name/pc_dup_or_complete PC_CHAN_TYPE 通道；Phase 2 成员 FIELD/
+>   STMT_VAR 走 pc_walk_type，方法/钩子体 N4 已全局化防御跳过）。
+> - 回归修复：ExecNodeAllKindsDispatch synthetic_skip 补 STMT_CLASS（槽位非 NULL 后
+>   合成空节点走业务分支）；无体壳静默跳过恢复 ForwardDeclShellDropsExtendsSlot
+>   golden 与 RejectsBaseWithoutBody 的 extends 通道首条诊断。
+> - 全量 3146 绿（基线 3138 + 构造协议用例组 8）。
 
 ### #412 check1：可见性诊断 + class 严格相等
 

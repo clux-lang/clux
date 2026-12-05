@@ -893,11 +893,12 @@ TEST_F(ExecLiteralTest, ExecNodeAllKindsDispatch) {
         kind == CLUX_NODE_EXPR_BITFIELD_DECL ||
         kind == CLUX_NODE_STMT_BITFIELD || kind == CLUX_NODE_EXPR_CONSTRUCT ||
         kind == CLUX_NODE_EXPR_BUILTIN || kind == CLUX_NODE_STMT_IF ||
-        kind == CLUX_NODE_STMT_EMPTY || kind == CLUX_NODE_STMT_BREAK ||
-        kind == CLUX_NODE_STMT_CONTINUE || kind == CLUX_NODE_STMT_WHILE ||
-        kind == CLUX_NODE_STMT_DO_WHILE || kind == CLUX_NODE_STMT_FOR ||
-        kind == CLUX_NODE_STMT_FOREACH || kind == CLUX_NODE_STMT_SWITCH ||
-        kind == CLUX_NODE_STMT_DEFER || kind == CLUX_NODE_STMT_COMPTIME_IF ||
+        kind == CLUX_NODE_STMT_CLASS || kind == CLUX_NODE_STMT_EMPTY ||
+        kind == CLUX_NODE_STMT_BREAK || kind == CLUX_NODE_STMT_CONTINUE ||
+        kind == CLUX_NODE_STMT_WHILE || kind == CLUX_NODE_STMT_DO_WHILE ||
+        kind == CLUX_NODE_STMT_FOR || kind == CLUX_NODE_STMT_FOREACH ||
+        kind == CLUX_NODE_STMT_SWITCH || kind == CLUX_NODE_STMT_DEFER ||
+        kind == CLUX_NODE_STMT_COMPTIME_IF ||
         kind == CLUX_NODE_STMT_COMPTIME_FOREACH ||
         kind == CLUX_NODE_STMT_ASSERT || kind == CLUX_NODE_STMT_STATIC_ASSERT;
     if (synthetic_skip) {

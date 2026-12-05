@@ -23,6 +23,7 @@
 #include "core/location.h"
 #include "core/vec.h"
 #include "engine/bitfield.h"
+#include "engine/class.h"
 #include "engine/enum.h"
 #include "engine/error.h"
 #include "engine/ptr.h"
@@ -44,6 +45,8 @@
 #include "parser/node_bitfield_field.h"
 #include "parser/node_builtin.h"
 #include "parser/node_call.h"
+#include "parser/node_class_decl.h"
+#include "parser/node_class_member.h"
 #include "parser/node_construct.h"
 #include "parser/node_construct_field.h"
 #include "parser/node_decorator.h"
@@ -72,6 +75,7 @@
 #include "parser/node_stmt_foreach.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_if.h"
+#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_interface.h"
 #include "parser/node_stmt_return.h"
 #include "parser/node_stmt_static_assert.h"
@@ -838,6 +842,130 @@ static void check_struct_install_methods(clux_sema_t *sema,
   }
 }
 
+/* 非泛型 STMT_CLASS → class 类型（#411）：BODY 是 CLASS_MEMBERS 成员表
+   （CLASS_MEMBER 包装，#406 协议），字段成员 FIELD/STMT_VAR 两形态
+   （与 phase_a ②d 钩子合成的 pa_hook_field_type 两形态一致），方法
+   STMT_FUNC 成员（含 ②d 合成四钩子）。字段表经 context 两阶段 begin
+   构建托管；extends 迁移（②c）与钩子合成（②d）已在 phase_a 展开，
+   此处成员即全量。无体前向声明（body NULL）降级 NULL 占位（前向声明
+   class 的类型登记随后续批次）。 */
+static clux_type_t *check_build_class(clux_sema_t *sema, node_t *stmt) {
+  node_t *decl = stmt_class_node_get_class_decl(stmt);
+  node_t *body = decl ? class_decl_node_get_body(decl) : NULL;
+  if (!decl || !body) {
+    return NULL; /* 无体前向声明：降级占位 */
+  }
+  clux_context_t *ctx = sema->ctx;
+  allocator_t *allocator = clux_context_get_allocator(ctx);
+  char *name = check_name_of(allocator, class_decl_node_get_name(decl));
+  if (!name) {
+    return NULL;
+  }
+  size_t count = class_members_node_get_member_count(body);
+  if (!count) {
+    clux_type_t *empty = clux_context_begin_class_type(ctx, name, NULL, 0);
+    allocator_free(allocator, (void **)&name);
+    return empty; /* 零字段合法 */
+  }
+  clux_struct_field_t *fields =
+      allocator_alloc(allocator, count * sizeof(clux_struct_field_t));
+  size_t filled = 0;
+  int ok = 1;
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *wrapper = class_members_node_get_member(body, idx);
+    node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+    if (!member || (node_get_kind(member) != CLUX_NODE_FIELD &&
+                    node_get_kind(member) != CLUX_NODE_STMT_VAR &&
+                    node_get_kind(member) != CLUX_NODE_STMT_FUNC)) {
+      continue; /* 方法/未知成员不参与字段表 */
+    }
+    if (node_get_kind(member) == CLUX_NODE_STMT_FUNC) {
+      continue; /* 方法随 install 通道 */
+    }
+    char *fname = check_name_of(allocator,
+                                node_get_kind(member) == CLUX_NODE_FIELD
+                                    ? field_node_get_name(member)
+                                    : stmt_var_node_get_name(member));
+    clux_type_t *ftype =
+        check_type_eval(sema,
+                        node_get_kind(member) == CLUX_NODE_FIELD
+                            ? field_node_get_type(member)
+                            : stmt_var_node_get_type(member),
+                        0);
+    if (fname && ftype) {
+      fields[filled].name = fname;
+      fields[filled].type = ftype;
+      filled++;
+    } else {
+      ok = 0;
+      allocator_free(allocator, (void **)&fname);
+    }
+  }
+  clux_type_t *result =
+      ok ? clux_context_begin_class_type(ctx, name, fields, filled) : NULL;
+  for (size_t idx = 0; idx < filled; idx++) {
+    allocator_free(allocator, (void **)&fields[idx].name);
+  }
+  allocator_free(allocator, (void **)&fields);
+  allocator_free(allocator, (void **)&name);
+  return result;
+}
+
+/* class 方法三表安装（#411，与 struct 侧同构）：壳 define 之后调用，
+   STMT_FUNC 成员静默构建签名 + 产 func shadow 值（含 ②d 合成四钩子
+   ——__init__ 天然在方法表中，位置构造签名交验的输入）。泛型方法跳过
+   （随实例化通道）。安装失败静默（只允许一次，重复路径 no-op）。 */
+static void check_class_install_methods(clux_sema_t *sema,
+                                        node_t *stmt,
+                                        clux_type_t *type) {
+  if (!type || clux_type_get_kind(type) != CLUX_TYPE_CLASS) {
+    return;
+  }
+  node_t *decl = stmt_class_node_get_class_decl(stmt);
+  node_t *body = decl ? class_decl_node_get_body(decl) : NULL;
+  if (!body) {
+    return;
+  }
+  size_t count = class_members_node_get_member_count(body);
+  if (!count) {
+    return;
+  }
+  clux_context_t *ctx = sema->ctx;
+  allocator_t *allocator = clux_context_get_allocator(ctx);
+  clux_struct_attr_t attrs[count];
+  const char *methods[count];
+  size_t filled = 0;
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *wrapper = class_members_node_get_member(body, idx);
+    node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+    if (!member || node_get_kind(member) != CLUX_NODE_STMT_FUNC) {
+      continue;
+    }
+    node_t *func_decl = stmt_func_node_get_func_decl(member);
+    node_t *name_node = func_decl ? func_decl_node_get_name(func_decl) : NULL;
+    if (!func_decl || func_decl_node_get_generics(func_decl) || !name_node) {
+      continue; /* 泛型方法/缺名：随实例化通道，不进名单 */
+    }
+    char *mname = location_get(node_get_location(name_node), allocator);
+    clux_type_t *signature = check_func_signature(sema, func_decl, 0);
+    if (!mname || !signature) {
+      allocator_free(allocator, (void **)&mname);
+      continue;
+    }
+    attrs[filled].name = mname;
+    attrs[filled].value = clux_context_create_shadow_value(ctx, signature);
+    methods[filled] = mname;
+    filled++;
+  }
+  if (filled) {
+    (void)clux_context_install_class_tables(
+        ctx, type, attrs, filled, methods, filled);
+  }
+  for (size_t idx = 0; idx < filled; idx++) {
+    allocator_free(allocator, (void **)&attrs[idx].name);
+  }
+}
+
 /* 非泛型 STMT_ENUM → enum 类型。底层缺省 i32，须整数或 str；variant 值
    NULL 按序号、数值叶子按字面量，其余形态（含 str 底层常量）P7 降级。 */
 static clux_type_t *check_build_enum(clux_sema_t *sema, node_t *stmt) {
@@ -1327,6 +1455,27 @@ static void check_module_register(clux_sema_t *sema, node_t *stmt) {
       check_define_type_name(sema, name, type, 0);
       /* 类型名 define 后安装方法名单（签名可解析 struct 自身）。 */
       check_struct_install_methods(sema, stmt, type);
+    }
+    return;
+  }
+  case CLUX_NODE_STMT_CLASS: {
+    /* #411 class 登记通道：泛型走模板；非泛型带体走 build（字段壳 +
+       define）→ install 方法（含 ②d 合成四钩子，__init__ 进方法表供
+       位置构造签名交验）；无体前向声明降级占位（随后续批次）。装饰器
+       eval-only（与 struct 侧同构）。 */
+    node_t *decl = stmt_class_node_get_class_decl(stmt);
+    node_t *name = decl ? class_decl_node_get_name(decl) : NULL;
+    if (decl && class_decl_node_get_generics(decl)) {
+      check_define_template(sema, name, stmt, 0);
+    } else {
+      clux_type_t *type = check_build_class(sema, stmt);
+      for (size_t didx = 0; didx < stmt_class_node_get_decorator_count(stmt);
+           didx++) {
+        check_decorator(sema, stmt_class_node_get_decorator(stmt, didx), NULL);
+      }
+      check_define_type_name(sema, name, type, 0);
+      /* 类型名 define 后安装方法名单（签名可解析 class 自身）。 */
+      check_class_install_methods(sema, stmt, type);
     }
     return;
   }
@@ -1835,6 +1984,136 @@ static int check_init_hook_present(clux_type_t *target) {
     return 0;
   }
   return 1;
+}
+
+/* 构造源 class 字段槽协议判定（#411，§5.16.5-4）：结构化构造源中
+   class 类型字段槽只允许两种来源——内层位置构造 .C{...}（经 __init__
+   协议交验）或同类型值（经 __init_copy__）；字面异型直通报协议错并给
+   指引（§5.16.8-7）。owner 是构造源基准类型（struct）；返回 1=协议
+   覆盖（合法形态放行或协议错已报——调用方跳过 safe_cast gap 防双报），
+   0=非 class 字段槽（走既有通道）。 */
+static int check_class_slot_covered(clux_sema_t *sema,
+                                    clux_type_t *owner,
+                                    node_t *elem,
+                                    clux_value_t *value) {
+  if (!owner || !elem ||
+      node_get_kind(elem) != CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
+    return 0;
+  }
+  node_t *fname = construct_field_node_get_name(elem);
+  if (!fname) {
+    return 0;
+  }
+  clux_context_t *ctx = sema->ctx;
+  allocator_t *allocator = clux_context_get_allocator(ctx);
+  char *fstr = location_get(node_get_location(fname), allocator);
+  const clux_struct_field_t *field =
+      fstr ? clux_struct_find_field(owner, fstr) : NULL;
+  allocator_free(allocator, (void **)&fstr);
+  if (!field || !field->type ||
+      clux_type_get_kind(field->type) != CLUX_TYPE_CLASS) {
+    return 0;
+  }
+  /* 两合法形态：内层位置构造（经 __init__）；同类型值（经
+     __init_copy__）。 */
+  node_t *value_node = construct_field_node_get_value(elem);
+  if (value_node && node_get_kind(value_node) == CLUX_NODE_EXPR_CONSTRUCT) {
+    return 1;
+  }
+  if (value && !check_is_opaque_value(value) &&
+      clux_type_equal(clux_value_get_type(value), field->type)) {
+    return 1;
+  }
+  const char *cname = clux_type_get_name(field->type);
+  clux_context_diag(ctx,
+                    CLUX_DIAG_ERROR,
+                    node_get_location(elem),
+                    "class field of type '%s' must be initialized by "
+                    "positional construction '%s{...}' or a same-type value",
+                    cname ? cname : "<unknown>",
+                    cname ? cname : "<unknown>");
+  return 1;
+}
+
+/* #411：class 位置构造协议交验（§5.16.1-2/§5.16.8-7）——.C{args}
+   语义期按 __init__ 签名报个数/类型错（C.__init__(dst, args) 调用
+   形态物化归 N5 槽位通道，#413 开 class 门禁）。具名元素与 __init__
+   互斥拒绝（与 struct 侧同文案）；不可演算实参不硬报（与
+   check_call_value 同则）；无 __init__ 或签名不可解析降级静默
+   （未装表/签名异常）。self 是 param 0（合成/显式钩子同协议），
+   期待实参个数 = pcount - 1。 */
+static void check_class_init_protocol(clux_sema_t *sema,
+                                      clux_type_t *type,
+                                      node_t *node,
+                                      clux_value_t **values,
+                                      size_t elem_count) {
+  clux_context_t *ctx = sema->ctx;
+  const char *type_name = clux_type_get_name(type);
+  type_name = type_name ? type_name : "<anonymous>";
+  const clux_struct_attr_t *init_attr = clux_class_find_attr(type, "__init__");
+  clux_value_t *fn = init_attr ? init_attr->value : NULL;
+  clux_type_t *sig =
+      fn && !check_is_opaque_value(fn) ? clux_value_get_type(fn) : NULL;
+  int sig_ok = sig && clux_type_get_kind(sig) == CLUX_TYPE_FUNC &&
+               clux_func_param_count(sig) >= 1; /* param 0: self 目标位 */
+  size_t pcount = sig_ok ? clux_func_param_count(sig) : 0;
+  size_t positional = 0;
+  int named_rejected = 0;
+  for (size_t idx = 0; idx < elem_count; idx++) {
+    node_t *elem = construct_node_get_elem(node, idx);
+    if (elem && node_get_kind(elem) == CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
+      if (sig_ok) {
+        /* 具名元素与钩子互斥（与 struct 侧同文案）。 */
+        clux_context_diag(ctx,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(elem),
+                          "cannot construct '%s' with named fields: "
+                          "'__init__' is present",
+                          type_name);
+        named_rejected = 1;
+      }
+      continue;
+    }
+    positional++;
+    if (!sig_ok || positional >= pcount) {
+      continue; /* 超签名的实参归个数控错统一报 */
+    }
+    if (!values[idx] || check_is_opaque_value(values[idx])) {
+      continue; /* 不可演算实参不硬报 */
+    }
+    clux_type_t *ptype = clux_func_get_param(sig, positional);
+    clux_type_t *atype = clux_value_get_type(values[idx]);
+    if (!ptype || clux_type_equal(atype, ptype)) {
+      continue;
+    }
+    clux_value_t *gap = check_safe_cast_gap(sema, values[idx], ptype);
+    if (gap) {
+      const char *pname = clux_type_get_name(ptype);
+      const char *aname = clux_type_get_name(atype);
+      clux_context_diag(ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(elem),
+                        "constructor argument %zu of class '%s' requires "
+                        "type '%s', got '%s'",
+                        positional,
+                        type_name,
+                        pname ? pname : "<unknown>",
+                        aname ? aname : "<unknown>");
+    }
+  }
+  /* 具名元素已单独报互斥错，收尾个数检查跳过（避免双报）。 */
+  if (sig_ok && !named_rejected && positional != pcount - 1) {
+    size_t expect = pcount - 1;
+    clux_context_diag(ctx,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(node),
+                      "constructor of class '%s' expects %zu argument%s, "
+                      "got %zu",
+                      type_name,
+                      expect,
+                      expect == 1 ? "" : "s",
+                      positional);
+  }
 }
 
 /* 条件须 bool（if/while/do-while/for/assert/static assert，与 exec/stmt.c
@@ -4282,6 +4561,14 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
            的异型字段值命中单参 __init__ 隐式构造（N5 fields plan 退化面
            内）免报；其余位置构造不退不放行。 */
         clux_type_t *field_type = clux_struct_get_field(type, midx)->type;
+        /* #411：class 字段槽协议（§5.16.5-4 两合法来源——内层位置构造
+           经 __init__ / 同类型值经 __init_copy__；字面异型直通报协议错
+           并给指引），协议覆盖时跳过 safe_cast gap 防双报。 */
+        if (check_class_slot_covered(sema, type, elem, values[idx])) {
+          allocator_free(allocator, (void **)&name);
+          covered[midx] = 1;
+          continue;
+        }
         /* values[idx] NULL 守卫：匿名构造字段源（form 4）不可静态演算，
            历史行为即 !value 静默放行（与 var 槽匿名构造同通道）——
            check_implicit_init_hit 只覆盖名字叶源，构造源不在此放行。 */
@@ -4310,6 +4597,24 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
                               type_name);
           }
         }
+      }
+    }
+    /* #411：class 位置构造协议（§5.16.1-2）——具名 .C{args} / 匿名
+       var 槽 .{args}（slot_target 捕获）统一按 __init__ 签名交验；
+       匿名 struct 槽逐具名元素过 class 字段槽直通拒绝（§5.16.5-4
+       匿名面）。struct 具名构造不受影响（上块原样保留）。 */
+    if (type && clux_type_is_seal(type) &&
+        clux_type_get_kind(type) == CLUX_TYPE_CLASS) {
+      check_class_init_protocol(sema, type, node, values, elem_count);
+    } else if (!type && slot_target && clux_type_is_seal(slot_target) &&
+               clux_type_get_kind(slot_target) == CLUX_TYPE_CLASS) {
+      check_class_init_protocol(sema, slot_target, node, values, elem_count);
+    } else if (!type && slot_target && clux_type_is_seal(slot_target) &&
+               clux_type_get_kind(slot_target) == CLUX_TYPE_STRUCT &&
+               in_var_value) {
+      for (size_t idx = 0; idx < elem_count; idx++) {
+        (void)check_class_slot_covered(
+            sema, slot_target, construct_node_get_elem(node, idx), values[idx]);
       }
     }
     if (type && clux_type_is_seal(type)) {

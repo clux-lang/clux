@@ -84,7 +84,7 @@ static exec_fn_t g_exec_callbacks[CLUX_NODE_KIND_MAX] = {
     /*CLUX_NODE_STMT_ENUM*/ exec_stmt_enum,
     /*CLUX_NODE_STMT_UNION*/ exec_stmt_union,
     /*CLUX_NODE_STMT_STRUCT*/ exec_stmt_struct,
-    /*CLUX_NODE_STMT_CLASS*/ NULL,
+    /*CLUX_NODE_STMT_CLASS*/ exec_stmt_class,
     /*CLUX_NODE_STMT_BITFIELD*/ exec_stmt_bitfield,
     /*CLUX_NODE_STMT_TEST*/ NULL,
     /*CLUX_NODE_STMT_IMPORT*/ NULL,

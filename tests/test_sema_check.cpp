@@ -4486,3 +4486,223 @@ TEST(SemaCheckTest, LifecycleConstructForm4FieldChecksClean) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* ---- #411：class 位置构造协议（§5.16.1-2/§5.16.5-4/§5.16.8-7） ----
+   .C{args} 语义期按合成 __init__ 签名交验：个数/类型错按构造签名报，
+   具名元素与钩子互斥拒绝；class 字段槽只允许内层位置构造/同类型值，
+   字面异型直通拒绝并给指引。struct 构造两形态不受影响（回归由
+   LifecycleConstruct* 组覆盖）。 */
+
+/* 位置构造按合成 __init__(self: *P, x: i32, y: str) 签名交验通过。 */
+TEST(SemaCheckTest, ClassConstructPositionalSignatureChecksClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "  var y: str;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var p: P = .P{ 1, \"a\" };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 具名元素与 __init__ 互斥拒绝（与 struct 侧同文案）。 */
+TEST(SemaCheckTest, ClassConstructNamedFieldsIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var p: P = .P{ .x = 1 };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "cannot construct 'P' with named fields: '__init__' "
+                    "is present");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 缺参按 __init__ 签名报个数错。 */
+TEST(SemaCheckTest, ClassConstructTooFewArgsIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "  var y: str;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var p: P = .P{ 1 };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "constructor of class 'P' expects 2 arguments, got 1");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 多参按 __init__ 签名报个数错。 */
+TEST(SemaCheckTest, ClassConstructTooManyArgsIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var p: P = .P{ 1, 2 };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "constructor of class 'P' expects 1 argument, got 2");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 实参类型不符按 __init__ 签名报类型错。 */
+TEST(SemaCheckTest, ClassConstructArgTypeMismatchIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "  var y: str;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var p: P = .P{ 1, 2 };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "constructor argument 2 of class 'P' requires type "
+                    "'str', got 'i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* struct 字段槽持有 class 字段：字面异型直通拒绝并给指引
+   （§5.16.5-4/§5.16.8-7）。 */
+TEST(SemaCheckTest, ClassFieldSlotLiteralIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "struct Outer {\n"
+                           "  p: P;\n"
+                           "  w: i32;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var o: Outer = .Outer{ .p = 1, .w = 2 };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "class field of type 'P' must be initialized by "
+                    "positional construction 'P{...}' or a same-type value");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* class 字段槽两合法来源之一：内层位置构造（经 __init__）放行。 */
+TEST(SemaCheckTest, ClassFieldSlotInnerConstructPasses) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "struct Outer {\n"
+                           "  p: P;\n"
+                           "  w: i32;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var o: Outer = .Outer{ .p = .P{ 1 }, .w = 2 };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* class 字段槽两合法来源之二：同类型值（经 __init_copy__）放行。 */
+TEST(SemaCheckTest, ClassFieldSlotSameTypeValuePasses) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "struct Outer {\n"
+                           "  p: P;\n"
+                           "  w: i32;\n"
+                           "}\n"
+                           "func f(q: P): void {\n"
+                           "  var o: Outer = .Outer{ .p = q, .w = 2 };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

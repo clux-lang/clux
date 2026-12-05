@@ -21,6 +21,7 @@
 #include <string.h>
 #include "engine/bool.h"
 #include "engine/bitfield.h"
+#include "engine/class.h"
 #include "engine/cunion.h"
 #include "engine/error.h"
 #include "engine/diag.h"
@@ -2140,6 +2141,83 @@ bool clux_context_install_struct_tables(clux_context_t *self,
         self,
         NULL,
         "struct '%s' tables are already installed",
+        type_name ? type_name : "<unknown>");
+    return false;
+  }
+  return true;
+}
+/* class 两阶段构造（#411，与 struct 侧同构）：字段壳 + 三表收尾。
+   字段校验复用 struct 规则（name/seal 门禁/重名），名字经 strs 驻留；
+   subtype 通道随后续批次（install 只装 attr/method 名单）。 */
+clux_type_t *clux_context_begin_class_type(clux_context_t *self,
+                                           const char *name,
+                                           const clux_struct_field_t *fields,
+                                           size_t field_count) {
+  if (!struct_fields_valid(self, name, fields, field_count)) {
+    return NULL;
+  }
+  /* 零长度 VLA 是 UB，count 为 0 的表占位 1 个槽位（不会被读取）。 */
+  clux_struct_field_t interned_fields[field_count ? field_count : 1];
+  for (size_t idx = 0; idx < field_count; idx++) {
+    char *field_name = clux_context_alloc_str(self, strlen(fields[idx].name));
+    (void)memcpy(field_name, fields[idx].name, strlen(fields[idx].name));
+    interned_fields[idx].name = field_name;
+    interned_fields[idx].type = fields[idx].type;
+  }
+  clux_type_t *type = create_clux_class_type_shell(
+      self->allocator, name, interned_fields, field_count);
+  if (type) {
+    (void)vec_push(self->named_types, type);
+  }
+  return type;
+}
+bool clux_context_install_class_tables(clux_context_t *self,
+                                       clux_type_t *type,
+                                       const clux_struct_attr_t *attrs,
+                                       size_t attr_count,
+                                       const char *const *methods,
+                                       size_t method_count) {
+  if (!type || clux_type_get_kind(type) != CLUX_TYPE_CLASS) {
+    (void)clux_context_create_error_message(
+        self, NULL, "class table installation requires a class type");
+    return false;
+  }
+  const char *type_name = clux_type_get_name(type);
+  if (!struct_tables_valid(self,
+                           type_name ? type_name : "<unknown>",
+                           attrs,
+                           attr_count,
+                           methods,
+                           method_count,
+                           NULL,
+                           0)) {
+    return false;
+  }
+  clux_struct_attr_t interned_attrs[attr_count ? attr_count : 1];
+  for (size_t idx = 0; idx < attr_count; idx++) {
+    char *attr_name = clux_context_alloc_str(self, strlen(attrs[idx].name));
+    (void)memcpy(attr_name, attrs[idx].name, strlen(attrs[idx].name));
+    interned_attrs[idx].name = attr_name;
+    interned_attrs[idx].value = attrs[idx].value;
+  }
+  const char *interned_methods[method_count ? method_count : 1];
+  for (size_t idx = 0; idx < method_count; idx++) {
+    char *method_name = clux_context_alloc_str(self, strlen(methods[idx]));
+    (void)memcpy(method_name, methods[idx], strlen(methods[idx]));
+    interned_methods[idx] = method_name;
+  }
+  if (!clux_class_type_install(type,
+                               self->allocator,
+                               attr_count ? interned_attrs : NULL,
+                               attr_count,
+                               method_count ? interned_methods : NULL,
+                               method_count,
+                               NULL,
+                               0)) {
+    (void)clux_context_create_error_message(
+        self,
+        NULL,
+        "class '%s' tables are already installed",
         type_name ? type_name : "<unknown>");
     return false;
   }

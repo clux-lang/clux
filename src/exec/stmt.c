@@ -20,8 +20,11 @@
 #include "exec/exec.h"
 #include "exec/expr.h"
 #include "parser/node.h"
+#include "parser/node_class_decl.h"
+#include "parser/node_class_member.h"
 #include "parser/node_decorator.h"
 #include "parser/node_enum_decl.h"
+#include "parser/node_field.h"
 #include "parser/node_func_capture.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
@@ -43,6 +46,7 @@
 #include "parser/node_stmt_jump.h"
 #include "parser/node_stmt_return.h"
 #include "parser/node_stmt_static_assert.h"
+#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_struct.h"
 #include "parser/node_stmt_switch.h"
 #include "parser/node_stmt_type.h"
@@ -361,6 +365,123 @@ clux_value_t *exec_stmt_type(clux_context_t *ctx, node_t *node) {
    出值，再 delete 块——此时块的 children 已被上方排干，delete 即
    本层的 pop，不做跳层递归删。空块产出 NULL（无值），唯一合法消费
    点是调用帧边界（报 missing return）。 */
+/* class 声明语句 exec（#411）：exec-1 CTFE 注册通道——模块级 class 在
+   exec-1 按名 define class 类型值（字段表求值一次定局），供同模块后续
+   声明（如 struct 字段引用 class 类型）解析；方法/钩子不在此通道（随
+   check 层三表安装，exec 值层不派发 class 成员）。class 壳构造即字段
+   完整（一次定局+即时 seal）：无体 = 前向声明壳（#409：壳丢弃 extends
+   槽），class 无 deferred 补完通道，exec-1 不注册，静默跳过交由检查期
+   的声明/定义分离终态判定。 */
+clux_value_t *exec_stmt_class(clux_context_t *ctx, node_t *node) {
+  node_t *decl = stmt_class_node_get_class_decl(node);
+  if (!decl) {
+    return clux_context_create_error_message(
+        ctx,
+        node_get_location(node),
+        "class statement requires a class declaration");
+  }
+  node_t *body = class_decl_node_get_body(decl);
+  if (!body) {
+    /* 5.14 规则 4：无体前向声明壳不在 exec-1 注册（无补完通道）。 */
+    return NULL;
+  }
+  node_t *name_node = class_decl_node_get_name(decl);
+  if (!name_node) {
+    return clux_context_create_error_message(
+        ctx,
+        node_get_location(node),
+        "class statement requires a named class declaration");
+  }
+  allocator_t *allocator = clux_context_get_allocator(ctx);
+  char *name = location_get(node_get_location(name_node), allocator);
+  if (!name) {
+    return clux_context_create_error_message(
+        ctx, node_get_location(node), "class statement out of memory");
+  }
+  size_t count = class_members_node_get_member_count(body);
+  clux_struct_field_t fields[count ? count : 1];
+  const char /* nullable */ *owned_names[count ? count : 1];
+  size_t filled = 0;
+  clux_value_t *fail = NULL;
+  for (size_t idx = 0; idx < count && !fail; idx++) {
+    node_t *wrapper = class_members_node_get_member(body, idx);
+    node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+    if (!member || (node_get_kind(member) != CLUX_NODE_FIELD &&
+                    node_get_kind(member) != CLUX_NODE_STMT_VAR)) {
+      continue; /* 方法成员随三表通道，不参与字段表 */
+    }
+    node_t *field_name_node = node_get_kind(member) == CLUX_NODE_FIELD
+                                  ? field_node_get_name(member)
+                                  : stmt_var_node_get_name(member);
+    node_t *field_type_node = node_get_kind(member) == CLUX_NODE_FIELD
+                                  ? field_node_get_type(member)
+                                  : stmt_var_node_get_type(member);
+    if (!field_name_node || !field_type_node) {
+      fail = clux_context_create_error_message(
+          ctx,
+          node_get_location(member),
+          "class '%s' member %zu requires a name and a type",
+          name,
+          idx);
+      break;
+    }
+    char *field_name =
+        location_get(node_get_location(field_name_node), allocator);
+    clux_value_t *err = NULL;
+    clux_type_t *field_type = exec_operand_type(ctx, field_type_node, &err);
+    if (!field_type) {
+      fail = err;
+      allocator_free(allocator, (void **)&field_name);
+      break;
+    }
+    /* 完整性门禁（与 struct 字段同构）：值位置字段类型必须已定局。 */
+    if (!clux_type_is_seal(field_type)) {
+      const char *field_type_name = clux_type_get_name(field_type);
+      fail = clux_context_create_error_message(
+          ctx,
+          node_get_location(field_type_node),
+          "class '%s' field '%s' has an incomplete type '%s'",
+          name,
+          field_name,
+          field_type_name ? field_type_name : "<unknown>");
+      allocator_free(allocator, (void **)&field_name);
+      break;
+    }
+    fields[filled].name = field_name;
+    fields[filled].type = field_type;
+    owned_names[filled] = field_name;
+    filled++;
+  }
+  clux_type_t *type = NULL;
+  if (!fail) {
+    type = clux_context_begin_class_type(ctx, name, fields, filled);
+    if (!type) {
+      fail = clux_context_create_error_message(
+          ctx,
+          node_get_location(node),
+          "class '%s' field collection failed",
+          name);
+    }
+  }
+  /* 字段名经 context 路径 strs 驻留（或校验失败），本地拷贝统一释放。 */
+  for (size_t idx = 0; idx < filled; idx++) {
+    allocator_free(allocator, (void **)&owned_names[idx]);
+  }
+  clux_value_t *bound = NULL;
+  if (!fail) {
+    /* 具名 define 壳：type value 通道自动 scope_define——后续声明解析
+       class 名可命中。 */
+    bound = clux_context_create_type_value(
+        ctx, type, name, node_get_location(node));
+    if (!bound || clux_value_is_error(bound)) {
+      fail = bound;
+      bound = NULL;
+    }
+  }
+  allocator_free(allocator, (void **)&name);
+  return fail ? fail : bound;
+}
+
 clux_value_t *exec_stmt_block(clux_context_t *ctx, node_t *node) {
   clux_context_push_scope(ctx);
   clux_scope_t *block = clux_context_get_scope(ctx);

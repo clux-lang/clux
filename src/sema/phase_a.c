@@ -103,6 +103,7 @@ static int phase_a_is_decl_stmt(node_kind_t kind) {
   case CLUX_NODE_STMT_ENUM:
   case CLUX_NODE_STMT_UNION:
   case CLUX_NODE_STMT_STRUCT:
+  case CLUX_NODE_STMT_CLASS:
   case CLUX_NODE_STMT_BITFIELD:
   case CLUX_NODE_STMT_INTERFACE:
     return 1;

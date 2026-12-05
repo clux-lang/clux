@@ -510,6 +510,21 @@ bool clux_context_install_struct_tables(clux_context_t *self,
                                         size_t method_count,
                                         const clux_struct_subtype_t *subtypes,
                                         size_t subtype_count);
+/* class 两阶段构造（#411，与 struct 侧同构）：begin 建字段壳（布局即时
+   seal，三表留空）并托管进 named_types；install 收尾（三表校验+驻留+
+   安装，只允许一次）。字段校验与 struct 侧同一套规则；subtype（extends/
+   implements 的类型表）不在此通道（随后续批次）。入参非法返回 NULL/
+   false 并记录 error。 */
+clux_type_t *clux_context_begin_class_type(clux_context_t *self,
+                                           const char *name,
+                                           const clux_struct_field_t *fields,
+                                           size_t field_count);
+bool clux_context_install_class_tables(clux_context_t *self,
+                                       clux_type_t *type,
+                                       const clux_struct_attr_t *attrs,
+                                       size_t attr_count,
+                                       const char *const *methods,
+                                       size_t method_count);
 /* struct 前向声明的 deferred 空壳（L 批 delta-spec 5.14 规则 4）：无体
    声明注册的未 seal 空壳（size/align 0，只允许出现在指针位置，seal
    完整性门禁拦截值位置使用），托管进 named_types；complete 是定义补完
