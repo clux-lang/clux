@@ -1096,6 +1096,44 @@ TEST(PhaseAExtendsTest, OverridesSameNameMethod) {
   golden_env_destroy(&env);
 }
 
+/* 2026-12-05 裁决：同名属性遮罩——子类同名不同类型属性对父类形成
+   遮罩（类静态值重写语义），基类属性副本不入子类（后写者胜）。 */
+TEST(PhaseAExtendsTest, ShadowsSameNameAttributeWithDifferentType) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class A {\n"
+              "  var x: i32 = 1;\n"
+              "}\n"
+              "class B extends A {\n"
+              "  var x: str = \"s\";\n"
+              "}\n",
+              "class A {\n"
+              "  var x: i32 = 1;\n"
+              "  func __init__(self: *A): void {\n"
+              "  }\n"
+              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "  }\n"
+              "  func __assign__(self: *A, o: *A): void {\n"
+              "  }\n"
+              "  func __dispose__(self: *A): void {\n"
+              "  }\n"
+              "}\n"
+              "class B {\n"
+              "  var x: str = \"s\";\n"
+              "  func __init__(self: *B): void {\n"
+              "  }\n"
+              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "  }\n"
+              "  func __assign__(self: *B, o: *B): void {\n"
+              "  }\n"
+              "  func __dispose__(self: *B): void {\n"
+              "  }\n"
+              "}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
 /* extends 链先展开基类再整体克隆：C 收到 A、B 两层成员，按
    基类链序前插，自有成员殿后。 */
 TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
@@ -1250,7 +1288,35 @@ TEST(PhaseAExtendsErrorTest, RejectsDuplicateFieldName) {
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
   EXPECT_NE(diag, nullptr);
   if (diag) {
-    EXPECT_NE(strstr(string_get_data(diag), "only methods can be overridden"),
+    EXPECT_NE(strstr(string_get_data(diag),
+                     "only methods and attributes can be overridden"),
+              nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 2026-12-05 裁决：同名字段 × 属性跨 kind 组合不构成遮罩（字段占
+   实例布局，遮罩语义不成立）——仍报布局冲突。 */
+TEST(PhaseAExtendsErrorTest, RejectsFieldNameClashWithAttribute) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a,
+                              "e.clux",
+                              "class A { x: i32; }\n"
+                              "class B extends A { var x: str = \"s\"; }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag),
+                     "only methods and attributes can be overridden"),
               nullptr);
     delete_string(&diag);
   }

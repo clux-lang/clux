@@ -63,10 +63,11 @@
    实例上限 1024 / 轮次上限 64 防发散，超限 internal error。
    ②c extends 成员迁移展开（#409，delta-design §2.4）：仅
    class extends class——基类成员（含私有，pub 标志随 CLASS_MEMBER
-   包装保留）深克隆前置拼进子类 BODY 头部，同名方法覆盖（子类体
-   后写者胜）、同名字段/属性/子类型报布局冲突、环检测按展开路径
-   名字栈；展开前先递归展开基类（链式迁移），展开后清 EXTENDS 槽
-   ——固化树上无继承链信息（N1..N5/输出零感知）。
+   包装保留）深克隆前置拼进子类 BODY 头部，同名方法覆盖/同名属性
+   遮罩（子类体后写者胜，类型可不同——属性是类型命名空间全局值，
+   重写不触实例布局，2026-12-05 裁决）、同名字段/子类型报布局冲突、
+   环检测按展开路径名字栈；展开前先递归展开基类（链式迁移），展开
+   后清 EXTENDS 槽——固化树上无继承链信息（N1..N5/输出零感知）。
    ②d class 四钩子默认合成（#410，delta-spec §5.16.1-3/4/5）：无显式
    __init__ 合成默认构造（全字段含私有按声明序作参数 + 逐字段赋值）；
    无显式 __init_copy__/__assign__ 合成同体递归（逐字段 self.f = o.f，
@@ -2071,8 +2072,9 @@ static node_t *pa_ext_find_same_name(allocator_t *channel,
    （node_set_child 换指针不删旧节点——持有 base_expr 由本函数单一
    出口释放；清槽失败即失败也保证树上无继承链残留）；基类展开完成
    后其成员深克隆按源码序前插（pub 随 CLASS_MEMBER 包装保留）。
-   同名双方法 = 覆盖（基类副本跳过，子类后写者胜）；其余同名组合
-   = 布局冲突报错。返回 0 成功 / -1 失败（diag 已报）。 */
+   同名双方法 = 覆盖、同名双属性 = 遮罩（基类副本跳过，子类后写者
+   胜，类型可不同）；其余同名组合 = 布局冲突报错。返回 0 成功 /
+   -1 失败（diag 已报）。 */
 static int pa_ext_expand(pass_ctx_t *ctx,
                          allocator_t *channel,
                          vec_t *table,
@@ -2190,13 +2192,19 @@ static int pa_ext_expand(pass_ctx_t *ctx,
             node_get_kind(hit) == CLUX_NODE_STMT_FUNC) {
           continue; /* 同名方法覆盖：基类副本跳过（子类后写者胜） */
         }
+        if (member && node_get_kind(member) == CLUX_NODE_STMT_VAR &&
+            node_get_kind(hit) == CLUX_NODE_STMT_VAR) {
+          continue; /* 同名属性遮罩：基类副本跳过（子类后写者胜，
+                       类型可不同——属性是类型命名空间全局值，重写
+                       不触实例布局，2026-12-05 裁决） */
+        }
         char *member_text =
             pa_ext_name_text(channel, pa_ext_member_name(member));
         clux_context_diag(ctx->engine,
                           CLUX_DIAG_ERROR,
                           node_get_location(wrapper),
                           "duplicate member '%s' in class '%s': "
-                          "only methods can be overridden",
+                          "only methods and attributes can be overridden",
                           member_text ? member_text : "<anonymous>",
                           entry->name);
         if (member_text) {

@@ -70,6 +70,10 @@
 > ④ 无体前向声明壳仅清槽零迁移（§5.14 壳语义）；基类无体（仅前向声明）报 "base class has no body"；
 > ⑤ 深拷贝非转移：基类保持独立完整类；
 > ⑥ mount：mnt_visit STMT_CLASS return 0 黑盒（成员方法非模块级函数，$f$N 会错占内部 id 空间）——#410/#412 接入后按需开窗。
+> ⑦ 同名属性遮罩（2026-12-05 裁决）：extends 同名双属性（STMT_VAR）合法——
+>   基类副本跳过（子类后写者胜，类型可不同，类静态值重写语义）；冲突域
+>   收窄为同名字段/子类型，诊断文案改 "only methods and attributes can be
+>   overridden"（双 STMT_FUNC / 双 STMT_VAR 同名均跳过基类副本）。
 
 ### #410 sema 语义期：四钩子默认 AST 合成
 
