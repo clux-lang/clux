@@ -138,13 +138,18 @@
 
 ### #413 N5：铺平协议收窄（匿名源删铺平回归临时三连）
 
-- [ ] 批F-3 四槽到位构造 + #403/#404 嵌套构造外部铺平的**匿名源路径删除**：匿名 `.{...}` 回归 N5 匿名具名化通道（临时物化 → `__init_copy__` 复制 → `__dispose__` 临时析构三连）
-- [ ] 显式类型化 `.T{...}` 维持到位构造（仅 `__init__` 一次）；N5 按构造源语法形态分流（CONSTRUCT 节点有无类型叶）
-- [ ] RAII dispose/copy 展开按 trivial 分流：平凡 memcpy 块（连续平凡区段可合并）、非平凡逐成员经钩子（`?A` 复制 engaged 经 `__init_copy__`、`[N]A` 析构逐元素经 `__dispose__`）
-- [ ] 平凡复合铺平与否无观察差异不受约束（统一按形态分流实现）
-- [ ] 验收：delta-spec §5.16.5-2/3/6（非平凡 struct 互赋 class 字段经 __assign__；匿名源三连依序可观察；显式类型化仅 __init__ 一次）；5.5 MODIFIED-2（到位构造源形态收窄）
+- [x] 批F-3 四槽到位构造 + #403/#404 嵌套构造外部铺平的**匿名源路径删除**：匿名 `.{...}` 回归 N5 匿名具名化通道（临时物化 → `__init_copy__` 复制 → `__dispose__` 临时析构三连）
+  - 修订注记：form 4 匿名源改三连（`$src$init$N` 临时物化 + `$tmp$init$N` 目标位 + `__init_copy__($tmp.&, $src.&)`，src_ptr 形参 `.&` 包裹、param_type=目标类型）；旧「匿名异型源 + 单参 `__init__` 中转铺平」即被删路径——异型匿名隐式构造能力按 L141 权威表述**有意删除**（无 `__init_copy__` 的匿名源 form 0 原样穿过，零退化零诊断，静默现状留 #417 兜底观察）
+- [x] 显式类型化 `.T{...}` 维持到位构造（仅 `__init__` 一次）；N5 按构造源语法形态分流（CONSTRUCT 节点有无类型叶）
+  - 修订注记：`n5_lc_construct_form` 匿名源（TYPE 槽 NULL）只验 `__init_copy__`，不再前置 `__init__` 门禁；显式类型化（TYPE 槽==type）维持 form 3 `__init__` unpack 单发
+- [x] RAII dispose/copy 展开按 trivial 分流：平凡 memcpy 块（连续平凡区段可合并）、非平凡逐成员经钩子（`?A` 复制 engaged 经 `__init_copy__`、`[N]A` 析构逐元素经 `__dispose__`）
+  - 修订注记：trivial 分流维持 #408 既有实现（正交字段急切推导），本任务零改动；class 门禁放开收窄实现——`n5_type_needs_dispose` CLASS 分支要求 `__dispose__` 钩子在 N5 钩子表可见；批 1 class 四钩子为 class 体内成员未全局化（`$f$N` 形态钩子表查不到）→ 保守直通（零登记零合成零破坏，class "pipeline out of memory" 崩溃即此根因修复），全局化批次钩子可见即自动开门；`n5_synth_dispose` 补 CLASS 分支（仅钩子直调、无字段递归——class 析构=`__dispose__` 钩子体全权，批 1 不可达、防未来崩）
+- [x] 平凡复合铺平与否无观察差异不受约束（统一按形态分流实现）
+- [x] 验收：delta-spec §5.16.5-2/3/6（非平凡 struct 互赋 class 字段经 __assign__；匿名源三连依序可观察；显式类型化仅 __init__ 一次）；5.5 MODIFIED-2（到位构造源形态收窄）
 - 测试：**tests/test_pass_n5.cpp 有未提交改动，开工前确认基线**；非平凡场景钩子序列断言（三连/单发）；平凡场景零变化回归
+  - 已落地：三槽 form 4 golden 重写为三连（arg：`$src`/`$tmp` 双 unwind 块尾析构；ret：`$src` unwind 析构先于 `return $tmp`、`$tmp` 所有权随 return 流出不登记；field：`$tmp`→`$src`→`$dispose$Outer(o.&)` unwind 序）+ form 3 单发对照用例（`LifecycleConstructArgForm3SingleDesugar`：显式类型化仅 `__init__` 一次、目标位名 `$tmp$N` 走 clone 提升通道）；`LifecycleConstructForm4VarAccepted` 旧异型场景维持 p402 静默穿过回归；全量 3157 绿（基线 3156 + 1 新）
 - 风险预警：批F-3/#403/#404 的 test_sema_check/test_pass_n5 非平凡 golden 逐条重写（本任务内预处理，不等到批 2）
+  - 已处置：本任务仅重写 test_pass_n5 三槽 golden；test_sema_check 无受影响用例（class 门禁修复后 SemaCheckTest.Class* 组恢复全绿）
 
 ### #414 engine/sema：union/cunion 禁 class 值形态 + `...` 嵌入分野
 

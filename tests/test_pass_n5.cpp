@@ -1919,30 +1919,24 @@ TEST(PassN5GoldenTest, LifecycleConstructForm4VarAccepted) {
    （匿名构造移入，nonamed$N 合成类型标注）+ $tmp$init$N 到位目标
    （undefined）+ __init__ 调用 + 槽位替换 ---- */
 
-/* form 4 实参槽：g(.{ .m = n }) —— $src$init$0: Inner 构造移入 +
-   $tmp$init$1: Res undefined + $f$3($tmp$init$1.&, $src$init$0) +
-   实参替换 $tmp$init$1 名字叶 + unwind 析构。nonamed$1 合成 struct
-   追加 PROGRAM 末尾。 */
+/* form 4 实参槽（#413 匿名源三连）：g(.{ .v = n }) —— $src$init$0: Res
+   临时物化（nonamed$1 构造移入）+ $tmp$init$1: Res undefined 目标位 +
+   $f$3($tmp$init$1.&, $src$init$0.&) 复制构造 + 实参替换 $tmp$init$1
+   名字叶 + 块尾 $src/$tmp 双 unwind 析构（三连之③临时析构可观察）。 */
 TEST(PassN5GoldenTest, LifecycleConstructArgForm4Desugar) {
   golden_env_t env;
   golden_env_create(&env);
   const char *src =
-      "struct Inner {\n"
-      "  m: i32;\n"
-      "}\n"
       "struct Res {\n"
       "  v: i32;\n"
-      "  func __init__(self: *Res, src: Inner): void { return; }\n"
+      "  func __init_copy__(self: *Res, src: *Res): void { return; }\n"
       "  func __dispose__(self: *Res): void { return; }\n"
       "}\n"
       "func g(r: Res): void { return; }\n"
       "func f(n: i32): void {\n"
-      "  g(.{ .m = n });\n"
+      "  g(.{ .v = n });\n"
       "}\n";
-  const char *expect = "struct Inner {\n"
-                       "  m: i32;\n"
-                       "}\n"
-                       "struct Res {\n"
+  const char *expect = "struct Res {\n"
                        "  v: i32;\n"
                        "}\n"
                        "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -1957,20 +1951,21 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm4Desugar) {
                        "  return;\n"
                        "}\n"
                        "func $f$2($env: *$closure$2, n: i32): void {\n"
-                       "  var $src$init$0: Inner = .nonamed$1{m = n};\n"
+                       "  var $src$init$0: Res = .nonamed$1{v = n};\n"
                        "  var $tmp$init$1: Res = undefined;\n"
-                       "  $f$3($tmp$init$1.&, $src$init$0);\n"
+                       "  $f$3($tmp$init$1.&, $src$init$0.&);\n"
                        "  $f$1.$callee($f$1.&, $tmp$init$1);\n"
                        "  $dispose$Res($tmp$init$1.&);\n"
+                       "  $dispose$Res($src$init$0.&);\n"
                        "}\n"
-                       "func $f$3(self: *Res, src: Inner): void {\n"
+                       "func $f$3(self: *Res, src: *Res): void {\n"
                        "  return;\n"
                        "}\n"
                        "func $f$4(self: *Res): void {\n"
                        "  return;\n"
                        "}\n"
                        "struct nonamed$1 {\n"
-                       "  m;\n"
+                       "  v;\n"
                        "}\n"
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
@@ -1982,28 +1977,24 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm4Desugar) {
   golden_env_destroy(&env);
 }
 
-/* form 4 return 槽：return .{ .m = n } —— $src$init$0 构造移入 +
-   $tmp$init$1 undefined + init 调用 + return $tmp$init$1；$src/$tmp
-   均不登记 unwind（所有权随 return 流出）。 */
+/* form 4 return 槽（#413 匿名源三连）：return .{ .v = n } ——
+   $src$init$0: Res 临时物化 + $tmp$init$1: Res undefined 目标位 +
+   __init_copy__($tmp.&, $src.&) 复制 → return $tmp$init$1（所有权
+   随 return 流出不登记 unwind）；$src 临时 unwind 登记，析构在
+   return 展开的 unwind 发射中可观察（三连之③，白皮书 L605）。 */
 TEST(PassN5GoldenTest, LifecycleConstructRetForm4Desugar) {
   golden_env_t env;
   golden_env_create(&env);
   const char *src =
-      "struct Inner {\n"
-      "  m: i32;\n"
-      "}\n"
       "struct Res {\n"
       "  v: i32;\n"
-      "  func __init__(self: *Res, src: Inner): void { return; }\n"
+      "  func __init_copy__(self: *Res, src: *Res): void { return; }\n"
       "  func __dispose__(self: *Res): void { return; }\n"
       "}\n"
       "func f(n: i32): Res {\n"
-      "  return .{ .m = n };\n"
+      "  return .{ .v = n };\n"
       "}\n";
-  const char *expect = "struct Inner {\n"
-                       "  m: i32;\n"
-                       "}\n"
-                       "struct Res {\n"
+  const char *expect = "struct Res {\n"
                        "  v: i32;\n"
                        "}\n"
                        "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -2011,19 +2002,23 @@ TEST(PassN5GoldenTest, LifecycleConstructRetForm4Desugar) {
                        "  $callee: func (*$closure$1, i32) -> Res;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1, n: i32): Res {\n"
-                       "  var $src$init$0: Inner = .nonamed$1{m = n};\n"
+                       "  var $src$init$0: Res = .nonamed$1{v = n};\n"
                        "  var $tmp$init$1: Res = undefined;\n"
-                       "  $f$2($tmp$init$1.&, $src$init$0);\n"
+                       "  $f$2($tmp$init$1.&, $src$init$0.&);\n"
+                       "  $dispose$Res($src$init$0.&);\n"
                        "  return $tmp$init$1;\n"
                        "}\n"
-                       "func $f$2(self: *Res, src: Inner): void {\n"
+                       "func $f$2(self: *Res, src: *Res): void {\n"
                        "  return;\n"
                        "}\n"
                        "func $f$3(self: *Res): void {\n"
                        "  return;\n"
                        "}\n"
                        "struct nonamed$1 {\n"
-                       "  m;\n"
+                       "  v;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$3(self);\n"
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
@@ -2032,22 +2027,19 @@ TEST(PassN5GoldenTest, LifecycleConstructRetForm4Desugar) {
   golden_env_destroy(&env);
 }
 
-/* form 4 字段槽：var o: Outer = .Outer{ .r = .{ .m = n }, .w = n } ——
-   匿名字段源（此前 check1 字段槽 gap 判定 values[idx] NULL 解引用
-   SEH 0xc0000005 崩溃，#402 修复二：NULL 守卫维持 !value 静默放行）。
-   $src$init$0 + $tmp$init$1 双 var 先于 var o 声明（pre 段），字段值
-   替换 $tmp$init$1 名字叶，$dispose$Res($tmp$init$1.&) 先于
-   $dispose$Outer(o.&)。 */
+/* form 4 字段槽（#413 匿名源三连）：var o: Outer = .Outer{ .r = .{ .v = n },
+   .w = n } —— field 槽 $src$init$0: Res 临时物化 + $tmp$init$1: Res
+   undefined 目标位 + __init_copy__ 复制，字段值替换 $tmp 名字叶；
+   外层 var o 构造后块尾 unwind 序：$dispose$Res($tmp$init$1.&) →
+   $dispose$Res($src$init$0.&) → $dispose$Outer(o.&)（三连之③临时
+   析构先于外层值析构可观察，o 排最后——值字段析构随宿主延后）。 */
 TEST(PassN5GoldenTest, LifecycleConstructFieldForm4Desugar) {
   golden_env_t env;
   golden_env_create(&env);
   const char *src =
-      "struct Inner {\n"
-      "  m: i32;\n"
-      "}\n"
       "struct Res {\n"
       "  v: i32;\n"
-      "  func __init__(self: *Res, src: Inner): void { return; }\n"
+      "  func __init_copy__(self: *Res, src: *Res): void { return; }\n"
       "  func __dispose__(self: *Res): void { return; }\n"
       "}\n"
       "struct Outer {\n"
@@ -2055,12 +2047,9 @@ TEST(PassN5GoldenTest, LifecycleConstructFieldForm4Desugar) {
       "  w: i32;\n"
       "}\n"
       "func f(n: i32): void {\n"
-      "  var o: Outer = .Outer{ .r = .{ .m = n }, .w = n };\n"
+      "  var o: Outer = .Outer{ .r = .{ .v = n }, .w = n };\n"
       "}\n";
-  const char *expect = "struct Inner {\n"
-                       "  m: i32;\n"
-                       "}\n"
-                       "struct Res {\n"
+  const char *expect = "struct Res {\n"
                        "  v: i32;\n"
                        "}\n"
                        "struct Outer {\n"
@@ -2072,27 +2061,81 @@ TEST(PassN5GoldenTest, LifecycleConstructFieldForm4Desugar) {
                        "  $callee: func (*$closure$1, i32) -> void;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1, n: i32): void {\n"
-                       "  var $src$init$0: Inner = .nonamed$1{m = n};\n"
+                       "  var $src$init$0: Res = .nonamed$1{v = n};\n"
                        "  var $tmp$init$1: Res = undefined;\n"
-                       "  $f$2($tmp$init$1.&, $src$init$0);\n"
+                       "  $f$2($tmp$init$1.&, $src$init$0.&);\n"
                        "  var o: Outer = .Outer{r = $tmp$init$1, w = n};\n"
                        "  $dispose$Res($tmp$init$1.&);\n"
+                       "  $dispose$Res($src$init$0.&);\n"
                        "  $dispose$Outer(o.&);\n"
                        "}\n"
-                       "func $f$2(self: *Res, src: Inner): void {\n"
+                       "func $f$2(self: *Res, src: *Res): void {\n"
                        "  return;\n"
                        "}\n"
                        "func $f$3(self: *Res): void {\n"
                        "  return;\n"
                        "}\n"
                        "struct nonamed$1 {\n"
-                       "  m;\n"
+                       "  v;\n"
                        "}\n"
                        "func $dispose$Outer(self: *Outer): void {\n"
                        "  $dispose$Res(self.r.&);\n"
                        "}\n"
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$3(self);\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* form 3 显式类型化对照（#413 §5.16.5-2 验收）：g(.Res{ n }) ——
+   显式类型化构造仅 __init__ 一次到位（var $tmp$0: Res undefined +
+   $f$3($tmp$0.&, n) unpack，目标位名走 clone 提升通道 $tmp$N 而非
+   $tmp$init$N），无 $src 临时、无 __init_copy__，与匿名源三连
+   （LifecycleConstructArgForm4Desugar）形成单发/三连对照。 */
+TEST(PassN5GoldenTest, LifecycleConstructArgForm3SingleDesugar) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, v: i32): void { return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "func g(r: Res): void { return; }\n"
+                    "func f(n: i32): void {\n"
+                    "  g(.Res{ n });\n"
+                    "}\n";
+  const char *expect = "struct Res {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "var $f$2: $closure$2 = .$closure$2{$callee = $f$2};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, Res) -> void;\n"
+                       "}\n"
+                       "struct $closure$2 {\n"
+                       "  $callee: func (*$closure$2, i32) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, r: Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$2($env: *$closure$2, n: i32): void {\n"
+                       "  var $tmp$0: Res = undefined;\n"
+                       "  $f$3($tmp$0.&, n);\n"
+                       "  $f$1.$callee($f$1.&, $tmp$0);\n"
+                       "  $dispose$Res($tmp$0.&);\n"
+                       "}\n"
+                       "func $f$3(self: *Res, v: i32): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *Res): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $dispose$Res(self: *Res): void {\n"
+                       "  $f$4(self);\n"
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
