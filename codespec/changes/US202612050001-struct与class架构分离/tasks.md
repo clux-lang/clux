@@ -160,12 +160,23 @@
 > 钩子派发无正确解）。tag union 平凡性按变体成员聚合（任一变体非平凡 →
 > 整体非平凡）；变体切换先析构旧活跃变体再出生新变体。
 
-- [ ] cunion 类型构造期拒绝 class 值形态成员（含容器嵌套 `[N]A`/`?A` 任意深度递归检查）；诊断提示 `*A` 指针借用
-- [ ] tag union 放开 class 值形态变体：trivial 推导按变体成员聚合（engine #408 补齐——现行把 tag union 当恒可判）；N5 is 判定链对 class 变体派发钩子验证；变体切换先析构语义
-- [ ] `...` 嵌入域门禁：class `...` 嵌入 class / struct `...` 嵌入 class 报错；class `...` 嵌入 struct / struct `...` 嵌入 struct 合法
-- [ ] 时序边界（validation 修订）：本任务**仅落地不杀存量用例的域检查**（cunion 禁域与 `...` 嵌入分野——存量不含 class 值形态/嵌 class，批 1 全绿不受影响）；interface struct 满足者拒绝与 struct 魔法方法声明报错**移至批 3**（#420/#421 收口），因存量 struct 魔法方法/interface 用例在批 2 才改写，提前报错违背批 1 每任务全绿
-- [ ] 验收：delta-spec §5.16.4-1、§5.16.5-5、§5.16.8-4/6
+- [x] cunion 类型构造期拒绝 class 值形态成员（含容器嵌套 `[N]A`/`?A` 任意深度递归检查）；诊断提示 `*A` 指针借用
+- [x] tag union 放开 class 值形态变体：trivial 推导按变体成员聚合（engine #408 补齐——现行把 tag union 当恒可判）；N5 is 判定链对 class 变体派发钩子验证；变体切换先析构语义
+- [x] `...` 嵌入域门禁：class `...` 嵌入 class / struct `...` 嵌入 class 报错；class `...` 嵌入 struct / struct `...` 嵌入 struct 合法
+- [x] 时序边界（validation 修订）：本任务**仅落地不杀存量用例的域检查**（cunion 禁域与 `...` 嵌入分野——存量不含 class 值形态/嵌 class，批 1 全绿不受影响）；interface struct 满足者拒绝与 struct 魔法方法声明报错**移至批 3**（#420/#421 收口），因存量 struct 魔法方法/interface 用例在批 2 才改写，提前报错违背批 1 每任务全绿
+- [x] 验收：delta-spec §5.16.4-1、§5.16.5-5、§5.16.8-4/6
 - 测试：域检查用例组（嵌入分野/union 域）
+
+> **#414 实现注记（2026-12-05）**：双侧门禁落地——check1.c（check_build_union/
+> check_build_struct/check_build_class）与 exec（exec_expr_union_impl/
+> exec_stmt_class/exec_expr_struct_decl）消息逐字一致。cunion 禁 class 值形态
+> 复用 #408 trivial 正交字段递归推导（`[N]A`/`?A` 任意深度经 ARRAY→
+> member_trivial/OPTIONAL→member_trivial 覆盖）。注：source 级测试的 cunion
+> 诊断走 exec 通道快速失败循环（`&& !fail`），一个 cunion 只报首个非平凡成员，
+> 测试按单错误用例拆分。`...` 嵌入域门禁仅加 gate（sema 层不做嵌入展开，
+> 展开/冲突判定留后续批）。顺手修 #409 遗留泄漏：pa_ext_expand 前向声明壳
+> 路径 `goto done` 跳过 base_name 释放，改 `goto done_name`（WSL ASAN 全量
+> 零泄漏验证）。
 
 ### #415 vscode 插件 + 周边同步
 

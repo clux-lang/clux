@@ -86,6 +86,7 @@
 #include "parser/node_stmt_var.h"
 #include "parser/node_stmt_while.h"
 #include "parser/node_struct_decl.h"
+#include "parser/node_struct_member.h"
 #include "parser/node_subscript.h"
 #include "parser/node_switch_branch.h"
 #include "parser/node_ternary.h"
@@ -709,8 +710,26 @@ static clux_type_t *check_build_struct(clux_sema_t *sema, node_t *stmt) {
   int ok = 1;
   for (size_t idx = 0; idx < count; idx++) {
     node_t *member = vec_get(children, idx);
+    if (member && node_get_kind(member) == CLUX_NODE_STRUCT_EMBED) {
+      /* `...` 嵌入域门禁（§5.16.4-5，#414）：嵌入类型须为 struct——
+         class 值形态成员禁止嵌入。嵌入展开随 exec 通道（sema 字段表
+         展开缺口随后续批补齐），此处只落域门禁与 exec 同文案。 */
+      node_t *embed_type_node = struct_embed_node_get_type(member);
+      clux_type_t *embed_type =
+          embed_type_node ? check_type_eval(sema, embed_type_node, 0) : NULL;
+      if (embed_type && clux_type_get_kind(embed_type) != CLUX_TYPE_STRUCT) {
+        const char *embed_type_name = clux_type_get_name(embed_type);
+        clux_context_diag(sema->ctx,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(member),
+                          "struct '%s' embed requires a struct type, got '%s'",
+                          name,
+                          embed_type_name ? embed_type_name : "<unknown>");
+      }
+      continue;
+    }
     if (!member || node_get_kind(member) != CLUX_NODE_FIELD) {
-      continue; /* var/func/embed 成员不参与字段表 */
+      continue; /* var/func 成员不参与字段表 */
     }
     char *name = check_name_of(allocator, field_node_get_name(member));
     clux_type_t *type = check_type_eval(sema, field_node_get_type(member), 0);
@@ -874,6 +893,25 @@ static clux_type_t *check_build_class(clux_sema_t *sema, node_t *stmt) {
   for (size_t idx = 0; idx < count; idx++) {
     node_t *wrapper = class_members_node_get_member(body, idx);
     node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+    if (member && node_get_kind(member) == CLUX_NODE_STRUCT_EMBED) {
+      /* `...` 嵌入域门禁（§5.16.4-5，#414）：class 嵌入只接受 struct
+         （class 嵌 class 报错，class 嵌 struct 合法）。展开随 exec 通道
+         （sema 字段表展开缺口随后续批补齐），此处只落域门禁与 exec
+         同文案。 */
+      node_t *embed_type_node = struct_embed_node_get_type(member);
+      clux_type_t *embed_type =
+          embed_type_node ? check_type_eval(sema, embed_type_node, 0) : NULL;
+      if (embed_type && clux_type_get_kind(embed_type) != CLUX_TYPE_STRUCT) {
+        const char *embed_type_name = clux_type_get_name(embed_type);
+        clux_context_diag(sema->ctx,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(member),
+                          "class '%s' embed requires a struct type, got '%s'",
+                          name,
+                          embed_type_name ? embed_type_name : "<unknown>");
+      }
+      continue;
+    }
     if (!member || (node_get_kind(member) != CLUX_NODE_FIELD &&
                     node_get_kind(member) != CLUX_NODE_STMT_VAR &&
                     node_get_kind(member) != CLUX_NODE_STMT_FUNC)) {
@@ -1149,6 +1187,26 @@ static clux_type_t *check_build_union(clux_sema_t *sema, node_t *stmt) {
                           "cunion member '%s' has a disposable type "
                           "(RAII); cunion is never disposed",
                           mname);
+      }
+      /* 域门禁（§5.16.4-5，2026-12-05 裁决）：cunion 无判别信息，class
+         值形态成员的钩子派发无正确解，类型构造期拒绝——[N]A/?A 等容器
+         嵌套由 trivial 递归推导覆盖；`*A` 指针借用平凡放行。tag union
+         携带判别走 is 判定链派发变体钩子，不受此禁。与 exec 通道同文案。*/
+      if (is_cunion && !clux_type_is_trivial(type)) {
+        const char *tname = clux_type_get_name(type);
+        if (!tname) {
+          tname = "<unknown>";
+        }
+        clux_context_diag(sema->ctx,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(member),
+                          "cunion '%s' member '%s' has a non-trivial type "
+                          "'%s' (cunion cannot hold class values; borrow "
+                          "with '*%s' instead)",
+                          name,
+                          mname,
+                          tname,
+                          tname);
       }
       members[filled].name = mname;
       members[filled].type = type;

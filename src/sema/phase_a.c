@@ -2107,9 +2107,10 @@ static int pa_ext_expand(pass_ctx_t *ctx,
     result = -1;
     goto done;
   }
-  /* 无体前向声明壳：仅清槽零迁移（#409 修订）。 */
+  /* 无体前向声明壳：仅清槽零迁移（#409 修订）。走 done_name 释放
+     base_name（pushed 尚未置位，仅释放不弹栈）。 */
   if (!class_decl_node_get_body(decl)) {
-    goto done;
+    goto done_name;
   }
   if (stack->depth >= PA_EXTENDS_MAX_DEPTH) {
     clux_context_diag(ctx->engine,

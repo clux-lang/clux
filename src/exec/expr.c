@@ -1485,6 +1485,21 @@ exec_expr_union_impl(clux_context_t *ctx, node_t *node, bool declare_named) {
             type_name,
             member_name,
             member_type_name ? member_type_name : "<unknown>");
+      } else if (is_cunion && !clux_type_is_trivial(member_type)) {
+        /* 域门禁（§5.16.4-5，2026-12-05 裁决）：cunion 无判别信息，
+           class 值形态成员的钩子派发无正确解，类型构造期拒绝。平凡性
+           递归推导已编码「含 class 值形态」语义（[N]A/?A/嵌套任意深度
+           自动覆盖），tag union 携带判别走 is 判定链派发，不受此禁。 */
+        const char *member_type_name = clux_type_get_name(member_type);
+        fail = clux_context_create_error_message(
+            ctx,
+            node_get_location(type_node),
+            "cunion '%s' member '%s' has a non-trivial type '%s' "
+            "(cunion cannot hold class values; borrow with '*%s' instead)",
+            type_name,
+            member_name,
+            member_type_name ? member_type_name : "<unknown>",
+            member_type_name ? member_type_name : "<unknown>");
       }
     }
     if (!fail) {
@@ -2449,10 +2464,13 @@ static clux_value_t *exec_expr_struct_decl_impl(clux_context_t *ctx,
       break;
     }
     if (clux_type_get_kind(embed_type) != CLUX_TYPE_STRUCT) {
+      const char *embed_type_name = clux_type_get_name(embed_type);
       fail = clux_context_create_error_message(
           ctx,
           node_get_location(embed_type_node),
-          "struct embed requires a struct type");
+          "struct '%s' embed requires a struct type, got '%s'",
+          type_name,
+          embed_type_name ? embed_type_name : "<unknown>");
       break;
     }
     embed_types[idx] = embed_type;

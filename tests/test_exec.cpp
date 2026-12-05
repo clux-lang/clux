@@ -14376,7 +14376,7 @@ TEST_F(ExecLiteralTest, StructDeclEmbedErrorPathsReportSemanticErrors) {
   clux_value_t *not_struct = exec_expr_struct_decl(ctx, decl);
   ASSERT_NE(not_struct, nullptr);
   EXPECT_STREQ(error_message_of(not_struct),
-               "struct embed requires a struct type");
+               "struct 'SE' embed requires a struct type, got 'i32'");
   delete_node(&decl);
 
   members = create_struct_members_node(a);

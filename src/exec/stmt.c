@@ -51,6 +51,7 @@
 #include "parser/node_stmt_switch.h"
 #include "parser/node_stmt_type.h"
 #include "parser/node_struct_decl.h"
+#include "parser/node_struct_member.h"
 #include "parser/node_stmt_union.h"
 #include "parser/node_stmt_var.h"
 #include "parser/node_stmt_while.h"
@@ -399,13 +400,71 @@ clux_value_t *exec_stmt_class(clux_context_t *ctx, node_t *node) {
         ctx, node_get_location(node), "class statement out of memory");
   }
   size_t count = class_members_node_get_member_count(body);
-  clux_struct_field_t fields[count ? count : 1];
-  const char /* nullable */ *owned_names[count ? count : 1];
-  size_t filled = 0;
+  /* pass A：统计字段总数并求值 EMBED 类型——`...` 嵌入只接受 struct
+     （域分野门禁 §5.16.4-5：class 值形态嵌入报错），按声明位置就地展开
+     （白皮书 §3.5 嵌入语义）；FIELD/STMT_VAR 计一字段，方法成员随三表
+     通道不参与。EMBED 展开可能超过成员数，须先定总量再开字段表。 */
+  clux_type_t *embed_types[count ? count : 1];
+  size_t field_total = 0;
   clux_value_t *fail = NULL;
   for (size_t idx = 0; idx < count && !fail; idx++) {
     node_t *wrapper = class_members_node_get_member(body, idx);
     node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+    embed_types[idx] = NULL;
+    if (member && node_get_kind(member) == CLUX_NODE_STRUCT_EMBED) {
+      node_t *embed_type_node = struct_embed_node_get_type(member);
+      if (!embed_type_node) {
+        fail = clux_context_create_error_message(
+            ctx,
+            node_get_location(member),
+            "class '%s' embed requires a type",
+            name);
+        break;
+      }
+      clux_value_t *err = NULL;
+      clux_type_t *embed_type = exec_operand_type(ctx, embed_type_node, &err);
+      if (!embed_type) {
+        fail = err;
+        break;
+      }
+      if (clux_type_get_kind(embed_type) != CLUX_TYPE_STRUCT) {
+        const char *embed_type_name = clux_type_get_name(embed_type);
+        fail = clux_context_create_error_message(
+            ctx,
+            node_get_location(embed_type_node),
+            "class '%s' embed requires a struct type, got '%s'",
+            name,
+            embed_type_name ? embed_type_name : "<unknown>");
+        break;
+      }
+      embed_types[idx] = embed_type;
+      field_total += clux_struct_field_count(embed_type);
+      continue;
+    }
+    if (member && (node_get_kind(member) == CLUX_NODE_FIELD ||
+                   node_get_kind(member) == CLUX_NODE_STMT_VAR)) {
+      field_total++;
+    }
+  }
+  /* pass B：填充字段表——EMBED 按声明序展开（字段名借用 embed 类型的
+     驻留名，owned_names 逐槽置 NULL 仅供本地释放循环跳过借用指针），
+     FIELD/STMT_VAR 走求值+完整性门禁原路径。 */
+  clux_struct_field_t fields[field_total ? field_total : 1];
+  const char /* nullable */ *owned_names[field_total ? field_total : 1];
+  size_t filled = 0;
+  for (size_t idx = 0; idx < count && !fail; idx++) {
+    node_t *wrapper = class_members_node_get_member(body, idx);
+    node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+    if (member && node_get_kind(member) == CLUX_NODE_STRUCT_EMBED) {
+      clux_type_t *embed_type = embed_types[idx];
+      size_t embed_count = clux_struct_field_count(embed_type);
+      for (size_t fidx = 0; fidx < embed_count; fidx++) {
+        fields[filled] = *clux_struct_get_field(embed_type, fidx);
+        owned_names[filled] = NULL;
+        filled++;
+      }
+      continue;
+    }
     if (!member || (node_get_kind(member) != CLUX_NODE_FIELD &&
                     node_get_kind(member) != CLUX_NODE_STMT_VAR)) {
       continue; /* 方法成员随三表通道，不参与字段表 */

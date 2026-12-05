@@ -4961,3 +4961,261 @@ TEST(SemaCheckTest, StructToStructDuckAssignStillPasses) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* ---- #414：union/cunion 域 + `...` 嵌入分野（§5.16.4-5，2026-12-05 裁决） ----
+   cunion 无判别信息：class 值形态成员（含 [N]A/?A 容器嵌套）类型构造期
+   拒绝，诊断提示 `*A` 指针借用；tag union 携带判别走 is 判定链派发变体
+   钩子，class 值形态变体合法（平凡性按变体聚合——整体非平凡）。`...`
+   嵌入只接受 struct：class 嵌 class / struct 嵌 class 报错，class 嵌
+   struct / struct 嵌 struct 合法。 */
+
+/* cunion 直接 class 值形态成员：拒绝并提示 `*A` 借用。 */
+TEST(SemaCheckTest, CunionClassMemberIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "cunion U {\n"
+                           "  a: A;\n"
+                           "  i: i32;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "cunion 'U' member 'a' has a non-trivial type 'A' "
+                    "(cunion cannot hold class values; borrow with '*A' "
+                    "instead)");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* cunion 数组嵌套 class 值形态（[N]A）：递归平凡推导覆盖，拒绝。
+ * exec 通道成员循环快速失败——每用例只放一个非平凡成员。 */
+TEST(SemaCheckTest, CunionArrayOfClassMemberIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "cunion U {\n"
+                           "  arr: [2]A;\n"
+                           "  i: i32;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "non-trivial type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* cunion optional 嵌套 class 值形态（?A）：递归平凡推导覆盖，拒绝。
+ * exec 通道成员循环快速失败——每用例只放一个非平凡成员。 */
+TEST(SemaCheckTest, CunionOptionalOfClassMemberIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "cunion U {\n"
+                           "  opt: ?A;\n"
+                           "  i: i32;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "non-trivial type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* cunion `*A` 指针借用：平凡放行（借用不拥有）。 */
+TEST(SemaCheckTest, CunionClassPointerMemberIsAllowed) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "cunion U {\n"
+                           "  a: *A;\n"
+                           "  i: i32;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* tag union class 值形态变体：放开（判别在 is 判定链内派发变体钩子），
+   函数内使用（定义 + 变体切换赋值）全链零诊断。 */
+TEST(SemaCheckTest, TagUnionClassVariantIsAllowed) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "union U {\n"
+                           "  a: A;\n"
+                           "  i: i32;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var u: U = .U{ .i = 1 };\n"
+                           "  u = .U{ .a = .A{ 2 } };\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* tag union `*A` 变体：指针借用平凡，合法（回归）。 */
+TEST(SemaCheckTest, TagUnionClassPointerVariantIsAllowed) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "union U {\n"
+                           "  a: *A;\n"
+                           "  i: i32;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* class `...` 嵌入 class：域门禁拒绝（class 值形态不可嵌入）。 */
+TEST(SemaCheckTest, ClassEmbedClassIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "class B {\n"
+                           "  ...A;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "class 'B' embed requires a struct type, got 'A'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* class `...` 嵌入 struct：合法（宿主为 class、嵌入体为 struct）。 */
+TEST(SemaCheckTest, ClassEmbedStructIsAllowed) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S {\n"
+                           "  x: i32;\n"
+                           "}\n"
+                           "class B {\n"
+                           "  ...S;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* struct `...` 嵌入 class：域门禁拒绝（class 值形态不可嵌入）。 */
+TEST(SemaCheckTest, StructEmbedClassIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "struct T {\n"
+                           "  ...A;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "struct 'T' embed requires a struct type, got 'A'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* struct `...` 嵌入 struct：合法（回归——exec 展开通道已有覆盖）。 */
+TEST(SemaCheckTest, StructEmbedStructIsAllowed) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S {\n"
+                           "  x: i32;\n"
+                           "}\n"
+                           "struct T {\n"
+                           "  ...S;\n"
+                           "  y: str;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

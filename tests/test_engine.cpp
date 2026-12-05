@@ -6738,6 +6738,60 @@ TEST(EngineTest, TrivialityEagerDerivationMatrix) {
   delete_allocator(&a);
 }
 
+/* #414：tag union/cunion 平凡性按成员（变体）聚合——class 值形态变体使
+   整体非平凡（2026-12-05 裁决：tag union 放开 class 值形态，trivial 按
+   变体聚合）；`*A` 指针变体平凡（借用不拥有）。cunion 引擎层同规则
+   可判（域门禁在 check 构造通道）。 */
+TEST(EngineTest, TrivialityUnionAggregatesByVariant) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+
+  /* class A { v: i32 }：engine 构造，未注册进 ctx，由测试自行释放 */
+  clux_struct_field_t a_fields[] = {
+      {"v", i32_type},
+  };
+  clux_struct_decl_t a_decl = {a_fields, 1, NULL, 0, NULL, 0, NULL, 0};
+  clux_type_t *a_type = create_clux_class_type(a, "A", &a_decl);
+  ASSERT_NE(a_type, nullptr);
+
+  /* tag union 含 class 值形态变体：整体非平凡（按变体聚合） */
+  clux_union_member_t variants[] = {
+      {"a", a_type},
+      {"i", i32_type},
+  };
+  clux_type_t *u_type = clux_context_create_union_type(ctx, "U", variants, 2);
+  ASSERT_NE(u_type, nullptr);
+  EXPECT_FALSE(clux_type_is_trivial(u_type))
+      << "tag union class 值形态变体：按变体聚合非平凡";
+
+  /* tag union 指针变体：平凡 */
+  clux_type_t *ptr_a = clux_context_get_ptr_type(ctx, a_type);
+  clux_union_member_t ptr_variants[] = {
+      {"p", ptr_a},
+      {"i", i32_type},
+  };
+  clux_type_t *up_type =
+      clux_context_create_union_type(ctx, "UP", ptr_variants, 2);
+  ASSERT_NE(up_type, nullptr);
+  EXPECT_TRUE(clux_type_is_trivial(up_type)) << "指针变体平凡（借用不拥有）";
+
+  /* cunion 含 class 值形态成员：引擎层同规则可判（非平凡） */
+  clux_cunion_member_t c_variants[] = {
+      {"a", a_type},
+      {"i", i32_type},
+  };
+  clux_type_t *c_type =
+      clux_context_create_cunion_type(ctx, "C", c_variants, 2);
+  ASSERT_NE(c_type, nullptr);
+  EXPECT_FALSE(clux_type_is_trivial(c_type))
+      << "cunion class 值形态成员：非平凡";
+
+  delete_clux_context(&ctx);
+  delete_clux_type(&a_type);
+  delete_allocator(&a);
+}
+
 /* death test 的 fork 子进程在 abort 前不会释放父进程遗留的资源，
    LeakSanitizer 会把它误报为泄漏。子进程内禁用 LSan 检查。 */
 #ifdef __SANITIZE_ADDRESS__
