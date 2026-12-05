@@ -2,7 +2,17 @@
 #include "core/allocator.h"
 #include "core/rbtree.h"
 #include "core/vec.h"
+#include "engine/array.h"
+#include "engine/class.h"
+#include "engine/cunion.h"
 #include "engine/interface.h"
+#include "engine/optional.h"
+#include "engine/qualifier.h"
+#include "engine/struct.h"
+#include "engine/tuple.h"
+#include "engine/union.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
 struct _clux_type_t {
@@ -12,6 +22,7 @@ struct _clux_type_t {
   size_t size;
   size_t align;
   bool seal;
+  clux_type_trivial_t trivial; /* seal 时急切推导固化，前值 UNKNOWN */
   clux_vtable_t *vtable;
   void *meta;
   rbtree_t *children; /* key 为 kind，value 为拥有 child 的桶 vec_t */
@@ -35,6 +46,7 @@ clux_type_t *create_clux_type(allocator_t *allocator,
   type->meta = NULL;
   type->children = create_rbtree(allocator);
   type->seal = false;
+  type->trivial = CLUX_TYPE_TRIVIAL_UNKNOWN;
   return type;
 }
 static void
@@ -214,6 +226,99 @@ bool clux_type_set_align(clux_type_t *self, size_t align) {
   self->align = align;
   return true;
 }
+/* ---- 平凡性急切推导（delta-design §2.2）----
+   seal 即布局定局，随即按 kind 递归推导并固化 trivial 字段。值形态
+   成员在父类型构造前必已 seal（构造需子类型完整实例），推导点读成员
+   的已固化平凡性，天然无环：递归值形态互引用在构造点即无法完成
+   （布局/size 需子类型先定局），自引用只能经 *A——指针平凡。重复
+   seal 幂等重推导，结果不变。 */
+static clux_type_trivial_t member_trivial(clux_type_t *member) {
+  return clux_type_is_trivial(member) ? CLUX_TYPE_TRIVIAL
+                                      : CLUX_TYPE_NON_TRIVIAL;
+}
+static clux_type_trivial_t derive_trivial(clux_type_t *self) {
+  switch (self->kind) {
+  case CLUX_TYPE_CLASS:
+    /* class 携带不变式与生命周期钩子，恒非平凡 */
+    return CLUX_TYPE_NON_TRIVIAL;
+  /* 指针/标量/str/slice/enum/bitfield/func/模板与引擎信号：平凡 */
+  case CLUX_TYPE_PTR:
+  case CLUX_TYPE_SLICE:
+  case CLUX_TYPE_STR:
+  case CLUX_TYPE_ENUM:
+  case CLUX_TYPE_BITFIELD:
+  case CLUX_TYPE_FUNC:
+  case CLUX_TYPE_ERROR:
+  case CLUX_TYPE_TYPE:
+  case CLUX_TYPE_TYPE_TEMPLATE:
+  case CLUX_TYPE_FUNC_TEMPLATE:
+  case CLUX_TYPE_RETURN_SIGNAL:
+  case CLUX_TYPE_BREAK_SIGNAL:
+  case CLUX_TYPE_CONTINUE_SIGNAL:
+    return CLUX_TYPE_TRIVIAL;
+  /* 复合：按成员聚合（含 class 成员即非平凡） */
+  case CLUX_TYPE_ARRAY:
+    return member_trivial(clux_array_get_base(self));
+  case CLUX_TYPE_OPTIONAL:
+    return member_trivial(clux_type_get_optional_base(self));
+  case CLUX_TYPE_CONST:
+  case CLUX_TYPE_VOLATILE:
+    return member_trivial(clux_type_get_qualified_base(self));
+  case CLUX_TYPE_TUPLE:
+    for (size_t idx = 0; idx < clux_tuple_elem_count(self); idx++) {
+      if (!clux_type_is_trivial(clux_tuple_get_elem(self, idx))) {
+        return CLUX_TYPE_NON_TRIVIAL;
+      }
+    }
+    return CLUX_TYPE_TRIVIAL;
+  case CLUX_TYPE_CUNION:
+    for (size_t idx = 0; idx < clux_cunion_member_count(self); idx++) {
+      if (!clux_type_is_trivial(clux_cunion_get_member(self, idx)->type)) {
+        return CLUX_TYPE_NON_TRIVIAL;
+      }
+    }
+    return CLUX_TYPE_TRIVIAL;
+  case CLUX_TYPE_UNION:
+    for (size_t idx = 0; idx < clux_union_member_count(self); idx++) {
+      if (!clux_type_is_trivial(clux_union_get_member(self, idx)->type)) {
+        return CLUX_TYPE_NON_TRIVIAL;
+      }
+    }
+    return CLUX_TYPE_TRIVIAL;
+  case CLUX_TYPE_STRUCT:
+    for (size_t idx = 0; idx < clux_struct_field_count(self); idx++) {
+      if (!clux_type_is_trivial(clux_struct_get_field(self, idx)->type)) {
+        return CLUX_TYPE_NON_TRIVIAL;
+      }
+    }
+    return CLUX_TYPE_TRIVIAL;
+  /* 永不 seal 的类型（void/interface）不可达此分支：seal 即完整，
+     而它们天然不完整；数值标量（I8..BOOL/ISIZE/USIZE）逐个列出
+     而非 default 吸收，未列 kind 落 fail-fast。 */
+  case CLUX_TYPE_I8:
+  case CLUX_TYPE_I16:
+  case CLUX_TYPE_I32:
+  case CLUX_TYPE_I64:
+  case CLUX_TYPE_U8:
+  case CLUX_TYPE_U16:
+  case CLUX_TYPE_U32:
+  case CLUX_TYPE_U64:
+  case CLUX_TYPE_F32:
+  case CLUX_TYPE_F64:
+  case CLUX_TYPE_BOOL:
+  case CLUX_TYPE_ISIZE:
+  case CLUX_TYPE_USIZE:
+    return CLUX_TYPE_TRIVIAL;
+  case CLUX_TYPE_VOID:
+  case CLUX_TYPE_INTERFACE:
+    break;
+  }
+  fprintf(stderr,
+          "unreachable triviality derivation for type '%s' (kind %d)\n",
+          self->name,
+          (int)self->kind);
+  abort();
+}
 /* 布局定局兜底：空聚合（无字段 struct/空元组/空 cunion 等）平铺结果
    size/align 为 0 时修正为 1，保证类型可寻址（C ABI 习惯）；void 是
    不完整类型永不 seal，天然不走此兜底，保持 size 0。 */
@@ -225,5 +330,17 @@ void clux_type_seal(clux_type_t *self) {
     self->align = 1;
   }
   self->seal = true;
+  /* 布局定局即急切推导平凡性并固化（delta-design §2.2） */
+  self->trivial = derive_trivial(self);
 }
 bool clux_type_is_seal(clux_type_t *self) { return self->seal; }
+bool clux_type_is_trivial(clux_type_t *self) {
+  if (self->trivial == CLUX_TYPE_TRIVIAL_UNKNOWN) {
+    fprintf(stderr,
+            "type '%s' is not sealed: triviality is undecidable before the "
+            "layout is final\n",
+            self->name);
+    abort();
+  }
+  return self->trivial == CLUX_TYPE_TRIVIAL;
+}

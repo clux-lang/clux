@@ -6648,6 +6648,121 @@ TEST(EngineTest, StructFieldsMayReferenceClassValueForms) {
   delete_allocator(&a);
 }
 
+TEST(EngineTest, TrivialityEagerDerivationMatrix) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+  clux_type_t *f32_type = clux_context_builtin_type(ctx, CLUX_TYPE_F32);
+  clux_type_t *str_type = clux_context_builtin_type(ctx, CLUX_TYPE_STR);
+
+  /* class A { v: i32 }：engine 构造，未注册进 ctx，由测试自行释放 */
+  clux_struct_field_t a_fields[] = {
+      {"v", i32_type},
+  };
+  clux_struct_decl_t a_decl = {a_fields, 1, NULL, 0, NULL, 0, NULL, 0};
+  clux_type_t *a_type = create_clux_class_type(a, "A", &a_decl);
+  ASSERT_NE(a_type, nullptr);
+
+  /* 标量/str：平凡 */
+  EXPECT_TRUE(clux_type_is_trivial(i32_type));
+  EXPECT_TRUE(clux_type_is_trivial(str_type));
+
+  /* 指针/切片：平凡（base 是 class 也不影响——借用不拥有） */
+  clux_type_t *ptr_type = clux_context_get_ptr_type(ctx, a_type);
+  clux_type_t *slice_type = clux_context_get_slice_type(ctx, a_type);
+  ASSERT_NE(ptr_type, nullptr);
+  ASSERT_NE(slice_type, nullptr);
+  EXPECT_TRUE(clux_type_is_trivial(ptr_type));
+  EXPECT_TRUE(clux_type_is_trivial(slice_type));
+
+  /* 全平凡成员复合：[N]i32/?i32/tuple(i32, f32) 平凡 */
+  clux_type_t *arr_i32 = clux_context_get_array_type(ctx, i32_type, 2);
+  clux_type_t *opt_i32 = clux_context_get_optional_type(ctx, i32_type);
+  clux_type_t *elems[] = {i32_type, f32_type};
+  clux_type_t *tup_type = clux_context_get_tuple_type(ctx, elems, 2);
+  ASSERT_NE(arr_i32, nullptr);
+  ASSERT_NE(opt_i32, nullptr);
+  ASSERT_NE(tup_type, nullptr);
+  EXPECT_TRUE(clux_type_is_trivial(arr_i32));
+  EXPECT_TRUE(clux_type_is_trivial(opt_i32));
+  EXPECT_TRUE(clux_type_is_trivial(tup_type));
+
+  /* qualifier 按成员聚合：const i32 平凡，const class 非平凡 */
+  clux_type_t *const_i32 =
+      clux_type_get_qualified_type(i32_type, CLUX_TYPE_CONST);
+  clux_type_t *const_a = clux_type_get_qualified_type(a_type, CLUX_TYPE_CONST);
+  ASSERT_NE(const_i32, nullptr);
+  ASSERT_NE(const_a, nullptr);
+  EXPECT_TRUE(clux_type_is_trivial(const_i32));
+  EXPECT_FALSE(clux_type_is_trivial(const_a));
+
+  /* class 恒非平凡；class 值形态自动非平凡：[N]A/?A/tuple 含 A */
+  EXPECT_FALSE(clux_type_is_trivial(a_type));
+  clux_type_t *arr_a = clux_context_get_array_type(ctx, a_type, 2);
+  clux_type_t *opt_a = clux_context_get_optional_type(ctx, a_type);
+  clux_type_t *elems_a[] = {i32_type, a_type};
+  clux_type_t *tup_a = clux_context_get_tuple_type(ctx, elems_a, 2);
+  ASSERT_NE(arr_a, nullptr);
+  ASSERT_NE(opt_a, nullptr);
+  ASSERT_NE(tup_a, nullptr);
+  EXPECT_FALSE(clux_type_is_trivial(arr_a));
+  EXPECT_FALSE(clux_type_is_trivial(opt_a));
+  EXPECT_FALSE(clux_type_is_trivial(tup_a));
+
+  /* struct 按字段聚合：全平凡字段（含 class 指针）⟹ 平凡 */
+  clux_struct_field_t p_fields[] = {
+      {"p", ptr_type},
+      {"n", i32_type},
+  };
+  clux_struct_decl_t p_decl = {p_fields, 2, NULL, 0, NULL, 0, NULL, 0};
+  clux_type_t *p_type = clux_context_create_struct_type(ctx, "P", &p_decl);
+  ASSERT_NE(p_type, nullptr);
+  EXPECT_TRUE(clux_type_is_trivial(p_type))
+      << "指针字段平凡（自引用只能经 *A）";
+
+  /* 多深度嵌套：struct { [2]?A } 经 container/optional 两层聚合仍非平凡 */
+  clux_type_t *deep_elem = clux_context_get_optional_type(ctx, a_type);
+  clux_type_t *deep_arr = clux_context_get_array_type(ctx, deep_elem, 2);
+  clux_struct_field_t deep_fields[] = {
+      {"arr", deep_arr},
+  };
+  clux_struct_decl_t deep_decl = {deep_fields, 1, NULL, 0, NULL, 0, NULL, 0};
+  clux_type_t *deep_type =
+      clux_context_create_struct_type(ctx, "Deep", &deep_decl);
+  ASSERT_NE(deep_type, nullptr);
+  EXPECT_FALSE(clux_type_is_trivial(deep_type)) << "多深度容器嵌套自动非平凡";
+
+  delete_clux_context(&ctx);
+  delete_clux_type(&a_type);
+  delete_allocator(&a);
+}
+
+/* death test 的 fork 子进程在 abort 前不会释放父进程遗留的资源，
+   LeakSanitizer 会把它误报为泄漏。子进程内禁用 LSan 检查。 */
+#ifdef __SANITIZE_ADDRESS__
+extern void __lsan_disable(void);
+#define CLUX_LSAN_DISABLE() __lsan_disable()
+#else
+#define CLUX_LSAN_DISABLE() ((void)0)
+#endif
+
+TEST(EngineDeathTest, TrivialityUnsealedQueryPanics) {
+  allocator_t *a = create_allocator(malloc, free);
+  /* deferred struct 壳未 seal：平凡性查询一律 panic（fail-fast，
+     seal 前类型未定局，推导中间态不可消费） */
+  clux_type_t *shell = create_clux_struct_type_deferred(a, "Fwd");
+  ASSERT_NE(shell, nullptr);
+  EXPECT_DEATH(
+      {
+        CLUX_LSAN_DISABLE();
+        clux_type_is_trivial(shell);
+      },
+      "triviality is undecidable");
+  delete_clux_type(&shell);
+  delete_allocator(&a);
+}
+
 TEST(EngineTest, TypeValueWrapsType) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);

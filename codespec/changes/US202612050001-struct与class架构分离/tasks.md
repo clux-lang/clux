@@ -41,11 +41,12 @@
 
 ### #408 engine：平凡性推导（trivial 正交字段 + seal 后急切推导）
 
-- [ ] `type_t` 新增正交字段 `trivial`（三态：UNKNOWN/TRIVIAL/NON_TRIVIAL，默认 UNKNOWN 仅推导中间态）
-- [ ] 推导入口：seal/布局定型后立即递归推导固化；规则：class ⟹ NON_TRIVIAL；`[N]T`/`?T`/tuple/cunion 按成员聚合；指针/标量/slice ⟹ TRIVIAL；struct 含 class 字段 ⟹ NON_TRIVIAL
-- [ ] seal 前查询一律 panic（fail-fast，纪律：NULL 回调语义为"不支持"时 panic）
-- [ ] 值形态互递归在布局期必撞环报错（推导点天然无环——自引用只能经 `*A`，指针平凡）；补环报错用例
-- [ ] 验收：delta-spec §5.16.5-1（`struct S { var a: A; var n: i32; }` 合法且 S 非平凡；`[N]A`/`?A`/tuple 自动非平凡）
+- [x] `type_t` 新增正交字段 `trivial`（三态：UNKNOWN/TRIVIAL/NON_TRIVIAL，默认 UNKNOWN 仅推导中间态）
+- [x] 推导入口：seal/布局定型后立即递归推导固化；规则：class ⟹ NON_TRIVIAL；`[N]T`/`?T`/tuple/cunion 按成员聚合；指针/标量/slice ⟹ TRIVIAL；struct 含 class 字段 ⟹ NON_TRIVIAL
+- [x] seal 前查询一律 panic（fail-fast，纪律：NULL 回调语义为"不支持"时 panic）
+- [x] 值形态互递归在布局期必撞环报错（推导点天然无环——自引用只能经 `*A`，指针平凡）；补环报错用例
+- [x] 验收：delta-spec §5.16.5-1（`struct S { var a: A; var n: i32; }` 合法且 S 非平凡；`[N]A`/`?A`/tuple 自动非平凡）
+- 修订（#408 实现时定稿）：推导挂在 clux_type_seal 尾部按 kind 分派（type.c 内直连各类型公开成员 API，无 vtable 新协议）；聚合面补齐 qualifier/union（设计只列 [N]T/?T/tuple/cunion，qualifier 与 base 同物、union 含非平凡 struct 成员时同样非平凡）；engine 层互递归值形态在构造点即无法完成（构造需子类型先 seal 已固化），环报错由"seal 前查询 panic"承接，死亡测试用 deferred 壳固化；测试 2 例（矩阵 + 查询 panic），3120 绿
 - 测试：平凡性推导矩阵用例（标量/指针/容器嵌套/class 字段/多深度）
 
 ### #409 sema 语义期：extends 成员迁移展开

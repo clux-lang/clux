@@ -49,6 +49,20 @@ bool clux_type_set_size(clux_type_t *self, size_t size);
 bool clux_type_set_align(clux_type_t *self, size_t align);
 void clux_type_seal(clux_type_t *self);
 bool clux_type_is_seal(clux_type_t *self);
+/* 平凡性（delta-design §2.2）：type_t 正交字段，seal 即布局定局时
+   急切递归推导固化。UNKNOWN 仅构造中间态——seal 前查询一律 panic
+   （fail-fast：类型未定局，平凡性不可判）；永不 seal 的类型（void/
+   interface）不可作值类型，查询同样 panic。推导规则：class ⟹ 非平凡；
+   [N]T/?T/tuple/cunion/tag union/struct/qualifier 按成员聚合（struct
+   含 class 字段 ⟹ 非平凡）；指针/标量/str/slice/enum/bitfield/func
+   ⟹ 平凡。值形态互递归在构造点即无法完成（布局需子类型先定局），
+   推导点天然无环：自引用只能经 *A，指针平凡。 */
+typedef enum _clux_type_trivial_t {
+  CLUX_TYPE_TRIVIAL_UNKNOWN = 0,
+  CLUX_TYPE_TRIVIAL,
+  CLUX_TYPE_NON_TRIVIAL,
+} clux_type_trivial_t;
+bool clux_type_is_trivial(clux_type_t *self);
 #ifdef __cplusplus
 }
 #endif
