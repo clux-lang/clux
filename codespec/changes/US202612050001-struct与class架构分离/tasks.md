@@ -51,13 +51,21 @@
 
 ### #409 sema 语义期：extends 成员迁移展开
 
-- [ ] phase_a 域内 extends 展开：父类成员 AST 拼接进子类声明头部（语义期工作树原地修改既有通道）；extends 链先展开父类再拼接
-- [ ] 仅 `class extends class`：宾语身份检查（struct extends / extends struct 报错）
-- [ ] 同名方法覆盖合法（子类体后写者胜）；同名字段/属性/子类型报布局冲突诊断（仅方法可覆盖）
-- [ ] extends 环检测（`class A extends A` / 链环报错）——delta-design §7 待解决问题落地
-- [ ] 展开后树上无继承链信息（N1..N5/输出零感知——补 verify 形态契约不新增条目为准）
-- [ ] 验收：delta-spec §5.16.3-1/2（B 体内用 A 全部成员含私有；同名方法覆盖生效；同名字段冲突报错；struct extends 报错）
-- 测试：tests/test_phase_a.cpp extends 展开 golden + 冲突/环诊断用例
+- [x] phase_a 域内 extends 展开：父类成员 AST 拼接进子类声明头部（语义期工作树原地修改既有通道）；extends 链先展开父类再拼接（②c 段：②b 泛型不动点后、③ comptime var 摘除前；CLASS_MEMBER 包装深克隆前插，pub 随包装保留）
+- [x] 仅 `class extends class`：宾语身份检查（struct extends / extends struct 报错）（"only class extends class is allowed"）
+- [x] 同名方法覆盖合法（子类体后写者胜）；同名字段/属性/子类型报布局冲突诊断（仅方法可覆盖）（双 STMT_FUNC 跳过基类副本；其余同名组合 "only methods can be overridden"）
+- [x] extends 环检测（`class A extends A` / 链环报错）——delta-design §7 待解决问题落地（展开路径名字栈，静态 64 深上限）
+- [x] 展开后树上无继承链信息（N1..N5/输出零感知——补 verify 形态契约不新增条目为准）（递归展开毕清 EXTENDS 槽；mount STMT_CLASS 黑盒体内零挂载）
+- [x] 验收：delta-spec §5.16.3-1/2（B 体内用 A 全部成员含私有；同名方法覆盖生效；同名字段冲突报错；struct extends 报错）
+- 测试：tests/test_phase_a.cpp extends 展开 golden + 冲突/环诊断用例（PhaseAExtendsTest 6 + PhaseAExtendsErrorTest 9，全量 3135 绿）
+
+> #409 修订注记（2026-12-05）：
+> ① 域范围 = 语义顶层（comptime if 拼接后的 prog children），嵌套 class 不在批 1 处理面；
+> ② 声明名表一次预收集（后定义基类天然支持），lookup 两遍——有体 class 定义优先、首匹配回退；
+> ③ 泛型 class 两端拒绝（派生端/基类端同文案 "extends on generic class"）；extends 宾语限本模块简单名（带实参实例化形态报 "simple class name"）；
+> ④ 无体前向声明壳仅清槽零迁移（§5.14 壳语义）；基类无体（仅前向声明）报 "base class has no body"；
+> ⑤ 深拷贝非转移：基类保持独立完整类；
+> ⑥ mount：mnt_visit STMT_CLASS return 0 黑盒（成员方法非模块级函数，$f$N 会错占内部 id 空间）——#410/#412 接入后按需开窗。
 
 ### #410 sema 语义期：四钩子默认 AST 合成
 

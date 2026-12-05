@@ -208,8 +208,7 @@ static void mnt_fix_member_call(mnt_env_t *m, node_t *node);
 static node_t *mnt_value(mnt_env_t *m, node_t *node);
 static void mnt_type(mnt_env_t *m, node_t *node);
 static int mnt_stmt(mnt_env_t *m, node_t *node);
-static int
-mnt_register_shadow(mnt_env_t *m, node_t *captures, node_t *params);
+static int mnt_register_shadow(mnt_env_t *m, node_t *captures, node_t *params);
 
 static int mnt_visit_children(mnt_env_t *m, node_t *node) {
   size_t count = vec_get_size(node_get_children(node));
@@ -501,8 +500,7 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
 /* 捕获名/形参名登记为当前帧遮蔽绑定——同名函数被内层捕获/形参遮蔽
    时引用不改写（N2 条目/捕获文本匹配正确性的前置）。仅用户源码名
    （$ 合成名跳过）。容器容错形态与 pc_register_captures 同构。 */
-static int
-mnt_register_capture_names(mnt_env_t *m, node_t *captures) {
+static int mnt_register_capture_names(mnt_env_t *m, node_t *captures) {
   if (!captures) {
     return 0;
   }
@@ -516,8 +514,8 @@ mnt_register_capture_names(mnt_env_t *m, node_t *captures) {
     if (node_get_kind(child) == CLUX_NODE_FUNC_CAPTURE) {
       name_node = func_capture_node_get_name(child);
     } else if (node_get_kind(child) == CLUX_NODE_FUNC_PARAMS) {
-      for (size_t pidx = 0;
-           pidx < func_params_node_get_param_count(child); pidx++) {
+      for (size_t pidx = 0; pidx < func_params_node_get_param_count(child);
+           pidx++) {
         node_t *param = func_params_node_get_param(child, pidx);
         node_t *pname = param ? func_param_node_get_name(param) : NULL;
         if (pname && mnt_is_name_form(pname)) {
@@ -553,8 +551,8 @@ mnt_register_capture_names(mnt_env_t *m, node_t *captures) {
 
 /* 具名/匿名函数共用的形参名遮蔽注册。 */
 static int mnt_register_param_names(mnt_env_t *m, node_t *params) {
-  for (size_t idx = 0;
-       params && idx < func_params_node_get_param_count(params); idx++) {
+  for (size_t idx = 0; params && idx < func_params_node_get_param_count(params);
+       idx++) {
     node_t *param = func_params_node_get_param(params, idx);
     node_t *name_node = param ? func_param_node_get_name(param) : NULL;
     if (name_node && mnt_is_name_form(name_node)) {
@@ -974,7 +972,8 @@ static int mnt_visit_var(mnt_env_t *m, node_t *node) {
   /* 装饰器子（slot≥6，phase_a 已材质化常态无残留）：保留原 child
      遍历行为（装饰器 CALL callee 改写与切换前一致）。 */
   for (size_t idx = (size_t)CLUX_STMT_VAR_FIRST_DECORATOR;
-       idx < vec_get_size(children); idx++) {
+       idx < vec_get_size(children);
+       idx++) {
     if (mnt_visit(m, node_get_child(node, idx)) != 0) {
       return -1;
     }
@@ -1099,6 +1098,11 @@ static int mnt_visit(mnt_env_t *m, node_t *node) {
     mnt_pop_frame(m);
     return rc;
   }
+  case CLUX_NODE_STMT_CLASS:
+    /* class 子树语义期黑盒（#409）：成员方法非模块级函数，挂 $f$N
+       会错占内部 id 空间——#410/#412 接入前整体跳过（体内零挂载，
+       类型名引用也不换 id 叶）。 */
+    return 0;
   case CLUX_NODE_STMT_BLOCK: {
     /* 块帧：序号入键路径，同级兄弟块同名函数天然消歧。"#" 不出现在
        标识符中——块前缀与函数名的键空间隔离（模块级块 "#b3" ≠ 函数

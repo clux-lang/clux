@@ -948,3 +948,349 @@ TEST(PhaseACheck1Test, RejectsUserDollarDeclarationName) {
   delete_parser(&p);
   golden_env_destroy(&env);
 }
+
+/* ==================== #409 extends 成员迁移展开（delta-spec §5.16.3） ==================== */
+
+/* §5.16.1 类扩展即编译期成员迁移：基类成员深克隆前插进子类声明头部，
+   extends 槽清空——展开后树上无继承链信息；mount 黑盒保证 class 体内
+   成员名零 $f$N、类型名引用零 id 后缀。 */
+TEST(PhaseAExtendsTest, MigratesFieldsInDeclarationOrder) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class A {\n"
+              "  var x: i32;\n"
+              "  pub var y: str;\n"
+              "}\n"
+              "class B extends A {\n"
+              "  var z: i32;\n"
+              "}\n",
+              "class A {\n"
+              "  var x: i32;\n"
+              "  pub var y: str;\n"
+              "}\n"
+              "class B {\n"
+              "  var x: i32;\n"
+              "  pub var y: str;\n"
+              "  var z: i32;\n"
+              "}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 方法成员同样迁移；体内 return 字面量保持原样（挂载显式化不进
+   class：无 $f$N 无 i32 后缀）。 */
+TEST(PhaseAExtendsTest, MigratesMethodsIntoSubclass) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class A {\n"
+              "  pub func m(): i32 { return 1; }\n"
+              "}\n"
+              "class B extends A {\n"
+              "  pub func own(): i32 { return 2; }\n"
+              "}\n",
+              "class A {\n"
+              "  pub func m(): i32 {\n"
+              "    return 1;\n"
+              "  }\n"
+              "}\n"
+              "class B {\n"
+              "  pub func m(): i32 {\n"
+              "    return 1;\n"
+              "  }\n"
+              "  pub func own(): i32 {\n"
+              "    return 2;\n"
+              "  }\n"
+              "}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* §5.16.3 同名方法覆盖合法：基类副本跳过，子类后写者胜（签名/体
+   均以子类版本为准，基类版本不残留）。 */
+TEST(PhaseAExtendsTest, OverridesSameNameMethod) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class A {\n"
+              "  pub func m(): i32 { return 1; }\n"
+              "}\n"
+              "class B extends A {\n"
+              "  pub func m(): str { return \"s\"; }\n"
+              "}\n",
+              "class A {\n"
+              "  pub func m(): i32 {\n"
+              "    return 1;\n"
+              "  }\n"
+              "}\n"
+              "class B {\n"
+              "  pub func m(): str {\n"
+              "    return \"s\";\n"
+              "  }\n"
+              "}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* extends 链先展开基类再整体克隆：C 收到 A、B 两层成员，按
+   基类链序前插，自有成员殿后。 */
+TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class A { var a: i32; }\n"
+              "class B extends A { var b: i32; }\n"
+              "class C extends B { var c: i32; }\n",
+              "class A {\n"
+              "  var a: i32;\n"
+              "}\n"
+              "class B {\n"
+              "  var a: i32;\n"
+              "  var b: i32;\n"
+              "}\n"
+              "class C {\n"
+              "  var a: i32;\n"
+              "  var b: i32;\n"
+              "  var c: i32;\n"
+              "}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 后定义基类：声明名表一次预收集（§5.16.3 前向引用），lookup
+   有体定义优先。 */
+TEST(PhaseAExtendsTest, ResolvesForwardDefinedBase) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class B extends A { var z: i32; }\n"
+              "class A { var x: i32; }\n",
+              "class B {\n"
+              "  var x: i32;\n"
+              "  var z: i32;\n"
+              "}\n"
+              "class A {\n"
+              "  var x: i32;\n"
+              "}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* 无体前向声明壳（§5.14）：仅清 extends 槽零迁移，不报错。 */
+TEST(PhaseAExtendsTest, ForwardDeclShellDropsExtendsSlot) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class B extends A;\n"
+              "class A { var x: i32; }\n",
+              "class B;\n"
+              "class A {\n"
+              "  var x: i32;\n"
+              "}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* ---- #409 诊断（错误路径：首条 diag 文本断言） ---- */
+
+/* §5.16.3 同名字段 = 布局冲突（仅方法可覆盖）。 */
+TEST(PhaseAExtendsErrorTest, RejectsDuplicateFieldName) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a,
+      "e.clux",
+      "class A { var x: i32; }\nclass B extends A { var x: str; }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "only methods can be overridden"),
+              nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 宾语身份：extends struct 拒绝（only class extends class）。 */
+TEST(PhaseAExtendsErrorTest, RejectsExtendsStruct) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a, "e.clux", "struct S { x: i32; }\nclass B extends S { }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(
+        strstr(string_get_data(diag), "only class extends class is allowed"),
+        nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+TEST(PhaseAExtendsErrorTest, RejectsUnknownBase) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "e.clux", "class B extends Missing { }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "unknown base class"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 自环：class A extends A。 */
+TEST(PhaseAExtendsErrorTest, RejectsSelfExtendCycle) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "e.clux", "class A extends A { }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "extends cycle detected"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 链环：A extends B + B extends A。 */
+TEST(PhaseAExtendsErrorTest, RejectsMutualExtendCycle) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a, "e.clux", "class A extends B { }\nclass B extends A { }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "extends cycle detected"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 泛型派生类不参与展开（实例体另有通道，§5.16.2 修订）。 */
+TEST(PhaseAExtendsErrorTest, RejectsGenericDerivedClass) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p =
+      create_parser(a, "e.clux", "class A { }\nclass B[T] extends A { }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "extends on generic class"),
+              nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 泛型基类不可 extends（成员依赖形参，扁平迁移无意义）。 */
+TEST(PhaseAExtendsErrorTest, RejectsGenericBaseClass) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p =
+      create_parser(a, "e.clux", "class A[T] { }\nclass B extends A { }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "extends on generic class"),
+              nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 基类仅前向声明（无体）：迁移无来源可克隆，报错。 */
+TEST(PhaseAExtendsErrorTest, RejectsBaseWithoutBody) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "e.clux", "class B extends A { }\nclass A;\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "base class has no body"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* extends 宾语必须是本模块简单名：带实参实例化形态拒收。 */
+TEST(PhaseAExtendsErrorTest, RejectsNonSimpleNameBase) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a, "e.clux", "class A[T] { }\nclass B extends A[i32] { }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "simple class name"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}

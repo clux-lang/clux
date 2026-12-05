@@ -10,7 +10,10 @@
 #include "exec/exec.h"
 #include "parser/node_binary.h"
 #include "parser/node_call.h"
+#include "parser/node_class_decl.h"
+#include "parser/node_class_member.h"
 #include "parser/node_decorator.h"
+#include "parser/node_field.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
 #include "parser/node_generic_param.h"
@@ -18,6 +21,7 @@
 #include "parser/node_program.h"
 #include "parser/node_rest.h"
 #include "parser/node_stmt_block.h"
+#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_foreach.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_if.h"
@@ -54,6 +58,12 @@
    实例名 identifier（推导 CALL 只换 callee 叶）、被消费泛型定义
    摘除（无实例模板保留，复合实参 W[*i32] 运行期实例化兜底）。
    实例上限 1024 / 轮次上限 64 防发散，超限 internal error。
+   ②c extends 成员迁移展开（#409，delta-design §2.4）：仅
+   class extends class——基类成员（含私有，pub 标志随 CLASS_MEMBER
+   包装保留）深克隆前置拼进子类 BODY 头部，同名方法覆盖（子类体
+   后写者胜）、同名字段/属性/子类型报布局冲突、环检测按展开路径
+   名字栈；展开前先递归展开基类（链式迁移），展开后清 EXTENDS 槽
+   ——固化树上无继承链信息（N1..N5/输出零感知）。
    ③ comptime var 定义从顶层摘除；④ 全树清扫——函数体内等嵌套位的
    comptime if 剪枝（exec-1 环境完整后统一求条件，匹配旧收集时序）/
    comptime foreach 逐元素展开（迭代变量源子树克隆替换）/ 普通 var
@@ -1932,6 +1942,345 @@ static int phase_a_fold_children(pass_ctx_t *ctx,
   return 0;
 }
 
+/* ---- 步骤②c：extends 成员迁移展开（#409，delta-design §2.4） ---- */
+
+#define PA_EXTENDS_MAX_DEPTH 64 /* 展开递归深上限（环防御，静态栈） */
+
+/* 顶层声明名表条目：class 与非 class（struct 等）都登记——extends
+   宾语命中非 class 条目时按身份不符报错。 */
+typedef struct pa_ext_entry_s {
+  char *name;   /* channel 持有名文本 */
+  node_t *stmt; /* 工作树借用（展开对象，不持有） */
+  int is_class;
+  int expanded;
+} pa_ext_entry_t;
+
+/* 展开路径名字栈：进入展开压自身名，基类名命中即环（覆盖自环
+   A extends A 与链环 A↔B）。 */
+typedef struct pa_ext_stack_s {
+  const char *names[PA_EXTENDS_MAX_DEPTH];
+  size_t depth;
+} pa_ext_stack_t;
+
+static int pa_ext_stack_has(const pa_ext_stack_t *stack, const char *name) {
+  for (size_t idx = 0; idx < stack->depth; idx++) {
+    if (strcmp(stack->names[idx], name) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* 名字节点文本（channel 分配，调用方释放）；非名字形态返回 NULL。 */
+static char *pa_ext_name_text(allocator_t *channel, node_t *name_node) {
+  if (!phase_a_is_name_form(name_node)) {
+    return NULL;
+  }
+  return location_get(node_get_location(name_node), channel);
+}
+
+/* class 成员名节点：FIELD/VAR/FUNC/TYPE 四形态提名；STRUCT_EMBED
+   无名（嵌入类型不占名）返回 NULL——不参与同名判定（#409 修订：
+   嵌入成员只随迁移克隆，冲突判定留后续批次）。 */
+static node_t *pa_ext_member_name(node_t *member) {
+  if (!member) {
+    return NULL;
+  }
+  switch (node_get_kind(member)) {
+  case CLUX_NODE_FIELD:
+    return field_node_get_name(member);
+  case CLUX_NODE_STMT_VAR:
+    return stmt_var_node_get_name(member);
+  case CLUX_NODE_STMT_FUNC: {
+    node_t *decl = stmt_func_node_get_func_decl(member);
+    return decl ? func_decl_node_get_name(decl) : NULL;
+  }
+  case CLUX_NODE_STMT_TYPE:
+    return stmt_type_node_get_name(member);
+  default:
+    return NULL;
+  }
+}
+
+/* 两遍查表：优先有 body 的完整 class 定义（decl+def 对两遍定型），
+   回退首个匹配（前向声明壳也命中——环/身份判定可用）。 */
+static pa_ext_entry_t *pa_ext_lookup(vec_t *table, const char *name) {
+  pa_ext_entry_t *fallback = NULL;
+  for (size_t idx = 0; idx < vec_get_size(table); idx++) {
+    pa_ext_entry_t *entry = (pa_ext_entry_t *)vec_get(table, idx);
+    if (strcmp(entry->name, name) != 0) {
+      continue;
+    }
+    if (entry->is_class) {
+      node_t *decl = stmt_class_node_get_class_decl(entry->stmt);
+      if (decl && class_decl_node_get_body(decl)) {
+        return entry;
+      }
+    }
+    if (!fallback) {
+      fallback = entry;
+    }
+  }
+  return fallback;
+}
+
+/* 同名判定：既有成员（含已前插的祖先链与子类本体）中找 member 的
+   同名者；命中返回其成员节点（借用），未命中返回 NULL。文本匹配
+   经 channel 临时分配即时释放。 */
+static node_t *pa_ext_find_same_name(allocator_t *channel,
+                                     node_t *dst_members,
+                                     node_t *member) {
+  node_t *member_name = pa_ext_member_name(member);
+  char *member_text = pa_ext_name_text(channel, member_name);
+  if (!member_text) {
+    return NULL;
+  }
+  node_t *hit = NULL;
+  vec_t *children = node_get_children(dst_members);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    node_t *wrapper = (node_t *)vec_get(children, idx);
+    node_t *existing = wrapper ? class_member_node_get_member(wrapper) : NULL;
+    char *existing_text =
+        pa_ext_name_text(channel, pa_ext_member_name(existing));
+    if (existing_text && strcmp(existing_text, member_text) == 0) {
+      hit = existing;
+    }
+    if (existing_text) {
+      allocator_free(channel, (void **)&existing_text);
+    }
+    if (hit) {
+      break;
+    }
+  }
+  allocator_free(channel, (void **)&member_text);
+  return hit;
+}
+
+/* 单类递归展开：先置 expanded（重复到达零操作），取走 EXTENDS 槽
+   （node_set_child 换指针不删旧节点——持有 base_expr 由本函数单一
+   出口释放；清槽失败即失败也保证树上无继承链残留）；基类展开完成
+   后其成员深克隆按源码序前插（pub 随 CLASS_MEMBER 包装保留）。
+   同名双方法 = 覆盖（基类副本跳过，子类后写者胜）；其余同名组合
+   = 布局冲突报错。返回 0 成功 / -1 失败（diag 已报）。 */
+static int pa_ext_expand(pass_ctx_t *ctx,
+                         allocator_t *channel,
+                         vec_t *table,
+                         pa_ext_stack_t *stack,
+                         pa_ext_entry_t *entry) {
+  entry->expanded = 1;
+  node_t *decl = stmt_class_node_get_class_decl(entry->stmt);
+  node_t *base_expr = decl ? class_decl_node_get_extends(decl) : NULL;
+  if (!decl || !base_expr) {
+    return 0;
+  }
+  class_decl_node_set_extends(decl, NULL);
+  int result = 0;
+  int pushed = 0;
+  char *base_name = NULL;
+  if (class_decl_node_get_generics(decl)) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(base_expr),
+                      "extends on generic class '%s' is not supported",
+                      entry->name);
+    result = -1;
+    goto done;
+  }
+  base_name = pa_ext_name_text(channel, base_expr);
+  if (!base_name) {
+    clux_context_diag(
+        ctx->engine,
+        CLUX_DIAG_ERROR,
+        node_get_location(base_expr),
+        "extends base must be a simple class name in this module");
+    result = -1;
+    goto done;
+  }
+  /* 无体前向声明壳：仅清槽零迁移（#409 修订）。 */
+  if (!class_decl_node_get_body(decl)) {
+    goto done;
+  }
+  if (stack->depth >= PA_EXTENDS_MAX_DEPTH) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(base_expr),
+                      "extends chain too deep at class '%s'",
+                      entry->name);
+    result = -1;
+    goto done;
+  }
+  stack->names[stack->depth++] = entry->name;
+  pushed = 1;
+  if (pa_ext_stack_has(stack, base_name)) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(base_expr),
+                      "extends cycle detected at class '%s'",
+                      base_name);
+    result = -1;
+    goto done_name;
+  }
+  pa_ext_entry_t *base = pa_ext_lookup(table, base_name);
+  if (!base) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(base_expr),
+                      "unknown base class '%s' in extends clause",
+                      base_name);
+    result = -1;
+    goto done_name;
+  }
+  if (!base->is_class) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(base_expr),
+                      "cannot extend '%s': only class extends class is allowed",
+                      base_name);
+    result = -1;
+    goto done_name;
+  }
+  node_t *base_decl = stmt_class_node_get_class_decl(base->stmt);
+  if (base_decl && class_decl_node_get_generics(base_decl)) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(base_expr),
+                      "extends on generic class '%s' is not supported",
+                      base_name);
+    result = -1;
+    goto done_name;
+  }
+  /* 先展开基类（链式迁移：基类的基类成员已就位后再整体克隆）。 */
+  if (pa_ext_expand(ctx, channel, table, stack, base) != 0) {
+    result = -1;
+    goto done_name;
+  }
+  node_t *base_body = base_decl ? class_decl_node_get_body(base_decl) : NULL;
+  if (!base_body) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(base_expr),
+                      "cannot extend '%s': base class has no body",
+                      base_name);
+    result = -1;
+    goto done_name;
+  }
+  {
+    node_t *dst_members = class_decl_node_get_body(decl);
+    vec_t *dst_children = node_get_children(dst_members);
+    size_t insert_at = 0;
+    size_t base_count = class_members_node_get_member_count(base_body);
+    for (size_t m = 0; m < base_count; m++) {
+      node_t *wrapper = class_members_node_get_member(base_body, m);
+      node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+      node_t *hit = pa_ext_find_same_name(channel, dst_members, member);
+      if (hit) {
+        if (member && node_get_kind(member) == CLUX_NODE_STMT_FUNC &&
+            node_get_kind(hit) == CLUX_NODE_STMT_FUNC) {
+          continue; /* 同名方法覆盖：基类副本跳过（子类后写者胜） */
+        }
+        char *member_text =
+            pa_ext_name_text(channel, pa_ext_member_name(member));
+        clux_context_diag(ctx->engine,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(wrapper),
+                          "duplicate member '%s' in class '%s': "
+                          "only methods can be overridden",
+                          member_text ? member_text : "<anonymous>",
+                          entry->name);
+        if (member_text) {
+          allocator_free(channel, (void **)&member_text);
+        }
+        result = -1;
+        goto done_name;
+      }
+      node_t *copy = phase_a_clone_tree(channel, wrapper);
+      if (!copy) {
+        clux_context_diag(
+            ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+        result = -1;
+        goto done_name;
+      }
+      vec_insert(dst_children, insert_at++, copy);
+    }
+  }
+done_name:
+  if (pushed) {
+    stack->depth--;
+  }
+  if (base_name) {
+    allocator_free(channel, (void **)&base_name);
+  }
+done:
+  delete_node(&base_expr);
+  return result;
+}
+
+/* 步骤②c 驱动：顶层声明名表一次预收集（后定义基类天然支持；
+   comptime if 拼接后的 prog 即语义顶层——嵌套 class 不在批 1
+   处理面，#409 修订注记）→ 按表序逐类递归展开。 */
+static int
+phase_a_expand_extends(pass_ctx_t *ctx, allocator_t *channel, node_t *tree_in) {
+  vec_t *table = create_vec(channel);
+  if (!table) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return -1;
+  }
+  int result = 0;
+  vec_t *top = node_get_children(tree_in);
+  for (size_t idx = 0; idx < vec_get_size(top); idx++) {
+    node_t *stmt = (node_t *)vec_get(top, idx);
+    int is_class = node_get_kind(stmt) == CLUX_NODE_STMT_CLASS;
+    node_t *name_node = NULL;
+    if (is_class) {
+      node_t *decl = stmt_class_node_get_class_decl(stmt);
+      name_node = decl ? class_decl_node_get_name(decl) : NULL;
+    } else {
+      name_node = pa_stmt_name_node(stmt);
+    }
+    char *name = pa_ext_name_text(channel, name_node);
+    if (!name) {
+      continue; /* 匿名/非声明语句不入表 */
+    }
+    pa_ext_entry_t *entry = allocator_alloc(channel, sizeof(pa_ext_entry_t));
+    if (!entry) {
+      allocator_free(channel, (void **)&name);
+      clux_context_diag(
+          ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+      result = -1;
+      goto cleanup;
+    }
+    entry->name = name;
+    entry->stmt = stmt;
+    entry->is_class = is_class;
+    entry->expanded = 0;
+    vec_push(table, entry);
+  }
+  {
+    pa_ext_stack_t stack = {{0}, 0};
+    for (size_t idx = 0; idx < vec_get_size(table); idx++) {
+      pa_ext_entry_t *entry = (pa_ext_entry_t *)vec_get(table, idx);
+      if (!entry->is_class || entry->expanded) {
+        continue;
+      }
+      if (pa_ext_expand(ctx, channel, table, &stack, entry) != 0) {
+        result = -1;
+        break;
+      }
+    }
+  }
+cleanup:
+  for (size_t idx = 0; idx < vec_get_size(table); idx++) {
+    pa_ext_entry_t *entry = (pa_ext_entry_t *)vec_get(table, idx);
+    char *name = entry->name;
+    allocator_free(channel, (void **)&name);
+    pa_ext_entry_t *freed = entry;
+    allocator_free(channel, (void **)&freed);
+  }
+  delete_vec(&table);
+  return result;
+}
+
 /* ---- pass 入口 ---- */
 
 node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
@@ -2176,6 +2525,12 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
     pa_remove_consumed_defs(&genv, tree_in);
     pa_generic_env_destroy(&genv);
     genv_active = 0;
+  }
+
+  /* ②c extends 成员迁移展开（#409）：语义期工作树原地改写——
+     泛型收敛后（实例体不参与继承），克隆/清扫/检查全在其后。 */
+  if (phase_a_expand_extends(ctx, channel, tree_in) != 0) {
+    goto fail;
   }
 
   /* ③ comptime var 定义摘除：倒序 vec_erase（迭代器安全），语句
