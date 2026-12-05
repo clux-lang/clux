@@ -122,12 +122,21 @@ memcpy/无，含 class 字段的 struct 自动非平凡、生命周期走逐字�
    或同类型值（经 `__init_copy__`）；字面异型直通必须报错。
    - 验收条件：构造源中 class 字段槽为字面值/异型值 → 报构造协议错误（防钩子绕过缺口复发）
 
-5. **union/cunion 域**：union/cunion 必须严格禁止 class 值形态（含容器
-   嵌套值形态 `[N]A`/`?A` 等任意深度）；class 指针形态 `*A` 合法。
-   理由：union 无 tag，copy/dispose 无法判定活跃变体（钩子派发无正确解）；
-   cunion 变体切换与钩子协议交互危险，本 SDD 一并禁止。
+5. **union/cunion 域（2026-12-05 裁决修订——tag union 放开）**：
+   - **tag union 允许 class 值形态成员**（含容器嵌套 `[N]A`/`?A` 任意
+     深度）；class 指针形态 `*A` 同样合法。理由：tag union 携带运行时
+     判别，析构/copy 时可知真正生效的负载变体——dispose/copy 按活跃
+     tag 于 is 判定链内派发变体钩子（`__dispose__`/`__init_copy__`），
+     正确性有解；平凡性按变体成员聚合（任一变体非平凡 → 整体非平凡）；
+     非平凡 tag union 变体切换须先析构旧活跃变体再出生新变体。
+   - **cunion 维持禁令**：cunion 类型构造期严格禁止 class 值形态成员
+     （含容器嵌套任意深度）；`*A` 指针借用合法。理由：cunion 无判别
+     信息，析构时无法确定真正生效的成员，钩子派发无正确解；非平凡
+     载荷放入无判别的重叠内存语义不成立。
    - 验收条件：`cunion U { var a: A; }`（A 为 class）→ 编译报错
-   - 验收条件：union/cunion 字段经容器嵌套 class 值形态 → 编译报错
+   - 验收条件：cunion 字段经容器嵌套 class 值形态 → 编译报错
+   - 验收条件：tag union 变体为 class（含 `[N]A`/`?A` 嵌套）→ 合法，
+     宿主非平凡，析构/copy is 判定链按活跃变体派发钩子
    - 验收条件：union/cunion 字段 `var a: *A;` → 合法（借用不触发钩子）
 
 6. **构造源形态二分（匿名物化 vs 类型化到位）**：非平凡复合的构造源
@@ -203,10 +212,15 @@ flowchart TD
    - 系统行为：编译期拒绝（safe_cast 鸭子判定域不含 class）
    - 用户感知：类型不兼容诊断（class 赋值要求类型严格相等）
 
-6. **场景：union/cunion 字段含 class 值形态**
+6. **场景：cunion 字段含 class 值形态**
    - 触发条件：`cunion U { var a: A; }`（A 为 class，含容器嵌套 `[N]A`/`?A` 任意深度）
-   - 系统行为：编译期拒绝（union/cunion 域检查）
+   - 系统行为：编译期拒绝（cunion 域检查）
    - 用户感知：字段域诊断（提示用 `*A` 指针借用）；`var a: *A;` 合法
+
+6a. **场景：tag union 变体为 class（合法形态）**
+   - 触发条件：tag union 变体含 class 值形态（含 `[N]A`/`?A` 嵌套）
+   - 系统行为：编译期放行；宿主平凡性按变体聚合（任一变体非平凡 → 整体非平凡）；dispose/copy 按活跃 tag 于 is 判定链内派发变体钩子（`__dispose__`/`__init_copy__`）；变体切换先析构旧活跃变体再出生新变体
+   - 用户感知：钩子语义与 struct 含 class 字段一致——析构/复制自动按活跃变体生效
 
 7. **场景：构造源中 class 字段字面直通**
    - 触发条件：结构化构造源中 class 字段槽为字面值/异型值（绕过 `__init__`/`__init_copy__`）
@@ -313,7 +327,8 @@ safe_cast/反向 double-dispose），语言级分离为根治方案。
 3. **平凡性标志**：类型构造期推导平凡/非平凡标志（非 class 且全成员/
    元素/载荷平凡 → 平凡，任意嵌套深度递归；class 一律非平凡）；copy/
    assign/dispose 通道按平凡性分流——平凡退化 memcpy/无操作，非平凡
-   逐成员递归经钩子；union/cunion 禁 class 值形态（`*A` 合法）
+   逐成员递归经钩子；cunion 禁 class 值形态（`*A` 合法）；tag union
+   允许 class 变体，平凡性按变体成员聚合（任一变体非平凡 → 整体非平凡）
 
 ---
 
@@ -351,8 +366,10 @@ memcpy 块优化）
 **struct**
 : 纯数据记录：仅数据字段 + `...` 嵌入 struct + 鸭子互赋；无方法/子类型/
 钩子/运算符重载/可见性；字段可含 class 值形态（宿主自动非平凡，生命
-周期走逐字段递归通道）；平凡 struct 生命周期 = memcpy/无；union/cunion
-禁 class 值形态（`*A` 指针借用合法）
+周期走逐字段递归通道）；平凡 struct 生命周期 = memcpy/无；cunion
+禁 class 值形态（`*A` 指针借用合法）；tag union 允许 class 变体
+（2026-12-05 裁决修订——平凡性按变体聚合，dispose/copy 按活跃 tag
+派发变体钩子）
   ← (原为：复合数据类型，可含 attribute/method/subtype 三表)
 ::: note
 **注意**：struct 的鸭子互赋、`...` 嵌入既有规则不变；平凡 struct 的

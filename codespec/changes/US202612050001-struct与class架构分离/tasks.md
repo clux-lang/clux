@@ -151,11 +151,19 @@
 - 风险预警：批F-3/#403/#404 的 test_sema_check/test_pass_n5 非平凡 golden 逐条重写（本任务内预处理，不等到批 2）
   - 已处置：本任务仅重写 test_pass_n5 三槽 golden；test_sema_check 无受影响用例（class 门禁修复后 SemaCheckTest.Class* 组恢复全绿）
 
-### #414 engine/sema：union/cunion 禁 class 值形态 + `...` 嵌入分野
+### #414 engine/sema：cunion 禁 class 值形态 + tag union 放开 + `...` 嵌入分野
 
-- [ ] union/cunion 类型构造期拒绝 class 值形态成员（含容器嵌套 `[N]A`/`?A` 任意深度递归检查）；诊断提示 `*A` 指针借用
+> **2026-12-05 裁决修订**：tag union 放开 class 值形态成员（理由：判别信息使
+> 析构/copy 可知真正生效的负载变体——按活跃 tag 于 is 判定链内派发变体钩子
+> （`__dispose__`/`__init_copy__`），正确性有解；N5 synth 对 tag union 已是
+> 逐 disposable variant is 判定链，基建已存在）；cunion 维持禁令（无判别，
+> 钩子派发无正确解）。tag union 平凡性按变体成员聚合（任一变体非平凡 →
+> 整体非平凡）；变体切换先析构旧活跃变体再出生新变体。
+
+- [ ] cunion 类型构造期拒绝 class 值形态成员（含容器嵌套 `[N]A`/`?A` 任意深度递归检查）；诊断提示 `*A` 指针借用
+- [ ] tag union 放开 class 值形态变体：trivial 推导按变体成员聚合（engine #408 补齐——现行把 tag union 当恒可判）；N5 is 判定链对 class 变体派发钩子验证；变体切换先析构语义
 - [ ] `...` 嵌入域门禁：class `...` 嵌入 class / struct `...` 嵌入 class 报错；class `...` 嵌入 struct / struct `...` 嵌入 struct 合法
-- [ ] 时序边界（validation 修订）：本任务**仅落地不杀存量用例的域检查**（union/cunion 禁域与 `...` 嵌入分野——存量不含 class 值形态/嵌 class，批 1 全绿不受影响）；interface struct 满足者拒绝与 struct 魔法方法声明报错**移至批 3**（#420/#421 收口），因存量 struct 魔法方法/interface 用例在批 2 才改写，提前报错违背批 1 每任务全绿
+- [ ] 时序边界（validation 修订）：本任务**仅落地不杀存量用例的域检查**（cunion 禁域与 `...` 嵌入分野——存量不含 class 值形态/嵌 class，批 1 全绿不受影响）；interface struct 满足者拒绝与 struct 魔法方法声明报错**移至批 3**（#420/#421 收口），因存量 struct 魔法方法/interface 用例在批 2 才改写，提前报错违背批 1 每任务全绿
 - [ ] 验收：delta-spec §5.16.4-1、§5.16.5-5、§5.16.8-4/6
 - 测试：域检查用例组（嵌入分野/union 域）
 

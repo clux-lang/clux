@@ -76,9 +76,12 @@ vtable（新文件 `src/engine/class.c`），**不绑 safe_cast 槽位**。
   在布局/size 计算时必然撞环报错（无限大小）——急切推导排在布局定型
   之后天然无环：能推导的类型的成员图必是 DAG（自引用只能经 `*A`，
   指针平凡）。
-- 推导规则：class ⟹ 非平凡；`[N]T`/`?T`/tuple/cunion 按成员聚合；
-  union/cunion 因 §5.16.5-5 禁 class 值形态而恒可判；指针/标量/slice
-  平凡。
+- 推导规则：class ⟹ 非平凡；`[N]T`/`?T`/tuple/tag union 按成员
+  （变体）聚合——任一成员/变体非平凡 → 整体非平凡；cunion 因
+  §5.16.4-5 禁 class 值形态而恒可判；指针/标量/slice 平凡。
+  （2026-12-05 裁决修订：tag union 放开 class 值形态成员——判别信息
+  使 dispose/copy 可按活跃 tag 于 is 判定链内派发变体钩子，正确性有解；
+  N5 synth 对 tag union 已是逐 disposable variant is 判定链，基建已存在。）
 - 检查点消费方：N5 RAII 展开（dispose/copy 谓词分流）、assign 通道
   （memcpy vs 递归）、check 构造完备性——全部编译期读 `trivial` 字段。
 
@@ -180,7 +183,7 @@ AST 节点**（逐字段递归体），与用户显式定义的钩子同形态�
 |------|------|----------|
 | 批1（加） | lexer/parser `class`/`extends`/`pub` + AST + unparse + 插件高亮；engine `CLUX_TYPE_CLASS` + vtable + 三表迁移复用（struct 三表暂留共存）；平凡性推导；sema 钩子合成 + extends 展开 + 构造改写 + 可见性诊断 + N5 铺平收窄 | class 全链测试新增，存量全绿 |
 | 批2（迁） | 全量测试硬切改写——带方法/钩子/子类型的 struct 用例改 `class` + 按需补 `pub`；批F-3/#403/#404 非平凡 golden 重写 | 改写面全绿 |
-| 批3（删） | struct 三表能力删除 + struct 成员域收窄诊断（func/attr/subtype 报错）+ interface 门禁 class 专用 + union/cunion 禁 class 值形态检查 + 魔法方法宿主门禁（struct 声明报错） | 删除后全绿 |
+| 批3（删） | struct 三表能力删除 + struct 成员域收窄诊断（func/attr/subtype 报错）+ interface 门禁 class 专用 + cunion 禁 class 值形态检查 + 魔法方法宿主门禁（struct 声明报错） | 删除后全绿 |
 | 批4（文） | 白皮书 03-declarations/§3.15/魔法方法/interface 章节回写 + spec/design 全量合并 + vscode 插件关键字定稿 | 文档收口 |
 
 **理由**：
@@ -240,8 +243,12 @@ graph LR
   （判 kind 拒 class，含对端）。
 - 平凡性推导入口：seal 布局定型后递归推导固化（批3 前对 class 字段
   的 struct 立即非平凡）。
-- union/cunion：类型构造期拒绝 class 值形态成员（含容器嵌套任意深度
-  `[N]A`/`?A` 递归检查）；`*A` 合法。
+- cunion：类型构造期拒绝 class 值形态成员（含容器嵌套任意深度
+  `[N]A`/`?A` 递归检查）；`*A` 合法。tag union 放开 class 值形态变体
+  （2026-12-05 裁决修订）：平凡性按变体成员聚合（任一变体非平凡 →
+  整体非平凡）；dispose/copy 按活跃 tag 于 is 判定链内派发变体钩子
+  （`__dispose__`/`__init_copy__`）；变体切换先析构旧活跃变体再出生
+  新变体。
 
 ### 4.3 sema
 
