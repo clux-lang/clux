@@ -402,8 +402,9 @@ clux_value_t *exec_stmt_class(clux_context_t *ctx, node_t *node) {
   size_t count = class_members_node_get_member_count(body);
   /* pass A：统计字段总数并求值 EMBED 类型——`...` 嵌入只接受 struct
      （域分野门禁 §5.16.4-5：class 值形态嵌入报错），按声明位置就地展开
-     （白皮书 §3.5 嵌入语义）；FIELD/STMT_VAR 计一字段，方法成员随三表
-     通道不参与。EMBED 展开可能超过成员数，须先定总量再开字段表。 */
+     （白皮书 §3.5 嵌入语义）；仅 FIELD 计一字段——属性（STMT_VAR）是
+     类型命名空间成员不占实例布局，方法/属性随三表通道不参与。EMBED
+     展开可能超过成员数，须先定总量再开字段表。 */
   clux_type_t *embed_types[count ? count : 1];
   size_t field_total = 0;
   clux_value_t *fail = NULL;
@@ -441,14 +442,13 @@ clux_value_t *exec_stmt_class(clux_context_t *ctx, node_t *node) {
       field_total += clux_struct_field_count(embed_type);
       continue;
     }
-    if (member && (node_get_kind(member) == CLUX_NODE_FIELD ||
-                   node_get_kind(member) == CLUX_NODE_STMT_VAR)) {
+    if (member && node_get_kind(member) == CLUX_NODE_FIELD) {
       field_total++;
     }
   }
   /* pass B：填充字段表——EMBED 按声明序展开（字段名借用 embed 类型的
      驻留名，owned_names 逐槽置 NULL 仅供本地释放循环跳过借用指针），
-     FIELD/STMT_VAR 走求值+完整性门禁原路径。 */
+     仅 FIELD 走求值+完整性门禁原路径。 */
   clux_struct_field_t fields[field_total ? field_total : 1];
   const char /* nullable */ *owned_names[field_total ? field_total : 1];
   size_t filled = 0;
@@ -465,16 +465,11 @@ clux_value_t *exec_stmt_class(clux_context_t *ctx, node_t *node) {
       }
       continue;
     }
-    if (!member || (node_get_kind(member) != CLUX_NODE_FIELD &&
-                    node_get_kind(member) != CLUX_NODE_STMT_VAR)) {
-      continue; /* 方法成员随三表通道，不参与字段表 */
+    if (!member || node_get_kind(member) != CLUX_NODE_FIELD) {
+      continue; /* 属性（STMT_VAR）/方法随三表通道，不参与字段表 */
     }
-    node_t *field_name_node = node_get_kind(member) == CLUX_NODE_FIELD
-                                  ? field_node_get_name(member)
-                                  : stmt_var_node_get_name(member);
-    node_t *field_type_node = node_get_kind(member) == CLUX_NODE_FIELD
-                                  ? field_node_get_type(member)
-                                  : stmt_var_node_get_type(member);
+    node_t *field_name_node = field_node_get_name(member);
+    node_t *field_type_node = field_node_get_type(member);
     if (!field_name_node || !field_type_node) {
       fail = clux_context_create_error_message(
           ctx,

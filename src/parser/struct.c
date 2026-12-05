@@ -11,6 +11,7 @@
 #include "parser/node_implements.h"
 #include "parser/node_struct_decl.h"
 #include "parser/node_struct_member.h"
+#include "parser/node_stmt_var.h"
 #include "parser/node_symbol.h"
 #include "parser/parser.h"
 #include "parser/statement.h"
@@ -110,6 +111,17 @@ static node_t *read_member(allocator_t *allocator,
 
   if (!is_class) {
     return member;
+  }
+  /* 属性（var 成员）是类型命名空间全局值，必须有初始化器——
+     无值可注册即报错；实例字段须用无 var 形态 `x: i32;`。 */
+  if (member && node_get_kind(member) == CLUX_NODE_STMT_VAR &&
+      !stmt_var_node_get_value(member)) {
+    location_t loc =
+        expression_error_location(parser, node_get_location(member));
+    parser_push_error(parser,
+                      create_error(allocator,
+                                   &loc,
+                                   "class attribute requires an initializer"));
   }
   if (!member && !pub) {
     return NULL; /* 不是成员起始，游标不动。 */

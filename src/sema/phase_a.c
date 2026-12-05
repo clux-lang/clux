@@ -2420,20 +2420,12 @@ typedef struct pa_hook_class_s {
   int has_generics;
 } pa_hook_class_t;
 
-/* 字段成员类型节点：FIELD/STMT_VAR 两形态（成员名走
-   pa_ext_member_name 四形态统一）。 */
+/* 字段成员类型节点：仅 FIELD 形态（字段必无 var 关键字，`x: i32;`）。 */
 static node_t *pa_hook_field_type(node_t *member) {
-  if (!member) {
+  if (!member || node_get_kind(member) != CLUX_NODE_FIELD) {
     return NULL;
   }
-  switch (node_get_kind(member)) {
-  case CLUX_NODE_FIELD:
-    return field_node_get_type(member);
-  case CLUX_NODE_STMT_VAR:
-    return stmt_var_node_get_type(member);
-  default:
-    return NULL;
-  }
+  return field_node_get_type(member);
 }
 
 /* 简单名命中非泛型类表 → class 值字段（dispose 递归候选）；
@@ -2558,9 +2550,9 @@ static node_t *pa_hook_synth_method(pass_ctx_t *ctx,
   for (size_t idx = 0; idx < count; idx++) {
     node_t *wrapper = class_members_node_get_member(members, idx);
     node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
-    if (!member || (node_get_kind(member) != CLUX_NODE_FIELD &&
-                    node_get_kind(member) != CLUX_NODE_STMT_VAR)) {
-      continue; /* 仅字段：方法/嵌入等不入体（含先合成的钩子成员） */
+    if (!member || node_get_kind(member) != CLUX_NODE_FIELD) {
+      continue; /* 仅字段（FIELD）：属性（STMT_VAR）是类型命名空间成员
+                   不占实例布局，方法/嵌入/先合成的钩子成员同不入体 */
     }
     char *field_text = pa_ext_name_text(channel, pa_ext_member_name(member));
     if (!field_text) {

@@ -153,11 +153,11 @@ TEST(UnparseTest, StructDeclaration) {
 
 TEST(UnparseTest, ClassDeclaration) {
   /* 基本形态：pub 成员与私有成员混排。 */
-  expect_unparse("class C { pub var x: i32; var y: u8; }",
-                 "class C {\n  pub var x: i32;\n  var y: u8;\n}\n");
+  expect_unparse("class C { pub x: i32; y: u8; }",
+                 "class C {\n  pub x: i32;\n  y: u8;\n}\n");
   /* extends 基类 + implements。 */
-  expect_unparse("class D extends B implements I { var x: i32; }",
-                 "class D extends B implements I {\n  var x: i32;\n}\n");
+  expect_unparse("class D extends B implements I { x: i32; }",
+                 "class D extends B implements I {\n  x: i32;\n}\n");
   /* 泛型 + extends。 */
   expect_unparse("class E[T] extends B { }", "class E[T] extends B {\n}\n");
   /* 空体。 */

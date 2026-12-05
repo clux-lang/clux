@@ -16,6 +16,10 @@
 - [x] class 位置构造槽 parser 只收位置形态：`.C{.x=1}` 具名字段构造语法层报错
   - 修订（#406 实现时定稿）：parser 无符号表，无法区分宾语是 class 还是 struct，
     语法层报错不可实现；`.C{.x=1}` 具名字段构造的拒绝由 #411 语义期承接
+  - 修订（2026-12-05 字段/属性语法二分裁决）：class 侧 var 成员（属性）必须带
+    初始化器——`class C { var x: T; }` 报 "class attribute requires an
+    initializer"（静态值无值可注册）；字段为无 var 形态 `x: i32;`（FIELD
+    节点），unparse 输出无 var；struct 侧解析零变化
 - [x] unparse 序列化 + round-trip 测试（EXPECT_STREC 精确断言，防 fallback 掩盖漏分派）
 - [x] 验收：delta-spec §5.16.1-1（声明成功/值传递）、§5.16.1-2（具名字段构造报错）、5.1 MODIFIED（关键字分类）
 - 测试：tests/test_statement.cpp 新增 StmtClassTest 用例组（15 例）、
@@ -87,6 +91,11 @@
 > - 合成 loc/text 协议：loc 借类名 loc + `location_mark_synthetic`；符号/标识符文本投
 >   mount_arena（兜底 ctx->arena）+ synthetic 标记（delta-design §7-1 方案落地）。
 > - 显式判定扫 body CLASS_MEMBER→STMT_FUNC 的 func_decl 名 ∈ 四钩子名集合。
+> - 勘误（2026-12-05 字段/属性语法二分裁决）：合成面收窄为仅 FIELD 形态成员——
+>   `pa_hook_field_type` 与字段循环 kind 过滤均只认 CLUX_NODE_FIELD；属性
+>   （STMT_VAR 成员，类静态值）不占实例布局、不入四钩子合成签名/合成体。
+>   class 体内 `var x: T;`（无初始化器）由 parser 报
+>   "class attribute requires an initializer"（#406 批内门禁）。
 > - 字段循环按 kind ∈ {FIELD, STMT_VAR} 过滤——修复中曾发现 copy/assign 误把已合成钩子方法
 >   当字段产出 `self.__init__ = o.__init__;` 污染行，golden 精确断言（EXPECT_STREC）当场抓获。
 > - 测试面：PhaseAExtendsTest 6 组期望更新（带体 class 均含合成钩子块）+ 新增
@@ -252,7 +261,7 @@
 > §4.17.6/P2c）被本裁决收窄为非平凡超集。
 
 - [ ] check 层 cfunc/extern 签名门禁：形参与返回类型 `!clux_type_is_trivial` → 报错（诊断提示 `*void`/`*T` 通道）；check1 与 exec 两侧消息逐字一致（沿用 #414 双侧模式）
-- [ ] 现行 P2c disposable 禁令核查：与 trivial 门禁的关系收口（非平凡超集，删重复分支或保留双保险——按实现形态定夺）
+- [ ] disposable 谓词删除统一 trivial（2026-12-05 裁决：平凡性标志取代 disposable）：非平凡 ⊇ 需析构（class 一律非平凡），check1.c §4.17 谓词与 pass_n5_anon_raii.c 同构谓词统一改走 `!clux_type_is_trivial`，重复 disposable 分支删除
 - [ ] 白皮书 §3.13/§4.17.6/§5.11 已按裁决改版（本批已回写），实现落地后核对验收用例与文档无漂移
 - [ ] 验收：delta-spec 5.16.5-7 三条验收条件
 - 测试：`extern cfunc f(g: Guard): void` 报错 / `*Guard`/`*void` 合法 / 包装函数体内操作非平凡合法

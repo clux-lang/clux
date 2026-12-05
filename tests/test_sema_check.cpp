@@ -4502,8 +4502,8 @@ TEST(SemaCheckTest, ClassConstructPositionalSignatureChecksClean) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
-                           "  var y: str;\n"
+                           "  x: i32;\n"
+                           "  y: str;\n"
                            "}\n"
                            "func f(): void {\n"
                            "  var p: P = .P{ 1, \"a\" };\n"
@@ -4526,7 +4526,7 @@ TEST(SemaCheckTest, ClassConstructNamedFieldsIsReported) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "func f(): void {\n"
                            "  var p: P = .P{ .x = 1 };\n"
@@ -4553,8 +4553,8 @@ TEST(SemaCheckTest, ClassConstructTooFewArgsIsReported) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
-                           "  var y: str;\n"
+                           "  x: i32;\n"
+                           "  y: str;\n"
                            "}\n"
                            "func f(): void {\n"
                            "  var p: P = .P{ 1 };\n"
@@ -4578,7 +4578,7 @@ TEST(SemaCheckTest, ClassConstructTooManyArgsIsReported) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "func f(): void {\n"
                            "  var p: P = .P{ 1, 2 };\n"
@@ -4602,8 +4602,8 @@ TEST(SemaCheckTest, ClassConstructArgTypeMismatchIsReported) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
-                           "  var y: str;\n"
+                           "  x: i32;\n"
+                           "  y: str;\n"
                            "}\n"
                            "func f(): void {\n"
                            "  var p: P = .P{ 1, 2 };\n"
@@ -4631,7 +4631,7 @@ TEST(SemaCheckTest, ClassFieldSlotLiteralIsRejected) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "struct Outer {\n"
                            "  p: P;\n"
@@ -4662,7 +4662,7 @@ TEST(SemaCheckTest, ClassFieldSlotInnerConstructPasses) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "struct Outer {\n"
                            "  p: P;\n"
@@ -4689,7 +4689,7 @@ TEST(SemaCheckTest, ClassFieldSlotSameTypeValuePasses) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "struct Outer {\n"
                            "  p: P;\n"
@@ -4723,7 +4723,7 @@ TEST(SemaCheckTest, ClassPrivateFieldOutsideClassIsReported) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "func f(): void {\n"
                            "  var p: P = .P{ 1 };\n"
@@ -4747,7 +4747,7 @@ TEST(SemaCheckTest, ClassPublicFieldOutsideClassPasses) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  pub var x: i32;\n"
+                           "  pub x: i32;\n"
                            "}\n"
                            "func f(): void {\n"
                            "  var p: P = .P{ 1 };\n"
@@ -4772,7 +4772,7 @@ TEST(SemaCheckTest, ClassPrivateMethodOutsideClassIsReported) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "  func m(self: *P): i32 { return 1; }\n"
                            "}\n"
                            "func f(): void {\n"
@@ -4797,7 +4797,7 @@ TEST(SemaCheckTest, ClassPublicMethodOutsideClassPasses) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "  pub func m(self: *P): i32 { return 1; }\n"
                            "}\n"
                            "func f(): void {\n"
@@ -4822,7 +4822,7 @@ TEST(SemaCheckTest, ClassAllPrivateMemberOutsideClassIsReported) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class P {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "func f(): void {\n"
                            "  var p: P = .P{ 1 };\n"
@@ -4867,10 +4867,10 @@ TEST(SemaCheckTest, ClassToClassAssignIsRejected) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "class B {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "func f(pa: A): void {\n"
                            "  var b: B = pa;\n"
@@ -4893,7 +4893,7 @@ TEST(SemaCheckTest, ClassToStructAssignIsRejected) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "struct S {\n"
                            "  x: i32;\n"
@@ -4919,7 +4919,7 @@ TEST(SemaCheckTest, StructToClassAssignIsRejected) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "struct S {\n"
                            "  x: i32;\n"
@@ -4978,7 +4978,7 @@ TEST(SemaCheckTest, CunionClassMemberIsRejected) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "cunion U {\n"
                            "  a: A;\n"
@@ -5008,7 +5008,7 @@ TEST(SemaCheckTest, CunionArrayOfClassMemberIsRejected) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "cunion U {\n"
                            "  arr: [2]A;\n"
@@ -5033,7 +5033,7 @@ TEST(SemaCheckTest, CunionOptionalOfClassMemberIsRejected) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "cunion U {\n"
                            "  opt: ?A;\n"
@@ -5057,7 +5057,7 @@ TEST(SemaCheckTest, CunionClassPointerMemberIsAllowed) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "cunion U {\n"
                            "  a: *A;\n"
@@ -5082,7 +5082,7 @@ TEST(SemaCheckTest, TagUnionClassVariantIsAllowed) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "union U {\n"
                            "  a: A;\n"
@@ -5110,7 +5110,7 @@ TEST(SemaCheckTest, TagUnionClassPointerVariantIsAllowed) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "union U {\n"
                            "  a: *A;\n"
@@ -5134,7 +5134,7 @@ TEST(SemaCheckTest, ClassEmbedClassIsRejected) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "class B {\n"
                            "  ...A;\n"
@@ -5181,7 +5181,7 @@ TEST(SemaCheckTest, StructEmbedClassIsRejected) {
   node_t *ast = parse_clux(a,
                            &p,
                            "class A {\n"
-                           "  var x: i32;\n"
+                           "  x: i32;\n"
                            "}\n"
                            "struct T {\n"
                            "  ...A;\n"

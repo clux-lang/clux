@@ -2190,7 +2190,7 @@ static node_t *expect_class_stmt(node_t *node, size_t decorator_count) {
 TEST(StmtClassTest, WithoutDecorators) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
-  node_t *node = parse_stmt(a, &p, "class C { var x: i32; }");
+  node_t *node = parse_stmt(a, &p, "class C { x: i32; }");
   expect_class_stmt(node, 0);
   EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
   delete_node(&node);
@@ -2201,7 +2201,7 @@ TEST(StmtClassTest, WithoutDecorators) {
 TEST(StmtClassTest, DecoratorAndExport) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
-  node_t *node = parse_stmt(a, &p, "[[trace]] export class C { var x: i32; }");
+  node_t *node = parse_stmt(a, &p, "[[trace]] export class C { x: i32; }");
   expect_class_stmt(node, 1);
   EXPECT_NE(stmt_class_node_get_export(node), nullptr);
   EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
@@ -2219,7 +2219,7 @@ TEST(StmtClassTest, FullMemberShapes) {
                             &p,
                             "class C {"
                             " name: str;"
-                            " pub var count: i32;"
+                            " pub var count: i32 = 0;"
                             " func get(): i32 { return 1; }"
                             " pub type Inner = i32;"
                             " ...Base;"
@@ -2276,7 +2276,7 @@ TEST(StmtClassTest, ExtendsGenericsImplements) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
   node_t *node =
-      parse_stmt(a, &p, "class D[T] extends B implements I[T] { var x: i32; }");
+      parse_stmt(a, &p, "class D[T] extends B implements I[T] { x: i32; }");
   node_t *class_decl = expect_class_stmt(node, 0);
   ASSERT_NE(class_decl, nullptr);
   ASSERT_NE(class_decl_node_get_name(class_decl), nullptr);
@@ -2375,6 +2375,45 @@ TEST(StmtClassTest, PubWithoutMemberReportsError) {
   delete_allocator(&a);
 }
 
+/* 属性（var 成员）必须有初始化器：class 内 `var x: i32;` 无 init 报错
+   （属性是类型命名空间全局值，无值可注册；实例字段须用 `x: i32;`）。 */
+TEST(StmtClassTest, AttributeWithoutInitializerReportsError) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "class C { var x: i32; }");
+  node_t *class_decl = expect_class_stmt(node, 0);
+  ASSERT_NE(class_decl, nullptr);
+  node_t *body = class_decl_node_get_body(class_decl);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(class_members_node_get_member_count(body), 1u);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_GE(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "class attribute requires an initializer");
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 带初始化器的 var 成员是合法属性（STMT_VAR 形态）。 */
+TEST(StmtClassTest, AttributeWithInitializerParses) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "class C { var x: i32 = 1; }");
+  node_t *class_decl = expect_class_stmt(node, 0);
+  ASSERT_NE(class_decl, nullptr);
+  node_t *body = class_decl_node_get_body(class_decl);
+  ASSERT_NE(body, nullptr);
+  ASSERT_EQ(class_members_node_get_member_count(body), 1u);
+  node_t *m = class_members_node_get_member(body, 0);
+  ASSERT_NE(m, nullptr);
+  EXPECT_EQ(node_get_kind(class_member_node_get_member(m)), CLUX_NODE_STMT_VAR);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
 /* struct 侧收门禁批 3 才生效；批 1 下 struct 遇 pub 报
    "expected struct member"（pub 不是 struct 成员起始）。 */
 TEST(StmtClassTest, PubInsideStructReportsError) {
@@ -2422,7 +2461,7 @@ TEST(StmtClassTest, ReturnsNullOnNonClass) {
 TEST(StmtClassTest, InsideBlock) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
-  node_t *node = parse_stmt(a, &p, "{ a; class C { var x: i32; } }");
+  node_t *node = parse_stmt(a, &p, "{ a; class C { x: i32; } }");
   expect_block(node, 2);
   EXPECT_EQ(node_get_kind(node_get_child(node, 0)), CLUX_NODE_STMT_EXPR);
   EXPECT_EQ(node_get_kind(node_get_child(node, 1)), CLUX_NODE_STMT_CLASS);

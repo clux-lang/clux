@@ -959,15 +959,15 @@ TEST(PhaseAExtendsTest, MigratesFieldsInDeclarationOrder) {
   golden_env_create(&env);
   golden_pass(&env,
               "class A {\n"
-              "  var x: i32;\n"
-              "  pub var y: str;\n"
+              "  x: i32;\n"
+              "  pub y: str;\n"
               "}\n"
               "class B extends A {\n"
-              "  var z: i32;\n"
+              "  z: i32;\n"
               "}\n",
               "class A {\n"
-              "  var x: i32;\n"
-              "  pub var y: str;\n"
+              "  x: i32;\n"
+              "  pub y: str;\n"
               "  func __init__(self: *A, x: i32, y: str): void {\n"
               "    self.x = x;\n"
               "    self.y = y;\n"
@@ -984,9 +984,9 @@ TEST(PhaseAExtendsTest, MigratesFieldsInDeclarationOrder) {
               "  }\n"
               "}\n"
               "class B {\n"
-              "  var x: i32;\n"
-              "  pub var y: str;\n"
-              "  var z: i32;\n"
+              "  x: i32;\n"
+              "  pub y: str;\n"
+              "  z: i32;\n"
               "  func __init__(self: *B, x: i32, y: str, z: i32): void {\n"
               "    self.x = x;\n"
               "    self.y = y;\n"
@@ -1102,11 +1102,11 @@ TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "class A { var a: i32; }\n"
-              "class B extends A { var b: i32; }\n"
-              "class C extends B { var c: i32; }\n",
+              "class A { a: i32; }\n"
+              "class B extends A { b: i32; }\n"
+              "class C extends B { c: i32; }\n",
               "class A {\n"
-              "  var a: i32;\n"
+              "  a: i32;\n"
               "  func __init__(self: *A, a: i32): void {\n"
               "    self.a = a;\n"
               "  }\n"
@@ -1120,8 +1120,8 @@ TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
               "  }\n"
               "}\n"
               "class B {\n"
-              "  var a: i32;\n"
-              "  var b: i32;\n"
+              "  a: i32;\n"
+              "  b: i32;\n"
               "  func __init__(self: *B, a: i32, b: i32): void {\n"
               "    self.a = a;\n"
               "    self.b = b;\n"
@@ -1138,9 +1138,9 @@ TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
               "  }\n"
               "}\n"
               "class C {\n"
-              "  var a: i32;\n"
-              "  var b: i32;\n"
-              "  var c: i32;\n"
+              "  a: i32;\n"
+              "  b: i32;\n"
+              "  c: i32;\n"
               "  func __init__(self: *C, a: i32, b: i32, c: i32): void {\n"
               "    self.a = a;\n"
               "    self.b = b;\n"
@@ -1169,11 +1169,11 @@ TEST(PhaseAExtendsTest, ResolvesForwardDefinedBase) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "class B extends A { var z: i32; }\n"
-              "class A { var x: i32; }\n",
+              "class B extends A { z: i32; }\n"
+              "class A { x: i32; }\n",
               "class B {\n"
-              "  var x: i32;\n"
-              "  var z: i32;\n"
+              "  x: i32;\n"
+              "  z: i32;\n"
               "  func __init__(self: *B, x: i32, z: i32): void {\n"
               "    self.x = x;\n"
               "    self.z = z;\n"
@@ -1190,7 +1190,7 @@ TEST(PhaseAExtendsTest, ResolvesForwardDefinedBase) {
               "  }\n"
               "}\n"
               "class A {\n"
-              "  var x: i32;\n"
+              "  x: i32;\n"
               "  func __init__(self: *A, x: i32): void {\n"
               "    self.x = x;\n"
               "  }\n"
@@ -1213,10 +1213,10 @@ TEST(PhaseAExtendsTest, ForwardDeclShellDropsExtendsSlot) {
   golden_env_create(&env);
   golden_pass(&env,
               "class B extends A;\n"
-              "class A { var x: i32; }\n",
+              "class A { x: i32; }\n",
               "class B;\n"
               "class A {\n"
-              "  var x: i32;\n"
+              "  x: i32;\n"
               "  func __init__(self: *A, x: i32): void {\n"
               "    self.x = x;\n"
               "  }\n"
@@ -1241,9 +1241,7 @@ TEST(PhaseAExtendsErrorTest, RejectsDuplicateFieldName) {
   golden_env_create(&env);
   allocator_t *a = env.a;
   parser_t *p = create_parser(
-      a,
-      "e.clux",
-      "class A { var x: i32; }\nclass B extends A { var x: str; }\n");
+      a, "e.clux", "class A { x: i32; }\nclass B extends A { x: str; }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
@@ -1446,12 +1444,12 @@ TEST(PhaseAHookSynthTest, SynthesizesDefaultCtorAndCopyAssign) {
   golden_env_create(&env);
   golden_pass(&env,
               "class C {\n"
-              "  var a: i32;\n"
-              "  pub var b: str;\n"
+              "  a: i32;\n"
+              "  pub b: str;\n"
               "}\n",
               "class C {\n"
-              "  var a: i32;\n"
-              "  pub var b: str;\n"
+              "  a: i32;\n"
+              "  pub b: str;\n"
               "  func __init__(self: *C, a: i32, b: str): void {\n"
               "    self.a = a;\n"
               "    self.b = b;\n"
@@ -1478,14 +1476,14 @@ TEST(PhaseAHookSynthTest, DisposesClassValueFieldsRecursively) {
   golden_env_create(&env);
   golden_pass(&env,
               "class Inner {\n"
-              "  var v: i32;\n"
+              "  v: i32;\n"
               "}\n"
               "class Outer {\n"
-              "  var inner: Inner;\n"
-              "  var n: i32;\n"
+              "  inner: Inner;\n"
+              "  n: i32;\n"
               "}\n",
               "class Inner {\n"
-              "  var v: i32;\n"
+              "  v: i32;\n"
               "  func __init__(self: *Inner, v: i32): void {\n"
               "    self.v = v;\n"
               "  }\n"
@@ -1499,8 +1497,8 @@ TEST(PhaseAHookSynthTest, DisposesClassValueFieldsRecursively) {
               "  }\n"
               "}\n"
               "class Outer {\n"
-              "  var inner: Inner;\n"
-              "  var n: i32;\n"
+              "  inner: Inner;\n"
+              "  n: i32;\n"
               "  func __init__(self: *Outer, inner: Inner, n: i32): void {\n"
               "    self.inner = inner;\n"
               "    self.n = n;\n"
@@ -1528,12 +1526,12 @@ TEST(PhaseAHookSynthTest, ExplicitHookOverridesSynthesis) {
   golden_env_create(&env);
   golden_pass(&env,
               "class C {\n"
-              "  var x: i32;\n"
+              "  x: i32;\n"
               "  func __init_copy__(self: *C, o: *C): void {\n"
               "  }\n"
               "}\n",
               "class C {\n"
-              "  var x: i32;\n"
+              "  x: i32;\n"
               "  func __init_copy__(self: *C, o: *C): void {\n"
               "  }\n"
               "  func __init__(self: *C, x: i32): void {\n"
