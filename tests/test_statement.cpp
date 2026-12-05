@@ -6,6 +6,8 @@
 #include "parser/decorator.h"
 #include "parser/expression.h"
 #include "parser/node.h"
+#include "parser/node_class_decl.h"
+#include "parser/node_class_member.h"
 #include "parser/parser.h"
 #include "parser/statement.h"
 #include <stdlib.h>
@@ -2153,6 +2155,279 @@ TEST(StmtStructTest, ReturnsNullOnSingleBracket) {
   node_t *node = parser_read_stmt_struct(a, p);
   EXPECT_EQ(node, nullptr);
   EXPECT_EQ(parser_get_position(p), before);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* ================= 类语句 =================
+   语法：<decorator>* [export]? <class_decl>（delta-spec §5.16.1）。
+   批 1 共存窗口：class 全成员形态（字段/var/func/type/嵌入）+ pub 修饰。 */
+
+static node_t *expect_class_stmt(node_t *node, size_t decorator_count) {
+  if (!node) {
+    ADD_FAILURE() << "expected class statement, got NULL";
+    return nullptr;
+  }
+  EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_CLASS);
+  EXPECT_EQ(vec_get_size(node_get_children(node)),
+            (size_t)CLUX_STMT_CLASS_FIRST_DECORATOR + decorator_count);
+  node_t *class_decl = node_get_child(node, CLUX_STMT_CLASS_CLASS_DECL);
+  EXPECT_NE(class_decl, nullptr);
+  if (class_decl) {
+    EXPECT_EQ(node_get_kind(class_decl), CLUX_NODE_EXPR_CLASS_DECL);
+  }
+  for (size_t i = 0; i < decorator_count; i++) {
+    node_t *decorator =
+        node_get_child(node, CLUX_STMT_CLASS_FIRST_DECORATOR + i);
+    EXPECT_NE(decorator, nullptr);
+    if (decorator) {
+      EXPECT_EQ(node_get_kind(decorator), CLUX_NODE_DECORATOR);
+    }
+  }
+  return class_decl;
+}
+
+TEST(StmtClassTest, WithoutDecorators) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "class C { var x: i32; }");
+  expect_class_stmt(node, 0);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+TEST(StmtClassTest, DecoratorAndExport) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "[[trace]] export class C { var x: i32; }");
+  expect_class_stmt(node, 1);
+  EXPECT_NE(stmt_class_node_get_export(node), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 全成员形态：字段、pub var、func 方法、type 子类型、嵌入。
+   class 成员统一包装为 CLASS_MEMBER（PUB 槽 + MEMBER 槽）。 */
+TEST(StmtClassTest, FullMemberShapes) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a,
+                            &p,
+                            "class C {"
+                            " name: str;"
+                            " pub var count: i32;"
+                            " func get(): i32 { return 1; }"
+                            " pub type Inner = i32;"
+                            " ...Base;"
+                            "}");
+  node_t *class_decl = expect_class_stmt(node, 0);
+  ASSERT_NE(class_decl, nullptr);
+  node_t *body = class_decl_node_get_body(class_decl);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(node_get_kind(body), CLUX_NODE_CLASS_MEMBERS);
+  ASSERT_EQ(class_members_node_get_member_count(body), 5u);
+
+  /* 字段：私有包装。 */
+  node_t *m0 = class_members_node_get_member(body, 0);
+  ASSERT_NE(m0, nullptr);
+  EXPECT_EQ(node_get_kind(m0), CLUX_NODE_CLASS_MEMBER);
+  EXPECT_EQ(class_member_node_get_pub(m0), nullptr);
+  EXPECT_EQ(node_get_kind(class_member_node_get_member(m0)), CLUX_NODE_FIELD);
+
+  /* pub var：包装层带 pub 符号。 */
+  node_t *m1 = class_members_node_get_member(body, 1);
+  ASSERT_NE(m1, nullptr);
+  EXPECT_EQ(node_get_kind(m1), CLUX_NODE_CLASS_MEMBER);
+  EXPECT_NE(class_member_node_get_pub(m1), nullptr);
+  EXPECT_EQ(node_get_kind(class_member_node_get_member(m1)),
+            CLUX_NODE_STMT_VAR);
+
+  /* func 方法。 */
+  node_t *m2 = class_members_node_get_member(body, 2);
+  ASSERT_NE(m2, nullptr);
+  EXPECT_EQ(node_get_kind(class_member_node_get_member(m2)),
+            CLUX_NODE_STMT_FUNC);
+
+  /* pub type 子类型。 */
+  node_t *m3 = class_members_node_get_member(body, 3);
+  ASSERT_NE(m3, nullptr);
+  EXPECT_NE(class_member_node_get_pub(m3), nullptr);
+  EXPECT_EQ(node_get_kind(class_member_node_get_member(m3)),
+            CLUX_NODE_STMT_TYPE);
+
+  /* 嵌入 ...Base;。 */
+  node_t *m4 = class_members_node_get_member(body, 4);
+  ASSERT_NE(m4, nullptr);
+  EXPECT_EQ(node_get_kind(class_member_node_get_member(m4)),
+            CLUX_NODE_STRUCT_EMBED);
+
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* extends 单一基类 + 泛型参数 + implements 列表。 */
+TEST(StmtClassTest, ExtendsGenericsImplements) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node =
+      parse_stmt(a, &p, "class D[T] extends B implements I[T] { var x: i32; }");
+  node_t *class_decl = expect_class_stmt(node, 0);
+  ASSERT_NE(class_decl, nullptr);
+  ASSERT_NE(class_decl_node_get_name(class_decl), nullptr);
+  EXPECT_NE(class_decl_node_get_generics(class_decl), nullptr);
+  node_t *extends_node = class_decl_node_get_extends(class_decl);
+  ASSERT_NE(extends_node, nullptr);
+  EXPECT_EQ(node_get_kind(extends_node), CLUX_NODE_LITERAL_IDENTIFIER);
+  EXPECT_NE(class_decl_node_get_implements(class_decl), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 无体 class = 前向声明，body 为 NULL。 */
+TEST(StmtClassTest, BodylessForwardDeclaration) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "class C;");
+  node_t *class_decl = expect_class_stmt(node, 0);
+  ASSERT_NE(class_decl, nullptr);
+  EXPECT_EQ(class_decl_node_get_body(class_decl), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+TEST(StmtClassTest, MissingNameReportsError) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "class { }");
+  node_t *class_decl = expect_class_stmt(node, 0);
+  ASSERT_NE(class_decl, nullptr);
+  EXPECT_EQ(class_decl_node_get_name(class_decl), nullptr);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_GE(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "expected name after 'class'");
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+TEST(StmtClassTest, MissingBodyReportsError) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "class C");
+  node_t *class_decl = expect_class_stmt(node, 0);
+  ASSERT_NE(class_decl, nullptr);
+  EXPECT_EQ(class_decl_node_get_body(class_decl), nullptr);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_GE(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "expected '{' to start class body");
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+TEST(StmtClassTest, MissingBaseAfterExtendsReportsError) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "class C extends { }");
+  node_t *class_decl = expect_class_stmt(node, 0);
+  ASSERT_NE(class_decl, nullptr);
+  EXPECT_EQ(class_decl_node_get_extends(class_decl), nullptr);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_GE(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "expected type after 'extends'");
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+TEST(StmtClassTest, PubWithoutMemberReportsError) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "class C { pub }");
+  node_t *class_decl = expect_class_stmt(node, 0);
+  ASSERT_NE(class_decl, nullptr);
+  node_t *body = class_decl_node_get_body(class_decl);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(class_members_node_get_member_count(body), 1u);
+  node_t *m = class_members_node_get_member(body, 0);
+  ASSERT_NE(m, nullptr);
+  EXPECT_EQ(node_get_kind(m), CLUX_NODE_CLASS_MEMBER);
+  EXPECT_EQ(class_member_node_get_member(m), nullptr);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_GE(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "expected class member after 'pub'");
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* struct 侧收门禁批 3 才生效；批 1 下 struct 遇 pub 报
+   "expected struct member"（pub 不是 struct 成员起始）。 */
+TEST(StmtClassTest, PubInsideStructReportsError) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "struct S { pub var x: i32; }");
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_STRUCT);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_GE(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "expected struct member");
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+TEST(StmtClassTest, MissingClassDeclReportsError) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p = create_parser(a, "test.clux", "[[trace]] a;");
+  node_t *node = parser_read_stmt_class(a, p);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_CLASS);
+  EXPECT_EQ(node_get_child(node, CLUX_STMT_CLASS_CLASS_DECL), nullptr);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_GE(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "expected class declaration in class statement");
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+TEST(StmtClassTest, ReturnsNullOnNonClass) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p = create_parser(a, "test.clux", "a;");
+  size_t before = parser_get_position(p);
+  node_t *node = parser_read_stmt_class(a, p);
+  EXPECT_EQ(node, nullptr);
+  EXPECT_EQ(parser_get_position(p), before);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+TEST(StmtClassTest, InsideBlock) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "{ a; class C { var x: i32; } }");
+  expect_block(node, 2);
+  EXPECT_EQ(node_get_kind(node_get_child(node, 0)), CLUX_NODE_STMT_EXPR);
+  EXPECT_EQ(node_get_kind(node_get_child(node, 1)), CLUX_NODE_STMT_CLASS);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&node);
   delete_parser(&p);
   delete_allocator(&a);
 }

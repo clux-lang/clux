@@ -6,6 +6,7 @@
 #include "parser/lexer.h"
 #include "parser/literal.h"
 #include "parser/node.h"
+#include "parser/node_class_member.h"
 #include "parser/node_field.h"
 #include "parser/node_implements.h"
 #include "parser/node_struct_decl.h"
@@ -54,37 +55,86 @@ static node_t *read_embed(allocator_t *allocator, parser_t *parser) {
   return node;
 }
 
-/* struct 成员：字段、嵌入，或带装饰器的字段/var/func 语句。
+/* struct/class 成员：字段、嵌入，或带装饰器的字段/var/func 语句。
    调用前当前 token 不一定是成员起始，不是时返回 NULL 且游标不动。
-   字段与嵌入的 ';' 由成员列表统一消费（嵌入在本函数内消费）。 */
-static node_t *read_member(allocator_t *allocator, parser_t *parser) {
+   字段与嵌入的 ';' 由成员列表统一消费（嵌入在本函数内消费）。
+   能力开关（delta-design §2.1 同构语法能力开关模式）：
+   - allow_method_member：是否收方法形态（func/cfunc）；
+   - is_class：class 体——收 pub 前缀与 type 子类型成员，
+     且成员统一包装为 CLASS_MEMBER（PUB 槽 + MEMBER 槽）。 */
+static node_t *read_member(allocator_t *allocator,
+                           parser_t *parser,
+                           bool allow_method_member,
+                           bool is_class) {
   token_t *token = parser_peek_token(parser);
-  if (token_is(token, CLUX_TOKEN_SYMBOL, "...")) {
-    return read_embed(allocator, parser);
+  node_t *pub = NULL;
+  if (is_class && token_is(token, CLUX_TOKEN_KEYWORD, "pub")) {
+    location_t pub_loc = *token_get_location(token);
+    pub = create_symbol_node(allocator);
+    node_set_location(pub, &pub_loc);
+    parser_next(parser); /* pub */
+    parser_skip_trivia(parser);
+    token = parser_peek_token(parser);
   }
-  if (parser_peek_decorator(parser)) {
+
+  node_t *member = NULL;
+  if (token_is(token, CLUX_TOKEN_SYMBOL, "...")) {
+    member = read_embed(allocator, parser);
+  } else if (parser_peek_decorator(parser)) {
     token_t *keyword = parser_peek_token_after_decorators(parser);
     if (token_is(keyword, CLUX_TOKEN_KEYWORD, "func") ||
         token_is(keyword, CLUX_TOKEN_KEYWORD, "cfunc")) {
-      return parser_read_stmt_func(allocator, parser);
+      if (allow_method_member) {
+        member = parser_read_stmt_func(allocator, parser);
+      }
+    } else if (token_is(keyword, CLUX_TOKEN_KEYWORD, "var")) {
+      member = parser_read_stmt_var(allocator, parser);
+    } else if (is_class && token_is(keyword, CLUX_TOKEN_KEYWORD, "type")) {
+      member = parser_read_stmt_type(allocator, parser);
+    } else {
+      /* 其余情况按带装饰器的字段处理。 */
+      member = parser_read_field(allocator, parser, true);
     }
-    if (token_is(keyword, CLUX_TOKEN_KEYWORD, "var")) {
-      return parser_read_stmt_var(allocator, parser);
+  } else if (token_is(token, CLUX_TOKEN_KEYWORD, "func") ||
+             token_is(token, CLUX_TOKEN_KEYWORD, "cfunc")) {
+    if (allow_method_member) {
+      member = parser_read_stmt_func(allocator, parser);
     }
-    /* 其余情况按带装饰器的字段处理。 */
-    return parser_read_field(allocator, parser, true);
+  } else if (token_is(token, CLUX_TOKEN_KEYWORD, "var")) {
+    member = parser_read_stmt_var(allocator, parser);
+  } else if (is_class && token_is(token, CLUX_TOKEN_KEYWORD, "type")) {
+    member = parser_read_stmt_type(allocator, parser);
+  } else if (token && token_get_kind(token) == CLUX_TOKEN_IDENTIFIER) {
+    member = parser_read_field(allocator, parser, true);
   }
-  if (token_is(token, CLUX_TOKEN_KEYWORD, "func") ||
-      token_is(token, CLUX_TOKEN_KEYWORD, "cfunc")) {
-    return parser_read_stmt_func(allocator, parser);
+
+  if (!is_class) {
+    return member;
   }
-  if (token_is(token, CLUX_TOKEN_KEYWORD, "var")) {
-    return parser_read_stmt_var(allocator, parser);
+  if (!member && !pub) {
+    return NULL; /* 不是成员起始，游标不动。 */
   }
-  if (token && token_get_kind(token) == CLUX_TOKEN_IDENTIFIER) {
-    return parser_read_field(allocator, parser, true);
+  if (pub && !member) {
+    location_t loc = expression_error_location(parser, node_get_location(pub));
+    parser_push_error(
+        parser,
+        create_error(allocator, &loc, "expected class member after 'pub'"));
   }
-  return NULL;
+  /* class：成员统一包装，pub 标志只落包装层，不侵入共享节点。 */
+  node_t *wrapper = create_class_member_node(allocator);
+  class_member_node_set_member(wrapper, member);
+  if (pub) {
+    class_member_node_set_pub(wrapper, pub);
+  }
+  if (member) {
+    node_set_location_span(wrapper,
+                           pub ? node_get_location(pub)
+                               : node_get_location(member),
+                           node_get_location(member));
+  } else {
+    node_set_location(wrapper, node_get_location(pub));
+  }
+  return wrapper;
 }
 
 /* 跳到下一个 ';' 或 '}'；遇到 ';' 时消费它。用于字段错误后的恢复。 */
@@ -106,14 +156,19 @@ static void skip_to_field_boundary(parser_t *parser) {
 
 /* 成员列表 { member ... }。当前 token 必须是 '{'。
    字段以 ';' 结尾；var 语句自带 ';'；func 语句自带函数体；
-   嵌入在本函数内消费自己的 ';'。 */
-static node_t *read_members(allocator_t *allocator, parser_t *parser) {
+   嵌入在本函数内消费自己的 ';'。is_class 时 children 为
+   CLASS_MEMBER 包装节点，否则为裸成员节点（struct 侧零变化）。 */
+static node_t *read_members(allocator_t *allocator,
+                            parser_t *parser,
+                            bool allow_method_member,
+                            bool is_class) {
   token_t *token = parser_peek_token(parser);
   location_t open_loc = *token_get_location(token);
   parser_next(parser); /* '{' */
   parser_skip_trivia(parser);
 
-  node_t *node = create_struct_members_node(allocator);
+  node_t *node = is_class ? create_class_members_node(allocator)
+                          : create_struct_members_node(allocator);
   node_set_location_span(node, &open_loc, &open_loc);
   const location_t *end_loc = &open_loc;
 
@@ -123,7 +178,10 @@ static node_t *read_members(allocator_t *allocator, parser_t *parser) {
       location_t loc = expression_error_location(parser, end_loc);
       parser_push_error(
           parser,
-          create_error(allocator, &loc, "expected '}' to close struct body"));
+          create_error(allocator,
+                       &loc,
+                       is_class ? "expected '}' to close class body"
+                                : "expected '}' to close struct body"));
       break;
     }
     if (token_is(token, CLUX_TOKEN_SYMBOL, "}")) {
@@ -131,27 +189,40 @@ static node_t *read_members(allocator_t *allocator, parser_t *parser) {
       parser_next(parser);
       break;
     }
-    node_t *member = read_member(allocator, parser);
+    node_t *member =
+        read_member(allocator, parser, allow_method_member, is_class);
     if (!member) {
       location_t loc = expression_error_location(parser, end_loc);
-      parser_push_error(
-          parser, create_error(allocator, &loc, "expected struct member"));
+      parser_push_error(parser,
+                        create_error(allocator,
+                                     &loc,
+                                     is_class ? "expected class member"
+                                              : "expected struct member"));
       parser_next(parser);
       continue;
     }
-    struct_members_node_add_member(node, member);
+    if (is_class) {
+      class_members_node_add_member(node, member);
+    } else {
+      struct_members_node_add_member(node, member);
+    }
     end_loc = node_get_location(member);
     parser_skip_trivia(parser);
 
-    if (node_get_kind(member) != CLUX_NODE_FIELD) {
+    /* class 成员剥掉包装层再按形态分派；struct 直接用裸成员。 */
+    node_t *inner = is_class ? class_member_node_get_member(member) : member;
+    if (!inner || node_get_kind(inner) != CLUX_NODE_FIELD) {
       continue;
     }
     /* 字段以 ';' 严格结尾。 */
-    if (!field_node_get_name(member)) {
+    if (!field_node_get_name(inner)) {
       location_t loc = expression_error_location(parser, end_loc);
       parser_push_error(
           parser,
-          create_error(allocator, &loc, "expected field name in struct body"));
+          create_error(allocator,
+                       &loc,
+                       is_class ? "expected field name in class body"
+                                : "expected field name in struct body"));
       skip_to_field_boundary(parser);
       continue;
     }
@@ -171,9 +242,20 @@ static node_t *read_members(allocator_t *allocator, parser_t *parser) {
   return node;
 }
 
+/* struct 成员列表入口：struct 侧批 1 全形态收（方法门禁批 3 收紧）。 */
+node_t *parser_read_struct_members(allocator_t *allocator, parser_t *parser) {
+  return read_members(allocator, parser, true, false);
+}
+
+/* class 成员列表入口：全成员形态 + pub 前缀 + CLASS_MEMBER 包装。 */
+node_t *parser_read_class_members(allocator_t *allocator, parser_t *parser) {
+  return read_members(allocator, parser, true, true);
+}
+
 /* 接口列表 implements I[S] & J[S]（白皮书 §3.5）。当前 token 必须是
-   implements 关键字。接口类型只取后缀层，避免把 '&' 当作位与运算符吃掉。 */
-static node_t *read_implements(allocator_t *allocator, parser_t *parser) {
+   implements 关键字。接口类型只取后缀层，避免把 '&' 当作位与运算符吃掉。
+   struct 与 class 声明共用，经 expression_internal.h 导出。 */
+node_t *parser_read_implements(allocator_t *allocator, parser_t *parser) {
   token_t *keyword = parser_peek_token(parser);
   location_t begin_loc = *token_get_location(keyword);
   parser_next(parser); /* implements */
@@ -251,7 +333,7 @@ node_t *parser_read_expr_struct_decl(allocator_t *allocator, parser_t *parser) {
 
   /* implements 列表（可选）。 */
   if (token_is(token, CLUX_TOKEN_KEYWORD, "implements")) {
-    node_t *implements = read_implements(allocator, parser);
+    node_t *implements = parser_read_implements(allocator, parser);
     struct_decl_node_set_implements(node, implements);
     end_loc = node_get_location(implements);
     node_set_location_span(node, &keyword_loc, end_loc);
@@ -276,7 +358,7 @@ node_t *parser_read_expr_struct_decl(allocator_t *allocator, parser_t *parser) {
         create_error(allocator, &loc, "expected '{' to start struct body"));
     return node;
   }
-  node_t *body = read_members(allocator, parser);
+  node_t *body = parser_read_struct_members(allocator, parser);
   struct_decl_node_set_body(node, body);
   node_set_location_span(node, &keyword_loc, node_get_location(body));
   return node;

@@ -1,0 +1,342 @@
+# US202612050001 Design 增量设计：struct 与 class 架构分离
+
+> 本文档描述对 DESIGN.md 的增量变更。
+> 完成后需合并到全量 DESIGN.md 中。
+
+---
+
+## 1. 设计背景
+
+### 1.1 设计目标
+
+将 struct 兼职「记录」与「类」的双职责拆开：struct 纯化为数据记录
+（鸭子互赋 + 平凡性生命周期），新增 class 承载不变式与行为（类型身份制 +
+四钩子 + extends + pub 封装），从架构上消除鸭子 safe_cast 与生命周期
+钩子的四条绕过缺口（堵漏方案只能复发）。对应 proposal F-01~F-10 与
+delta-spec §5.16。
+
+### 1.2 设计约束
+
+1. class 维持值语义与既有序列化/内存布局（memcpy 通道照走，N5
+   RAII/unwind 零波及），不引入运行期类型标志/虚表/引用语义。
+2. 平凡性是编译期类型元数据——零运行期标志、值布局不变。
+3. 无兼容层硬切：无存量外部代码，全量测试改写（先加后删分批，见 §2.8）。
+4. 遵循既有工程纪律：type kind 枚举尾部追加不打断既有序号；「运行期机制
+   降级为编译期 AST 糖」（合成钩子/构造改写均为 AST 形态产物）；每批全绿 +
+   WSL ASAN 零泄漏。
+5. 下游 compiler/VM 协议（program_t/字节码）变更须覆盖六层同步
+   （实现/定义/测试/示例/文档/外部插件），grep 旧名零残留。
+
+### 1.3 非目标
+
+- 引用语义/GC/虚表/运行期多态（proposal §2.3 明确排除）。
+- protected 可见性。
+- struct 运算符重载。
+- 泛型机制深度重构（仅适配性修改）。
+
+---
+
+## 2. 设计决策
+
+### 2.1 class 引擎类型表示——新增 CLUX_TYPE_CLASS kind
+
+**决策**：`clux_type_kind_t` 尾部追加 `CLUX_TYPE_CLASS`，class 独立
+vtable（新文件 `src/engine/class.c`），**不绑 safe_cast 槽位**。
+
+**方案对比**：
+
+| 方案 | 优点 | 缺点 |
+|------|------|------|
+| 新增 kind（采纳） | 鸭子域收窄零特判（safe_cast 无槽=天然退出）；struct 纯化删三表与 class 建三表互不牵连；判 kind 处显式分支清晰 | 判等/兼容/assign 分派点需逐一加 CLASS 分支 |
+| 复用 STRUCT + is_class 字段 | 布局/field 通道零改动 | safe_cast 入口须特判拒绝；「struct 删三表」与「class 要三表」在同一 vtable 上自相矛盾 |
+
+**理由**：
+- 类型身份制语义（class 退出鸭子判定）与 kind 身份天然同构——类型系统
+  不变量由数据表示直接承载，而非靠检查点兜底。
+- 三表（attributes/methods/subtypes）数据结构与管理代码从 struct.c
+  迁移复用到 class.c（宿主换 class，结构不动）；struct.c 删除三表后
+  struct_safe_cast 只看字段表。
+- class 布局规则与 struct 一致（字段顺序拼接），vtable 的 field/deref/
+  assign 槽位逻辑可共享（复用 struct 实现函数）。
+
+### 2.2 平凡性——类型构造期急切推导
+
+**决策**：type_t 新增正交字段 `trivial`（三态枚举，默认 UNKNOWN 仅
+存在于推导中间态）；**seal/类型构造完成时立即递归推导并固化**。
+
+**方案对比**：
+
+| 方案 | 优点 | 缺点 |
+|------|------|------|
+| 急切推导（采纳） | 查询零递归零缓存失效问题；推导错误在类型构造点集中暴露 | 推导时机须在成员布局定型之后 |
+| 惰性推导+缓存 | 字段后加不改推导 | 递归类型需 coinduction 栈（#374 方案）；缓存失效时序复杂 |
+
+**理由**：
+- 值形态互递归（`class A { var b: B; }` + `class B { var a: A; }`）
+  在布局/size 计算时必然撞环报错（无限大小）——急切推导排在布局定型
+  之后天然无环：能推导的类型的成员图必是 DAG（自引用只能经 `*A`，
+  指针平凡）。
+- 推导规则：class ⟹ 非平凡；`[N]T`/`?T`/tuple/cunion 按成员聚合；
+  union/cunion 因 §5.16.5-5 禁 class 值形态而恒可判；指针/标量/slice
+  平凡。
+- 检查点消费方：N5 RAII 展开（dispose/copy 谓词分流）、assign 通道
+  （memcpy vs 递归）、check 构造完备性——全部编译期读 `trivial` 字段。
+
+### 2.3 四钩子默认合成——sema 期 AST 合成
+
+**决策**：class 声明处理语义期，无显式钩子则在固化树上**合成钩子函数
+AST 节点**（逐字段递归体），与用户显式定义的钩子同形态。
+
+**方案对比**：
+
+| 方案 | 优点 | 缺点 |
+|------|------|------|
+| AST 合成（采纳） | 下游 exec/N5/VM 全链零新机制（合成体=普通函数）；「运行期机制降级为编译期 AST 糖」纪律延续；VM（另仓库）零派发实现 | 固化树 AST 膨胀 |
+| exec/VM 内建派发 | 不膨胀 AST | exec 与 VM 双实现派发协议（跨仓库）；「钩子显式/合成」状态须进协议 |
+
+**理由**：
+- 合成体对全非 class 字段的行为等价优化 = 合成体本身退化为
+  memcpy 调用/空体（语义在源头消除而非靠执行期识别）。
+- 合成 `__init__`（默认构造）= 全字段按声明序作参数 + 逐字段赋值；
+  合成 `__init_copy__`/`__assign__`/`__dispose__` = 逐字段递归
+  （class 字段经其钩子，平凡区段合并 memcpy 块可由编译期平凡性信息
+  在合成时直接折算）。
+- 显式钩子存在则对应合成体不生成（一一定覆盖）。
+
+### 2.4 extends——语义期 AST 展开
+
+**决策**：extends 编译期成员迁移在**语义期**（phase_a 工作树原地修改
+通道）展开——父类成员 AST 节点拼接进子类声明头部，产出只剩扩展后的
+大类，N1..N5/输出期/exec 全链零感知。
+
+**理由**：
+- 语义期原地改写是既有模式（泛型实例拼接/剪枝同通道）。
+- 展开规则：`class B extends A`（A 亦是 extends 链则先展开 A）→ A 的
+  字段/子类型/属性前置拼接 + 方法并入（同名方法子类覆盖合法，后写者
+  胜），同名字段/属性/子类型报布局冲突诊断（仅方法可覆盖）。
+- 仅 `class extends class`——parser 产 `extends` 槽 AST，语义期检查
+  宾语身份，struct extends / extends struct 报错。
+- 无运行期父子概念：展开后树上不存在继承链信息。
+
+### 2.5 位置构造协议——语义期改写为 `__init__` 调用
+
+**决策**：class 位置式构造 `.C{1,2}` 在语义期改写为 `C.__init__(dst,
+1, 2)` 调用形态（实参→形参→字段），构造协议错误（缺参/多参/类型不符）
+在改写时诊断；具名字段构造 `.C{.x=1}` 解析层即报语法错（class 构造
+槽 parser 只收位置形态）。
+
+**理由**：
+- 与四钩子合成同层同批——统一构造协议只存在于语义期，N1..N5 只见
+  改写后的调用，零新增 pass。
+- 合成默认构造兜底：无显式 `__init__` 的 class 自动获得全字段参数
+  签名的合成构造，位置构造始终绑定成功（除非显式 `__init__` 签名
+  不符）。
+- struct 不受影响：保留字段构造两形态（具名/位置），无构造函数概念。
+
+### 2.6 构造源形态二分——N5 铺平协议收窄
+
+**决策**：**匿名构造 `.{...}` 不再铺平到位**——批F-3 四槽到位构造与
+#403/#404 嵌套构造外部铺平的**匿名源路径删除**，匿名源回归 N5 匿名
+具名化通道（临时物化 → `__init_copy__` 复制 → `__dispose__` 临时析构
+三连）；**显式类型化 `.T{...}` 维持到位构造**（仅 `__init__` 一次，
+无临时无 copy）。
+
+**理由**：
+- 判据是语法形态（匿名 vs 显式类型化），语义期树上即可区分
+  （CONSTRUCT 节点有类型叶/无类型叶），N5 按此分流。
+- 平凡复合铺平与否无观察差异（无钩子），实现层自由——但统一按形态
+  分流可少一条平凡性分支。
+- N5 现有匿名具名化通道（pass_n5_anon_raii.c）正是临时三连的实现
+  骨架；修订 = 删铺平路径而非新增机制。
+- **回归预警**：批F-3/#403/#404 的 golden 断言（test_sema_check/
+  test_pass_n5 等）在非平凡场景下钩子序列变化（多出 `__init_copy__`
+  + `__dispose__`），须逐条重写。
+
+### 2.7 可见性——命中后报 private，仅诊断层
+
+**决策**：
+1. **诊断语义**：私有成员类外可 lookup 命中，访问时报 private 可见性
+   诊断（指明成员名与宿主类型，不假装 not found）。
+2. **产物处置**：可见性是编译期诊断层概念——固化树/program_t 保留
+   全部成员（含私有），不做输出期过滤；下游 VM 无可见性概念，零协议
+   变更；跨模块访问经同一诊断通道（sema 对导入模块的 class 同样按
+   pub 判定）。
+
+**理由**：
+- 诊断信息量优先（用户拼错 pub 时提示「x 是私有的」远比「未知成员」
+  可操作）。
+- 输出期过滤的收益仅是防御性遮蔽，代价是 program_t 形态变更 + 下游
+   VM 跨仓库协议同步 + 多 program_t 一致性问题——收益远不抵成本。
+- 实现落点：sema check 通道 member access/get_member 处带访问上下文
+  （当前是否在本类型体内，含 extends 迁移后同属大类的成员）判定；
+  parser 产节点 `pub` 标志；`pub` 于 struct 成员、struct 无可见性概念
+  → 报错。
+
+### 2.8 硬切实施切分——先加后删分批
+
+**决策**：四个可独立全绿的批次（对应里程碑 M1-M4 的实施化）：
+
+| 批次 | 内容 | 全绿基线 |
+|------|------|----------|
+| 批1（加） | lexer/parser `class`/`extends`/`pub` + AST + unparse + 插件高亮；engine `CLUX_TYPE_CLASS` + vtable + 三表迁移复用（struct 三表暂留共存）；平凡性推导；sema 钩子合成 + extends 展开 + 构造改写 + 可见性诊断 + N5 铺平收窄 | class 全链测试新增，存量全绿 |
+| 批2（迁） | 全量测试硬切改写——带方法/钩子/子类型的 struct 用例改 `class` + 按需补 `pub`；批F-3/#403/#404 非平凡 golden 重写 | 改写面全绿 |
+| 批3（删） | struct 三表能力删除 + struct 成员域收窄诊断（func/attr/subtype 报错）+ interface 门禁 class 专用 + union/cunion 禁 class 值形态检查 + 魔法方法宿主门禁（struct 声明报错） | 删除后全绿 |
+| 批4（文） | 白皮书 03-declarations/§3.15/魔法方法/interface 章节回写 + spec/design 全量合并 + vscode 插件关键字定稿 | 文档收口 |
+
+**理由**：
+- 单批一刀切（class 落地+struct 删除+全量测试改写同批）改动面覆盖
+  engine/sema/exec/全部测试，中途不可验证，违背每阶段全绿纪律。
+- 先加后删的中间态双轨期（struct 三表与 class 共存）只在批1-批2 存在，
+  批3 后消失，不构成兼容层承诺。
+
+---
+
+## 3. 数据模型变更
+
+（本设计无数据库表；以下为类型系统/AST 数据结构变更。）
+
+### 3.1 新增/修改结构
+
+| 结构 | 变更 | 说明 |
+|------|------|------|
+| `clux_type_kind_t` | 新增 `CLUX_TYPE_CLASS`（尾部追加） | class 类型身份；独立 vtable |
+| `type_t` | 新增正交字段 `trivial`（三态） | 平凡性编译期元数据；seal 时急切推导固化；零运行期标志 |
+| class meta | 新增：attributes/methods/subtypes 三表 + 钩子显式/合成标记表 | 数据结构自 struct.c 迁移复用 |
+| struct meta | 删除（批3）：attribute/method/subtype 三表 | struct 纯化只留字段表 |
+| AST 节点 | 新增 `STMT_CLASS`/`EXPR_CLASS_DECL`；`extends` 槽（宾语表达式）；成员节点 `pub` 标志 | 两层 AST 纪律：声明本体归 expression，装饰器归 stmt 包装层 |
+| 合成钩子标记 | `__init__`/`__init_copy__`/`__assign__`/`__dispose__` 显式/合成状态 | 供 sema 构造改写与 exec 派发判定递归终点 |
+
+### 3.2 实体关系增量
+
+```mermaid
+graph LR
+    CLASS[class type kind<br/>+三表+平凡性=非平凡] -->|extends 展开| BIG[语义期大类]
+    STRUCT[struct type kind<br/>纯字段表] -->|字段引用| CLASS
+    STRUCT --> TRIV[trivial 推导<br/>含class字段→非平凡]
+    CLASS --> HK[四钩子 AST 合成]
+    HK --> N5[N5 RAII 展开<br/>按平凡性分流]
+```
+
+---
+
+## 4. 接口设计变更（模块面）
+
+### 4.1 parser
+
+- lexer 关键字表新增 `class`/`extends`/`pub`（keyword 分类，与
+  TextMate/vscode 插件同步）。
+- struct/class 成员解析共享能力开关（allow_method_member 参数）：
+  struct 只收数据字段 + `...` 嵌入 struct；class 收全成员形态 + pub
+  修饰解析。**禁止路径须有测试断言**。
+- class 位置构造槽 parser 只收位置形态（具名字段构造语法层报错）。
+- unparse + cxs.tmLanguage.json 高亮同步。
+
+### 4.2 engine
+
+- `src/engine/class.c`：class 类型构造（字段表 + 三表 + 钩子标记 +
+  trivial=NON_TRIVIAL）；vtable 绑 field/assign/deref 等（复用 struct
+  实现函数），**safe_cast 不绑**。
+- struct.c：struct 保留字段表；`struct_safe_cast` 鸭子域收窄检查
+  （判 kind 拒 class，含对端）。
+- 平凡性推导入口：seal 布局定型后递归推导固化（批3 前对 class 字段
+  的 struct 立即非平凡）。
+- union/cunion：类型构造期拒绝 class 值形态成员（含容器嵌套任意深度
+  `[N]A`/`?A` 递归检查）；`*A` 合法。
+
+### 4.3 sema
+
+- 语义期（phase_a 域内）：extends 成员迁移展开 → 四钩子 AST 合成 →
+  位置构造改写 `__init__` 调用。
+- check1：构造协议三谓词宿主切换（class 构造完备性）、assign 钩子链、
+  class 互赋严格相等（safe_cast 域不含 class）、可见性诊断（类外
+  private 报错）、构造源 class 字段槽字面直通拒绝。
+- N5：铺平协议收窄（§2.6）——匿名源走临时三连，显式类型化走到位
+  构造；dispose/copy 展开按 trivial 分流（平凡 memcpy 块合并、非平凡
+  逐成员经钩子）。
+- N4：方法全局化宿主切换（struct 方法 → class 方法）。
+- output/verify：新节点 id 消解 + 形态契约表补条目。
+
+### 4.4 exec
+
+- method 派发/魔法方法派发宿主门禁：class 生效，struct 声明钩子/
+  魔法方法报错（批3 后）。
+- 泛型约束 interface 满足者判定门禁：仅 class。
+
+---
+
+## 5. 流程设计
+
+### 5.1 class 声明语义期处理流程
+
+```mermaid
+flowchart TD
+    A[class 声明进入语义期] --> B{extends?}
+    B -->|是| C[展开父类成员至声明头部<br/>同名方法覆盖/同名字段报错]
+    B -->|否| D[三表登记 + 字段表构造]
+    C --> D
+    D --> E[seal 布局定型]
+    E --> F[trivial=NON_TRIVIAL 固定<br/>父struct字段平凡性参与]
+    F --> G{钩子显式定义?}
+    G -->|缺 __init__| H[合成默认构造<br/>全字段参数+逐字段赋值]
+    G -->|缺 copy/assign/dispose| I[合成递归体<br/>class字段经其钩子<br/>平凡区段合并memcpy块]
+    G -->|四钩子齐全| J[跳过合成]
+    H --> K[固化树产出]
+    I --> K
+    J --> K
+    K --> L[check1 可见性/构造协议/严格相等检查]
+```
+
+### 5.2 构造源形态二分执行流程（N5）
+
+```mermaid
+flowchart TD
+    A[构造源节点] --> B{语法形态}
+    B -->|匿名 .{...}| C[临时物化<br/>class字段槽经 __init__]
+    C --> D[__init_copy__ 复制到目标位<br/>非平凡递归]
+    D --> E[__dispose__ 临时析构]
+    B -->|显式类型化 .T{...}| F[目标位逐槽构造<br/>class字段槽经 __init__]
+    F --> G[无临时无copy 无dispose]
+```
+
+---
+
+## 6. 风险与缓解
+
+| 风险 | 可能性 | 影响 | 缓解措施 |
+|------|--------|------|----------|
+| 批F-3/#403/#404 铺平协议修订引发 golden 大面积重写 | 高 | 中 | 批2 专项处理；非平凡场景逐条断言新钩子序列（三连）；平凡场景零变化 |
+| struct 三表迁移期间双轨态引入隐蔽耦合（跨模块方法调用依赖 attributes） | 中 | 高 | 批1 即迁移数据结构（复用非复制）；批3 删除前 grep 全量审计 struct 三表隐式依赖（纪律：分批重写共享组件删除须推迟到切换批） |
+| 急切平凡性推导与字段增量添加时序冲突 | 中 | 中 | 推导锚定 seal（布局定型）之后；seal 前查询一律 UNKNOWN panic（fail-fast） |
+| 可见性检查与跨模块 GET_MEMBER 通道交互（跨模块类型引用走 GET_MEMBER 获取原始 type value） | 中 | 中 | 可见性判定挂在同一通道（按 pub 标志过滤类外访问），批1 补跨模块用例 |
+| N4 方法全局化宿主切换遗漏 member_call 退化分支 | 中 | 中 | verify 形态契约表补条目 + test_pass_n4 golden 重写 |
+| AST 膨胀（合成钩子 × class 数量） | 低 | 低 | 合成体本身就是优化结果（memcpy/空体），节点量可控 |
+
+---
+
+## 7. 待解决问题
+
+- [ ] 合成钩子的 loc 归属：合成节点 loc 编码方案（类推 T1 合成 loc 编码先例），诊断/黄金断言需稳定 loc。
+- [ ] extends 链深度上限与环检测（`class A extends A` 语义期报错路径）。
+- [x] 批1 中「struct 三表暂留共存」期的测试形态：存量 struct 方法用例在批1 仍须绿（批2 才改写）——确认共存窗口内 N4/check 通道双宿主分派策略。
+  - validation 修订落定：struct 声明门禁（func/type 成员收窄）推迟到批 3（#420/#421 收口），
+    共存窗口内 N4/check 通道按 struct 现行形态双宿主分派，存量 struct 方法用例批 1 全绿不动。
+- [ ] `__init_copy__` 合成体在鸭子互赋通道（非平凡 struct 互赋）中的调用形态：经钩子协议（三槽到位构造）还是 memcpy 优化直通——与 §5.16.5-3 分流条款的实现细节对齐。
+- [ ] 插件高亮：`class`/`extends`/`pub` pattern 顺序（修饰符关键字 pattern 放 declaration 之前）+ highlight-check 断言 expected scope。
+
+---
+
+## 合并检查清单
+
+- [ ] §2/§3/§4 变更合并到全量 DESIGN.md（1.2 模块清单 engine/sema 职责行更新 struct/class 分工）
+- [ ] 三表迁移与 struct 纯化的最终态写入 DESIGN.md §2.3 engine 职责
+- [ ] mermaid 图表可正常渲染
+- [ ] 与 delta-spec.md §5.16 验收条件逐条对应（F-01~F-10 全覆盖）
+
+## 约束
+
+- 设计与 DESIGN.md 架构风格保持一致（四段模型管线、枚举尾部追加、
+  运行期机制降级为编译期 AST 糖、每批全绿）。
+- 每个设计决策已说明理由（§2.1~§2.8 方案对比）。
+- 与现有系统兼容性：struct 平凡互赋/`...` 嵌入既有规则不变；
+  值语义 memcpy 通道不变（class 一律非平凡只影响生命周期分派，
+  不影响布局与值传递通道本体）。

@@ -5,6 +5,7 @@
 #include "parser/node_stmt_bitfield.h"
 #include "parser/node_stmt_assert.h"
 #include "parser/node_stmt_block.h"
+#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_defer.h"
 #include "parser/node_stmt_do_while.h"
 #include "parser/node_stmt_empty.h"
@@ -72,6 +73,7 @@ node_t *parser_read_stmt_type(allocator_t *allocator, parser_t *parser);
 node_t *parser_read_stmt_enum(allocator_t *allocator, parser_t *parser);
 node_t *parser_read_stmt_union(allocator_t *allocator, parser_t *parser);
 node_t *parser_read_stmt_struct(allocator_t *allocator, parser_t *parser);
+node_t *parser_read_stmt_class(allocator_t *allocator, parser_t *parser);
 node_t *parser_read_stmt_interface(allocator_t *allocator, parser_t *parser);
 
 node_t *parser_read_stmt(allocator_t *allocator, parser_t *parser);

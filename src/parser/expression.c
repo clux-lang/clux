@@ -575,6 +575,10 @@ node_t *parser_read_expr_value(allocator_t *allocator, parser_t *parser) {
   if (node) {
     return node;
   }
+  node = parser_read_expr_class_decl(allocator, parser);
+  if (node) {
+    return node;
+  }
   node = parser_read_expr_bitfield_decl(allocator, parser);
   if (node) {
     return node;
@@ -1449,6 +1453,9 @@ void expr_to_json(json_writer_t *writer, node_t *node) {
   case CLUX_NODE_EXPR_STRUCT_DECL:
     struct_decl_node_to_json(writer, node);
     break;
+  case CLUX_NODE_EXPR_CLASS_DECL:
+    class_decl_node_to_json(writer, node);
+    break;
   case CLUX_NODE_EXPR_BITFIELD_DECL:
     bitfield_decl_node_to_json(writer, node);
     break;
@@ -1463,6 +1470,12 @@ void expr_to_json(json_writer_t *writer, node_t *node) {
     break;
   case CLUX_NODE_STRUCT_EMBED:
     struct_embed_node_to_json(writer, node);
+    break;
+  case CLUX_NODE_CLASS_MEMBERS:
+    class_members_node_to_json(writer, node);
+    break;
+  case CLUX_NODE_CLASS_MEMBER:
+    class_member_node_to_json(writer, node);
     break;
   case CLUX_NODE_IMPLEMENTS:
     implements_node_to_json(writer, node);

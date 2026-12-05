@@ -118,15 +118,15 @@ token_t *lexer_read_string(allocator_t *allocator,
 /* 注意：类型名（bool/i32/void/str 等）不是保留字——与 identifier 合一
    （白皮书 §2.1），词法层按普通标识符产出，类型经作用域查找。 */
 static const char *keywords[] = {
-    "var",       "func",     "cfunc",     "import",  "export",
-    "if",        "else",     "for",       "foreach", "while",
-    "do",        "break",    "continue",  "return",  "const",
-    "volatile",  "defer",    "struct",    "union",   "cunion",
-    "enum",      "undefined", "none",     "true",    "false",
-    "as",        "is",       "extends",   "implements",
-    "comptime",  "type",     "of",        "switch",  "default",
-    "bitfield",  "from",     "extern",    "lib",     "static_assert",
-    "interface", NULL,
+    "var",      "func",      "cfunc",    "import",        "export",
+    "if",       "else",      "for",      "foreach",       "while",
+    "do",       "break",     "continue", "return",        "const",
+    "volatile", "defer",     "struct",   "union",         "cunion",
+    "enum",     "undefined", "none",     "true",          "false",
+    "as",       "is",        "extends",  "implements",    "comptime",
+    "type",     "of",        "switch",   "default",       "bitfield",
+    "from",     "extern",    "lib",      "static_assert", "interface",
+    "class",    "pub",       NULL,
 };
 
 /* ---- identifier ----

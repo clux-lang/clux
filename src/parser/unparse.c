@@ -22,6 +22,8 @@
 #include "parser/node_bitfield_field.h"
 #include "parser/node_builtin.h"
 #include "parser/node_call.h"
+#include "parser/node_class_decl.h"
+#include "parser/node_class_member.h"
 #include "parser/node_construct.h"
 #include "parser/node_construct_field.h"
 #include "parser/node_decorator.h"
@@ -44,6 +46,7 @@
 #include "parser/node_stmt_assert.h"
 #include "parser/node_stmt_bitfield.h"
 #include "parser/node_stmt_block.h"
+#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_defer.h"
 #include "parser/node_stmt_do_while.h"
 #include "parser/node_stmt_empty.h"
@@ -86,6 +89,9 @@ typedef struct {
   const unparse_options_t *options;
   size_t depth;
 } unparse_ctx_t;
+
+/* 类声明体化函数定义在 up_expr 之后，先向前声明。 */
+static void up_class_decl(unparse_ctx_t *ctx, node_t *node);
 
 /* ---- 底层追加 ---- */
 
@@ -540,6 +546,9 @@ static void up_expr(unparse_ctx_t *ctx, node_t *node) {
   case CLUX_NODE_EXPR_STRUCT_DECL:
     up_struct_decl(ctx, node);
     return;
+  case CLUX_NODE_EXPR_CLASS_DECL:
+    up_class_decl(ctx, node);
+    return;
   case CLUX_NODE_EXPR_INTERFACE_DECL:
     up_interface_decl(ctx, node);
     return;
@@ -604,6 +613,50 @@ static void up_struct_members(unparse_ctx_t *ctx, node_t *members) {
     } else if (node_get_kind(member) == CLUX_NODE_FIELD) {
       up_indent(ctx);
       up_field(ctx, member);
+      up_char(ctx, '\n');
+    } else {
+      up_stmt_line(ctx, member);
+    }
+  }
+  ctx->depth--;
+  up_indent(ctx);
+  up_char(ctx, '}');
+}
+
+/* class 成员：剥掉 CLASS_MEMBER 包装后按形态输出；pub 标志打前缀。 */
+static void up_class_members(unparse_ctx_t *ctx, node_t *members) {
+  if (!members) {
+    up_cstr(ctx, " {}");
+    return;
+  }
+  up_cstr(ctx, " {\n");
+  ctx->depth++;
+  size_t count = class_members_node_get_member_count(members);
+  for (size_t i = 0; i < count; i++) {
+    node_t *wrapper = class_members_node_get_member(members, i);
+    node_t *member = class_member_node_get_member(wrapper);
+    if (member && node_get_kind(member) == CLUX_NODE_STRUCT_EMBED) {
+      up_indent(ctx);
+      if (class_member_node_get_pub(wrapper)) {
+        up_cstr(ctx, "pub ");
+      }
+      up_cstr(ctx, "...");
+      up_expr(ctx, struct_embed_node_get_type(member));
+      up_cstr(ctx, ";\n");
+    } else if (member && node_get_kind(member) == CLUX_NODE_FIELD) {
+      up_indent(ctx);
+      if (class_member_node_get_pub(wrapper)) {
+        up_cstr(ctx, "pub ");
+      }
+      up_field(ctx, member);
+      up_char(ctx, '\n');
+    } else if (class_member_node_get_pub(wrapper)) {
+      /* pub 前缀须打在缩进之后（up_stmt_line 会自行缩进，这里手工展开）。 */
+      up_indent(ctx);
+      up_cstr(ctx, "pub ");
+      if (member) {
+        up_stmt(ctx, member);
+      }
       up_char(ctx, '\n');
     } else {
       up_stmt_line(ctx, member);
@@ -730,6 +783,29 @@ static void up_struct_decl(unparse_ctx_t *ctx, node_t *node) {
     return;
   }
   up_struct_members(ctx, struct_decl_node_get_body(node));
+}
+
+static void up_class_decl(unparse_ctx_t *ctx, node_t *node) {
+  up_loc_text(ctx, class_decl_node_get_keyword(node));
+  up_char(ctx, ' ');
+  up_expr(ctx, class_decl_node_get_name(node));
+  if (class_decl_node_get_generics(node)) {
+    up_expr(ctx, class_decl_node_get_generics(node));
+  }
+  if (class_decl_node_get_extends(node)) {
+    up_cstr(ctx, " extends ");
+    up_expr(ctx, class_decl_node_get_extends(node));
+  }
+  if (class_decl_node_get_implements(node)) {
+    up_char(ctx, ' ');
+    up_expr(ctx, class_decl_node_get_implements(node));
+  }
+  if (!class_decl_node_get_body(node)) {
+    /* 无体 = 类型前向声明（与 struct 5.14 规则 4 同构）。 */
+    up_char(ctx, ';');
+    return;
+  }
+  up_class_members(ctx, class_decl_node_get_body(node));
 }
 
 static void up_interface_decl(unparse_ctx_t *ctx, node_t *node) {
@@ -888,6 +964,17 @@ static void up_stmt(unparse_ctx_t *ctx, node_t *node) {
       up_cstr(ctx, "export ");
     }
     up_expr(ctx, stmt_struct_node_get_struct_decl(node));
+    return;
+
+  case CLUX_NODE_STMT_CLASS:
+    up_decorators(ctx,
+                  node,
+                  stmt_class_node_get_decorator_count(node),
+                  stmt_class_node_get_decorator);
+    if (stmt_class_node_get_export(node)) {
+      up_cstr(ctx, "export ");
+    }
+    up_expr(ctx, stmt_class_node_get_class_decl(node));
     return;
 
   case CLUX_NODE_STMT_BITFIELD:
@@ -1147,6 +1234,7 @@ static bool up_kind_is_stmt(node_kind_t kind) {
   case CLUX_NODE_STMT_ENUM:
   case CLUX_NODE_STMT_UNION:
   case CLUX_NODE_STMT_STRUCT:
+  case CLUX_NODE_STMT_CLASS:
   case CLUX_NODE_STMT_BITFIELD:
   case CLUX_NODE_STMT_TEST:
   case CLUX_NODE_STMT_IMPORT:
@@ -1190,6 +1278,9 @@ string_t *node_unparse(node_t *node,
     return ctx.out;
   case CLUX_NODE_EXPR_STRUCT_DECL:
     up_struct_decl(&ctx, node);
+    return ctx.out;
+  case CLUX_NODE_EXPR_CLASS_DECL:
+    up_class_decl(&ctx, node);
     return ctx.out;
   case CLUX_NODE_EXPR_INTERFACE_DECL:
     up_interface_decl(&ctx, node);

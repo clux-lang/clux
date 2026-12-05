@@ -68,6 +68,19 @@ node_t *parser_read_expr_enum_decl(allocator_t *allocator, parser_t *parser);
 /* 结构体声明 struct Name [generics]? [implements ...]? { members }。 */
 node_t *parser_read_expr_struct_decl(allocator_t *allocator, parser_t *parser);
 
+/* 类声明 class Name [generics]? [extends Type]? [implements ...]?
+   { members }（delta-spec §5.16.1）。 */
+node_t *parser_read_expr_class_decl(allocator_t *allocator, parser_t *parser);
+
+/* implements 列表 implements I[S] & J[S]（struct 与 class 声明共用）。 */
+node_t *parser_read_implements(allocator_t *allocator, parser_t *parser);
+
+/* struct 成员列表入口（批 1 全形态收，方法门禁批 3 收紧）。 */
+node_t *parser_read_struct_members(allocator_t *allocator, parser_t *parser);
+
+/* class 成员列表入口（全成员形态 + pub 前缀 + CLASS_MEMBER 包装）。 */
+node_t *parser_read_class_members(allocator_t *allocator, parser_t *parser);
+
 /* 位域声明 bitfield Name: Underlying { field: width; ... }。 */
 node_t *parser_read_expr_bitfield_decl(allocator_t *allocator,
                                        parser_t *parser);

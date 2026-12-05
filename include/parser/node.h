@@ -66,6 +66,9 @@ enum _node_kind_t {
   /* 结构体声明 struct Name [generics]? [implements ...]? { members }
      （白皮书 §3.5）。装饰器属于外层语句，不在本节点内。 */
   CLUX_NODE_EXPR_STRUCT_DECL,
+  /* 类声明 class Name [generics]? [extends Type]? [implements ...]?
+     { members }（delta-spec §5.16.1）。装饰器属于外层语句，不在本节点内。 */
+  CLUX_NODE_EXPR_CLASS_DECL,
   /* 位域声明 bitfield Name: u8|u16|u32|u64 { field: width; ... }
      （白皮书 §10）。装饰器属于外层语句，不在本节点内。 */
   CLUX_NODE_EXPR_BITFIELD_DECL,
@@ -79,6 +82,11 @@ enum _node_kind_t {
   CLUX_NODE_STRUCT_MEMBERS,
   /* 嵌入成员 ...Base;：TYPE 为被嵌入的类型。 */
   CLUX_NODE_STRUCT_EMBED,
+  /* class 成员列表 { member ... }，children 为 CLUX_NODE_CLASS_MEMBER。 */
+  CLUX_NODE_CLASS_MEMBERS,
+  /* class 成员包装：PUB 为 `pub` 符号（私有成员为 NULL）；
+     MEMBER 为 FIELD / STMT_VAR / STMT_FUNC / STMT_TYPE / STRUCT_EMBED。 */
+  CLUX_NODE_CLASS_MEMBER,
   /* implements 列表 implements I[S] & J[S]，children 为接口类型表达式。 */
   CLUX_NODE_IMPLEMENTS,
   /* 枚举成员 Variant = value：NAME 必有，VALUE 缺失时为 NULL（容错）。 */
@@ -178,6 +186,10 @@ enum _node_kind_t {
   /* 结构体语句 <decorator>* <struct_decl>（白皮书 §3.5）。
      STRUCT_DECL 槽存结构体声明，其后为按源码顺序排列的装饰器。 */
   CLUX_NODE_STMT_STRUCT,
+
+  /* 类语句 <decorator>* [export]? <class_decl>（delta-spec §5.16.1）。
+     CLASS_DECL 槽存类声明；EXPORT 可缺失；其后为装饰器。 */
+  CLUX_NODE_STMT_CLASS,
 
   /* 位域语句 <decorator>* <bitfield_decl>（白皮书 §10）。
      BITFIELD_DECL 槽存位域声明，其后为按源码顺序排列的装饰器。 */
@@ -293,6 +305,9 @@ void interface_decl_node_to_json(json_writer_t *writer, node_t *self);
 void interface_members_node_to_json(json_writer_t *writer, node_t *self);
 void struct_members_node_to_json(json_writer_t *writer, node_t *self);
 void struct_embed_node_to_json(json_writer_t *writer, node_t *self);
+void class_decl_node_to_json(json_writer_t *writer, node_t *self);
+void class_members_node_to_json(json_writer_t *writer, node_t *self);
+void class_member_node_to_json(json_writer_t *writer, node_t *self);
 void implements_node_to_json(json_writer_t *writer, node_t *self);
 void enum_variant_node_to_json(json_writer_t *writer, node_t *self);
 void enum_variants_node_to_json(json_writer_t *writer, node_t *self);
@@ -327,6 +342,7 @@ void stmt_type_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_enum_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_union_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_struct_node_to_json(json_writer_t *writer, node_t *self);
+void stmt_class_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_bitfield_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_test_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_import_node_to_json(json_writer_t *writer, node_t *self);

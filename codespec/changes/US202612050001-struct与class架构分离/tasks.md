@@ -1,0 +1,210 @@
+# US202612050001 任务清单：struct 与 class 架构分离
+
+> 本文档作为 AI Agent（CodeAgent / Cursor）的输入，拆解为可执行的开发任务。
+> 任务编号延续既有任务链（#406 起）。每批收尾须全量 gtest 绿 + WSL ASAN 零泄漏
+> + clang-format 清洁。批次结构对应 delta-design.md §2.8「先加后删分批」。
+
+---
+
+## 批 1：class 全链能力（struct 三表共存窗口）
+
+### #406 lexer/parser：`class`/`extends`/`pub` 关键字与声明解析
+
+- [ ] lexer 关键字表新增 `class`/`extends`/`pub`（src/parser/lexer 关键字表），标识符冲突用例回归
+- [ ] AST：新增 `STMT_CLASS`/`EXPR_CLASS_DECL` 节点 kind（两层 AST 纪律：声明本体归 expression，stmt 包装层）；成员节点 `pub` 标志；`extends` 槽（宾语表达式）
+- [ ] parser：class 声明解析（全成员形态 + pub 修饰）；struct/class 成员解析共享能力开关（allow_method_member 参数，同构语法能力开关模式）；struct 只收数据字段 + `...` 嵌入（批 1 暂不报错，批 3 收门禁）
+- [x] class 位置构造槽 parser 只收位置形态：`.C{.x=1}` 具名字段构造语法层报错
+  - 修订（#406 实现时定稿）：parser 无符号表，无法区分宾语是 class 还是 struct，
+    语法层报错不可实现；`.C{.x=1}` 具名字段构造的拒绝由 #411 语义期承接
+- [x] unparse 序列化 + round-trip 测试（EXPECT_STREC 精确断言，防 fallback 掩盖漏分派）
+- [x] 验收：delta-spec §5.16.1-1（声明成功/值传递）、§5.16.1-2（具名字段构造报错）、5.1 MODIFIED（关键字分类）
+- 测试：tests/test_statement.cpp 新增 StmtClassTest 用例组（15 例）、
+  tests/test_unparse.cpp 新增 class round-trip 精确断言（5 例）
+
+### #407 engine：`CLUX_TYPE_CLASS` 类型 + class.c + 三表迁移复用
+
+- [ ] `clux_type_kind_t` 尾部追加 `CLUX_TYPE_CLASS`（不打断既有序号）
+- [ ] 新增 `src/engine/class.c` + `include/engine/class.h`：class 类型构造（字段表 + attributes/methods/subtypes 三表 + 钩子显式/合成标记）；注意 CMake GLOB 需 touch CMakeLists.txt（禁止根目录 `cmake .`）
+- [ ] class vtable：绑 field/assign/deref（复用 struct 实现函数，布局规则一致）；**safe_cast 槽位不绑**（鸭子域收窄零特判）
+- [ ] 三表数据结构与管理代码自 struct.c 迁移复用（宿主换 class，结构不动；struct 侧批 1 暂留共存）
+- [ ] struct 字段可引用 class 类型值形态（`a: A`/`[N]A`/`?A`）；class 指针 `*A` 全场景合法
+- [ ] 验收：delta-spec §3.2 受影响设计 engine 行、§6.2 数据约束（class 类型身份制）
+- 测试：tests/test_engine.cpp（或既有 struct 测试文件旁）ClassMeta/Vtable/字段引用用例
+
+### #408 engine：平凡性推导（trivial 正交字段 + seal 后急切推导）
+
+- [ ] `type_t` 新增正交字段 `trivial`（三态：UNKNOWN/TRIVIAL/NON_TRIVIAL，默认 UNKNOWN 仅推导中间态）
+- [ ] 推导入口：seal/布局定型后立即递归推导固化；规则：class ⟹ NON_TRIVIAL；`[N]T`/`?T`/tuple/cunion 按成员聚合；指针/标量/slice ⟹ TRIVIAL；struct 含 class 字段 ⟹ NON_TRIVIAL
+- [ ] seal 前查询一律 panic（fail-fast，纪律：NULL 回调语义为"不支持"时 panic）
+- [ ] 值形态互递归在布局期必撞环报错（推导点天然无环——自引用只能经 `*A`，指针平凡）；补环报错用例
+- [ ] 验收：delta-spec §5.16.5-1（`struct S { var a: A; var n: i32; }` 合法且 S 非平凡；`[N]A`/`?A`/tuple 自动非平凡）
+- 测试：平凡性推导矩阵用例（标量/指针/容器嵌套/class 字段/多深度）
+
+### #409 sema 语义期：extends 成员迁移展开
+
+- [ ] phase_a 域内 extends 展开：父类成员 AST 拼接进子类声明头部（语义期工作树原地修改既有通道）；extends 链先展开父类再拼接
+- [ ] 仅 `class extends class`：宾语身份检查（struct extends / extends struct 报错）
+- [ ] 同名方法覆盖合法（子类体后写者胜）；同名字段/属性/子类型报布局冲突诊断（仅方法可覆盖）
+- [ ] extends 环检测（`class A extends A` / 链环报错）——delta-design §7 待解决问题落地
+- [ ] 展开后树上无继承链信息（N1..N5/输出零感知——补 verify 形态契约不新增条目为准）
+- [ ] 验收：delta-spec §5.16.3-1/2（B 体内用 A 全部成员含私有；同名方法覆盖生效；同名字段冲突报错；struct extends 报错）
+- 测试：tests/test_phase_a.cpp extends 展开 golden + 冲突/环诊断用例
+
+### #410 sema 语义期：四钩子默认 AST 合成
+
+- [ ] class 声明语义期处理：无显式 `__init__` 合成默认构造（全字段含私有按声明序作参数 + 逐字段赋值）；无显式 `__init_copy__`/`__assign__`/`__dispose__` 合成递归体
+- [ ] 合成语义递归：class 字段经其对应钩子；全非 class 字段行为等价优化（copy/assign 退化 memcpy、dispose 退化空体）——优化在合成体源头折算
+- [ ] 显式定义覆盖（对应合成体不生成）
+- [ ] 合成钩子 loc 编码方案（类推 T1 合成 loc 先例，delta-design §7 落地）
+- [ ] 验收：delta-spec §5.16.1-3/4/5（`.C{5}` 无显式 __init__ 可构造私有字段初值构造点开放；Outer 值析构递归调 Inner.__dispose__；显式 __init_copy__ 覆盖合成）
+- 测试：test_phase_a.cpp 合成 golden（默认构造/递归析构/显式覆盖三组）
+
+### #411 sema 语义期：位置构造改写 `__init__` 调用
+
+- [ ] `.C{1,2}` 语义期改写为 `C.__init__(dst, 1, 2)` 调用形态（实参→形参→字段）
+- [ ] 构造协议错误在改写时诊断：缺参/多参/类型不符按 `__init__` 签名报错（含签名错误文案）
+- [ ] 构造源 class 字段槽字面异型直通拒绝（只允许 `.C{...}` 经 `__init__` 或同类型值经 `__init_copy__`）
+- [ ] struct 不受影响：字段构造两形态原样保留
+- [ ] 验收：delta-spec §5.16.1-2（位置构造合法、签名不符报错）、§5.16.5-4（字面直通报错）、§5.16.8-7
+- 测试：test_sema_check.cpp 构造协议用例组（位置/签名/直通拒绝）——**注意该文件有未提交改动，开工前确认基线**
+
+### #412 check1：可见性诊断 + class 严格相等
+
+- [ ] 成员节点 pub 标志消费：check1 member access/get_member 通道带访问上下文（当前是否在本类型体内，含 extends 迁移后同属大类的成员）判定；类外访问私有 → private 可见性诊断（命中后报 private，指明成员名与宿主类型，不假装 not found）
+- [ ] `pub` 于 struct 成员报错；struct 无可见性概念
+- [ ] class 互赋严格相等：class↔class / class↔struct 赋值不走鸭子判定（safe_cast 域收窄 struct↔struct，对端含 class 即拒绝）；指针上行转换除外
+- [ ] 跨模块可见性：sema 对导入模块 class 同样按 pub 判定（GET_MEMBER 通道挂判定）；补跨模块用例
+- [ ] 验收：delta-spec §5.16.2-1/2/3（类外无前缀成员报诊断；类内含钩子体合法；`pub` 类外访问合法；`struct S { pub var x; }` 报错）；§6.2 鸭子域收窄（class 字段表一致仍报不兼容）
+- 测试：test_sema_check.cpp Visibility 用例组 + 跨模块用例
+
+### #413 N5：铺平协议收窄（匿名源删铺平回归临时三连）
+
+- [ ] 批F-3 四槽到位构造 + #403/#404 嵌套构造外部铺平的**匿名源路径删除**：匿名 `.{...}` 回归 N5 匿名具名化通道（临时物化 → `__init_copy__` 复制 → `__dispose__` 临时析构三连）
+- [ ] 显式类型化 `.T{...}` 维持到位构造（仅 `__init__` 一次）；N5 按构造源语法形态分流（CONSTRUCT 节点有无类型叶）
+- [ ] RAII dispose/copy 展开按 trivial 分流：平凡 memcpy 块（连续平凡区段可合并）、非平凡逐成员经钩子（`?A` 复制 engaged 经 `__init_copy__`、`[N]A` 析构逐元素经 `__dispose__`）
+- [ ] 平凡复合铺平与否无观察差异不受约束（统一按形态分流实现）
+- [ ] 验收：delta-spec §5.16.5-2/3/6（非平凡 struct 互赋 class 字段经 __assign__；匿名源三连依序可观察；显式类型化仅 __init__ 一次）；5.5 MODIFIED-2（到位构造源形态收窄）
+- 测试：**tests/test_pass_n5.cpp 有未提交改动，开工前确认基线**；非平凡场景钩子序列断言（三连/单发）；平凡场景零变化回归
+- 风险预警：批F-3/#403/#404 的 test_sema_check/test_pass_n5 非平凡 golden 逐条重写（本任务内预处理，不等到批 2）
+
+### #414 engine/sema：union/cunion 禁 class 值形态 + `...` 嵌入分野
+
+- [ ] union/cunion 类型构造期拒绝 class 值形态成员（含容器嵌套 `[N]A`/`?A` 任意深度递归检查）；诊断提示 `*A` 指针借用
+- [ ] `...` 嵌入域门禁：class `...` 嵌入 class / struct `...` 嵌入 class 报错；class `...` 嵌入 struct / struct `...` 嵌入 struct 合法
+- [ ] 时序边界（validation 修订）：本任务**仅落地不杀存量用例的域检查**（union/cunion 禁域与 `...` 嵌入分野——存量不含 class 值形态/嵌 class，批 1 全绿不受影响）；interface struct 满足者拒绝与 struct 魔法方法声明报错**移至批 3**（#420/#421 收口），因存量 struct 魔法方法/interface 用例在批 2 才改写，提前报错违背批 1 每任务全绿
+- [ ] 验收：delta-spec §5.16.4-1、§5.16.5-5、§5.16.8-4/6
+- 测试：域检查用例组（嵌入分野/union 域）
+
+### #415 vscode 插件 + 周边同步
+
+- [ ] cxs.tmLanguage.json：`class`/`extends`/`pub` 关键字 pattern（修饰符关键字 pattern 放被修饰 declaration 之前）；对照 keyword 表核对补漏
+- [ ] highlight-check 断言 expected scope 防回归（oniguruma 引擎验证）
+- [ ] AST 节点落地五层清单核对（节点类型→节点文件→解析函数→双路径分派→测试三件套）
+- [ ] 验收：parser 插件高亮冒烟全绿
+
+**批 1 收尾**：全量 gtest 绿 + WSL ASAN 零泄漏（external_symbolizer_path=/usr/bin/addr2line）+ clang-format。
+
+---
+
+## 批 2：全量测试硬切改写（按测试文件分组）
+
+### #416 magic 系测试改写（struct→class）
+
+- [ ] tests/ 中魔法方法用例（MagicCall/MagicLen/MagicAssign/运算符/`__deref__`/`__index__`/`__slice__` 系）宿主 struct 改 `class` + 按需补 `pub`
+- [ ] `#400 前缀` 相关批 D/E/F 用例同步（批F __init__/__init_copy__ 矩阵用例宿主切换）
+- [ ] 验收：该组全绿；指针不自动派发语义用例（0a18a67 回退）保持 class 本体裁决
+
+### #417 RAII/N5 系测试改写
+
+- [ ] RAII/dispose/unwind 用例（P1-P3 系）、生命周期钩子用例、四槽构造用例宿主 struct 改 `class`
+- [ ] 批F-3/#403/#404 非平凡 golden 逐条重写（如 #413 未覆盖残余）：匿名源三连序列断言
+- [ ] 验收：test_pass_n5.cpp/test_phase_a.cpp RAII golden 全绿
+
+### #418 sema/check/接口系测试改写
+
+- [ ] test_sema_check.cpp 构造/assign/鸭子互赋用例：带钩子/方法 struct 用例改 class；**四条绕过缺口用例改写为「class 场景报类型错误」**（proposal US-02 验收）
+- [ ] interface 用例、`...` 嵌入用例、struct-members 一等公民重构面用例改写
+- [ ] conformance/ 自声明用例集同步（.cx + test 块）
+- [ ] 验收：该组全绿；US-02 绕过链消失断言成立
+
+### #419 exec/引擎/管线系测试改写 + 存量扫描清零
+
+- [ ] test_exec.cpp/test_engine.cpp/test_pipeline.cpp 等带 func 成员 struct 用例改 class
+- [ ] grep 扫描 `struct.*func|__init__|__dispose__` 等组合在 struct 声明中的残留——**零残留为完成标准**
+- [ ] 验收：**全量 gtest 绿**（全库）；此为批 2 收尾硬标准
+
+**批 2 收尾**：全量绿 + ASAN + format。
+
+---
+
+## 批 3：struct 三表删除 + 门禁收口
+
+### #420 struct 三表能力删除
+
+- [ ] struct.c 删除 attribute/method/subtype 三表语义（字段表保留）；struct meta 纯化
+- [ ] grep 全量审计 struct 三表隐式依赖（纪律：分批重写共享组件删除须推迟到切换批——本批即切换批）：跨模块方法调用 attributes 依赖、N4 全局化、member_call 退化分支逐点核查
+- [ ] struct 声明出现 func 成员/属性/子类型 → 语法/语义层报错（parser 能力开关收死 + check 通道双保险）
+- [ ] struct 钩子声明报错（生命周期钩子宿主仅 class）；struct 运算符重载声明报错
+- [ ] struct 运算全部内建维持（魔法方法派发面 class 独占确认）
+- [ ] 验收：delta-spec REMOVED 三项（三表能力/运算符重载/鸭子参与 class）；5.5 MODIFIED-1（struct 声明钩子报错）
+- 测试：struct 纯化负面用例组（func 成员/pub/钩子/重载全报错）
+
+### #421 exec 派发宿主收口 + 门禁终态确认
+
+- [ ] method 派发/魔法方法派发宿主门禁终态：struct 声明一律报错（若 #414 已实现共存窗口报错，本任务核查终态 + 删共存分支）
+- [ ] 泛型约束 interface 满足者终态：struct 拒绝
+- [ ] 鸭子互赋域终态确认：`struct_safe_cast` 对端含 class 拒绝；鸭子域 = struct↔struct 字段表判等；非平凡（含 class 字段）struct 互赋执行走递归通道（class 字段经钩子、平凡区段 memcpy 块）
+- [ ] 验收：proposal US-01 验收全条目（含平凡/非平凡鸭子互赋分流断言）
+- 测试：test_sema_check.cpp 鸭子域收窄终态用例 + 非平凡鸭子互赋执行断言
+
+**批 3 收尾**：全量绿 + ASAN + format。
+
+---
+
+## 批 4：文档回写收口
+
+### #422 白皮书章节回写
+
+- [ ] docs/whitepaper/03-declarations：struct 声明删 method/attribute/subtype 成员语法；新增 class/extends/pub 完整章节；`...` 嵌入规则收窄
+- [ ] 白皮书 §3.15 生命周期钩子：宿主 struct → class；鸭子互赋域收窄条款；到位构造源形态收窄（修订批F-3 铺平协议叙述）
+- [ ] 白皮书魔法方法章节：宿主归 class；interface 章节：仅约束 class
+- [ ] 验收：文档与 delta-spec 5.16 逐条对应无漂移
+
+### #423 SDD 全量合并 + conformance 收口
+
+- [ ] delta-spec.md 合并回 codespec/specs/spec.md（ADDED 5.16 + MODIFIED 5.1/5.5/5.8/6.2 + REMOVED 三项 + 术语表同步）
+- [ ] delta-design.md 合并回 codespec/specs/design.md（模块清单 engine/sema 职责行 + §2/§3/§4）
+- [ ] docs/sema-design.md 受影响章节（钩子合成/构造改写/铺平收窄落点）同步
+- [ ] 里程碑收口验证：全量 gtest 绿（M4 完成标志：全量绿 + ASAN 零泄漏 + format 清洁）
+- [ ] 记忆回写：项目记忆更新（架构分离落地决议 + class 四批结构终态）
+
+---
+
+## 任务依赖关系
+
+```text
+批1: #406(parser) → #407(engine) → #408(trivial) → #409/#410/#411(语义期三任务, 依赖#407/#408)
+                                      #412(check1, 依赖#406/#409) → #413(N5收窄) → #414(域门禁) → #415(插件)
+批2: #416 → #417 → #418 → #419   (依赖批1全绿；组间可部分并行，#419 收全量)
+批3: #420 → #421                  (依赖批2完成)
+批4: #422 → #423                  (依赖批3完成；#423 为全局收口)
+```
+
+- 关键路径：#406 → #407 → #408 → #409/#410 → #412 → #413 → 批2 → #420 → #422
+- 可并行：#411 与 #409/#410（同层语义期，改写点不同）；#415 独立于 #412-#414
+
+## AI Agent 执行指引
+
+1. **按顺序执行**：遵循依赖关系；批内任务按编号序推进。
+2. **参考文档**：业务规则 `delta-spec.md`（§5.16 编号在任务验收栏引用）；技术设计 `delta-design.md`（§2.1-2.8 决策编号）；全量 `codespec/specs/spec.md` + `design.md`。
+3. **工作区预警**：当前 git 工作区有未提交改动（src/sema/check1.c、pass_n5_anon_raii.c、test_pass_n5.cpp、test_sema_check.cpp）——批F 收口批（0d14f3b）相关，开工前与用户确认提交或基线。
+4. **每批收尾硬标准**：全量 gtest 绿 + WSL ASAN 零泄漏 + clang-format 清洁；提交粒度 = 单任务一提交（沿用既有 feat(sema)!/fix(exec)! 风格）。
+5. **构建纪律**：新增源文件（class.c）须 touch CMakeLists.txt + `cmake -B build`；禁止根目录 `cmake .`；禁止 `--clean-first`。
+6. **测试纪律**：测试临时文件用 CLUX_TEST_TMP_DIR（build/tmp）；unparse 断言用 EXPECT_STREC 防回退掩盖；死亡测试注意 LSan 豁免先例。
+
+## 约束
+
+- 任务粒度 0.5-2 天/任务；每任务具体到文件级（已标注）。
+- 每个任务验收标准引用 delta-spec 条款编号（可追溯性）。
+- 每条业务规则至少一个测试用例（§5.16.1-5.16.8 验收条件全覆盖于批 1 任务）。
+- 共存窗口纪律：批 1-批 2 期间 struct 三表与 class 双轨仅是实施中间态，不构成兼容层承诺；批 3 终态 = struct 无三表无钩子无重载。
