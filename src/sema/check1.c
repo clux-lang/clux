@@ -4200,6 +4200,8 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
          职责。钩子形参交验后置到 phase_c（裁决三）。 */
       int init_hooked = check_init_hook_present(type);
       int positional_ok = init_hooked && slot_target == type;
+      int construct_rejected = 0; /* #405：钩子拒绝已报明确语义错误，
+                                     缺字段二级诊断不再级联。 */
       unsigned char covered[field_count ? field_count : 1];
       memset(covered, 0, sizeof(covered));
       for (size_t idx = 0; idx < elem_count; idx++) {
@@ -4220,6 +4222,7 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
                               "cannot construct '%s' here: '__init__' "
                               "requires an initialization target",
                               type_name);
+            construct_rejected = 1;
             continue;
           }
           clux_context_diag(ctx,
@@ -4238,6 +4241,7 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
                             "cannot construct '%s' with named fields: "
                             "'__init__' is present",
                             type_name);
+          construct_rejected = 1;
           continue;
         }
         node_t *name_node = construct_field_node_get_name(elem);
@@ -4295,7 +4299,7 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
         allocator_free(allocator, (void **)&name);
         covered[midx] = 1;
       }
-      if (!positional_ok) {
+      if (!positional_ok && !construct_rejected) {
         for (size_t fidx = 0; fidx < field_count; fidx++) {
           if (!covered[fidx]) {
             clux_context_diag(ctx,

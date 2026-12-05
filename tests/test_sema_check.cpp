@@ -4407,8 +4407,8 @@ TEST(SemaCheckTest, LifecycleConstructNamedFieldsWithHookIsReported) {
    slot_target == type）不得触发，嵌套在实参构造字段值里的 .Res{ n }
    无到位目标位，报到位要求。修复前该源静默通过且 N5 的 fields plan
    只扫 var VALUE 一层构造、永不拆包嵌套在调用实参里的构造（check
-   放行面 ⊄ N5 退化面），修复后精确拒绝。拒绝后缺字段检查不感知已
-   拒绝，追加二级「missing field」诊断（级联诊断现状，随实现钉住）。*/
+   放行面 ⊄ N5 退化面），修复后精确拒绝。钩子拒绝即唯一明确报错，
+   缺字段二级诊断不再级联（#405 诊断收敛）。*/
 TEST(SemaCheckTest, LifecycleConstructNonConstructInitNoTargetLeakIsReported) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -4434,11 +4434,10 @@ TEST(SemaCheckTest, LifecycleConstructNonConstructInitNoTargetLeakIsReported) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(ctx,
-                    2u,
+                    1u,
                     0,
                     "cannot construct 'Res' here: '__init__' requires an "
                     "initialization target");
-  expect_diag_count(ctx, 2u, 1, "missing field 'v' in construction of 'Res'");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);

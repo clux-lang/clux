@@ -2827,16 +2827,13 @@ static int n5_lc_args_scan_call(n5_env_t *env,
   return 1;
 }
 
-/* 退化规划：STMT_EXPR(EXPR_CALL) → 命中实参集合（含嵌套调用递归，
-   #403 外部铺平；count 0 = 不退化，分配失败按不退化保守直通）。 */
+/* 退化规划（调用根泛化，#404）：EXPR_CALL → 命中实参集合（含嵌套
+   调用递归，#403 外部铺平；count 0 = 不退化，分配失败按不退化保守
+   直通）。var/ret 槽复用同一主体（#404）。 */
 static void
-n5_lc_args_plan(n5_env_t *env, node_t *stmt, n5_lc_args_plan_t *plan) {
+n5_lc_args_plan_call(n5_env_t *env, node_t *call, n5_lc_args_plan_t *plan) {
   plan->hits = NULL;
   plan->count = 0;
-  if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_EXPR) {
-    return;
-  }
-  node_t *call = stmt_expr_node_get_expr(stmt);
   if (!call || node_get_kind(call) != CLUX_NODE_EXPR_CALL) {
     return;
   }
@@ -2859,6 +2856,18 @@ n5_lc_args_plan(n5_env_t *env, node_t *stmt, n5_lc_args_plan_t *plan) {
       plan->count != total) {
     n5_lc_args_plan_free(env, plan); /* 判定与填充应一致，防御 */
   }
+}
+
+/* 退化规划（args 槽包装，#404 拆分）：STMT_EXPR(EXPR_CALL) → 调用根
+   规划。 */
+static void
+n5_lc_args_plan(n5_env_t *env, node_t *stmt, n5_lc_args_plan_t *plan) {
+  if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_EXPR) {
+    plan->hits = NULL;
+    plan->count = 0;
+    return;
+  }
+  n5_lc_args_plan_call(env, stmt_expr_node_get_expr(stmt), plan);
 }
 
 /* 构造源命中（#402 form 3/4）完整发射（pre Case I / post 原位共用）：
@@ -2982,51 +2991,61 @@ static node_t *n5_lc_args_locate_call(n5_env_t *env,
   return cur;
 }
 
+/* 调用克隆体定位（args 槽，#404 自 emit_pre 拆出）：常规在 STMT_EXPR
+   的 EXPR 槽原位；调用根 disposable 被捕获时 EXPR 槽是 $tmp$N 替身叶，
+   克隆体在 lift_temps 新段（此时 vars 尚未发射移交，value 仍在条目）。
+   返回 NULL = 未定位（防御失败）。var/ret 槽不经此（skip_top=1 调用根
+   恒在 VALUE 槽原位，由调用方直接取）。 */
+static node_t *n5_lc_args_locate_stmt_expr(n5_env_t *env,
+                                           node_t *clone,
+                                           size_t lift_base,
+                                           int *lifted_call) {
+  node_t *expr = stmt_expr_node_get_expr(clone);
+  *lifted_call = 0;
+  if (expr && node_get_kind(expr) == CLUX_NODE_EXPR_CALL) {
+    return expr;
+  }
+  if (!expr || !n5_is_name_form(expr)) {
+    return NULL;
+  }
+  char *text = n5_leaf_text(env, expr);
+  node_t *call = NULL;
+  if (text) {
+    for (size_t idx = vec_get_size(env->lift_temps); idx > lift_base; idx--) {
+      n5_lift_temp_t *entry =
+          (n5_lift_temp_t *)vec_get(env->lift_temps, idx - 1);
+      if (entry && strcmp(entry->name, text) == 0 && entry->value &&
+          node_get_kind(entry->value) == CLUX_NODE_EXPR_CALL) {
+        call = entry->value;
+        *lifted_call = 1;
+        break;
+      }
+    }
+    allocator_free(env->channel, (void **)&text);
+  }
+  return call;
+}
+
 /* 退化发射（前段，#402 拆两段——lift vars 移交之前）：form 1/2 命中
    原样逐条发射（$tmp var + 钩子调用 + 实参替换——调用克隆体在 lift
    条目时替换须先于 value 移交）；构造源命中分流——调用克隆体在 lift
    条目（Case I）时 $tmp 声明必须先于提升 var，完整发射前置到此；
    实参构造被提升为 $tmpM 叶（Case II）时消费提升条目（value ←
    undefined 目标位 var）、构造克隆体 stash 给后段发 init；原位构造
-   留给后段（元素可引用提升叶）。call_out/from_lift 回传驱动器。
-   失败返回 0。 */
+   留给后段（元素可引用提升叶）。调用克隆体由调用方定位传入（args
+   槽可经 lift 条目，var/ret 槽在 VALUE 槽原位，#404）。失败返回 0。 */
 static int n5_lc_args_emit_pre(n5_env_t *env,
                                node_t *out,
-                               node_t *clone,
+                               node_t *stmt_clone,
+                               node_t *call,
+                               int root_lifted,
                                n5_lc_args_plan_t *plan,
-                               size_t lift_base,
-                               node_t **call_out,
-                               int *from_lift) {
-  /* 调用克隆体定位：常规在 EXPR 槽原位；调用根 disposable 被捕获时
-     EXPR 槽是 $tmp$N 替身叶，克隆体在 lift_temps 新段（此时 vars
-     尚未发射移交，value 仍在条目）。 */
-  node_t *expr = stmt_expr_node_get_expr(clone);
-  node_t *call = NULL;
-  int lifted_call = 0;
-  if (expr && node_get_kind(expr) == CLUX_NODE_EXPR_CALL) {
-    call = expr;
-  } else if (expr && n5_is_name_form(expr)) {
-    char *text = n5_leaf_text(env, expr);
-    for (size_t idx = vec_get_size(env->lift_temps); idx > lift_base; idx--) {
-      n5_lift_temp_t *entry =
-          (n5_lift_temp_t *)vec_get(env->lift_temps, idx - 1);
-      if (entry && text && strcmp(entry->name, text) == 0 && entry->value &&
-          node_get_kind(entry->value) == CLUX_NODE_EXPR_CALL) {
-        call = entry->value;
-        lifted_call = 1;
-        break;
-      }
-    }
-    if (text) {
-      allocator_free(env->channel, (void **)&text);
-    }
-  }
+                               size_t lift_base) {
   if (!call || call_node_get_arg_count(call) <= 0) {
     return 0;
   }
-  *call_out = call;
-  *from_lift = lifted_call;
-  const location_t *loc = node_get_location(clone);
+  int lifted_call = root_lifted;
+  const location_t *loc = node_get_location(stmt_clone);
   for (size_t idx = 0; idx < plan->count; idx++) {
     n5_lc_arg_hit_t *hit = &plan->hits[idx];
     /* 嵌套命中（#403）：按路径在克隆树上重定位内层调用克隆体；任一跳
@@ -4106,6 +4125,65 @@ static int n5_process_stmt_children(n5_env_t *env,
         continue;
       }
       n5_lc_fields_plan_free(env, &fplan);
+      /* var 初值槽嵌套调用退化（#404，#403 协议扩展）：VALUE 根是
+         CALL 时不套钩子——目标位由调用返回值直接填充（NRVO），只退化
+         实参深处的命中源（form 1/2 名字源 + form 3/4 构造源 + 嵌套
+         递归）。产物序：pre（$tmp 声明先于提升 var，Case II 消费在
+         移交前）→ lift vars → post → var 语句本体 → lift disposes。 */
+      if (!top_level && !is_defer) {
+        node_t *init_call = stmt_var_node_get_value(child);
+        if (init_call && node_get_kind(init_call) == CLUX_NODE_EXPR_CALL) {
+          n5_lc_args_plan_t aplan;
+          n5_lc_args_plan_call(env, init_call, &aplan);
+          if (aplan.count > 0) {
+            size_t lift_base = vec_get_size(env->lift_temps);
+            int saved_active = env->lift_active;
+            int saved_skip = env->lift_skip_top;
+            env->lift_active = 1;
+            env->lift_skip_top = 1; /* VALUE 顶层调用根直通不提升 */
+            node_t *clone = n5_clone(env, child);
+            env->lift_active = saved_active;
+            env->lift_skip_top = saved_skip;
+            int ok = clone != NULL;
+            node_t *call_clone = NULL;
+            if (ok) {
+              call_clone = stmt_var_node_get_value(clone);
+              if (!call_clone ||
+                  node_get_kind(call_clone) != CLUX_NODE_EXPR_CALL) {
+                ok = 0; /* skip_top=1 保证根原位——防御失败 */
+              }
+            }
+            if (ok && !n5_lc_args_emit_pre(
+                          env, out, clone, call_clone, 0, &aplan, lift_base)) {
+              ok = 0;
+            }
+            if (ok && vec_get_size(env->lift_temps) > lift_base &&
+                !n5_lift_emit_vars(env, out, lift_base)) {
+              ok = 0;
+            }
+            if (ok && !n5_lc_args_emit_post(
+                          env, out, &aplan, call_clone, lift_base)) {
+              ok = 0;
+            }
+            if (ok) {
+              node_add_child(out, clone);
+            }
+            if (ok && vec_get_size(env->lift_temps) > lift_base) {
+              if (!n5_lift_emit_disposes(env, out, lift_base)) {
+                ok = 0;
+              }
+              n5_lift_drain(env, lift_base);
+            }
+            n5_lc_args_plan_free(env, &aplan);
+            if (!ok) {
+              result = 0; /* $tmp ref 已归栈，goto done 统一截断释放 */
+              goto done;
+            }
+            continue;
+          }
+          n5_lc_args_plan_free(env, &aplan);
+        }
+      }
       /* 值槽武装克隆（非 defer 非模块级）：skip_top 直通顶层单一
          临时根（var 直接 bind 免二次拷贝）；嵌套临时 $tmp 提升
          到本语句前、析构追加到本语句后。 */
@@ -4169,9 +4247,16 @@ static int n5_process_stmt_children(n5_env_t *env,
            元素引用的提升叶须在 lift vars 之后、调用语句之前发射。 */
         node_t *call_clone = NULL;
         int from_lift = 0;
+        if (ok) {
+          call_clone =
+              n5_lc_args_locate_stmt_expr(env, clone, lift_base, &from_lift);
+          if (!call_clone) {
+            ok = 0;
+          }
+        }
         if (ok &&
             !n5_lc_args_emit_pre(
-                env, out, clone, &plan, lift_base, &call_clone, &from_lift)) {
+                env, out, clone, call_clone, from_lift, &plan, lift_base)) {
           ok = 0;
         }
         if (ok && vec_get_size(env->lift_temps) > lift_base &&
@@ -4208,6 +4293,24 @@ static int n5_process_stmt_children(n5_env_t *env,
       int is_return = node_get_kind(child) == CLUX_NODE_STMT_RETURN;
       size_t bottom = is_return ? env->func_mark : env->loop_mark;
       size_t lift_base = vec_get_size(env->lift_temps);
+      /* return 值槽嵌套调用退化规划（#404，#403 协议扩展）：克隆前在
+         原始返回值调用根上扫描——调用结果直接经 return 流出（不套
+         钩子），仅退化实参深处命中源；命中时 return 值引用 $tmp 待
+         析构绑定，必须强制 $ret 物化（unwind 在 return 语句之前发射，
+         不物化则 use-after-dispose）。 */
+      n5_lc_args_plan_t aplan;
+      int has_aplan = 0;
+      if (is_return) {
+        node_t *ret_call = stmt_return_node_get_value(child);
+        if (ret_call && node_get_kind(ret_call) == CLUX_NODE_EXPR_CALL) {
+          n5_lc_args_plan_call(env, ret_call, &aplan);
+          has_aplan = aplan.count > 0;
+        }
+      }
+      if (!has_aplan) {
+        aplan.hits = NULL;
+        aplan.count = 0;
+      }
       int saved_active = env->lift_active;
       int saved_skip = env->lift_skip_top;
       env->lift_active = 1;
@@ -4216,11 +4319,39 @@ static int n5_process_stmt_children(n5_env_t *env,
       env->lift_active = saved_active;
       env->lift_skip_top = saved_skip;
       if (!exit_clone) {
+        n5_lc_args_plan_free(env, &aplan);
         result = 0;
         goto done;
       }
+      /* #404 pre 段：$tmp 声明先于提升 var；Case II 消费在移交前。
+         skip_top=1 保证调用根在 return 克隆体 VALUE 槽原位。 */
+      node_t *ret_call_clone = NULL;
+      if (has_aplan) {
+        ret_call_clone = stmt_return_node_get_value(exit_clone);
+        if (!ret_call_clone ||
+            node_get_kind(ret_call_clone) != CLUX_NODE_EXPR_CALL) {
+          n5_lc_args_plan_free(env, &aplan);
+          result = 0; /* skip_top=1 保证根原位——防御失败 */
+          goto done;
+        }
+        if (!n5_lc_args_emit_pre(
+                env, out, exit_clone, ret_call_clone, 0, &aplan, lift_base)) {
+          n5_lc_args_plan_free(env, &aplan);
+          result = 0; /* $tmp ref 已归栈，goto done 统一截断释放 */
+          goto done;
+        }
+      }
       int lifted = vec_get_size(env->lift_temps) > lift_base;
       if (lifted && !n5_lift_emit_vars(env, out, lift_base)) {
+        n5_lc_args_plan_free(env, &aplan);
+        result = 0;
+        goto done;
+      }
+      /* #404 post 段：Case II 提升消费的 init 调用与原位构造退化
+         （先于 $ret 物化对调用值的求值）。 */
+      if (has_aplan &&
+          !n5_lc_args_emit_post(env, out, &aplan, ret_call_clone, lift_base)) {
+        n5_lc_args_plan_free(env, &aplan);
         result = 0;
         goto done;
       }
@@ -4252,15 +4383,22 @@ static int n5_process_stmt_children(n5_env_t *env,
          ——泄漏保守正确（pre-P3 行为）。 */
       int materialized = 0;
       if (is_return && !ret_degenerate &&
-          (lifted || n5_unwind_return_captures(env, child))) {
+          (has_aplan || lifted || n5_unwind_return_captures(env, child))) {
         materialized = n5_lift_materialize_return(env, out, child, exit_clone);
+        if (has_aplan && !materialized) {
+          n5_lc_args_plan_free(env, &aplan);
+          result = 0; /* 不物化则 unwind 先析构 $tmp → use-after-dispose */
+          goto done;
+        }
       }
       if (lifted && materialized &&
           !n5_lift_emit_disposes(env, out, lift_base)) {
+        n5_lc_args_plan_free(env, &aplan);
         result = 0;
         goto done;
       }
       if (!n5_emit_unwind(env, out, bottom)) {
+        n5_lc_args_plan_free(env, &aplan);
         result = 0;
         goto done;
       }
@@ -4268,6 +4406,7 @@ static int n5_process_stmt_children(n5_env_t *env,
       if (lifted) {
         n5_lift_drain(env, lift_base);
       }
+      n5_lc_args_plan_free(env, &aplan);
       continue;
     }
     /* 循环降维（零 flag 方案）：cond/update（for 另含 init）含临时根
