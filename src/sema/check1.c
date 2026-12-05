@@ -966,6 +966,88 @@ static void check_class_install_methods(clux_sema_t *sema,
   }
 }
 
+/* class pub 名单收集安装（#412，白皮书 §5.16.2 二元制）：遍历
+   CLASS_MEMBER 包装的 PUB 槽收集公有成员名（字段 FIELD/STMT_VAR、方法
+   STMT_FUNC；合成钩子 PUB 槽 NULL 即私有）交 context 驻留安装。有体即
+   安装（空名单也置位——全私有类名单安装后 private 判定才生效）。 */
+static void check_class_install_visibility(clux_sema_t *sema,
+                                           node_t *stmt,
+                                           clux_type_t *type) {
+  if (!type || clux_type_get_kind(type) != CLUX_TYPE_CLASS) {
+    return;
+  }
+  node_t *decl = stmt_class_node_get_class_decl(stmt);
+  node_t *body = decl ? class_decl_node_get_body(decl) : NULL;
+  if (!body) {
+    return;
+  }
+  size_t count = class_members_node_get_member_count(body);
+  clux_context_t *ctx = sema->ctx;
+  allocator_t *allocator = clux_context_get_allocator(ctx);
+  const char *names[count ? count : 1];
+  size_t filled = 0;
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *wrapper = class_members_node_get_member(body, idx);
+    node_t *pub = wrapper ? class_member_node_get_pub(wrapper) : NULL;
+    node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+    if (!pub || !member) {
+      continue; /* 私有成员（PUB 槽 NULL）不入名单 */
+    }
+    node_t *name_node = NULL;
+    if (node_get_kind(member) == CLUX_NODE_FIELD ||
+        node_get_kind(member) == CLUX_NODE_STMT_VAR) {
+      name_node = node_get_kind(member) == CLUX_NODE_FIELD
+                      ? field_node_get_name(member)
+                      : stmt_var_node_get_name(member);
+    } else if (node_get_kind(member) == CLUX_NODE_STMT_FUNC) {
+      node_t *func_decl = stmt_func_node_get_func_decl(member);
+      name_node = func_decl ? func_decl_node_get_name(func_decl) : NULL;
+    } else {
+      continue; /* 其余成员形态不在二元制覆盖面 */
+    }
+    if (!name_node) {
+      continue;
+    }
+    char *name = location_get(node_get_location(name_node), allocator);
+    if (!name) {
+      continue;
+    }
+    names[filled++] = name;
+  }
+  (void)clux_context_install_class_visibility(
+      ctx, type, filled ? names : NULL, filled);
+  for (size_t idx = 0; idx < filled; idx++) {
+    allocator_free(allocator, (void **)&names[idx]);
+  }
+}
+
+/* class 成员可见性判定门（#412，delta-design §2.7）：类外访问私有成员
+   报 private——信息量优先，指明成员名与宿主类型，不假装 not found。
+   公有（1）放行；非成员（-1）放行交 not found 通道诊断；类内访问经
+   current_class_type 留缝放行（check-1 现行不 walk 方法体，字段恒
+   NULL=类外判定）；名单未安装（非 check 路径建的 class）放行保持旧行
+   为。命中产 error value 堵 magic 链二次诊断。 */
+static clux_value_t *check_class_visibility_gate(clux_sema_t *sema,
+                                                 clux_type_t *type,
+                                                 const char *name,
+                                                 const location_t *loc) {
+  if (!type || !name || clux_type_get_kind(type) != CLUX_TYPE_CLASS ||
+      sema->current_class_type == type ||
+      !clux_class_visibility_installed(type)) {
+    return NULL;
+  }
+  if (clux_class_member_visibility(type, name) != 0) {
+    return NULL;
+  }
+  const char *type_name = clux_type_get_name(type);
+  return clux_context_create_error_message(sema->ctx,
+                                           loc,
+                                           "member '%s' of class '%s'"
+                                           " is private",
+                                           name,
+                                           type_name ? type_name : "<unknown>");
+}
+
 /* 非泛型 STMT_ENUM → enum 类型。底层缺省 i32，须整数或 str；variant 值
    NULL 按序号、数值叶子按字面量，其余形态（含 str 底层常量）P7 降级。 */
 static clux_type_t *check_build_enum(clux_sema_t *sema, node_t *stmt) {
@@ -1476,6 +1558,8 @@ static void check_module_register(clux_sema_t *sema, node_t *stmt) {
       check_define_type_name(sema, name, type, 0);
       /* 类型名 define 后安装方法名单（签名可解析 class 自身）。 */
       check_class_install_methods(sema, stmt, type);
+      /* #412 可见性：pub 名单安装（空名单也置位，private 判定生效）。 */
+      check_class_install_visibility(sema, stmt, type);
     }
     return;
   }
@@ -3374,6 +3458,18 @@ check_field_value(clux_sema_t *sema, clux_value_t *left, node_t *right) {
   if (!member) {
     return NULL;
   }
+  /* #412 可见性门：class 私有字段类外访问报 private（含影子读），错
+     误值直返堵 __deref__ 魔法链二次诊断。 */
+  clux_type_t *left_type = clux_type_unwrap(clux_value_get_type(left));
+  clux_value_t *gate = check_class_visibility_gate(
+      sema,
+      left_type ? left_type : clux_value_get_type(left),
+      member,
+      node_get_location(right));
+  if (gate) {
+    allocator_free(allocator, (void **)&member);
+    return gate;
+  }
   clux_value_t *result =
       clux_context_field(ctx, left, member, node_get_location(right));
   if ((!result || check_is_real_error(result)) && !check_is_real_error(left)) {
@@ -3408,6 +3504,14 @@ check_member_value(clux_sema_t *sema, clux_value_t *left, node_t *right) {
     return NULL;
   }
   clux_type_t *described = *(clux_type_t **)clux_value_get_raw(left, 0);
+  /* #412 可见性门：跨模块/本模块 "::" 访问同一通道判定——pub 元数据装
+     在 engine 类型上，导入方拿到的是同一类型对象。 */
+  clux_value_t *gate = check_class_visibility_gate(
+      sema, described, member, node_get_location(right));
+  if (gate) {
+    allocator_free(allocator, (void **)&member);
+    return gate;
+  }
   clux_value_t *result =
       described ? clux_context_get_member(
                       ctx, described, member, node_get_location(right))
@@ -3613,8 +3717,16 @@ static clux_value_t *check_member_call_value(clux_sema_t *sema, node_t *node) {
   }
   clux_value_t *result = NULL;
   do {
-    if (clux_type_get_kind(receiver_type) != CLUX_TYPE_STRUCT) {
-      break; /* 非 struct 接收者降级（namespace/内建形态 P9 不硬报） */
+    if (clux_type_get_kind(receiver_type) != CLUX_TYPE_STRUCT &&
+        clux_type_get_kind(receiver_type) != CLUX_TYPE_CLASS) {
+      break; /* 非 struct/class 接收者降级（namespace/内建形态 P9 不硬报） */
+    }
+    /* #412 可见性门：class 私有方法（含合成钩子）类外调用报 private。 */
+    clux_value_t *gate =
+        check_class_visibility_gate(sema, receiver_type, name, op_loc);
+    if (gate) {
+      result = gate;
+      break;
     }
     /* __deref__/__const_deref__ 魔法方法链影子回退（§3.15.5，与 exec
        同构）：方法名单 miss 时沿链推进视图，命中视图成为新 receiver；

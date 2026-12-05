@@ -4706,3 +4706,258 @@ TEST(SemaCheckTest, ClassFieldSlotSameTypeValuePasses) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* ---- #412：class 可见性二元制（§5.16.2）+ class 严格相等（§6.2） ----
+   成员节点 pub 标志消费：pub 名单装 engine 类型，三成员通道（"." /
+   obj.m() 糖）按类外上下文判定；类外触达私有成员报 private 诊断
+   （命中后指明成员与宿主，不假装 not found）。class 身份制判等下
+   class↔class/class↔struct 隐式互赋天然双向拒绝；struct 鸭子域不受
+   影响（§6.2 鸭子域收窄）。 */
+
+/* 私有字段类外读："." 通道命中 private 门（§5.16.2-1）。 */
+TEST(SemaCheckTest, ClassPrivateFieldOutsideClassIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var p: P = .P{ 1 };\n"
+                           "  var v: i32 = p.x;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "member 'x' of class 'P' is private");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* pub 字段类外读：公开名单放行（§5.16.2-1）。 */
+TEST(SemaCheckTest, ClassPublicFieldOutsideClassPasses) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  pub var x: i32;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var p: P = .P{ 1 };\n"
+                           "  var v: i32 = p.x;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 私有方法类外调（obj.m() 糖）：member_call 通道命中 private 门
+   （§5.16.2-2）。 */
+TEST(SemaCheckTest, ClassPrivateMethodOutsideClassIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "  func m(self: *P): i32 { return 1; }\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var p: P = .P{ 1 };\n"
+                           "  var v: i32 = p.m();\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "member 'm' of class 'P' is private");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* pub 方法类外调：公开名单放行（§5.16.2-2）。 */
+TEST(SemaCheckTest, ClassPublicMethodOutsideClassPasses) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "  pub func m(self: *P): i32 { return 1; }\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var p: P = .P{ 1 };\n"
+                           "  var v: i32 = p.m();\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 全私有类（pub 名单为空也安装）：成员判定生效的关键回归。 */
+TEST(SemaCheckTest, ClassAllPrivateMemberOutsideClassIsReported) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class P {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var p: P = .P{ 1 };\n"
+                           "  var v: i32 = p.__init__(p);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "member '__init__' of class 'P' is private");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* struct 成员不收 pub：parser 挡板固化（§5.16.2 仅 class 域）。 */
+TEST(SemaCheckTest, StructMemberPubPrefixIsRejectedByParser) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S {\n"
+                           "  pub var x: i32;\n"
+                           "}\n");
+  EXPECT_NE(vec_get_size(parser_get_error(p)), 0u);
+  if (ast) {
+    sema_walk(sema, ast);
+  }
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* class↔class 同构互赋：身份制判等拒绝（§6.2 鸭子域收窄）。 */
+TEST(SemaCheckTest, ClassToClassAssignIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "class B {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "func f(pa: A): void {\n"
+                           "  var b: B = pa;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* class→struct 赋值：身份制拒绝（§5.16.8-4/§6.2）。 */
+TEST(SemaCheckTest, ClassToStructAssignIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "struct S {\n"
+                           "  x: i32;\n"
+                           "}\n"
+                           "func f(pa: A): void {\n"
+                           "  var s: S = pa;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* struct→class 赋值：身份制拒绝（双向都不可，§5.16.8-4/§6.2）。 */
+TEST(SemaCheckTest, StructToClassAssignIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class A {\n"
+                           "  var x: i32;\n"
+                           "}\n"
+                           "struct S {\n"
+                           "  x: i32;\n"
+                           "}\n"
+                           "func f(s: S): void {\n"
+                           "  var pa: A = s;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot safely cast 'S' to 'A'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* struct↔struct 同构互赋：鸭子域不受收窄影响（回归）。 */
+TEST(SemaCheckTest, StructToStructDuckAssignStillPasses) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S {\n"
+                           "  x: i32;\n"
+                           "}\n"
+                           "struct T {\n"
+                           "  x: i32;\n"
+                           "}\n"
+                           "func f(s: S): void {\n"
+                           "  var t: T = s;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

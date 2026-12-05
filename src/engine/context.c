@@ -2223,6 +2223,45 @@ bool clux_context_install_class_tables(clux_context_t *self,
   }
   return true;
 }
+/* class pub 名单安装（#412 可见性元数据）：名字经 strs 驻留后整体拷入
+   类型 meta 独立块。只允许安装一次（空名单也置位）；类型对象跨模块
+   共享，导入方 check 通道按同一名单判定可见性。 */
+bool clux_context_install_class_visibility(clux_context_t *self,
+                                           clux_type_t *type,
+                                           const char *const *names,
+                                           size_t count) {
+  if (!type || clux_type_get_kind(type) != CLUX_TYPE_CLASS) {
+    (void)clux_context_create_error_message(
+        self, NULL, "class visibility installation requires a class type");
+    return false;
+  }
+  const char *type_name = clux_type_get_name(type);
+  const char *interned_names[count ? count : 1];
+  for (size_t idx = 0; idx < count; idx++) {
+    if (!names[idx]) {
+      (void)clux_context_create_error_message(
+          self,
+          NULL,
+          "class '%s' pub member %zu requires a name",
+          type_name ? type_name : "<unknown>",
+          idx);
+      return false;
+    }
+    char *name = clux_context_alloc_str(self, strlen(names[idx]));
+    (void)memcpy(name, names[idx], strlen(names[idx]));
+    interned_names[idx] = name;
+  }
+  if (!clux_class_type_install_visibility(
+          type, self->allocator, count ? interned_names : NULL, count)) {
+    (void)clux_context_create_error_message(
+        self,
+        NULL,
+        "class '%s' pub member list is already installed",
+        type_name ? type_name : "<unknown>");
+    return false;
+  }
+  return true;
+}
 clux_type_t *clux_context_create_struct_type(clux_context_t *self,
                                              const char *name,
                                              const clux_struct_decl_t *decl) {
@@ -2419,7 +2458,8 @@ clux_value_t *clux_context_struct_attr(clux_context_t *self,
     return clux_context_create_error_message(
         self, loc, "attribute access requires a struct type and a name");
   }
-  if (clux_type_get_kind(type) != CLUX_TYPE_STRUCT) {
+  if (clux_type_get_kind(type) != CLUX_TYPE_STRUCT &&
+      clux_type_get_kind(type) != CLUX_TYPE_CLASS) {
     const char *type_name = clux_type_get_name(type);
     return clux_context_create_error_message(
         self,
@@ -2499,6 +2539,27 @@ clux_value_t *clux_context_get_member(clux_context_t *self,
     }
     const clux_struct_subtype_t *subtype =
         clux_struct_find_subtype(unwrapped, name);
+    if (subtype) {
+      return clux_context_create_type_value(self, subtype->type, NULL, loc);
+    }
+    const char *type_name = clux_type_get_name(unwrapped);
+    return clux_context_create_error_message(self,
+                                             loc,
+                                             "type '%s' has no member '%s'",
+                                             type_name ? type_name
+                                                       : "<unknown>",
+                                             name);
+  }
+  if (kind == CLUX_TYPE_CLASS) {
+    /* class 命名空间（#412）：attribute/method 本体（方法 shadow 值，
+       借用返回）→ subtype，与 struct 同构。字段不进命名空间（实例成
+       员经 "." 访问）。 */
+    const clux_struct_attr_t *attr = clux_class_find_attr(unwrapped, name);
+    if (attr) {
+      return attr->value;
+    }
+    const clux_struct_subtype_t *subtype =
+        clux_class_find_subtype(unwrapped, name);
     if (subtype) {
       return clux_context_create_type_value(self, subtype->type, NULL, loc);
     }

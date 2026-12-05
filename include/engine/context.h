@@ -525,6 +525,13 @@ bool clux_context_install_class_tables(clux_context_t *self,
                                        size_t attr_count,
                                        const char *const *methods,
                                        size_t method_count);
+/* class pub 名单安装（#412 可见性元数据，白皮书 §5.16.2）：名字经 strs
+   驻留后拷入类型 meta；只允许安装一次（空名单也置位）。可见性是编译期
+   诊断层概念——类型对象跨模块共享，导入方 check 通道按同一名单判定。 */
+bool clux_context_install_class_visibility(clux_context_t *self,
+                                           clux_type_t *type,
+                                           const char *const *names,
+                                           size_t count);
 /* struct 前向声明的 deferred 空壳（L 批 delta-spec 5.14 规则 4）：无体
    声明注册的未 seal 空壳（size/align 0，只允许出现在指针位置，seal
    完整性门禁拦截值位置使用），托管进 named_types；complete 是定义补完

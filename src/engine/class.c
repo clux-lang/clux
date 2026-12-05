@@ -25,6 +25,10 @@ typedef struct _clux_class_meta_t {
   bool installed; /* 三表安装只允许一次（全空也置位） */
   void *tables_block;
   bool hook_explicit[CLUX_CLASS_HOOK_COUNT]; /* 四钩子显式定义标记 */
+  const char **pub_names; /* pub 成员名单（#412 可见性元数据，诊断层） */
+  size_t pub_count;
+  void *pub_block;    /* pub 名单独立块（install_visibility 分配） */
+  bool pub_installed; /* 名单安装只允许一次（空名单也置位） */
 } clux_class_meta_t;
 
 static clux_class_meta_t *class_meta(clux_type_t *type) {
@@ -353,6 +357,58 @@ bool clux_class_decls_equal(clux_type_t *self, const clux_struct_decl_t *decl) {
   return decls_segment_equal(class_meta(self), decl);
 }
 
+/* pub 名单二次安装（白皮书 §5.16.2 二元制）：整体拷入独立单块
+   （pub_block 持有，delete_meta 释放），只允许安装一次（空名单也置
+   位），已安装返回 false。名字由调用方保证生命周期（context 路径经
+   strs 驻留）。可见性仅是编译期诊断层概念，VM 零感知。 */
+bool clux_class_type_install_visibility(clux_type_t *self,
+                                        allocator_t *allocator,
+                                        const char *const *names,
+                                        size_t count) {
+  clux_class_meta_t *meta = self ? class_meta(self) : NULL;
+  if (!meta || !class_kind(clux_type_get_kind(self)) || meta->pub_installed) {
+    return false;
+  }
+  size_t bytes = sizeof(const char *) * count;
+  char *block = bytes > 0 ? (char *)allocator_alloc(allocator, bytes) : NULL;
+  if (count > 0) {
+    if (!block) {
+      return false;
+    }
+    (void)memcpy(block, names, bytes);
+  }
+  meta->pub_names = (const char **)block;
+  meta->pub_count = count;
+  meta->pub_block = block;
+  meta->pub_installed = true;
+  return true;
+}
+
+/* 成员可见性查询：1 = 公有（pub 名单命中）；0 = 私有（非名单成员但
+   属于字段/attribute/method/subtype 四表之一）；-1 = 非本类型成员
+   （访问合法性交由 not found 通道诊断）。非 class 类型返回 -1。 */
+int clux_class_member_visibility(clux_type_t *self, const char *name) {
+  clux_class_meta_t *meta = self ? class_meta(self) : NULL;
+  if (!meta || !class_kind(clux_type_get_kind(self)) || !name) {
+    return -1;
+  }
+  for (size_t idx = 0; idx < meta->pub_count; idx++) {
+    if (strcmp(meta->pub_names[idx], name) == 0) {
+      return 1;
+    }
+  }
+  if (clux_class_find_field(self, name) || clux_class_find_attr(self, name) ||
+      clux_class_is_method(self, name) || clux_class_find_subtype(self, name)) {
+    return 0;
+  }
+  return -1;
+}
+
+bool clux_class_visibility_installed(clux_type_t *self) {
+  clux_class_meta_t *meta = self ? class_meta(self) : NULL;
+  return meta ? meta->pub_installed : false;
+}
+
 /* 类型判等（身份制，白皮书 §6.X）：class 以声明身份参与判等——同指针
    即同类型（快路径已命中），不同实例一律不等，字段表结构相似不产生
    任何隐式转换（构造钩子是唯一出生与复制通道）。 */
@@ -396,6 +452,7 @@ static void class_delete_meta(clux_type_t *self) {
     return;
   }
   allocator_t *allocator = clux_type_get_allocator(self);
+  allocator_free(allocator, &meta->pub_block);
   allocator_free(allocator, &meta->tables_block);
 }
 
@@ -521,6 +578,10 @@ class_type_create_from_fields(allocator_t *allocator,
   for (size_t idx = 0; idx < CLUX_CLASS_HOOK_COUNT; idx++) {
     meta->hook_explicit[idx] = false;
   }
+  meta->pub_names = NULL;
+  meta->pub_count = 0;
+  meta->pub_block = NULL;
+  meta->pub_installed = false;
   clux_type_seal(type); /* 布局即时定局：构造完成即完整 */
   return type;
 }

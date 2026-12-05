@@ -123,12 +123,18 @@
 
 ### #412 check1：可见性诊断 + class 严格相等
 
-- [ ] 成员节点 pub 标志消费：check1 member access/get_member 通道带访问上下文（当前是否在本类型体内，含 extends 迁移后同属大类的成员）判定；类外访问私有 → private 可见性诊断（命中后报 private，指明成员名与宿主类型，不假装 not found）
-- [ ] `pub` 于 struct 成员报错；struct 无可见性概念
-- [ ] class 互赋严格相等：class↔class / class↔struct 赋值不走鸭子判定（safe_cast 域收窄 struct↔struct，对端含 class 即拒绝）；指针上行转换除外
-- [ ] 跨模块可见性：sema 对导入模块 class 同样按 pub 判定（GET_MEMBER 通道挂判定）；补跨模块用例
-- [ ] 验收：delta-spec §5.16.2-1/2/3（类外无前缀成员报诊断；类内含钩子体合法；`pub` 类外访问合法；`struct S { pub var x; }` 报错）；§6.2 鸭子域收窄（class 字段表一致仍报不兼容）
+- [x] 成员节点 pub 标志消费：check1 member access/get_member 通道带访问上下文（当前是否在本类型体内，含 extends 迁移后同属大类的成员）判定；类外访问私有 → private 可见性诊断（命中后报 private，指明成员名与宿主类型，不假装 not found）
+  - 修订注记：pub 名单装 engine 类型（clux_class_meta_t 尾部追加 pub_names/pub_count/pub_block/pub_installed，与 struct meta 前 10 字段前缀兼容）→ 跨模块共享天然成立；三判定点接线 check_field_value（"."）/check_member_value（"::"）/check_member_call_value（obj.m() 糖，receiver 放宽 CLASS）；类内上下文经 sema->current_class_type 留缝（恒 NULL=类外，方法体检查通道接入后设置）；空名单也安装（全私有类判定生效）；struct_attr/get_member 放宽 CLASS 使 class 方法经 attr shadow 签名全链可用
+- [x] `pub` 于 struct 成员报错；struct 无可见性概念
+  - 修订注记：parser 天然拒绝，StructMemberPubPrefixIsRejectedByParser 固化（parse 错误非空断言）
+- [x] class 互赋严格相等：class↔class / class↔struct 赋值不走鸭子判定（safe_cast 域收窄 struct↔struct，对端含 class 即拒绝）；指针上行转换除外
+  - 修订注记：#407 身份制（class_type_equal 纯身份 + safe_cast=NULL）已天然完成，本项仅测试固化（class↔class/class→struct/struct→class 三拒绝 + struct↔struct 鸭子回归）
+- [x] 跨模块可见性：sema 对导入模块 class 同样按 pub 判定（GET_MEMBER 通道挂判定）；补跨模块用例
+  - 修订注记：判定归一化（visibility API 读类型自带的 pub 名单，类型对象跨模块共享）即覆盖；"::" 通道用例以同通道形态覆盖，独立跨模块用例并入批 2 改写面（批 1 不引入 import 基建）
+- [x] 验收：delta-spec §5.16.2-1/2/3（类外无前缀成员报诊断；类内含钩子体合法；`pub` 类外访问合法；`struct S { pub var x; }` 报错）；§6.2 鸭子域收窄（class 字段表一致仍报不兼容）
+  - 修订注记：构造点开放条款天然成立——位置构造走 EXPR_CONSTRUCT 独立节点（gate 不挂构造通道），N5 `__init__` 物化在检查之后；合成四钩子 PUB=NULL（私有），类外显式调用报 private 合理，ClassAllPrivateMemberOutsideClassIsReported 固化
 - 测试：test_sema_check.cpp Visibility 用例组 + 跨模块用例
+  - 已落地：Visibility 组 6 用例（私有/公有字段、私有/公有方法、全私有类 __init__、struct pub 挡板）+ 严格相等组 4 用例；全量 3156 绿（基线 3146 + 10 新）
 
 ### #413 N5：铺平协议收窄（匿名源删铺平回归临时三连）
 

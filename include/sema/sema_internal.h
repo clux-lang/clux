@@ -46,6 +46,11 @@ struct _clux_sema_t {
                                          STMT_VAR 检查初值前置=标注类型、
                                          检查完清 NULL；EXPR_CONSTRUCT 捕获
                                          即清——位置构造只有第一层可判位。 */
+  clux_type_t *current_class_type; /* 类内上下文（#412 可见性判定）：检查
+                                      中的 class 方法体所属类型（借用）。
+                                      check-1 现行不 walk class 方法体，
+                                      恒 NULL=类外判定；方法体检查通道
+                                      接入后在此设置/清除。 */
   sema_fixpoint_t fixpoint; /* 不动点表（2.11）：语义期 id/展示名分离的
                                元数据侧，check-1 收尾挂载器写入，N2/N3/N4
                                消费（display 改写），输出期消解。 */

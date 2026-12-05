@@ -76,6 +76,20 @@ const clux_struct_subtype_t *clux_class_find_subtype(clux_type_t *type,
    类型判等（身份制）区分——本函数只做结构比对，供 context 创建路径
    去重，不做运行期类型判等。 */
 bool clux_class_decls_equal(clux_type_t *self, const clux_struct_decl_t *decl);
+/* 成员可见性元数据（白皮书 §5.16.2 二元制：pub 前缀公有，无前缀私有）：
+   可见性是编译期诊断层概念（delta-design §2.7）——类型只携带 pub 名单，
+   判定与诊断归 sema check 通道；跨模块访问经同一通道按名单判定。
+   二次安装 pub 名单（整体拷入独立块，只允许一次，空名单也置位）；
+   名字由调用方保证生命周期（context 路径经 strs 驻留）。 */
+bool clux_class_type_install_visibility(clux_type_t *self,
+                                        allocator_t *allocator,
+                                        const char *const *names,
+                                        size_t count);
+/* 成员可见性查询：1 = 公有（pub 名单命中）；0 = 私有（非名单成员但
+   属于字段/attribute/method/subtype 四表之一）；-1 = 非本类型成员
+   （访问合法性交由 not found 通道诊断）。非 class 类型返回 -1。 */
+int clux_class_member_visibility(clux_type_t *self, const char *name);
+bool clux_class_visibility_installed(clux_type_t *self);
 #ifdef __cplusplus
 }
 #endif
