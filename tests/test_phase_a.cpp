@@ -968,11 +968,42 @@ TEST(PhaseAExtendsTest, MigratesFieldsInDeclarationOrder) {
               "class A {\n"
               "  var x: i32;\n"
               "  pub var y: str;\n"
+              "  func __init__(self: *A, x: i32, y: str): void {\n"
+              "    self.x = x;\n"
+              "    self.y = y;\n"
+              "  }\n"
+              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "    self.x = o.x;\n"
+              "    self.y = o.y;\n"
+              "  }\n"
+              "  func __assign__(self: *A, o: *A): void {\n"
+              "    self.x = o.x;\n"
+              "    self.y = o.y;\n"
+              "  }\n"
+              "  func __dispose__(self: *A): void {\n"
+              "  }\n"
               "}\n"
               "class B {\n"
               "  var x: i32;\n"
               "  pub var y: str;\n"
               "  var z: i32;\n"
+              "  func __init__(self: *B, x: i32, y: str, z: i32): void {\n"
+              "    self.x = x;\n"
+              "    self.y = y;\n"
+              "    self.z = z;\n"
+              "  }\n"
+              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "    self.x = o.x;\n"
+              "    self.y = o.y;\n"
+              "    self.z = o.z;\n"
+              "  }\n"
+              "  func __assign__(self: *B, o: *B): void {\n"
+              "    self.x = o.x;\n"
+              "    self.y = o.y;\n"
+              "    self.z = o.z;\n"
+              "  }\n"
+              "  func __dispose__(self: *B): void {\n"
+              "  }\n"
               "}\n",
               1);
   golden_env_destroy(&env);
@@ -994,6 +1025,14 @@ TEST(PhaseAExtendsTest, MigratesMethodsIntoSubclass) {
               "  pub func m(): i32 {\n"
               "    return 1;\n"
               "  }\n"
+              "  func __init__(self: *A): void {\n"
+              "  }\n"
+              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "  }\n"
+              "  func __assign__(self: *A, o: *A): void {\n"
+              "  }\n"
+              "  func __dispose__(self: *A): void {\n"
+              "  }\n"
               "}\n"
               "class B {\n"
               "  pub func m(): i32 {\n"
@@ -1001,6 +1040,14 @@ TEST(PhaseAExtendsTest, MigratesMethodsIntoSubclass) {
               "  }\n"
               "  pub func own(): i32 {\n"
               "    return 2;\n"
+              "  }\n"
+              "  func __init__(self: *B): void {\n"
+              "  }\n"
+              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "  }\n"
+              "  func __assign__(self: *B, o: *B): void {\n"
+              "  }\n"
+              "  func __dispose__(self: *B): void {\n"
               "  }\n"
               "}\n",
               1);
@@ -1023,10 +1070,26 @@ TEST(PhaseAExtendsTest, OverridesSameNameMethod) {
               "  pub func m(): i32 {\n"
               "    return 1;\n"
               "  }\n"
+              "  func __init__(self: *A): void {\n"
+              "  }\n"
+              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "  }\n"
+              "  func __assign__(self: *A, o: *A): void {\n"
+              "  }\n"
+              "  func __dispose__(self: *A): void {\n"
+              "  }\n"
               "}\n"
               "class B {\n"
               "  pub func m(): str {\n"
               "    return \"s\";\n"
+              "  }\n"
+              "  func __init__(self: *B): void {\n"
+              "  }\n"
+              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "  }\n"
+              "  func __assign__(self: *B, o: *B): void {\n"
+              "  }\n"
+              "  func __dispose__(self: *B): void {\n"
               "  }\n"
               "}\n",
               1);
@@ -1044,15 +1107,57 @@ TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
               "class C extends B { var c: i32; }\n",
               "class A {\n"
               "  var a: i32;\n"
+              "  func __init__(self: *A, a: i32): void {\n"
+              "    self.a = a;\n"
+              "  }\n"
+              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "    self.a = o.a;\n"
+              "  }\n"
+              "  func __assign__(self: *A, o: *A): void {\n"
+              "    self.a = o.a;\n"
+              "  }\n"
+              "  func __dispose__(self: *A): void {\n"
+              "  }\n"
               "}\n"
               "class B {\n"
               "  var a: i32;\n"
               "  var b: i32;\n"
+              "  func __init__(self: *B, a: i32, b: i32): void {\n"
+              "    self.a = a;\n"
+              "    self.b = b;\n"
+              "  }\n"
+              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "    self.a = o.a;\n"
+              "    self.b = o.b;\n"
+              "  }\n"
+              "  func __assign__(self: *B, o: *B): void {\n"
+              "    self.a = o.a;\n"
+              "    self.b = o.b;\n"
+              "  }\n"
+              "  func __dispose__(self: *B): void {\n"
+              "  }\n"
               "}\n"
               "class C {\n"
               "  var a: i32;\n"
               "  var b: i32;\n"
               "  var c: i32;\n"
+              "  func __init__(self: *C, a: i32, b: i32, c: i32): void {\n"
+              "    self.a = a;\n"
+              "    self.b = b;\n"
+              "    self.c = c;\n"
+              "  }\n"
+              "  func __init_copy__(self: *C, o: *C): void {\n"
+              "    self.a = o.a;\n"
+              "    self.b = o.b;\n"
+              "    self.c = o.c;\n"
+              "  }\n"
+              "  func __assign__(self: *C, o: *C): void {\n"
+              "    self.a = o.a;\n"
+              "    self.b = o.b;\n"
+              "    self.c = o.c;\n"
+              "  }\n"
+              "  func __dispose__(self: *C): void {\n"
+              "  }\n"
               "}\n",
               1);
   golden_env_destroy(&env);
@@ -1069,9 +1174,34 @@ TEST(PhaseAExtendsTest, ResolvesForwardDefinedBase) {
               "class B {\n"
               "  var x: i32;\n"
               "  var z: i32;\n"
+              "  func __init__(self: *B, x: i32, z: i32): void {\n"
+              "    self.x = x;\n"
+              "    self.z = z;\n"
+              "  }\n"
+              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "    self.x = o.x;\n"
+              "    self.z = o.z;\n"
+              "  }\n"
+              "  func __assign__(self: *B, o: *B): void {\n"
+              "    self.x = o.x;\n"
+              "    self.z = o.z;\n"
+              "  }\n"
+              "  func __dispose__(self: *B): void {\n"
+              "  }\n"
               "}\n"
               "class A {\n"
               "  var x: i32;\n"
+              "  func __init__(self: *A, x: i32): void {\n"
+              "    self.x = x;\n"
+              "  }\n"
+              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "    self.x = o.x;\n"
+              "  }\n"
+              "  func __assign__(self: *A, o: *A): void {\n"
+              "    self.x = o.x;\n"
+              "  }\n"
+              "  func __dispose__(self: *A): void {\n"
+              "  }\n"
               "}\n",
               1);
   golden_env_destroy(&env);
@@ -1087,6 +1217,17 @@ TEST(PhaseAExtendsTest, ForwardDeclShellDropsExtendsSlot) {
               "class B;\n"
               "class A {\n"
               "  var x: i32;\n"
+              "  func __init__(self: *A, x: i32): void {\n"
+              "    self.x = x;\n"
+              "  }\n"
+              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "    self.x = o.x;\n"
+              "  }\n"
+              "  func __assign__(self: *A, o: *A): void {\n"
+              "    self.x = o.x;\n"
+              "  }\n"
+              "  func __dispose__(self: *A): void {\n"
+              "  }\n"
               "}\n",
               1);
   golden_env_destroy(&env);
@@ -1292,5 +1433,118 @@ TEST(PhaseAExtendsErrorTest, RejectsNonSimpleNameBase) {
     delete_string(&diag);
   }
   delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* ==================== #410 四钩子语义期默认合成（delta-spec §5.16.1 / delta-design §7-1） ==================== */
+
+/* §5.16.1-3 无显式 __init__ 语义期合成默认构造：全字段按声明序作参数 +
+   逐字段 self.f = f；copy/assign 缺省同体合成；全非 class 字段 dispose
+   退化空体（优化在合成体源头折算，非运行期判型）。 */
+TEST(PhaseAHookSynthTest, SynthesizesDefaultCtorAndCopyAssign) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class C {\n"
+              "  var a: i32;\n"
+              "  pub var b: str;\n"
+              "}\n",
+              "class C {\n"
+              "  var a: i32;\n"
+              "  pub var b: str;\n"
+              "  func __init__(self: *C, a: i32, b: str): void {\n"
+              "    self.a = a;\n"
+              "    self.b = b;\n"
+              "  }\n"
+              "  func __init_copy__(self: *C, o: *C): void {\n"
+              "    self.a = o.a;\n"
+              "    self.b = o.b;\n"
+              "  }\n"
+              "  func __assign__(self: *C, o: *C): void {\n"
+              "    self.a = o.a;\n"
+              "    self.b = o.b;\n"
+              "  }\n"
+              "  func __dispose__(self: *C): void {\n"
+              "  }\n"
+              "}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* §5.16.1-4 递归析构：class 值字段经其 __dispose__ 递归——Outer 合成体
+   含 #dispose(self.inner)；非 class 字段（i32）不产生语句。 */
+TEST(PhaseAHookSynthTest, DisposesClassValueFieldsRecursively) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class Inner {\n"
+              "  var v: i32;\n"
+              "}\n"
+              "class Outer {\n"
+              "  var inner: Inner;\n"
+              "  var n: i32;\n"
+              "}\n",
+              "class Inner {\n"
+              "  var v: i32;\n"
+              "  func __init__(self: *Inner, v: i32): void {\n"
+              "    self.v = v;\n"
+              "  }\n"
+              "  func __init_copy__(self: *Inner, o: *Inner): void {\n"
+              "    self.v = o.v;\n"
+              "  }\n"
+              "  func __assign__(self: *Inner, o: *Inner): void {\n"
+              "    self.v = o.v;\n"
+              "  }\n"
+              "  func __dispose__(self: *Inner): void {\n"
+              "  }\n"
+              "}\n"
+              "class Outer {\n"
+              "  var inner: Inner;\n"
+              "  var n: i32;\n"
+              "  func __init__(self: *Outer, inner: Inner, n: i32): void {\n"
+              "    self.inner = inner;\n"
+              "    self.n = n;\n"
+              "  }\n"
+              "  func __init_copy__(self: *Outer, o: *Outer): void {\n"
+              "    self.inner = o.inner;\n"
+              "    self.n = o.n;\n"
+              "  }\n"
+              "  func __assign__(self: *Outer, o: *Outer): void {\n"
+              "    self.inner = o.inner;\n"
+              "    self.n = o.n;\n"
+              "  }\n"
+              "  func __dispose__(self: *Outer): void {\n"
+              "    #dispose(self.inner);\n"
+              "  }\n"
+              "}\n",
+              1);
+  golden_env_destroy(&env);
+}
+
+/* §5.16.1-5 显式定义覆盖：显式 __init_copy__ 存在时该合成体不生成，
+   其余三钩子照常合成。 */
+TEST(PhaseAHookSynthTest, ExplicitHookOverridesSynthesis) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class C {\n"
+              "  var x: i32;\n"
+              "  func __init_copy__(self: *C, o: *C): void {\n"
+              "  }\n"
+              "}\n",
+              "class C {\n"
+              "  var x: i32;\n"
+              "  func __init_copy__(self: *C, o: *C): void {\n"
+              "  }\n"
+              "  func __init__(self: *C, x: i32): void {\n"
+              "    self.x = x;\n"
+              "  }\n"
+              "  func __assign__(self: *C, o: *C): void {\n"
+              "    self.x = o.x;\n"
+              "  }\n"
+              "  func __dispose__(self: *C): void {\n"
+              "  }\n"
+              "}\n",
+              1);
   golden_env_destroy(&env);
 }

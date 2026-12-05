@@ -69,12 +69,29 @@
 
 ### #410 sema 语义期：四钩子默认 AST 合成
 
-- [ ] class 声明语义期处理：无显式 `__init__` 合成默认构造（全字段含私有按声明序作参数 + 逐字段赋值）；无显式 `__init_copy__`/`__assign__`/`__dispose__` 合成递归体
-- [ ] 合成语义递归：class 字段经其对应钩子；全非 class 字段行为等价优化（copy/assign 退化 memcpy、dispose 退化空体）——优化在合成体源头折算
-- [ ] 显式定义覆盖（对应合成体不生成）
-- [ ] 合成钩子 loc 编码方案（类推 T1 合成 loc 先例，delta-design §7 落地）
-- [ ] 验收：delta-spec §5.16.1-3/4/5（`.C{5}` 无显式 __init__ 可构造私有字段初值构造点开放；Outer 值析构递归调 Inner.__dispose__；显式 __init_copy__ 覆盖合成）
+- [x] class 声明语义期处理：无显式 `__init__` 合成默认构造（全字段含私有按声明序作参数 + 逐字段赋值）；无显式 `__init_copy__`/`__assign__`/`__dispose__` 合成递归体
+- [x] 合成语义递归：class 字段经其对应钩子；全非 class 字段行为等价优化（copy/assign 退化 memcpy、dispose 退化空体）——优化在合成体源头折算
+- [x] 显式定义覆盖（对应合成体不生成）
+- [x] 合成钩子 loc 编码方案（类推 T1 合成 loc 先例，delta-design §7 落地）
+- [x] 验收：delta-spec §5.16.1-3/4/5（`.C{5}` 无显式 __init__ 可构造私有字段初值构造点开放；Outer 值析构递归调 Inner.__dispose__；显式 __init_copy__ 覆盖合成）
 - 测试：test_phase_a.cpp 合成 golden（默认构造/递归析构/显式覆盖三组）
+
+> **#410 修订注记（2026-12-05 实现落地）**：
+> - 实现落点：phase_a.c ②d 段 `phase_a_synth_class_hooks`，接线在 ②c extends 展开之后、
+>   ③ comptime var 摘除之前——②c 迁入的继承方法已在 body，天然按"显式定义覆盖"跳过对应合成体。
+> - 四钩子合成形态：`__init__(self: *C, f: T, ...) : void { self.f = f; ... }`；
+>   `__init_copy__/__assign__` 同体 `self.f = o.f;`；`__dispose__` 仅 class 值字段产生
+>   `#dispose(self.f);`，全非 class 字段合成空体（优化源头折算，非运行期判型）。
+> - 类值字段判定：字段类型 LITERAL_IDENTIFIER 命中顶层非泛型 STMT_CLASS 名表；带 generics 的
+>   class 本体不参与合成（实例体合成留后续批次）；无体前向声明壳跳过。
+> - 合成 loc/text 协议：loc 借类名 loc + `location_mark_synthetic`；符号/标识符文本投
+>   mount_arena（兜底 ctx->arena）+ synthetic 标记（delta-design §7-1 方案落地）。
+> - 显式判定扫 body CLASS_MEMBER→STMT_FUNC 的 func_decl 名 ∈ 四钩子名集合。
+> - 字段循环按 kind ∈ {FIELD, STMT_VAR} 过滤——修复中曾发现 copy/assign 误把已合成钩子方法
+>   当字段产出 `self.__init__ = o.__init__;` 污染行，golden 精确断言（EXPECT_STREC）当场抓获。
+> - 测试面：PhaseAExtendsTest 6 组期望更新（带体 class 均含合成钩子块）+ 新增
+>   PhaseAHookSynthTest 3 组（默认构造/递归析构 `#dispose(self.inner);`/显式 __init_copy__ 覆盖）；
+>   全量 3138 绿（基线 3135 + 3）。
 
 ### #411 sema 语义期：位置构造改写 `__init__` 调用
 

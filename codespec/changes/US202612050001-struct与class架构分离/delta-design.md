@@ -315,7 +315,9 @@ flowchart TD
 
 ## 7. 待解决问题
 
-- [ ] 合成钩子的 loc 归属：合成节点 loc 编码方案（类推 T1 合成 loc 编码先例），诊断/黄金断言需稳定 loc。
+- [x] 合成钩子的 loc 归属：合成节点 loc 编码方案（类推 T1 合成 loc 编码先例），诊断/黄金断言需稳定 loc。
+  - #410 落地（2026-12-05）：loc 借类名 loc + `location_mark_synthetic`；符号/标识符文本投
+    mount_arena（兜底 ctx->arena）+ synthetic 标记；节点本体走 channel。
 - [ ] extends 链深度上限与环检测（`class A extends A` 语义期报错路径）。
 - [x] 批1 中「struct 三表暂留共存」期的测试形态：存量 struct 方法用例在批1 仍须绿（批2 才改写）——确认共存窗口内 N4/check 通道双宿主分派策略。
   - validation 修订落定：struct 声明门禁（func/type 成员收窄）推迟到批 3（#420/#421 收口），
