@@ -183,7 +183,7 @@ AST 节点**（逐字段递归体），与用户显式定义的钩子同形态�
 |------|------|----------|
 | 批1（加） | lexer/parser `class`/`extends`/`pub` + AST + unparse + 插件高亮；engine `CLUX_TYPE_CLASS` + vtable + 三表迁移复用（struct 三表暂留共存）；平凡性推导；sema 钩子合成 + extends 展开 + 构造改写 + 可见性诊断 + N5 铺平收窄 | class 全链测试新增，存量全绿 |
 | 批2（迁） | 全量测试硬切改写——带方法/钩子/子类型的 struct 用例改 `class` + 按需补 `pub`；批F-3/#403/#404 非平凡 golden 重写 | 改写面全绿 |
-| 批3（删） | struct 三表能力删除 + struct 成员域收窄诊断（func/attr/subtype 报错）+ interface 门禁 class 专用 + cunion 禁 class 值形态检查 + 魔法方法宿主门禁（struct 声明报错） | 删除后全绿 |
+| 批3（删） | struct 三表能力删除 + struct 成员域收窄诊断（func/attr/subtype 报错）+ interface 门禁 class 专用 + cunion 禁 class 值形态检查 + 魔法方法宿主门禁（struct 声明报错）+ FFI 声明层非平凡门禁（#424：cfunc/extern 签名 trivial 检查 + `*void` 通道） | 删除后全绿 |
 | 批4（文） | 白皮书 03-declarations/§3.15/魔法方法/interface 章节回写 + spec/design 全量合并 + vscode 插件关键字定稿 | 文档收口 |
 
 **理由**：

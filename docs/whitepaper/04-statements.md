@@ -423,12 +423,37 @@ gate 块结构：`{ [vars]; if (C') {} else { [析构] break; } [析构]; }`。
 
 ### 4.17.6 FFI 边界
 
-C ABI 边界（`cfunc` / `extern` 的形参与返回类型）**拒绝需要析构的类型**：
-C 侧无法执行 clux 的析构协议，出现即编译错误。跨边界只能传不拥有
-资源的类型（基础类型、指针、切片视图）。
+C ABI 边界（`cfunc` / `extern` 的形参与返回类型）**拒绝非平凡类型**：
+C 侧无法执行 clux 的生命周期协议（析构与拷贝构造都是钩子派发），出现即
+编译错误。判定统一走平凡性推导（§2 类型系统）：class 值形态一律非平凡；
+含 class 字段的 struct、含 class 变体/ 成员的 union 聚合非平凡；指针、
+基础类型、切片视图平凡。**FFI 内部实现不禁止**——clux 侧实现的 FFI
+包装函数内部可以操作非平凡值，但其公开签名必须平凡；跨边界传非平凡
+数据只能经 `*void` 通道显式接管（见下）。
 
 ```clux
 struct Guard { ... func __dispose__(self: *Guard): void { ... } }
-extern func register_c(g: Guard): void;     // 编译错误：Guard 需要析构
+extern func register_c(g: Guard): void;     // 编译错误：Guard 非平凡
 extern func register_c(p: *Guard): void;    // 合法：指针不拥有资源
 ```
+
+**`*void` 平凡/非平凡通道**：`*void` 本身平凡（指针恒平凡），是非平凡
+数据跨越 FFI / 线程边界的显式协议——擦除类型即用户显式接管生命周期，
+与「指针生命周期照搬 C」一致。堆上创建 class 对象的完整模式：
+
+```clux
+extern lib libc from "*";
+extern cfunc libc::malloc(size: usize): *void;
+extern cfunc libc::free(p: *void): void;
+
+// 出生：FFI 申请裸内存 → as 定型 → 手工调用构造函数
+var p: *User = libc::malloc(#sizeof(User)) as *User;
+p->__init__(...);
+
+// 释放：手工调用析构钩子 → as 还原为 *void → FFI 释放
+p->__dispose__();
+libc::free(p as *void);
+```
+
+多线程等需要把 class 对象传出 clux 边界的场景同理：借由 `*void` 传递
+（如 pthread 形参惯例），接收侧 `as` 还原后手工接管生命周期。
