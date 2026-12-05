@@ -3,6 +3,7 @@
 #include "core/error.h"
 #include "core/safe_alloc.h"
 #include "engine/array.h"
+#include "engine/class.h"
 #include "engine/context.h"
 #include "engine/error.h"
 #include "engine/func.h"
@@ -6312,6 +6313,338 @@ TEST(EngineTest, StructDuckTypeImplicitCast) {
   EXPECT_STREQ(error_message_of(bad_kind), "cannot safely cast 'P' to 'i32'");
 
   delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 场景: class 类型完整构造——kind/布局/字段表/三表一次性安装与钩子标记
+   预期: 与 struct 同构的布局规则（声明序平铺、align=max、零字段 size=1
+         不适用此处）；完整构造即三表安装完毕，二次 install 拒绝；四钩子
+         默认全合成，显式标记一定格，非法枚举拒绝 */
+TEST(EngineTest, ClassTypeMetaAndTables) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+  clux_type_t *i64_type = clux_context_builtin_type(ctx, CLUX_TYPE_I64);
+
+  /* 完整构造：i32 + i64 → 偏移 0/8，size 16，align 8 */
+  clux_struct_field_t fields[] = {
+      {"x", i32_type},
+      {"y", i64_type},
+  };
+  clux_struct_attr_t attrs[] = {
+      {"tag", clux_context_create_i32(ctx, 1, NULL, NULL)},
+  };
+  const char *methods[] = {"run"};
+  clux_struct_subtype_t subtypes[] = {{"inner", i32_type}};
+  clux_struct_decl_t decl = {fields, 2, attrs, 1, methods, 1, subtypes, 1};
+  clux_type_t *type = create_clux_class_type(a, "C", &decl);
+  ASSERT_NE(type, nullptr);
+  EXPECT_EQ(clux_type_get_kind(type), CLUX_TYPE_CLASS);
+  EXPECT_STREQ(clux_type_get_name(type), "C");
+  EXPECT_EQ(clux_type_get_size(type), 16u);
+  EXPECT_EQ(clux_type_get_align(type), 8u);
+  EXPECT_TRUE(clux_type_is_seal(type)) << "class 布局即时定局：构造完成即 seal";
+
+  /* 字段表查询：与 struct 同构 */
+  EXPECT_EQ(clux_class_field_count(type), 2u);
+  EXPECT_EQ(clux_class_get_field(type, 0)->type, i32_type);
+  EXPECT_EQ(clux_class_get_field(type, 1)->type, i64_type);
+  EXPECT_EQ(clux_class_get_field(type, 2), nullptr);
+  EXPECT_EQ(clux_class_find_field(type, "x")->type, i32_type);
+  EXPECT_EQ(clux_class_find_field(type, "z"), nullptr);
+  EXPECT_EQ(clux_class_field_offset(type, 0), 0u);
+  EXPECT_EQ(clux_class_field_offset(type, 1), 8u);
+
+  /* 三表已随完整构造安装：查询就位，再 install 拒绝 */
+  EXPECT_EQ(clux_class_attr_count(type), 1u);
+  EXPECT_STREQ(clux_class_get_attr(type, 0)->name, "tag");
+  EXPECT_EQ(clux_class_find_attr(type, "tag"), clux_class_get_attr(type, 0));
+  EXPECT_EQ(clux_class_find_attr(type, "nope"), nullptr);
+  EXPECT_TRUE(clux_class_is_method(type, "run"));
+  EXPECT_FALSE(clux_class_is_method(type, "walk"));
+  EXPECT_EQ(clux_class_subtype_count(type), 1u);
+  EXPECT_EQ(clux_class_get_subtype(type, 0)->type, i32_type);
+  EXPECT_EQ(clux_class_find_subtype(type, "inner")->type, i32_type);
+  EXPECT_EQ(clux_class_find_subtype(type, "outer"), nullptr);
+  EXPECT_FALSE(clux_class_type_install(type, a, NULL, 0, NULL, 0, NULL, 0))
+      << "三表安装只允许一次（全空也拒）";
+
+  /* vtable：field 槽位与 struct 同构（view 语义），错误文案换 class */
+  ptr_handle_t data =
+      safe_alloc(clux_context_get_safe_allocator(ctx), 16, NULL);
+  ASSERT_NE(data, (ptr_handle_t)0);
+  memset(ptr_to_raw(data, 0), 0, 16);
+  clux_value_t *v = clux_context_create_value(ctx, type, data, "c", NULL);
+  ASSERT_NE(v, nullptr);
+  clux_value_t *no_field = clux_context_field(ctx, v, "z", NULL);
+  ASSERT_NE(no_field, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(no_field)), CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(no_field), "class 'C' has no field 'z'");
+  clux_value_t *vx = clux_context_field(ctx, v, "x", NULL);
+  ASSERT_NE(vx, nullptr);
+  EXPECT_EQ(clux_value_get_type(vx), i32_type);
+  clux_value_t *seven = clux_context_create_i32(ctx, 7, NULL, NULL);
+  ASSERT_NE(seven, nullptr);
+  EXPECT_EQ(clux_context_assign(ctx, vx, seven, NULL), vx);
+  EXPECT_EQ(read_i32(clux_context_field(ctx, v, "x", NULL)), 7);
+
+  /* 钩子显式/合成标记：默认全合成；显式覆盖一定格；非法枚举拒绝 */
+  for (size_t hook = 0; hook < CLUX_CLASS_HOOK_COUNT; hook++) {
+    EXPECT_FALSE(
+        clux_class_type_is_hook_explicit(type, (clux_class_hook_t)hook));
+    EXPECT_TRUE(
+        clux_class_type_is_hook_synthesized(type, (clux_class_hook_t)hook));
+  }
+  EXPECT_TRUE(clux_class_type_mark_hook_explicit(type, CLUX_CLASS_HOOK_INIT));
+  EXPECT_TRUE(clux_class_type_is_hook_explicit(type, CLUX_CLASS_HOOK_INIT));
+  EXPECT_FALSE(clux_class_type_is_hook_synthesized(type, CLUX_CLASS_HOOK_INIT));
+  EXPECT_FALSE(
+      clux_class_type_is_hook_explicit(type, CLUX_CLASS_HOOK_INIT_COPY));
+  EXPECT_FALSE(clux_class_type_mark_hook_explicit(
+      type, (clux_class_hook_t)CLUX_CLASS_HOOK_COUNT))
+      << "越界 hook 枚举拒绝";
+  EXPECT_FALSE(clux_class_type_mark_hook_explicit(type, (clux_class_hook_t)-1));
+
+  /* 壳 + 显式 install 通道：三表整体拷入独立块，各名字生命周期由调用方
+     保证（此处字符串字面量），再装拒绝 */
+  clux_type_t *shell = create_clux_class_type_shell(a, "D", fields, 2);
+  ASSERT_NE(shell, nullptr);
+  EXPECT_EQ(clux_class_attr_count(shell), 0u);
+  EXPECT_FALSE(clux_class_is_method(shell, "run"));
+  EXPECT_TRUE(
+      clux_class_type_install(shell, a, attrs, 1, methods, 1, subtypes, 1));
+  EXPECT_EQ(clux_class_attr_count(shell), 1u);
+  EXPECT_TRUE(clux_class_is_method(shell, "run"));
+  EXPECT_EQ(clux_class_subtype_count(shell), 1u);
+
+  /* decls 判等（find-or-dedup 辅助）：同表 true，异名/异型 false */
+  EXPECT_TRUE(clux_class_decls_equal(type, &decl));
+  EXPECT_FALSE(clux_class_decls_equal(type, NULL));
+  clux_struct_field_t other_fields[] = {
+      {"x", i32_type},
+      {"z", i64_type},
+  };
+  clux_struct_decl_t other_decl = {other_fields, 2, NULL, 0, NULL, 0, NULL, 0};
+  EXPECT_FALSE(clux_class_decls_equal(type, &other_decl));
+
+  delete_clux_context(&ctx);
+  delete_clux_type(&type); /* class 类型未注册进 ctx，由测试自行释放 */
+  delete_clux_type(&shell);
+  delete_allocator(&a);
+}
+
+/* 场景: class 类型身份制——字段表完全一致的两个 class 互不判等/不扩展/
+         不鸭子互赋；同类型 eq/ne 按声明序逐字段递归比较
+   预期: clux_type_equal 仅同实例为 true；safe_cast 无 vtable 槽落
+         context 兜底 "type 'C1' cannot be safely cast to 'C2'"；
+         跨类型 == 报 "operator '==' requires operands of the same
+         type"；同类型值逐字段比较且 shadow 产出 bool shadow */
+TEST(EngineTest, ClassIdentityExcludesDuckAndExtends) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+
+  /* 字段表完全一致的两个 class：声明身份制——不折叠、不判等、不扩展 */
+  clux_struct_field_t fields[] = {
+      {"x", i32_type},
+  };
+  clux_struct_decl_t decl = {fields, 1, NULL, 0, NULL, 0, NULL, 0};
+  clux_type_t *c1 = create_clux_class_type(a, "C1", &decl);
+  clux_type_t *c2 = create_clux_class_type(a, "C2", &decl);
+  ASSERT_NE(c1, nullptr);
+  ASSERT_NE(c2, nullptr);
+  EXPECT_NE(c1, c2);
+  EXPECT_TRUE(clux_type_equal(c1, c1));
+  EXPECT_FALSE(clux_type_equal(c1, c2));
+  EXPECT_FALSE(clux_type_equal(c1, i32_type));
+  EXPECT_FALSE(clux_type_extends(c1, c2))
+      << "运行期无父子类概念（extends 是编译期 AST 展开）";
+  EXPECT_FALSE(clux_type_extends(c1, i32_type));
+
+  /* 同表 struct 对照：class 与 struct 之间无任何隐式关系 */
+  clux_type_t *s_type = clux_context_create_struct_type(ctx, "S", &decl);
+  ASSERT_NE(s_type, nullptr);
+  EXPECT_FALSE(clux_type_equal(c1, s_type));
+  EXPECT_FALSE(clux_type_extends(c1, s_type));
+
+  /* 值层：safe_cast 无槽（鸭子域收窄零特判），落 context 兜底 */
+  ptr_handle_t d1 = safe_alloc(clux_context_get_safe_allocator(ctx), 4, NULL);
+  ASSERT_NE(d1, (ptr_handle_t)0);
+  memset(ptr_to_raw(d1, 0), 0, 4);
+  clux_value_t *v1 = clux_context_create_value(ctx, c1, d1, "v1", NULL);
+  ASSERT_NE(v1, nullptr);
+  clux_value_t *bad = clux_context_safe_cast(ctx, v1, c2, NULL);
+  ASSERT_NE(bad, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(bad)), CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(bad),
+               "type 'C1' cannot be safely cast to 'C2'");
+  EXPECT_EQ(clux_context_safe_cast(ctx, v1, c1, NULL), v1)
+      << "同类型快速通道恒等放行";
+
+  /* 同类型 eq/ne：逐字段递归比较（复用字段类型 vtable 的 eq 槽位） */
+  ptr_handle_t d2 = safe_alloc(clux_context_get_safe_allocator(ctx), 4, NULL);
+  ASSERT_NE(d2, (ptr_handle_t)0);
+  memset(ptr_to_raw(d2, 0), 0, 4);
+  clux_value_t *v2 = clux_context_create_value(ctx, c1, d2, "v2", NULL);
+  ASSERT_NE(v2, nullptr);
+  clux_value_t *one = clux_context_create_i32(ctx, 1, NULL, NULL);
+  clux_value_t *two = clux_context_create_i32(ctx, 2, NULL, NULL);
+  ASSERT_NE(one, nullptr);
+  ASSERT_NE(two, nullptr);
+  clux_value_t *v1x = clux_context_field(ctx, v1, "x", NULL);
+  clux_value_t *v2x = clux_context_field(ctx, v2, "x", NULL);
+  ASSERT_NE(v1x, nullptr);
+  ASSERT_NE(v2x, nullptr);
+  EXPECT_EQ(clux_context_assign(ctx, v1x, one, NULL), v1x);
+  EXPECT_EQ(clux_context_assign(ctx, v2x, one, NULL), v2x);
+  EXPECT_TRUE(read_bool(clux_context_binary(ctx, CLUX_OP_EQ, v1, v2, NULL)));
+  EXPECT_FALSE(read_bool(clux_context_binary(ctx, CLUX_OP_NE, v1, v2, NULL)));
+  EXPECT_EQ(clux_context_assign(ctx, v2x, two, NULL), v2x);
+  EXPECT_FALSE(read_bool(clux_context_binary(ctx, CLUX_OP_EQ, v1, v2, NULL)));
+  EXPECT_TRUE(read_bool(clux_context_binary(ctx, CLUX_OP_NE, v1, v2, NULL)));
+
+  /* 同类型自比较产出真 bool；跨类型（字段表一致的另一 class）拒绝 */
+  clux_value_t *self_cmp = clux_context_binary(ctx, CLUX_OP_EQ, v1, v1, NULL);
+  ASSERT_NE(self_cmp, nullptr);
+  EXPECT_EQ(clux_value_get_type(self_cmp),
+            clux_context_builtin_type(ctx, CLUX_TYPE_BOOL));
+  EXPECT_TRUE(read_bool(self_cmp));
+  clux_value_t *w = clux_context_create_value(ctx, c2, d2, "w", NULL);
+  ASSERT_NE(w, nullptr);
+  clux_value_t *bad_eq = clux_context_binary(ctx, CLUX_OP_EQ, v1, w, NULL);
+  ASSERT_NE(bad_eq, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(bad_eq)), CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(bad_eq),
+               "operator '==' requires operands of the same type");
+
+  /* shadow：同类型比较产出 bool shadow（推断期不落值） */
+  clux_value_t *shadow_v1 = clux_context_create_shadow_value(ctx, c1);
+  clux_value_t *shadow_v2 = clux_context_create_shadow_value(ctx, c1);
+  ASSERT_NE(shadow_v1, nullptr);
+  ASSERT_NE(shadow_v2, nullptr);
+  clux_value_t *shadow_cmp =
+      clux_context_binary(ctx, CLUX_OP_EQ, shadow_v1, shadow_v2, NULL);
+  ASSERT_NE(shadow_cmp, nullptr);
+  EXPECT_TRUE(clux_value_is_shadow(shadow_cmp));
+  EXPECT_EQ(clux_value_get_type(shadow_cmp),
+            clux_context_builtin_type(ctx, CLUX_TYPE_BOOL));
+
+  delete_clux_context(&ctx);
+  delete_clux_type(&c1);
+  delete_clux_type(&c2);
+  delete_allocator(&a);
+}
+
+/* 场景: struct 字段引用 class 值形态——a: A / arr: [2]A / opt: ?A / p: *A
+   预期: class 类型可作 struct 字段类型（布局按 size/align 平铺）；嵌套
+         字段读写共享内存；指针字段 ref/deref 往返；optional 字段零值
+         默认 none */
+TEST(EngineTest, StructFieldsMayReferenceClassValueForms) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+
+  /* class A { v: i32 }：engine 构造，未注册进 ctx，由测试自行释放 */
+  clux_struct_field_t a_fields[] = {
+      {"v", i32_type},
+  };
+  clux_struct_decl_t a_decl = {a_fields, 1, NULL, 0, NULL, 0, NULL, 0};
+  clux_type_t *a_type = create_clux_class_type(a, "A", &a_decl);
+  ASSERT_NE(a_type, nullptr);
+  EXPECT_EQ(clux_type_get_kind(a_type), CLUX_TYPE_CLASS);
+  EXPECT_EQ(clux_type_get_size(a_type), 4u);
+  EXPECT_EQ(clux_type_get_align(a_type), 4u);
+
+  /* class 的全部值形态都可作 struct 字段类型 */
+  clux_type_t *arr_type = clux_context_get_array_type(ctx, a_type, 2);
+  clux_type_t *opt_type = clux_context_get_optional_type(ctx, a_type);
+  clux_type_t *ptr_type = clux_context_get_ptr_type(ctx, a_type);
+  ASSERT_NE(arr_type, nullptr);
+  ASSERT_NE(opt_type, nullptr);
+  ASSERT_NE(ptr_type, nullptr);
+  clux_struct_field_t s_fields[] = {
+      {"a", a_type},
+      {"arr", arr_type},
+      {"opt", opt_type},
+      {"p", ptr_type},
+  };
+  clux_struct_decl_t s_decl = {s_fields, 4, NULL, 0, NULL, 0, NULL, 0};
+  clux_type_t *s_type = clux_context_create_struct_type(ctx, "S", &s_decl);
+  ASSERT_NE(s_type, nullptr);
+
+  clux_value_t *s = clux_context_create_struct(ctx, s_type, "s", NULL);
+  ASSERT_NE(s, nullptr);
+
+  /* 值形态字段：s.a.v 嵌套 view 写穿读写 */
+  clux_value_t *s_a = clux_context_field(ctx, s, "a", NULL);
+  ASSERT_NE(s_a, nullptr);
+  EXPECT_EQ(clux_value_get_type(s_a), a_type);
+  clux_value_t *s_a_v = clux_context_field(ctx, s_a, "v", NULL);
+  ASSERT_NE(s_a_v, nullptr);
+  EXPECT_EQ(clux_value_get_type(s_a_v), i32_type);
+  clux_value_t *nine = clux_context_create_i32(ctx, 9, NULL, NULL);
+  ASSERT_NE(nine, nullptr);
+  EXPECT_EQ(clux_context_assign(ctx, s_a_v, nine, NULL), s_a_v);
+  clux_value_t *s_a_again = clux_context_field(ctx, s, "a", NULL);
+  ASSERT_NE(s_a_again, nullptr);
+  EXPECT_EQ(read_i32(clux_context_field(ctx, s_a_again, "v", NULL)), 9)
+      << "嵌套 view 与 struct 内存共享";
+
+  /* 数组形态字段：s.arr[0].v 写穿读写 */
+  clux_value_t *s_arr = clux_context_field(ctx, s, "arr", NULL);
+  ASSERT_NE(s_arr, nullptr);
+  clux_value_t *elem = clux_context_index(
+      ctx, s_arr, clux_context_create_usize(ctx, 0, NULL, NULL), NULL);
+  ASSERT_NE(elem, nullptr);
+  EXPECT_EQ(clux_value_get_type(elem), a_type);
+  clux_value_t *elem_v = clux_context_field(ctx, elem, "v", NULL);
+  ASSERT_NE(elem_v, nullptr);
+  clux_value_t *five = clux_context_create_i32(ctx, 5, NULL, NULL);
+  ASSERT_NE(five, nullptr);
+  EXPECT_EQ(clux_context_assign(ctx, elem_v, five, NULL), elem_v);
+  clux_value_t *re_elem =
+      clux_context_index(ctx,
+                         clux_context_field(ctx, s, "arr", NULL),
+                         clux_context_create_usize(ctx, 0, NULL, NULL),
+                         NULL);
+  ASSERT_NE(re_elem, nullptr);
+  EXPECT_EQ(read_i32(clux_context_field(ctx, re_elem, "v", NULL)), 5);
+
+  /* optional 形态字段：零值默认 none */
+  clux_value_t *s_opt = clux_context_field(ctx, s, "opt", NULL);
+  ASSERT_NE(s_opt, nullptr);
+  EXPECT_EQ(clux_value_get_type(s_opt), opt_type);
+  EXPECT_TRUE(read_bool(clux_context_is_none(ctx, s_opt, NULL)));
+
+  /* 指针形态字段：赋 *A 值，deref 往返后访问 class 字段 */
+  clux_value_t *origin = clux_context_create_value(
+      ctx,
+      a_type,
+      safe_alloc(clux_context_get_safe_allocator(ctx), 4, NULL),
+      "origin",
+      NULL);
+  ASSERT_NE(origin, nullptr);
+  memset(ptr_to_raw(clux_value_get_data(origin), 0), 0, 4);
+  clux_value_t *origin_v = clux_context_field(ctx, origin, "v", NULL);
+  ASSERT_NE(origin_v, nullptr);
+  EXPECT_EQ(clux_context_assign(ctx, origin_v, five, NULL), origin_v);
+  clux_value_t *p = clux_context_ref(ctx, origin, NULL);
+  ASSERT_NE(p, nullptr);
+  EXPECT_EQ(clux_value_get_type(p), ptr_type);
+  clux_value_t *s_p = clux_context_field(ctx, s, "p", NULL);
+  ASSERT_NE(s_p, nullptr);
+  EXPECT_EQ(clux_context_assign(ctx, s_p, p, NULL), s_p);
+  clux_value_t *deref =
+      clux_context_deref(ctx, clux_context_field(ctx, s, "p", NULL), NULL);
+  ASSERT_NE(deref, nullptr);
+  EXPECT_EQ(clux_value_get_type(deref), a_type);
+  EXPECT_EQ(read_i32(clux_context_field(ctx, deref, "v", NULL)), 5);
+
+  delete_clux_context(&ctx);
+  delete_clux_type(&a_type);
   delete_allocator(&a);
 }
 

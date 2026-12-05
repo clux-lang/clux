@@ -23,13 +23,21 @@
 
 ### #407 engine：`CLUX_TYPE_CLASS` 类型 + class.c + 三表迁移复用
 
-- [ ] `clux_type_kind_t` 尾部追加 `CLUX_TYPE_CLASS`（不打断既有序号）
-- [ ] 新增 `src/engine/class.c` + `include/engine/class.h`：class 类型构造（字段表 + attributes/methods/subtypes 三表 + 钩子显式/合成标记）；注意 CMake GLOB 需 touch CMakeLists.txt（禁止根目录 `cmake .`）
-- [ ] class vtable：绑 field/assign/deref（复用 struct 实现函数，布局规则一致）；**safe_cast 槽位不绑**（鸭子域收窄零特判）
-- [ ] 三表数据结构与管理代码自 struct.c 迁移复用（宿主换 class，结构不动；struct 侧批 1 暂留共存）
-- [ ] struct 字段可引用 class 类型值形态（`a: A`/`[N]A`/`?A`）；class 指针 `*A` 全场景合法
-- [ ] 验收：delta-spec §3.2 受影响设计 engine 行、§6.2 数据约束（class 类型身份制）
+- [x] `clux_type_kind_t` 尾部追加 `CLUX_TYPE_CLASS`（不打断既有序号）
+- [x] 新增 `src/engine/class.c` + `include/engine/class.h`：class 类型构造（字段表 + attributes/methods/subtypes 三表 + 钩子显式/合成标记）；注意 CMake GLOB 需 touch CMakeLists.txt（禁止根目录 `cmake .`）
+- [x] class vtable：绑 field/assign/deref（复用 struct 实现函数，布局规则一致）；**safe_cast 槽位不绑**（鸭子域收窄零特判）
+  - 修订（#407 实现时定稿）：vtable 绑 eq/ne/field/type_equal（身份制 `self == other`）
+    /delete_meta；safe_cast 与 type_extends 不绑——extends 是编译期 AST 展开（#409），
+    运行期无父子类概念；未绑槽经 type.c 兜底语义天然拒绝
+- [x] 三表数据结构与管理代码自 struct.c 迁移复用（宿主换 class，结构不动；struct 侧批 1 暂留共存）
+  - 修订（#407 实现时定稿）：struct 的 deferred 壳通道（capacity/fields_owned/
+    alias_placeholder）不迁移——5.14 前向声明是 struct 专属，class 值形态自引用
+    布局期撞环只能经 `*A`，壳构造即字段完整（clux_type_seal 即时定局）
+- [x] struct 字段可引用 class 类型值形态（`a: A`/`[N]A`/`?A`）；class 指针 `*A` 全场景合法
+- [x] 验收：delta-spec §3.2 受影响设计 engine 行、§6.2 数据约束（class 类型身份制）
 - 测试：tests/test_engine.cpp（或既有 struct 测试文件旁）ClassMeta/Vtable/字段引用用例
+  - 落地：ClassTypeMetaAndTables / ClassIdentityExcludesDuckAndExtends /
+    StructFieldsMayReferenceClassValueForms（3118 绿，基线 3115 + 3）
 
 ### #408 engine：平凡性推导（trivial 正交字段 + seal 后急切推导）
 

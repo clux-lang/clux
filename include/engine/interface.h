@@ -109,6 +109,12 @@ typedef enum _clux_type_kind_t {
      数组（#sizeof/#alignof 按其计算）。字段读取提取位段返回底层
      无符号值，构造写入按宽度截断掩码（缺失补零）；字段不可寻址。 */
   CLUX_TYPE_BITFIELD,
+  /* class（枚举尾部追加，不打断既有序号）：带不变式与行为的复合类型
+     （白皮书 §5.16）——布局规则与 struct 一致（字段顺序平铺），携带
+     attributes/methods/subtypes 三表与生命周期钩子显式/合成标记。
+     类型身份制：以声明身份参与判等/赋值/传参，vtable 不绑 safe_cast
+     （天然退出鸭子判定域），字段表结构相似不产生任何隐式转换。 */
+  CLUX_TYPE_CLASS,
 } clux_type_kind_t;
 typedef clux_value_t *(*clux_vt_binary_fn_t)(clux_context_t *,
                                              clux_value_t *,
