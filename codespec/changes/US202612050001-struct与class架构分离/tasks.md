@@ -252,9 +252,16 @@
 
 ### #417 RAII/N5 系测试改写
 
-- [ ] RAII/dispose/unwind 用例（P1-P3 系）、生命周期钩子用例、四槽构造用例宿主 struct 改 `class`
-- [ ] 批F-3/#403/#404 非平凡 golden 逐条重写（如 #413 未覆盖残余）：匿名源三连序列断言
-- [ ] 验收：test_pass_n5.cpp/test_phase_a.cpp RAII golden 全绿
+- [x] RAII/dispose/unwind 用例（P1-P3 系）、生命周期钩子用例、四槽构造用例宿主 struct 改 `class`
+  - 实现缺口先行：`sema_type_needs_dispose` 谓词补 `CLUX_TYPE_CLASS`（class 复用 struct 三表 `clux_struct_*`）——§4.17 三处禁令（模块级 var/cunion 成员/FFI 边界）对 class + `__dispose__` 原先静默失效，修复后同语义拒绝
+  - #410 合成 `__init__` 误伤 form4 三连修复 + check_class_init_protocol 加 anon_slot 参数（匿名槽 named 元素按 class 字段表判别）；form4 三槽 golden 写回，form4-var 保留 struct 观察锚
+  - test_pass_n5：form3/Nested 9 例 + form4 三槽切 class；Form4VarAccepted/LifecyclePassthroughWithoutHook/LifecycleFieldPassthrough/ImplicitInit 保留 struct 并注记
+  - test_sema L744 复合测试拆分裁决：module-level var 段切 class（`RaiiRejectsModuleLevelDisposableVar`，初始化器须位置构造 `.Res{1}`——`__init__` 存在禁具名字段构造）；cunion 段保留 struct（`RaiiRejectsCunionDisposableField`）——class 值形态成员被 #414/#415 域门禁在 phase_a exec-1 全树求值先报 non-trivial（fast-fail 于 ⑦ check-1 之前），check-1 期 §4.17 诊断无法同源断言，class 侧由 #414 用例覆盖
+  - test_sema L821 FFI 例切 class；test_phase_a 钩子用例扫描确认已全 class 无欠账
+- [x] 批F-3/#403/#404 非平凡 golden 逐条重写（如 #413 未覆盖残余）：匿名源三连序列断言
+  - 无 #413 未覆盖残余：三连 golden 已在 #413/#431 批次收口，本批复核零残留
+- [x] 验收：test_pass_n5.cpp/test_phase_a.cpp RAII golden 全绿
+  - 全量 3177 绿（基线 3176 + L744 拆分净增 1）；WSL ASAN 零泄漏；clang-format 三文件
 
 ### #418 sema/check/接口系测试改写
 

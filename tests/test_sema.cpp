@@ -38,7 +38,6 @@ static node_t *parse_clux(allocator_t *a, parser_t **p, const char *src) {
   return parser_read_program(a, *p);
 }
 
-
 /* Phase 1 骨架的正路径：干净程序 walk 无错，emit 产出主模块 program_t，
    幂等（两次 emit 产出独立集合），产物可独立销毁。 */
 TEST(SemaTest, CleanProgramWalksAndEmits) {
@@ -739,13 +738,47 @@ TEST(SemaTest, InferenceExplicitizesUnsuffixedLiteralsAsNormalizedText) {
 }
 
 /* §4.17 禁令：全局/模块级 var 禁 disposable（无作用域出口，RAII 无
-   插入点）；cunion 成员禁 disposable（无 vtable，析构无法分派）。 */
-TEST(SemaTest, RaiiRejectsModuleLevelDisposableVarAndCunionField) {
+   插入点）。#417 宿主切 class——sema_type_needs_dispose 谓词补
+   CLUX_TYPE_CLASS 后禁令对 class + __dispose__ 同语义拒绝。 */
+TEST(SemaTest, RaiiRejectsModuleLevelDisposableVar) {
+  const char *src = "class Res {\n"
+                    "  v: i32;\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "var g: Res = .Res{ 1 };\n";
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a, &p, src);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  EXPECT_TRUE(sema_has_error(sema));
+  EXPECT_EQ(clux_context_diag_count(ctx), 1u);
+  const clux_diag_t *global_diag = clux_context_get_diag(ctx, 0);
+  EXPECT_EQ(clux_diag_get_level(global_diag), CLUX_DIAG_ERROR);
+  string_t *text = clux_diag_to_string((clux_diag_t *)global_diag, a);
+  EXPECT_NE(strstr(string_get_data(text),
+                   "module-level variable 'g' has a disposable type (RAII); "
+                   "use a local variable or #dispose"),
+            nullptr);
+  delete_string(&text);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §4.17 禁令：cunion 成员禁 disposable（无 vtable，析构无法分派）。
+   #417 宿主保留 struct——class 值形态成员被 #414/#415 域门禁在
+   phase_a exec-1 全树求值中先报 non-trivial（fast-fail 于 ⑦ check-1
+   之前），check-1 期本诊断无法到达；check-1 侧禁令经 struct 宿主
+   观察即可，exec-1 侧 class 断言由 #414 cunion 用例覆盖。 */
+TEST(SemaTest, RaiiRejectsCunionDisposableField) {
   const char *src = "struct Res {\n"
                     "  v: i32;\n"
                     "  func __dispose__(self: *Res): void { return; }\n"
                     "}\n"
-                    "var g: Res = .Res{ .v = 1 };\n"
                     "cunion U {\n"
                     "  r: Res;\n"
                     "  n: i32;\n"
@@ -758,19 +791,10 @@ TEST(SemaTest, RaiiRejectsModuleLevelDisposableVarAndCunionField) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
   EXPECT_TRUE(sema_has_error(sema));
-  EXPECT_EQ(clux_context_diag_count(ctx), 2u);
-  /* 诊断一：模块级 var。诊断二：cunion 成员。 */
-  const clux_diag_t *global_diag = clux_context_get_diag(ctx, 0);
-  EXPECT_EQ(clux_diag_get_level(global_diag), CLUX_DIAG_ERROR);
-  string_t *text = clux_diag_to_string((clux_diag_t *)global_diag, a);
-  EXPECT_NE(strstr(string_get_data(text),
-                   "module-level variable 'g' has a disposable type (RAII); "
-                   "use a local variable or #dispose"),
-            nullptr);
-  delete_string(&text);
-  const clux_diag_t *cunion_diag = clux_context_get_diag(ctx, 1);
+  EXPECT_EQ(clux_context_diag_count(ctx), 1u);
+  const clux_diag_t *cunion_diag = clux_context_get_diag(ctx, 0);
   EXPECT_EQ(clux_diag_get_level(cunion_diag), CLUX_DIAG_ERROR);
-  text = clux_diag_to_string((clux_diag_t *)cunion_diag, a);
+  string_t *text = clux_diag_to_string((clux_diag_t *)cunion_diag, a);
   EXPECT_NE(strstr(string_get_data(text),
                    "cunion member 'r' has a disposable type (RAII); cunion is "
                    "never disposed"),
@@ -818,7 +842,7 @@ TEST(SemaTest, DollarReservedRejectsUserDeclaredNames) {
    类型禁 disposable——C ABI 无法执行 clux dispose 协议；逐一报
    ERROR，emit 阻断。 */
 TEST(SemaTest, RaiiFfiBoundaryRejectsDisposableTypes) {
-  const char *src = "struct Res {\n"
+  const char *src = "class Res {\n"
                     "  v: i32;\n"
                     "  func __dispose__(self: *Res): void { return; }\n"
                     "}\n"

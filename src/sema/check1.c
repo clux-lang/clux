@@ -267,7 +267,11 @@ static int sema_type_needs_dispose(clux_sema_t *sema, clux_type_t *type) {
     return 0;
   }
   clux_type_kind_t kind = clux_type_kind_unwrap(type);
-  if (kind == CLUX_TYPE_STRUCT) {
+  if (kind == CLUX_TYPE_STRUCT || kind == CLUX_TYPE_CLASS) {
+    /* #417 protocol refinement: class reuses the struct three-table
+       (clux_struct_*), disposable verdict covers both hosts in parallel—the
+       §4.17 three prohibition sites (module-level var/cunion member/FFI
+       boundary) must reject class + __dispose__ with the same semantics. */
     if (clux_struct_is_method(type, "__dispose__")) {
       return 1;
     }
@@ -920,8 +924,7 @@ static clux_type_t *check_build_class(clux_sema_t *sema, node_t *stmt) {
       continue; /* 方法随 install 通道 */
     }
     char *fname = check_name_of(allocator, field_node_get_name(member));
-    clux_type_t *ftype =
-        check_type_eval(sema, field_node_get_type(member), 0);
+    clux_type_t *ftype = check_type_eval(sema, field_node_get_type(member), 0);
     if (fname && ftype) {
       fields[filled].name = fname;
       fields[filled].type = ftype;
@@ -2180,7 +2183,8 @@ static void check_class_init_protocol(clux_sema_t *sema,
                                       clux_type_t *type,
                                       node_t *node,
                                       clux_value_t **values,
-                                      size_t elem_count) {
+                                      size_t elem_count,
+                                      int anon_slot) {
   clux_context_t *ctx = sema->ctx;
   const char *type_name = clux_type_get_name(type);
   type_name = type_name ? type_name : "<anonymous>";
@@ -2196,6 +2200,41 @@ static void check_class_init_protocol(clux_sema_t *sema,
   for (size_t idx = 0; idx < elem_count; idx++) {
     node_t *elem = construct_node_get_elem(node, idx);
     if (elem && node_get_kind(elem) == CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
+      if (anon_slot) {
+        /* 匿名槽具名元素（form 4，§5.16.5-6 #413 保留通道）：字段名
+           命中 class 字段表 → 静默放行交 N5 __init_copy__ 临时三连
+           （named 不按 __init__ 签名计数）；未命中报 no field——异型
+           匿名隐式构造按 #413 裁决有意删除（struct 侧静默现状留观察，
+           class 侧明确报错）。 */
+        node_t *fname = construct_field_node_get_name(elem);
+        if (fname) {
+          allocator_t *allocator = clux_context_get_allocator(ctx);
+          char *fstr = location_get(node_get_location(fname), allocator);
+          int hit = 0;
+          if (fstr) {
+            size_t fcount = clux_struct_field_count(type);
+            for (size_t fidx = 0; fidx < fcount; fidx++) {
+              const clux_struct_field_t *field =
+                  clux_struct_get_field(type, fidx);
+              if (field && field->name && strcmp(field->name, fstr) == 0) {
+                hit = 1;
+                break;
+              }
+            }
+            if (!hit) {
+              clux_context_diag(ctx,
+                                CLUX_DIAG_ERROR,
+                                node_get_location(elem),
+                                "type '%s' has no field '%s'",
+                                type_name,
+                                fstr);
+            }
+            allocator_free(allocator, (void **)&fstr);
+          }
+        }
+        named_rejected = 1; /* 个数检查跳过：named 走三连不计数 */
+        continue;
+      }
       if (sig_ok) {
         /* 具名元素与钩子互斥（与 struct 侧同文案）。 */
         clux_context_diag(ctx,
@@ -2235,7 +2274,8 @@ static void check_class_init_protocol(clux_sema_t *sema,
                         aname ? aname : "<unknown>");
     }
   }
-  /* 具名元素已单独报互斥错，收尾个数检查跳过（避免双报）。 */
+  /* 具名元素已单独报互斥错（或匿名场景走三连不计数），收尾个数检查
+     跳过（避免双报）。 */
   if (sig_ok && !named_rejected && positional != pcount - 1) {
     size_t expect = pcount - 1;
     clux_context_diag(ctx,
@@ -4784,10 +4824,10 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
        匿名面）。struct 具名构造不受影响（上块原样保留）。 */
     if (type && clux_type_is_seal(type) &&
         clux_type_get_kind(type) == CLUX_TYPE_CLASS) {
-      check_class_init_protocol(sema, type, node, values, elem_count);
+      check_class_init_protocol(sema, type, node, values, elem_count, 0);
     } else if (!type && slot_target && clux_type_is_seal(slot_target) &&
                clux_type_get_kind(slot_target) == CLUX_TYPE_CLASS) {
-      check_class_init_protocol(sema, slot_target, node, values, elem_count);
+      check_class_init_protocol(sema, slot_target, node, values, elem_count, 1);
     } else if (!type && slot_target && clux_type_is_seal(slot_target) &&
                clux_type_get_kind(slot_target) == CLUX_TYPE_STRUCT &&
                in_var_value) {
