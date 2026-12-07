@@ -466,7 +466,8 @@ clux_value_t *exec_stmt_class(clux_context_t *ctx, node_t *node) {
       continue;
     }
     if (!member || node_get_kind(member) != CLUX_NODE_FIELD) {
-      continue; /* 属性（STMT_VAR）/方法随三表通道，不参与字段表 */
+      continue; /* 属性已平铺为模块级 C$x（②e）/方法随三表通道，不参与
+                   字段表 */
     }
     node_t *field_name_node = field_node_get_name(member);
     node_t *field_type_node = field_node_get_type(member);

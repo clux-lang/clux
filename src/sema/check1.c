@@ -862,12 +862,12 @@ static void check_struct_install_methods(clux_sema_t *sema,
 }
 
 /* 非泛型 STMT_CLASS → class 类型（#411）：BODY 是 CLASS_MEMBERS 成员表
-   （CLASS_MEMBER 包装，#406 协议），字段成员 FIELD/STMT_VAR 两形态
-   （与 phase_a ②d 钩子合成的 pa_hook_field_type 两形态一致），方法
-   STMT_FUNC 成员（含 ②d 合成四钩子）。字段表经 context 两阶段 begin
-   构建托管；extends 迁移（②c）与钩子合成（②d）已在 phase_a 展开，
-   此处成员即全量。无体前向声明（body NULL）降级 NULL 占位（前向声明
-   class 的类型登记随后续批次）。 */
+   （CLASS_MEMBER 包装，#406 协议），字段成员仅 FIELD——属性（STMT_VAR）
+   与内部类型（STMT_TYPE）已由 phase_a ②e 平铺为模块级声明（C$x/C$T），
+   类体内不再参与字段表，方法 STMT_FUNC 成员（含 ②d 合成四钩子）。字段
+   表经 context 两阶段 begin 构建托管；extends 迁移（②c）与钩子合成
+   （②d）已在 phase_a 展开，此处成员即全量。无体前向声明（body NULL）
+   降级 NULL 占位（前向声明 class 的类型登记随后续批次）。 */
 static clux_type_t *check_build_class(clux_sema_t *sema, node_t *stmt) {
   node_t *decl = stmt_class_node_get_class_decl(stmt);
   node_t *body = decl ? class_decl_node_get_body(decl) : NULL;
@@ -913,23 +913,15 @@ static clux_type_t *check_build_class(clux_sema_t *sema, node_t *stmt) {
       continue;
     }
     if (!member || (node_get_kind(member) != CLUX_NODE_FIELD &&
-                    node_get_kind(member) != CLUX_NODE_STMT_VAR &&
                     node_get_kind(member) != CLUX_NODE_STMT_FUNC)) {
-      continue; /* 方法/未知成员不参与字段表 */
+      continue; /* 属性（②e 已平铺为模块级 C$x）/未知成员不参与字段表 */
     }
     if (node_get_kind(member) == CLUX_NODE_STMT_FUNC) {
       continue; /* 方法随 install 通道 */
     }
-    char *fname = check_name_of(allocator,
-                                node_get_kind(member) == CLUX_NODE_FIELD
-                                    ? field_node_get_name(member)
-                                    : stmt_var_node_get_name(member));
+    char *fname = check_name_of(allocator, field_node_get_name(member));
     clux_type_t *ftype =
-        check_type_eval(sema,
-                        node_get_kind(member) == CLUX_NODE_FIELD
-                            ? field_node_get_type(member)
-                            : stmt_var_node_get_type(member),
-                        0);
+        check_type_eval(sema, field_node_get_type(member), 0);
     if (fname && ftype) {
       fields[filled].name = fname;
       fields[filled].type = ftype;

@@ -224,6 +224,26 @@
 - [x] 验收：全量 3173 绿 + WSL ASAN 零泄漏 + clang-format；SDD delta-design §2.9 回写
 - **解阻**：#416 残余批F Lifecycle 9 例（依赖 class 钩子全局化）切换解除阻塞
 
+### #421q class 成员平铺批——退化第一步（2026-12-07 裁决：属性一起平铺；落点修正 = phase_a ②e）
+
+> **来源**：用户裁决 class 退化分两步——第一步先把内部类型/内部结构体
+> 平铺展开，第二步再做 class → struct + method（§2.9/#421p 已落地）。
+> 调研佐证：class 体内 STMT_TYPE 现状是死路（parser 收、check/exec 全
+> skip、subtype 表有查询无生产）；平铺是方法全局化的前置正确性条件
+> （方法体搬出后在模块作用域解析名字）。属性（STMT_VAR）随第一步
+> 一起平铺为模块级 var。**落点修正**：check-1 先于 N4（②c→②d→
+> check-1→mount→…→N4），N4 平铺救不回 check-1 的 unknown type；
+> 用户确认为 phase_a 语义期变换家族新增 ②e（②d 之后、check-1 之前）。
+> check-1/mount/N4/phase_c 全零特判。
+
+- [x] ②e 平铺（phase_a）：遍历 PROGRAM 直系 STMT_CLASS，CLASS_MEMBER 内 STMT_TYPE/STMT_VAR 收集（owner+idx 倒序 erase），**正序前插宿主 class 语句位之前**（check-1 模块级 declare-before-use 要求产品在类字段引用前就位）；装饰器/名字随 STMT 本体搬走、pub 随壳转 EXPORT 槽保公开性（wrapper 摘槽后释放防 double-free）；名字叶换合成名 `C$T`/`C$x`（pa_ident_leaf 同协议投 mount_arena，set_name 后旧名叶显式释放），撞名走 pass_synth_name mangling
+- [x] ②e 引用改写：**收窄定稿**——类型位置裸名叶（phase_a_is_name_form，值绑定不遮蔽类型位置）+ `C.T`/`C::T`（类型位置）/`C.x`/`C::x`（值位置）限定形态整体替换为裸合成名；值位置裸名属性引用留后续批（需完整作用域遮蔽分析）；泛型类跳过（对齐 ②d）；块级类型命名空间遮蔽预扫描（STMT_TYPE 等局部声明整块遮蔽，保守不细分声明点前后）；extends（②c 先行）迁入成员随本类平铺；**换叶收口**：全部 rep 写回槽统一 pa_lift_swap_child（set 后释放被替换旧子树——④ 步限定二元整体换叶的 36 处/2112B LSan 泄漏由此关闭；accessor 型 set 同协议 get-old→set→delete）
+- [x] check_build_class 停止把 STMT_VAR 收进字段表（消解与 exec「属性不参与字段表」的现存不一致；三表 attribute/subtype 表随平铺退役；属性初始化器开始受模块级 var 编译期可知性校验）
+- [x] exec_stmt_class 注释/消费面同步（STMT_TYPE/STMT_VAR 平铺后不再出现于 class body）
+- [x] 测试：平铺 golden 三例（roundtrip=false 纪律）——LiftsInnerTypeAndAttrBeforeHostClass（平铺+pub→export）/ RewritesQualifiedReferencesInPlace（C.T/C.x/C::x 改写）/ ManglesSecondSameNameAttrOnCollision（撞名 C$x$1）；两 class 同名防撞由全局冲突域基线+used 表覆盖
+- [x] 验收：全量绿（3176）+ WSL ASAN 零泄漏（SUMMARY=0，PASSED 末行）+ clang-format；SDD delta-design §2.10 回写见 #428
+- 已知限制（记档）：内部类型/属性引用宿主类自身（如 `var v: C = ...`）不可解——平铺后 C 在成员声明点之后声明的循环；模块级非 var 位置（参数默认值等）裸属性名不改写
+
 ### #416 magic 系测试改写（struct→class）
 
 - [x] tests/ 中魔法方法用例（MagicCall/MagicLen/MagicAssign/运算符/`__deref__`/`__index__`/`__slice__` 系）宿主 struct 改 `class` + 按需补 `pub`——check 侧 48 例（31c326f）+ exec 侧 63 例（782d614，新增 exec_class_decl_of 两阶段建类基建：begin_class_type→create_type_value→exec_func_decl_value→install_class_tables）

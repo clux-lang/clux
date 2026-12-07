@@ -230,6 +230,63 @@ test_fixpoint.cpp 先例）。`$f$N` 取号序：mount 先序遍历 PROGRAM，
 用户方法（声明序）先于合成四钩子（__init__→__init_copy__→__assign__
 →__dispose__）。
 
+### 2.10 class 成员平铺——退化第一步：内部类型 + 属性全局化（2026-12-07 裁决）
+
+**决策**：class 退化分两步——**第一步**先把 class 体内内部类型
+（STMT_TYPE，含右值为 struct/enum/interface 形态）与属性（STMT_VAR，
+var 静态成员）平铺展开到模块级；**第二步**再做 class → struct + 方法
+（§2.9 已落地）。用户裁决：属性与内部类型一起平铺；**落点 = phase_a
+语义期变换家族新增 ②e**（②d 之后、check-1 之前，2026-12-07 落点
+修正：check-1 先于 N4，平铺放 N4 时 check-1 对类内 STMT_TYPE 已报
+unknown type，不可行）。
+
+**动机（顺序是正确性条件而非风格偏好）**：
+
+1. §2.9 方法全局化后方法体在模块作用域解析名字，裸名内部类型解析
+   不到 class 帧——类型必须先平铺且引用先改写，方法搬出前后名字定位
+   才不变；
+2. 现状 class 体内 STMT_TYPE 是**死路**：parser 收（`type T = struct
+   {...}` 仅 is_class），check_build_class/install_methods 与
+   exec_stmt_class 均 skip，engine subtype 表有查询
+   （clux_class_find_subtype）无生产——补原位消费通道在方法全局化后
+   注定要拆，平铺是唯一自洽路；
+3. 平铺后 class 壳纯化为 FIELD + EMBED（+合成钩子方法随 §2.9 搬运），
+   逐步对齐 struct 字段表形态；
+4. **②e 落点的红利**：平铺+改名+引用改写完成后，check-1（模块级
+   type/var 声明既有分派）、mount（`$` 合成名 mnt_is_plain_name 跳过
+   挂载、类型位置零改写）、N4 方法趟、phase_c（合成名 dup 检查）
+   **全部零特判**。
+
+**平铺协议（②e，phase_a_semantic 期）**：
+
+1. **物理搬移**：遍历 PROGRAM 直系 STMT_CLASS，收集 CLASS_MEMBER
+   包装内 STMT_TYPE/STMT_VAR（同 owner idx 升序 → 倒序 erase），
+   原位插到宿主 class 语句之后（保声明序；类型先于引用它的属性、
+   类内声明先于模块级后续引用）。装饰器随 stmt 自身（STMT_TYPE/
+   STMT_VAR 节点自带装饰器槽）搬走；CLASS_MEMBER 的 pub/PUB 槽随壳
+   丢弃（模块级无类内可见性语义）。
+2. **命名**：类型/属性不走 fixpoint `$f$N`（函数 id 域）；复用 `$`
+   中缀合成规范——`C$T` / `C$x`（与 N3 局部提升 mangling、方法
+   display `C$m` 同族，写进名字叶经 pa_ident_leaf 同协议投
+   mount_arena）。用户名不含 `$`，两 class 同名 `T` →
+   `A$T`/`B$T` 天然不撞 phase_c dup 检查；撞模块既有名走
+   pass_synth_name 计数 mangling（`C$T$N`）。
+3. **引用改写**（②e 树上就地，非 mount 帧）：以 class 为域收集
+   「类内可见名 → 合成名」映射，遍历类体内全部子树（方法体/钩子体/
+   字段类型/属性初始化器）——类型位置与值位置的裸名叶命中映射即
+   换合成名叶；类外模块域 `C.T`/`C::T`/`C.x`/`C::x` 限定形态
+   （左叶为本模块 class 名、右叶命中映射）改写为裸合成名。extends
+   （②c 先行）迁入的成员随本类平铺改名，遮罩语义由名字改写承载
+   （A$x/B$x 各自独立）。
+4. **属性消费面修正**：check_build_class 停止把 STMT_VAR 收进字段表
+   （原「FIELD/STMT_VAR 两形态」与 exec_stmt_class「属性随三表通道
+   不参与字段表」的现存不一致随平铺消解——平铺后 class body 无
+   STMT_VAR，仅 FIELD 走字段表；三表 attribute/subtype 表随平铺批
+   退役）。属性初始化器平铺后开始受模块级 var 编译期可知性校验
+   （C 规范，#292）——静态成员初始化器语义上本就该编译期可知。
+5. **golden 纪律**：`C$T` 含 `$` 不可 roundtrip，沿用
+   `golden_pass(..., roundtrip=false)`。
+
 ---
 
 ## 3. 数据模型变更

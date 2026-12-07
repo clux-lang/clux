@@ -1103,7 +1103,9 @@ TEST(PhaseAExtendsTest, OverridesSameNameMethod) {
 }
 
 /* 2026-12-05 裁决：同名属性遮罩——子类同名不同类型属性对父类形成
-   遮罩（类静态值重写语义），基类属性副本不入子类（后写者胜）。 */
+   遮罩（类静态值重写语义），基类属性副本不入子类（后写者胜）。
+   ②e 平铺（#421q）：属性解壳为模块级 C$x 前插宿主 class 之前，
+   遮罩语义体现在平铺产品（B$x 独立于 A$x）而非类体成员。 */
 TEST(PhaseAExtendsTest, ShadowsSameNameAttributeWithDifferentType) {
   golden_env_t env;
   golden_env_create(&env);
@@ -1114,8 +1116,8 @@ TEST(PhaseAExtendsTest, ShadowsSameNameAttributeWithDifferentType) {
               "class B extends A {\n"
               "  var x: str = \"s\";\n"
               "}\n",
+              "var A$x: i32 = 1;\n"
               "class A {\n"
-              "  var x: i32 = 1;\n"
               "  func $f$1(self: *A): void {\n"
               "  }\n"
               "  func $f$2(self: *A, o: *A): void {\n"
@@ -1125,8 +1127,8 @@ TEST(PhaseAExtendsTest, ShadowsSameNameAttributeWithDifferentType) {
               "  func $f$4(self: *A): void {\n"
               "  }\n"
               "}\n"
+              "var B$x: str = \"s\";\n"
               "class B {\n"
-              "  var x: str = \"s\";\n"
               "  func $f$5(self: *B): void {\n"
               "  }\n"
               "  func $f$6(self: *B, o: *B): void {\n"
@@ -1617,6 +1619,104 @@ TEST(PhaseAHookSynthTest, ExplicitHookOverridesSynthesis) {
               "  }\n"
               "  func $f$3(self: *C, o: *C): void {\n"
               "    self.x = o.x;\n"
+              "  }\n"
+              "  func $f$4(self: *C): void {\n"
+              "  }\n"
+              "}\n",
+              1,
+              false);
+  golden_env_destroy(&env);
+}
+
+/* ===== #421q ②e class 内部类型/属性平铺（C$T / C$x，前插宿主
+   class 保 declare-before-use）。$ 合成名不可再解析（lexer $ 保留），
+   本组用例 roundtrip=false。 ===== */
+
+/* 内部类型 + 属性（含 pub→export 转换）解壳平铺为模块级声明，
+   前插宿主 class 之前。 */
+TEST(PhaseALiftTest, LiftsInnerTypeAndAttrBeforeHostClass) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class C {\n"
+              "  type Inner = i32;\n"
+              "  var x: i32 = 1;\n"
+              "  pub var y: i32 = 2;\n"
+              "}\n",
+              "type C$Inner = i32;\n"
+              "var C$x: i32 = 1;\n"
+              "export var C$y: i32 = 2;\n"
+              "class C {\n"
+              "  func $f$1(self: *C): void {\n"
+              "  }\n"
+              "  func $f$2(self: *C, o: *C): void {\n"
+              "  }\n"
+              "  func $f$3(self: *C, o: *C): void {\n"
+              "  }\n"
+              "  func $f$4(self: *C): void {\n"
+              "  }\n"
+              "}\n",
+              1,
+              false);
+  golden_env_destroy(&env);
+}
+
+/* 限定形态引用改写（树上就地上）：类型位置 C.Inner → C$Inner；
+   值位置 C.x / C::x → C$x。属性是类型命名空间全局值——模块级
+   函数体内的限定访问同路命中。 */
+TEST(PhaseALiftTest, RewritesQualifiedReferencesInPlace) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class C {\n"
+              "  type Inner = i32;\n"
+              "  var x: i32 = 1;\n"
+              "}\n"
+              "func g(): void {\n"
+              "  var a: C.Inner = 0;\n"
+              "  var b: i32 = C.x;\n"
+              "  var c: i32 = C::x;\n"
+              "}\n",
+              "type C$Inner = i32;\n"
+              "var C$x: i32 = 1;\n"
+              "class C {\n"
+              "  func $f$2(self: *C): void {\n"
+              "  }\n"
+              "  func $f$3(self: *C, o: *C): void {\n"
+              "  }\n"
+              "  func $f$4(self: *C, o: *C): void {\n"
+              "  }\n"
+              "  func $f$5(self: *C): void {\n"
+              "  }\n"
+              "}\n"
+              "func $f$1(): void {\n"
+              "  var a: C$Inner = 0;\n"
+              "  var b: i32 = C$x;\n"
+              "  var c: i32 = C$x;\n"
+              "}\n",
+              1,
+              false);
+  golden_env_destroy(&env);
+}
+
+/* 防撞名回归：类内同名属性（重复声明交 check 层报错，phase_a 不
+   拒绝）第二个合成名经冲突域 mangled 为 C$x$1。 */
+TEST(PhaseALiftTest, ManglesSecondSameNameAttrOnCollision) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class C {\n"
+              "  var x: i32 = 1;\n"
+              "  var x: str = \"s\";\n"
+              "}\n",
+              "var C$x: i32 = 1;\n"
+              "var C$x$1: str = \"s\";\n"
+              "class C {\n"
+              "  func $f$1(self: *C): void {\n"
+              "  }\n"
+              "  func $f$2(self: *C, o: *C): void {\n"
+              "  }\n"
+              "  func $f$3(self: *C, o: *C): void {\n"
               "  }\n"
               "  func $f$4(self: *C): void {\n"
               "  }\n"
