@@ -1950,18 +1950,33 @@ static void pc_declare_module(pc_env_t *env, node_t *stmt) {
   }
 }
 
-/* Phase 0：非泛型 struct 字段名收集（层2 钩子帧字段表）。名字文本
-   借用 loc（树生命周期覆盖本 pass）；零字段/无有效字段名的 struct
-   不登记；STRUCT_EMBED 展开字段不入简单字段表（后续批）。 */
+/* Phase 0：非泛型 struct/class 字段名收集（层2 钩子帧字段表）。批 3：
+   class 钩子全局化后 fixpoint key 与 struct 同构（"S.m"），钩子帧
+   判定对 class 同样成立，字段表须双宿主——class 成员经 CLASS_MEMBER
+   包装解包，字段仅 FIELD（属性已由 ②e 平铺为模块级，类体内无
+   STMT_VAR）。名字文本借用 loc（树生命周期覆盖本 pass）；零字段/
+   无有效字段名的类型不登记；STRUCT_EMBED/嵌入域展开字段不入简单
+   字段表（后续批）。 */
 static void pc_collect_struct_fields(pc_env_t *env, node_t *stmt) {
-  if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_STRUCT) {
+  node_t *decl = NULL;
+  int wraps = 0;
+  if (!stmt) {
     return;
   }
-  node_t *decl = stmt_struct_node_get_struct_decl(stmt);
-  if (!decl || struct_decl_node_get_generics(decl)) {
+  if (node_get_kind(stmt) == CLUX_NODE_STMT_STRUCT) {
+    decl = stmt_struct_node_get_struct_decl(stmt);
+  } else if (node_get_kind(stmt) == CLUX_NODE_STMT_CLASS) {
+    decl = stmt_class_node_get_class_decl(stmt);
+    wraps = 1;
+  } else {
     return;
   }
-  node_t *name_node = struct_decl_node_get_name(decl);
+  if (!decl || (wraps ? class_decl_node_get_generics(decl)
+                      : struct_decl_node_get_generics(decl))) {
+    return;
+  }
+  node_t *name_node =
+      wraps ? class_decl_node_get_name(decl) : struct_decl_node_get_name(decl);
   if (!pc_is_name_leaf(name_node)) {
     return;
   }
@@ -1972,8 +1987,12 @@ static void pc_collect_struct_fields(pc_env_t *env, node_t *stmt) {
       pc_text_has_dollar(ntext, nlen)) {
     return;
   }
-  node_t *members = struct_decl_node_get_body(decl);
-  size_t count = members ? struct_members_node_get_member_count(members) : 0;
+  node_t *members =
+      wraps ? class_decl_node_get_body(decl) : struct_decl_node_get_body(decl);
+  size_t count = members
+                     ? (wraps ? class_members_node_get_member_count(members)
+                              : struct_members_node_get_member_count(members))
+                     : 0;
   if (!count) {
     return;
   }
@@ -1990,7 +2009,13 @@ static void pc_collect_struct_fields(pc_env_t *env, node_t *stmt) {
   def->text = ntext;
   def->len = nlen;
   for (size_t idx = 0; idx < count; idx++) {
-    node_t *member = struct_members_node_get_member(members, idx);
+    node_t *member = wraps ? class_members_node_get_member(members, idx)
+                           : struct_members_node_get_member(members, idx);
+    if (wraps) {
+      member = member && node_get_kind(member) == CLUX_NODE_CLASS_MEMBER
+                   ? class_member_node_get_member(member)
+                   : NULL;
+    }
     if (!member) {
       continue;
     }

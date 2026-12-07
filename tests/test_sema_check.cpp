@@ -2340,7 +2340,7 @@ TEST(SemaCheckTest, LifecycleHookFieldReadBeforeAssign) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct Res {\n"
+                           "class Res {\n"
                            "  v: i32;\n"
                            "  w: i32;\n"
                            "  func __init__(self: *Res): void {\n"
@@ -2371,7 +2371,7 @@ TEST(SemaCheckTest, LifecycleHookFieldExitCheck) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct Res {\n"
+                           "class Res {\n"
                            "  v: i32;\n"
                            "  w: i32;\n"
                            "  func __init__(self: *Res): void {\n"
@@ -2403,7 +2403,7 @@ TEST(SemaCheckTest, LifecycleHookFieldCompoundAssignReads) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct Res {\n"
+                           "class Res {\n"
                            "  v: i32;\n"
                            "  func __init__(self: *Res): void {\n"
                            "    self.v += 1;\n"
@@ -2433,7 +2433,7 @@ TEST(SemaCheckTest, LifecycleHookProgramChecksClean) {
   node_t *ast =
       parse_clux(a,
                  &p,
-                 "struct Res {\n"
+                 "class Res {\n"
                  "  v: i32;\n"
                  "  func __init__(self: *Res, n: i32): void {\n"
                  "    self.v = n;\n"
@@ -2446,7 +2446,7 @@ TEST(SemaCheckTest, LifecycleHookProgramChecksClean) {
                  "  func __dispose__(self: *Res): void { return; }\n"
                  "}\n"
                  "func main(): void {\n"
-                 "  var x: Res = .Res{};\n"
+                 "  var x: Res = .Res{ 1 };\n"
                  "  var y: Res = x;\n"
                  "  return;\n"
                  "}\n");
@@ -4243,6 +4243,13 @@ TEST(SemaCheckTest, MagicLenIntArgumentIsReported) {
    后，全管线（N5 退化 + phase_c/check）零诊断——$f$N 钩子调用经
    fixpoint 尾段 {__init__, __init_copy__} 豁免 TDZ 层1，$tmp$init$N
    被 $ 前缀豁免，退化产物 check 干净。 */
+/* 批 3（2026-12-07）：宿主保持 struct——form 2 名字源隐式构造的四槽
+   放行站共用 check_implicit_init_hit 谓词（目标 kind STRUCT 单宿主 +
+   clux_struct_is_method 查表），且设计不变式「check 放行面 ⊆ N5 退化
+   面」要求 N5 n5_implicit_init_hook 同步双宿主；class 通道扩展属独立
+   能力批（engine class 三表 API + check1 谓词 + N5 INIT_SINGLE 退化
+   三处联动），struct 删除批（#420）前须裁决 class 是否保留 form 2
+   能力。 */
 TEST(SemaCheckTest, LifecycleImplicitInitProgramChecksClean) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -4294,14 +4301,14 @@ TEST(SemaCheckTest, LifecycleImplicitInitConservativePassthroughChecksClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct W0 {\n"
+                           "class W0 {\n"
                            "  v: i32;\n"
                            "  func __init__(self: *W0): void {\n"
                            "    self.v = 0;\n"
                            "    return;\n"
                            "  }\n"
                            "}\n"
-                           "struct W2 {\n"
+                           "class W2 {\n"
                            "  v: i32;\n"
                            "  func __init__(self: *W2, a: i32, b: i32): "
                            "void {\n"
@@ -4309,7 +4316,7 @@ TEST(SemaCheckTest, LifecycleImplicitInitConservativePassthroughChecksClean) {
                            "    return;\n"
                            "  }\n"
                            "}\n"
-                           "struct WV {\n"
+                           "class WV {\n"
                            "  v: i32;\n"
                            "  func __init__(self: WV, n: i32): void {\n"
                            "    self.v = n;\n"
@@ -4344,7 +4351,7 @@ TEST(SemaCheckTest, LifecycleConstructThreeSlotProgramChecksClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct Res {\n"
+                           "class Res {\n"
                            "  v: i32;\n"
                            "  func __init__(self: *Res, n: i32): void {\n"
                            "    self.v = n;\n"
@@ -4354,14 +4361,13 @@ TEST(SemaCheckTest, LifecycleConstructThreeSlotProgramChecksClean) {
                            "    return;\n"
                            "  }\n"
                            "}\n"
-                           "struct Outer {\n"
+                           "class Outer {\n"
                            "  r: Res;\n"
                            "  w: i32;\n"
                            "}\n"
                            "func g(r: Res): void { return; }\n"
                            "func f(n: i32): Res {\n"
-                           "  var o: Outer = .Outer{ .r = .Res{ n }, .w = "
-                           "n };\n"
+                           "  var o: Outer = .Outer{ .Res{ n }, n };\n"
                            "  g(.Res{ n });\n"
                            "  return .Res{ n };\n"
                            "}\n");
@@ -4412,7 +4418,11 @@ TEST(SemaCheckTest, LifecycleConstructNamedFieldsWithHookIsReported) {
    无到位目标位，报到位要求。修复前该源静默通过且 N5 的 fields plan
    只扫 var VALUE 一层构造、永不拆包嵌套在调用实参里的构造（check
    放行面 ⊄ N5 退化面），修复后精确拒绝。钩子拒绝即唯一明确报错，
-   缺字段二级诊断不再级联（#405 诊断收敛）。*/
+   缺字段二级诊断不再级联（#405 诊断收敛）。
+   批 3（2026-12-07）：宿主保持 struct——class 位置构造 ≡ 合成
+   __init__ 调用，元素即实参、天然携带形参目标位，「无到位目标」
+   泄漏模式在 class 协议下结构性不存在；本例属 struct 通道专属回归
+   面，随 #420 struct 删除批一并处置。 */
 TEST(SemaCheckTest, LifecycleConstructNonConstructInitNoTargetLeakIsReported) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -4453,7 +4463,10 @@ TEST(SemaCheckTest, LifecycleConstructNonConstructInitNoTargetLeakIsReported) {
    gap 判定对匿名构造源 values[idx] NULL 曾直接 clux_value_get_type(NULL)
    解引用 SEH 0xc0000005 崩溃；修复后 NULL 守卫维持历史 !value 静默
    放行（check_safe_cast_gap 的 !value 早退，不扩大放行面），N5
-   退化面内全管线零诊断。 */
+   退化面内全管线零诊断。批 3（2026-12-07）：宿主保持 struct——class
+   按 §5.16.1-2 全面禁止具名字段构造，form 4 匿名源场景（具名字段槽
+   + 匿名构造）在 class 协议下不可表达，本例属 struct 通道专属回归
+   面，随 #420 struct 删除批一并处置。 */
 TEST(SemaCheckTest, LifecycleConstructForm4FieldChecksClean) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);

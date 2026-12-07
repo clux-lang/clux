@@ -247,7 +247,7 @@
 ### #416 magic 系测试改写（struct→class）
 
 - [x] tests/ 中魔法方法用例（MagicCall/MagicLen/MagicAssign/运算符/`__deref__`/`__index__`/`__slice__` 系）宿主 struct 改 `class` + 按需补 `pub`——check 侧 48 例（31c326f）+ exec 侧 63 例（782d614，新增 exec_class_decl_of 两阶段建类基建：begin_class_type→create_type_value→exec_func_decl_value→install_class_tables）
-- [ ] `#400 前缀` 相关批 D/E/F 用例同步——批 D/E（__call__/#len）已含 Magic 系切完；批F Lifecycle 矩阵 11 例中 2 例已切（LifecycleConstructNamedFieldsWithHookIsReported / exec 侧 LifecycleImplicitInitHookBodyExecutes），其余 9 例实跑证实依赖 struct-only 钩子链路（N4 方法全局化 / N5 隐式构造退化 / phase_c 层2层3 钩子体 TDZ），**待批 3 class 钩子全局化落地后再切**（2026-12-07 已落地：#421p class 方法全局化前移批，切换解除阻塞）
+- [x] `#400 前缀` 相关批 D/E/F 用例同步——批 D/E（__call__/#len）已含 Magic 系切完；批F Lifecycle 矩阵 11 例中 2 例已切（LifecycleConstructNamedFieldsWithHookIsReported / exec 侧 LifecycleImplicitInitHookBodyExecutes），其余 9 例批 3 钩子全局化落地后完成归因切换（2026-12-07）：**6 例硬切 class**（TDZ 三例 ①②③ + ④ProgramChecksClean 补 `.Res{ 1 }` 位置参 + ⑥ConservativePassthrough + ⑦ThreeSlot 改 `.Outer{ .Res{ n }, n }` 位置构造形态）；**3 例协议归因保留 struct**（⑤ImplicitInit form 2 名字源隐式构造：`check_implicit_init_hit` 谓词 STRUCT 单宿主且「check 放行 ⊆ N5 退化」须 engine/check1/N5 三处联动扩展，属独立能力批，#420 前须裁决 class 是否保留 form 2；⑧NoTargetLeak/⑨Form4Field：class 按 §5.16.1-2 禁具名字段构造，gap 泄漏与匿名源场景在 class 协议下结构性不可表达，随 #420 struct 删除批一并处置）。**src 真 bug 修复**：phase_c `pc_collect_struct_fields` 双宿主化（class 经 CLASS_MEMBER 解包收 FIELD 字段名入层2/3 钩子帧字段表——修复前 class `__init__` 体 TDZ 诊断静默失效）；⑧ 例源按层3 新能力补 `self.v = n`（裸 return 不赋值在 class 下被正确报告）
 - [x] 验收：该组全绿（3172）；指针不自动派发语义用例（0a18a67 回退）保持 class 本体裁决
 
 ### #417 RAII/N5 系测试改写
