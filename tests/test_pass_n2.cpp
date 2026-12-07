@@ -171,6 +171,10 @@ TEST(PassN2GoldenTest, NestedCrossLevelViaEnv) {
 }
 
 /* ---- F-12：struct 方法体内的闭包照常退化，方法本体不条目化 ---- */
+/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——本例锁定 N2 对
+   struct 方法的条目化豁免 + 方法体内闭包退化的现行输出；class 侧
+   N2 豁免已由 #426 class 方法全局化批独立实现并各有 golden。struct
+   方法通道回归面随 #420 struct 删除批一并处置。 */
 
 TEST(PassN2GoldenTest, StructMethodBodyClosureDegrades) {
   golden_env_t env;

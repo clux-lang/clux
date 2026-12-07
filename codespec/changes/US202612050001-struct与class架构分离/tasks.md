@@ -285,11 +285,39 @@
 
 ### #419 exec/引擎/管线系测试改写 + 存量扫描清零
 
-- [ ] test_exec.cpp/test_engine.cpp/test_pipeline.cpp 等带 func 成员 struct 用例改 class
-- [ ] grep 扫描 `struct.*func|__init__|__dispose__` 等组合在 struct 声明中的残留——**零残留为完成标准**
-- [ ] 验收：**全量 gtest 绿**（全库）；此为批 2 收尾硬标准
+- [x] test_exec.cpp/test_engine.cpp/test_pipeline.cpp 等带 func 成员 struct 用例改 class
+- [x] grep 扫描 `struct.*func|__init__|__dispose__` 等组合在 struct 声明中的残留——**零残留为完成标准**
+- [x] 验收：**全量 gtest 绿**（全库）；此为批 2 收尾硬标准
 
-**批 2 收尾**：全量绿 + ASAN + format。
+**#419 收口归因（2026-12-07 完成）**：
+
+- test_exec / test_engine / test_pipeline 三文件经精确多行扫描器
+  （struct 声明块内含 func 成员/生命周期钩子/运算符钩子组合）**零命中**
+  ——#421/#422/#423/#431/#432/#433 各批已消化完毕，本项无遗留。
+- 残留扫描全库结果（awk 结构化扫描，FILENAME:FNR 精确定位）：
+  - **tests/*.cpp 共 28 处**，全部为已裁决保留项（见下），**可改写残留为零**：
+    - test_pass_n5.cpp 15 处：#417/#432 批裁决保留（值语义 self
+      `func __init__(self: Plain, ...)` 为 struct 通道专属，class 定稿为
+      钩子必须指针 self + #410 四钩子合成；保守直通面/嵌套 RAII 递归
+      依赖 struct 通道行为），注记均在各例注释在位。
+    - test_pass_n2.cpp:179 / test_pass_n3.cpp:62 / test_pass_n4.cpp 六例：
+      本批补齐「批 2 #419 归因」注记——锁定 N2/N4 **struct 方法通道**
+      （条目化豁免、方法搬运、"S.m" 结构化键定夺）现行输出；class 方法
+      全局化采用「容器名+id」命名协议（#425 裁决），已由 #426/#427 的
+      class golden 独立覆盖。随 #420 struct 删除批一并处置。
+    - test_sema.cpp:778 / test_sema_check.cpp:4263/4436/4483 四处：
+      cunion disposable 禁令 struct 观察位 + form 2 隐式构造四槽 +
+      具名字段构造/匿名源形态——#417 批裁决保留，注记在位。
+  - **conformance/ 共 18 处**（03-declarations×4、03-magic×9、
+    04-statements×1、06-generics×1、09-metadata×2、11-testing×1）：
+    自声明语言 conformance 快照，struct+func 语法现行合法且套件通过；
+    按「分批重写共享组件删除须推迟到切换批」纪律，随批 3 #420
+    struct 收死时一并切 class（届时 struct+func 报错，conformance
+    必须同步切换）。
+  - examples/ 无命中。
+- 验收：全量 gtest 3177 绿 + WSL ASAN 零泄漏 + clang-format。
+
+**批 2 收尾**：全量绿 + ASAN + format。✅（2026-12-07 达成，批 2 收官）
 
 ---
 

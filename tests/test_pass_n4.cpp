@@ -29,6 +29,11 @@
 #include <gtest/gtest.h>
 
 /* ---- 值接收者：callee 固化为方法 id + receiver 包 .&，方法搬运 ---- */
+/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——本例锁定 N4 struct
+   方法搬运（callee 固化/"S.m" 结构化键定夺）的现行输出；class 方法
+   全局化采用「容器名+id」命名协议（#425 裁决），已由 #426/#427 的
+   class golden 独立覆盖。struct 方法通道回归面随 #420 struct 删除批
+   一并处置。 */
 
 TEST(PassN4GoldenTest, ValueReceiverCallFixedAndMethodsLifted) {
   golden_env_t env;
@@ -95,6 +100,8 @@ TEST(PassN4GoldenTest, ValueReceiverCallFixedAndMethodsLifted) {
 }
 
 /* ---- 指针接收者：receiver 原样前置首参（exec 同构，不取址） ---- */
+/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——struct 方法通道
+   回归面，class 侧平铺/全局化已独立覆盖，随 #420 一并处置。 */
 
 TEST(PassN4GoldenTest, PointerReceiverPassesRaw) {
   golden_env_t env;
@@ -128,6 +135,8 @@ TEST(PassN4GoldenTest, PointerReceiverPassesRaw) {
 }
 
 /* ---- 方法带额外实参：self 前置 + 用户实参按序随行 ---- */
+/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——struct 方法通道
+   回归面，class 侧平铺/全局化已独立覆盖，随 #420 一并处置。 */
 
 TEST(PassN4GoldenTest, MethodWithExtraArgsKeepsArgOrder) {
   golden_env_t env;
@@ -161,6 +170,8 @@ TEST(PassN4GoldenTest, MethodWithExtraArgsKeepsArgOrder) {
 }
 
 /* ---- 无体方法壳：纯形态搬运，原名保持（未挂 id 不定夺） ---- */
+/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——struct 方法通道
+   回归面，class 侧平铺/全局化已独立覆盖，随 #420 一并处置。 */
 
 TEST(PassN4GoldenTest, BodylessMethodShellLifts) {
   golden_env_t env;
@@ -180,6 +191,8 @@ TEST(PassN4GoldenTest, BodylessMethodShellLifts) {
 }
 
 /* ---- 幂等复跑：同 sema 上两次 run 文本一致 ---- */
+/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——struct 方法通道
+   回归面，class 侧平铺/全局化已独立覆盖，随 #420 一并处置。 */
 
 TEST(PassN4IdempotentTest, RerunKeepsSameText) {
   golden_env_t env;

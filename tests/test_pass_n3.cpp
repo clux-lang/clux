@@ -48,6 +48,10 @@ TEST(PassN3GoldenTest, LocalStructLiftsToModuleEnd) {
 }
 
 /* ---- 方法本体不条目化（N2 豁免）+ 方法体内局部声明照常提升 ---- */
+/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——本例锁定 struct
+   方法本体的 N3 提升豁免 + 方法体内局部声明的现行提升输出；class
+   方法侧豁免/提升已由 #426/#421q 批独立覆盖。struct 方法通道回归面
+   随 #420 struct 删除批一并处置。 */
 
 TEST(PassN3GoldenTest, MethodBodyLocalStructLifts) {
   golden_env_t env;
