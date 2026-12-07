@@ -1552,7 +1552,9 @@ static void pc_walk_module_stmt(pc_env_t *env, node_t *stmt) {
         pc_walk_type(env, stmt_var_node_get_type(member));
         break;
       default:
-        break; /* 方法/钩子体已由 N4 全局化，防御跳过 */
+        break; /* 方法/钩子体已由 N4 全局化（批 3 起 class 同守此律），
+                  到达此处的 STMT_FUNC 仅剩防御意义：其检查走模块级
+                  顶层的 dup/name 通道 */
       }
     }
     return;

@@ -208,10 +208,26 @@
 
 ## 批 2：全量测试硬切改写（按测试文件分组）
 
+### #421p class 方法全局化前移批（2026-12-07 裁决，已落地）
+
+> **来源**：#421 前移半边（commit 253891a）落成后暴露 src 缺陷——两 class
+> 同名四钩子被 N2 误条目化 → 合成裸名 callee 提升模块顶层 → phase_c dup
+> 撞名。用户裁决：不打零时补丁；**class 退化为 struct + 方法**，方法带
+> 内部 id（`$f$N`）+ 命名空间容器名（键 `"C.m"`），模块内天然唯一。
+
+- [x] mount：`STMT_CLASS` 帧（prefix=类名，批 1 黑盒解除）——方法键 `"C.m"` 跨类不撞 id，名叶换 `$f$N`
+- [x] mnt_fix_member_call 双宿主门禁：STRUCT 走 `clux_struct_is_method` / CLASS 走 `clux_class_is_method`，命中固化 `c.m(args)` → `方法$fid(self, args)`
+- [x] N2 豁免扩 `pk != CLASS_MEMBER`（class 方法不条目化，豁免根因修复）
+- [x] N4 收集循环 switch 宿主 kind：STMT_CLASS 经 CLASS_MEMBER 解壳搬运（连壳摘除，唯一性由 `$f$N` 承载）；display `C$m` 零改
+- [x] phase_c 失实注释修正（class 同守「方法体由 N4 全局化」律）
+- [x] 测试：test_phase_a.cpp 10 例 golden 按实际输出换 `$f$N` + roundtrip=false（`$` 不可再解析纪律）；test_phase_c.cpp 新增 `TwoClassesSameNameMethodsAndHooksAreClean` 正式回归（原缺陷最小复现：两 class 同名方法+钩子全管线零诊断 + `$f$1`/`$f$6` id 固化断言）
+- [x] 验收：全量 3173 绿 + WSL ASAN 零泄漏 + clang-format；SDD delta-design §2.9 回写
+- **解阻**：#416 残余批F Lifecycle 9 例（依赖 class 钩子全局化）切换解除阻塞
+
 ### #416 magic 系测试改写（struct→class）
 
 - [x] tests/ 中魔法方法用例（MagicCall/MagicLen/MagicAssign/运算符/`__deref__`/`__index__`/`__slice__` 系）宿主 struct 改 `class` + 按需补 `pub`——check 侧 48 例（31c326f）+ exec 侧 63 例（782d614，新增 exec_class_decl_of 两阶段建类基建：begin_class_type→create_type_value→exec_func_decl_value→install_class_tables）
-- [ ] `#400 前缀` 相关批 D/E/F 用例同步——批 D/E（__call__/#len）已含 Magic 系切完；批F Lifecycle 矩阵 11 例中 2 例已切（LifecycleConstructNamedFieldsWithHookIsReported / exec 侧 LifecycleImplicitInitHookBodyExecutes），其余 9 例实跑证实依赖 struct-only 钩子链路（N4 方法全局化 / N5 隐式构造退化 / phase_c 层2层3 钩子体 TDZ），**待批 3 class 钩子全局化落地后再切**
+- [ ] `#400 前缀` 相关批 D/E/F 用例同步——批 D/E（__call__/#len）已含 Magic 系切完；批F Lifecycle 矩阵 11 例中 2 例已切（LifecycleConstructNamedFieldsWithHookIsReported / exec 侧 LifecycleImplicitInitHookBodyExecutes），其余 9 例实跑证实依赖 struct-only 钩子链路（N4 方法全局化 / N5 隐式构造退化 / phase_c 层2层3 钩子体 TDZ），**待批 3 class 钩子全局化落地后再切**（2026-12-07 已落地：#421p class 方法全局化前移批，切换解除阻塞）
 - [x] 验收：该组全绿（3172）；指针不自动派发语义用例（0a18a67 回退）保持 class 本体裁决
 
 ### #417 RAII/N5 系测试改写

@@ -436,7 +436,13 @@ static int n2_collect(n2_env_t *env, node_t *node, node_t *parent) {
   }
   if (kind == CLUX_NODE_STMT_FUNC) {
     int registered = 0;
-    if (!parent || node_get_kind(parent) != CLUX_NODE_STRUCT_MEMBERS) {
+    /* struct/class 宿主方法不条目化（批 3 class 补豁免）：struct 方法
+       经 STRUCT_MEMBERS 直挂、class 方法经 CLASS_MEMBER 包装挂——均由
+       N4 全局化搬运到模块级并挂 $f$N id，此处条目化会合成裸名 callee
+       并提升顶层，同名钩子跨类必撞（phase_c dup）。豁免者以 cur_fn
+       语境体内照常递归收集闭包。 */
+    node_kind_t pk = parent ? node_get_kind(parent) : CLUX_NODE_PROGRAM;
+    if (pk != CLUX_NODE_STRUCT_MEMBERS && pk != CLUX_NODE_CLASS_MEMBER) {
       if (n2_shape_ok(env, node)) {
         node_t *decl = stmt_func_node_get_func_decl(node);
         int rc = n2_register_entry(env, node, decl);

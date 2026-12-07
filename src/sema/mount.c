@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "engine/class.h"
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/struct.h"
@@ -44,6 +45,8 @@
 #include "parser/node_binary.h"
 #include "parser/node_builtin.h"
 #include "parser/node_call.h"
+#include "parser/node_class_decl.h"
+#include "parser/node_class_member.h"
 #include "parser/node_construct.h"
 #include "parser/node_construct_field.h"
 #include "parser/node_func_capture.h"
@@ -54,6 +57,7 @@
 #include "parser/node_rest.h"
 #include "parser/node_slice.h"
 #include "parser/node_stmt_assert.h"
+#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_defer.h"
 #include "parser/node_stmt_do_while.h"
 #include "parser/node_stmt_expr.h"
@@ -779,10 +783,19 @@ static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
     by_ptr = 1;
     type = clux_type_unwrap(clux_type_get_ptr_base(type));
   }
-  if (!type || clux_type_get_kind(type) != CLUX_TYPE_STRUCT ||
-      !clux_struct_is_method(type, mname)) {
+  /* 双宿主方法名单门禁（批 3，镜像 exec_magic_is_host）：class 接收者
+     同走固化——class 退化为 struct+方法（2026-12-07 裁决），方法键带
+     类名限定（"C.m"），固化后调用点直接命中 N4 全局化的模块级真值。 */
+  clux_type_kind_t host_kind = type ? clux_type_get_kind(type) : CLUX_TYPE_VOID;
+  int is_method = 0;
+  if (host_kind == CLUX_TYPE_STRUCT) {
+    is_method = clux_struct_is_method(type, mname);
+  } else if (host_kind == CLUX_TYPE_CLASS) {
+    is_method = clux_class_is_method(type, mname);
+  }
+  if (!type || !is_method) {
     allocator_free(m->scratch, (void **)&mname);
-    return; /* func 值字段调用/非 struct 接收者：通用路径 */
+    return; /* func 值字段调用/非方法名/非宿主接收者：通用路径 */
   }
   const char *struct_name = clux_type_get_name(type);
   char *key = struct_name ? mnt_join_key(m, struct_name, mname) : NULL;
@@ -1098,11 +1111,30 @@ static int mnt_visit(mnt_env_t *m, node_t *node) {
     mnt_pop_frame(m);
     return rc;
   }
-  case CLUX_NODE_STMT_CLASS:
-    /* class 子树语义期黑盒（#409）：成员方法非模块级函数，挂 $f$N
-       会错占内部 id 空间——#410/#412 接入前整体跳过（体内零挂载，
-       类型名引用也不换 id 叶）。 */
-    return 0;
+  case CLUX_NODE_STMT_CLASS: {
+    /* class 帧（批 3，#409 黑盒解除）：class 退化为 struct+方法
+       （2026-12-07 裁决）——prefix=类名 → 方法键 "C.m" 带类型限定（id
+       + 命名空间容器名），跨类同名方法天然不撞；方法体帧随之嵌套
+       "C.m.<inner>"。与 struct 帧同构，N4 之后搬运到模块级时 $f$N
+       id 叶已固化，display 定夺按键末段产 "C$m"。 */
+    node_t *decl = stmt_class_node_get_class_decl(node);
+    node_t *name = decl ? class_decl_node_get_name(decl) : NULL;
+    if (!name || !mnt_is_name_form(name)) {
+      return mnt_visit_children(m, node);
+    }
+    char *text = mnt_leaf_text(m, name);
+    if (!text) {
+      return -1;
+    }
+    int rc = mnt_push_frame(m, text);
+    allocator_free(m->scratch, (void **)&text);
+    if (rc != 0) {
+      return -1;
+    }
+    rc = mnt_visit_children(m, node);
+    mnt_pop_frame(m);
+    return rc;
+  }
   case CLUX_NODE_STMT_BLOCK: {
     /* 块帧：序号入键路径，同级兄弟块同名函数天然消歧。"#" 不出现在
        标识符中——块前缀与函数名的键空间隔离（模块级块 "#b3" ≠ 函数

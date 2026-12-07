@@ -1,19 +1,23 @@
 /* N4 method（US202611280001 T9，delta-design 2.1/2.11、delta-spec
-   5.15/6.7）：struct 方法全局化——纯搬运。成员方法调用的解析固化已
-   前移至语义期收尾挂载器（T9 路线 A：mount 期 check-1 类型表对原树
-   有效，s.m(args) 固化为 方法$fid(receiver, args)；克隆链交替后 N4
-   输入的类型锚点全失效，本 pass 无语境可判），本 pass 只搬形态：
-   - 搬运：STMT_STRUCT 的 STRUCT_MEMBERS 直接子级 STMT_FUNC 摘除、
-     先序追加 PROGRAM children 末尾（N3 提升产品之后）；装饰器随
-     STMT_FUNC 整体走；N3 之后模块级已无局部 struct，顶层扫描即全
-     覆盖（方法体内的方法体闭包/局部声明归 N2/N3 已处理形态）；
+   5.15/6.7）：struct/class 方法全局化——纯搬运。成员方法调用的解析
+   固化已前移至语义期收尾挂载器（T9 路线 A：mount 期 check-1 类型表
+   对原树有效，s.m(args) 固化为 方法$fid(receiver, args)；克隆链交替
+   后 N4 输入的类型锚点全失效，本 pass 无语境可判），本 pass 只搬形
+   态：
+   - 搬运：STMT_STRUCT 的 STRUCT_MEMBERS 直接子级 STMT_FUNC、
+     STMT_CLASS 的 CLASS_MEMBER 包装内 STMT_FUNC（批 3：class 退化
+     为 struct+方法，2026-12-07 裁决——连壳摘除，装饰器/PUB 随壳丢
+     弃，id 已挂 $f$N 承载唯一性）摘除、先序追加 PROGRAM children
+     末尾（N3 提升产品之后）；装饰器随 STMT_FUNC 整体走；N3 之后
+     模块级已无局部 struct/class，顶层扫描即全覆盖（方法体内的方
+     法体闭包/局部声明归 N2/N3 已处理形态）；
    - display 定夺：方法全局化后与模块级自由函数同域，展示名带类型
      限定 `S$m`（中缀 $，名字合成三分法）——挂在 fixpoint 条目
      （树上 $f$N id 叶零改写）；与模块级既有用户名（含 N3 提升项
      最终名）撞名时走 pass_synth_name（N4 独立计数域）mangling；
      未挂载方法（无表条目：无体壳/表外合成名）无处定夺，展示名与
      原名语义一致，精确消歧归 T11 输出期收口。
-   方法挂载键已带 struct 限定（mount 帧 prefix=struct 名，"S.m"），
+   方法挂载键已带类型限定（mount 帧 prefix=类型名，"S.m"/"C.m"），
    跨类型同名方法天然不同 id/条目。原地变换（out == tree_in）：树仍
    归上游 arena，runner 走 identity 移交路径；本 pass arena 仅承载
    收集 scratch。 */
@@ -23,12 +27,15 @@
 #include <string.h>
 
 #include "parser/node_bitfield_decl.h"
+#include "parser/node_class_decl.h"
+#include "parser/node_class_member.h"
 #include "parser/node_enum_decl.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_interface_decl.h"
 #include "parser/node_program.h"
 #include "parser/node_stmt_bitfield.h"
 #include "parser/node_stmt_enum.h"
+#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_interface.h"
 #include "parser/node_stmt_struct.h"
@@ -41,9 +48,9 @@
 #include "sema/sema_internal.h"
 
 typedef struct {
-  node_t *stmt; /* 被搬运方法（STRUCT_MEMBERS 直接子级 STMT_FUNC） */
-  vec_t *owner; /* 摘除容器：STRUCT_MEMBERS children vec */
-  size_t idx;   /* 在 owner 中的下标（先序收集升序，倒序 erase） */
+  node_t *stmt; /* 被搬运方法（STMT_FUNC；class 情形经 CLASS_MEMBER 解壳） */
+  vec_t *owner; /* 摘除容器：STRUCT_MEMBERS / CLASS_MEMBERS children vec */
+  size_t idx; /* 摘除槽在 owner 中的下标（struct=STMT_FUNC 位；class=包装位） */
 } n4_item_t;
 
 typedef struct {
@@ -118,8 +125,7 @@ static node_t *n4_stmt_name_node(node_t *stmt) {
    化键尾段反解用户原名。文本入 pass arena。 */
 static int
 n4_collect_module_names(n4_env_t *env, node_t *program, vec_t *used) {
-  for (size_t idx = 0; idx < vec_get_size(node_get_children(program));
-       idx++) {
+  for (size_t idx = 0; idx < vec_get_size(node_get_children(program)); idx++) {
     node_t *stmt = (node_t *)vec_get(node_get_children(program), idx);
     if (!stmt) {
       continue;
@@ -173,8 +179,7 @@ static int n4_decide_displays(n4_env_t *env, vec_t *used) {
   for (size_t idx = 0; idx < vec_get_size(env->items); idx++) {
     n4_item_t *item = (n4_item_t *)vec_get(env->items, idx);
     node_t *decl = stmt_func_node_get_func_decl(item->stmt);
-    node_t *name =
-        decl ? func_decl_node_get_name(decl) : NULL;
+    node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
     if (!name || !n4_is_name_form(name)) {
       continue;
     }
@@ -250,20 +255,47 @@ node_t *pass_n4_method(pass_ctx_t *ctx, node_t *tree_in) {
         ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
     return NULL;
   }
-  /* 收集（先序）：PROGRAM 直系 STMT_STRUCT 的 STRUCT_MEMBERS 直接子级
-     STMT_FUNC（装饰器/泛型/无体壳一并搬运——纯形态变换）；记
-     owner+idx，同 owner idx 升序 → 全表倒序 erase 无位移错位。N3 已
-     把局部 struct 提升到模块级，顶层扫描即全覆盖。 */
+  /* 收集（先序）：PROGRAM 直系 STMT_STRUCT 的 STRUCT_MEMBERS 直接子
+     级 STMT_FUNC、STMT_CLASS 的 CLASS_MEMBER 包装内 STMT_FUNC（批 3：
+     class 解壳——item->stmt=内层方法，摘除槽=包装位）；装饰器/泛型/
+     无体壳一并搬运（纯形态变换，class 的 pub/包装装饰器随壳丢弃）；
+     记 owner+idx，同 owner idx 升序 → 全表倒序 erase 无位移错位。
+     N3 已把局部 struct/class 提升到模块级，顶层扫描即全覆盖。 */
   for (size_t s = 0; s < vec_get_size(node_get_children(tree_in)); s++) {
     node_t *stmt = (node_t *)vec_get(node_get_children(tree_in), s);
-    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_STRUCT) {
+    if (!stmt) {
       continue;
     }
-    node_t *decl = stmt_struct_node_get_struct_decl(stmt);
-    node_t *body = decl ? struct_decl_node_get_body(decl) : NULL;
-    vec_t *members = body ? node_get_children(body) : NULL;
+    node_t *decl = NULL;
+    vec_t *members = NULL;
+    int wraps = 0;
+    switch (node_get_kind(stmt)) {
+    case CLUX_NODE_STMT_STRUCT:
+      decl = stmt_struct_node_get_struct_decl(stmt);
+      wraps = 0;
+      break;
+    case CLUX_NODE_STMT_CLASS:
+      decl = stmt_class_node_get_class_decl(stmt);
+      wraps = 1;
+      break;
+    default:
+      continue;
+    }
+    node_t *body = wraps ? (decl ? class_decl_node_get_body(decl) : NULL)
+                         : (decl ? struct_decl_node_get_body(decl) : NULL);
+    members = body ? node_get_children(body) : NULL;
     for (size_t idx = 0; members && idx < vec_get_size(members); idx++) {
-      node_t *member = (node_t *)vec_get(members, idx);
+      node_t *slot = (node_t *)vec_get(members, idx);
+      if (!slot) {
+        continue;
+      }
+      node_t *member = slot;
+      if (wraps) {
+        if (node_get_kind(slot) != CLUX_NODE_CLASS_MEMBER) {
+          continue;
+        }
+        member = class_member_node_get_member(slot);
+      }
       if (!member || node_get_kind(member) != CLUX_NODE_STMT_FUNC) {
         continue;
       }

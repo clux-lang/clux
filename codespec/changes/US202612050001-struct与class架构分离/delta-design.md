@@ -196,6 +196,40 @@ AST 节点**（逐字段递归体），与用户显式定义的钩子同形态�
 - 先加后删的中间态双轨期（struct 三表与 class 共存）只在批1-批2 存在，
   批3 后消失，不构成兼容层承诺。
 
+### 2.9 class 方法全局化——class 退化为 struct + 方法（批 3 前移，2026-12-07 裁决）
+
+**决策**：class 不直接照搬 struct 的方法提升协议，而是**退化为
+struct + 方法**——方法携带内部 id（`$f$N`）与命名空间容器名（类名限定
+键 `"C.m"`），模块内天然不重复。五点改造：
+
+1. **mount 帧化**（mount.c）：`STMT_CLASS` 与 `STMT_STRUCT` 同款帧
+   （prefix=类名），方法键 `"C.m"` 跨类不撞 id；名叶换 `$f$N`；无体
+   前向声明壳不挂载。批 1 的黑盒（体内零挂载）解除。
+2. **member_call 固化门禁双宿主**（mnt_fix_member_call）：接收者
+   unwrap 后按 kind 分派——STRUCT 走 `clux_struct_is_method`、CLASS
+   走 `clux_class_is_method`；命中即固化 `c.m(args)` →
+   `方法$fid(self, args)`（值接收者包 `.&` 后缀 binary）。
+3. **N2 条目化豁免**（pass_n2_closure.c）：STMT_FUNC 豁免条件从
+   `parent != STRUCT_MEMBERS` 扩为 `pk != STRUCT_MEMBERS &&
+   pk != CLASS_MEMBER`——class 方法经 CLASS_MEMBER 包装不被条目化
+   （条目化会合成裸名 callee 提升顶层，同名钩子跨类必撞 phase_c dup）。
+4. **N4 解壳搬运**（pass_n4_method.c）：收集循环 switch 宿主 kind——
+   STMT_STRUCT 直挂 STMT_FUNC / STMT_CLASS 经 CLASS_MEMBER 解壳
+   （item->stmt=内层方法、摘除槽=包装位 idx；装饰器/PUB 随壳丢弃，
+   唯一性由 `$f$N` 承载）。display 定夺 `C$m` 按键末段通用产零改。
+5. **phase_c**：到达模块顶层的 class 方法走既有 dup/name 通道零特判。
+
+**理由**：批 2 #421 前移半边落成后，两 class 同名四钩子在 N2 被误条目
+化 → 合成裸名 callee 提升模块顶层 → phase_c dup 撞名报错。临时豁免
+补丁被否决（用户裁决：不打零时补丁）；class 方法本就该与 struct 方法
+同走「N4 全局化 + fixpoint id」通道，键带类名限定即天然唯一。
+
+**测试纪律**：`$` 首字符不可再解析（lexer 禁 `$` 首字符），含 `$f$N`
+的 golden 一律 `golden_pass(..., 1, false)`（roundtrip=false，沿用
+test_fixpoint.cpp 先例）。`$f$N` 取号序：mount 先序遍历 PROGRAM，
+用户方法（声明序）先于合成四钩子（__init__→__init_copy__→__assign__
+→__dispose__）。
+
 ---
 
 ## 3. 数据模型变更

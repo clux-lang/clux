@@ -952,8 +952,9 @@ TEST(PhaseACheck1Test, RejectsUserDollarDeclarationName) {
 /* ==================== #409 extends 成员迁移展开（delta-spec §5.16.3） ==================== */
 
 /* §5.16.1 类扩展即编译期成员迁移：基类成员深克隆前插进子类声明头部，
-   extends 槽清空——展开后树上无继承链信息；mount 黑盒保证 class 体内
-   成员名零 $f$N、类型名引用零 id 后缀。 */
+   extends 槽清空——展开后树上无继承链信息；批 3 起 mount 解除 class
+   黑盒（class 退化为 struct+方法），方法名叶照 struct 规则挂 $f$N
+   （键 "C.m" 带类名限定，含 $f$N 的 golden 一律 roundtrip=false）。 */
 TEST(PhaseAExtendsTest, MigratesFieldsInDeclarationOrder) {
   golden_env_t env;
   golden_env_create(&env);
@@ -968,49 +969,52 @@ TEST(PhaseAExtendsTest, MigratesFieldsInDeclarationOrder) {
               "class A {\n"
               "  x: i32;\n"
               "  pub y: str;\n"
-              "  func __init__(self: *A, x: i32, y: str): void {\n"
+              "  func $f$1(self: *A, x: i32, y: str): void {\n"
               "    self.x = x;\n"
               "    self.y = y;\n"
               "  }\n"
-              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "  func $f$2(self: *A, o: *A): void {\n"
               "    self.x = o.x;\n"
               "    self.y = o.y;\n"
               "  }\n"
-              "  func __assign__(self: *A, o: *A): void {\n"
+              "  func $f$3(self: *A, o: *A): void {\n"
               "    self.x = o.x;\n"
               "    self.y = o.y;\n"
               "  }\n"
-              "  func __dispose__(self: *A): void {\n"
+              "  func $f$4(self: *A): void {\n"
               "  }\n"
               "}\n"
               "class B {\n"
               "  x: i32;\n"
               "  pub y: str;\n"
               "  z: i32;\n"
-              "  func __init__(self: *B, x: i32, y: str, z: i32): void {\n"
+              "  func $f$5(self: *B, x: i32, y: str, z: i32): void {\n"
               "    self.x = x;\n"
               "    self.y = y;\n"
               "    self.z = z;\n"
               "  }\n"
-              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "  func $f$6(self: *B, o: *B): void {\n"
               "    self.x = o.x;\n"
               "    self.y = o.y;\n"
               "    self.z = o.z;\n"
               "  }\n"
-              "  func __assign__(self: *B, o: *B): void {\n"
+              "  func $f$7(self: *B, o: *B): void {\n"
               "    self.x = o.x;\n"
               "    self.y = o.y;\n"
               "    self.z = o.z;\n"
               "  }\n"
-              "  func __dispose__(self: *B): void {\n"
+              "  func $f$8(self: *B): void {\n"
               "  }\n"
               "}\n",
-              1);
+              1,
+              false);
   golden_env_destroy(&env);
 }
 
-/* 方法成员同样迁移；体内 return 字面量保持原样（挂载显式化不进
-   class：无 $f$N 无 i32 后缀）。 */
+/* 方法成员同样迁移；体内 return 字面量保持原样（字面量显式化仅
+   STMT_VAR TYPE 槽回填）。批 3 起方法名挂 $f$N，用户方法在合成钩子
+   之前（声明序），B 迁移的 m 与 A 的 m 键不同（"A.m"/"B.m"）id 各
+   自独立。 */
 TEST(PhaseAExtendsTest, MigratesMethodsIntoSubclass) {
   golden_env_t env;
   golden_env_create(&env);
@@ -1022,35 +1026,36 @@ TEST(PhaseAExtendsTest, MigratesMethodsIntoSubclass) {
               "  pub func own(): i32 { return 2; }\n"
               "}\n",
               "class A {\n"
-              "  pub func m(): i32 {\n"
+              "  pub func $f$1(): i32 {\n"
               "    return 1;\n"
               "  }\n"
-              "  func __init__(self: *A): void {\n"
+              "  func $f$2(self: *A): void {\n"
               "  }\n"
-              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "  func $f$3(self: *A, o: *A): void {\n"
               "  }\n"
-              "  func __assign__(self: *A, o: *A): void {\n"
+              "  func $f$4(self: *A, o: *A): void {\n"
               "  }\n"
-              "  func __dispose__(self: *A): void {\n"
+              "  func $f$5(self: *A): void {\n"
               "  }\n"
               "}\n"
               "class B {\n"
-              "  pub func m(): i32 {\n"
+              "  pub func $f$6(): i32 {\n"
               "    return 1;\n"
               "  }\n"
-              "  pub func own(): i32 {\n"
+              "  pub func $f$7(): i32 {\n"
               "    return 2;\n"
               "  }\n"
-              "  func __init__(self: *B): void {\n"
+              "  func $f$8(self: *B): void {\n"
               "  }\n"
-              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "  func $f$9(self: *B, o: *B): void {\n"
               "  }\n"
-              "  func __assign__(self: *B, o: *B): void {\n"
+              "  func $f$10(self: *B, o: *B): void {\n"
               "  }\n"
-              "  func __dispose__(self: *B): void {\n"
+              "  func $f$11(self: *B): void {\n"
               "  }\n"
               "}\n",
-              1);
+              1,
+              false);
   golden_env_destroy(&env);
 }
 
@@ -1067,32 +1072,33 @@ TEST(PhaseAExtendsTest, OverridesSameNameMethod) {
               "  pub func m(): str { return \"s\"; }\n"
               "}\n",
               "class A {\n"
-              "  pub func m(): i32 {\n"
+              "  pub func $f$1(): i32 {\n"
               "    return 1;\n"
               "  }\n"
-              "  func __init__(self: *A): void {\n"
+              "  func $f$2(self: *A): void {\n"
               "  }\n"
-              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "  func $f$3(self: *A, o: *A): void {\n"
               "  }\n"
-              "  func __assign__(self: *A, o: *A): void {\n"
+              "  func $f$4(self: *A, o: *A): void {\n"
               "  }\n"
-              "  func __dispose__(self: *A): void {\n"
+              "  func $f$5(self: *A): void {\n"
               "  }\n"
               "}\n"
               "class B {\n"
-              "  pub func m(): str {\n"
+              "  pub func $f$6(): str {\n"
               "    return \"s\";\n"
               "  }\n"
-              "  func __init__(self: *B): void {\n"
+              "  func $f$7(self: *B): void {\n"
               "  }\n"
-              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "  func $f$8(self: *B, o: *B): void {\n"
               "  }\n"
-              "  func __assign__(self: *B, o: *B): void {\n"
+              "  func $f$9(self: *B, o: *B): void {\n"
               "  }\n"
-              "  func __dispose__(self: *B): void {\n"
+              "  func $f$10(self: *B): void {\n"
               "  }\n"
               "}\n",
-              1);
+              1,
+              false);
   golden_env_destroy(&env);
 }
 
@@ -1110,27 +1116,28 @@ TEST(PhaseAExtendsTest, ShadowsSameNameAttributeWithDifferentType) {
               "}\n",
               "class A {\n"
               "  var x: i32 = 1;\n"
-              "  func __init__(self: *A): void {\n"
+              "  func $f$1(self: *A): void {\n"
               "  }\n"
-              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "  func $f$2(self: *A, o: *A): void {\n"
               "  }\n"
-              "  func __assign__(self: *A, o: *A): void {\n"
+              "  func $f$3(self: *A, o: *A): void {\n"
               "  }\n"
-              "  func __dispose__(self: *A): void {\n"
+              "  func $f$4(self: *A): void {\n"
               "  }\n"
               "}\n"
               "class B {\n"
               "  var x: str = \"s\";\n"
-              "  func __init__(self: *B): void {\n"
+              "  func $f$5(self: *B): void {\n"
               "  }\n"
-              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "  func $f$6(self: *B, o: *B): void {\n"
               "  }\n"
-              "  func __assign__(self: *B, o: *B): void {\n"
+              "  func $f$7(self: *B, o: *B): void {\n"
               "  }\n"
-              "  func __dispose__(self: *B): void {\n"
+              "  func $f$8(self: *B): void {\n"
               "  }\n"
               "}\n",
-              1);
+              1,
+              false);
   golden_env_destroy(&env);
 }
 
@@ -1145,59 +1152,60 @@ TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
               "class C extends B { c: i32; }\n",
               "class A {\n"
               "  a: i32;\n"
-              "  func __init__(self: *A, a: i32): void {\n"
+              "  func $f$1(self: *A, a: i32): void {\n"
               "    self.a = a;\n"
               "  }\n"
-              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "  func $f$2(self: *A, o: *A): void {\n"
               "    self.a = o.a;\n"
               "  }\n"
-              "  func __assign__(self: *A, o: *A): void {\n"
+              "  func $f$3(self: *A, o: *A): void {\n"
               "    self.a = o.a;\n"
               "  }\n"
-              "  func __dispose__(self: *A): void {\n"
+              "  func $f$4(self: *A): void {\n"
               "  }\n"
               "}\n"
               "class B {\n"
               "  a: i32;\n"
               "  b: i32;\n"
-              "  func __init__(self: *B, a: i32, b: i32): void {\n"
+              "  func $f$5(self: *B, a: i32, b: i32): void {\n"
               "    self.a = a;\n"
               "    self.b = b;\n"
               "  }\n"
-              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "  func $f$6(self: *B, o: *B): void {\n"
               "    self.a = o.a;\n"
               "    self.b = o.b;\n"
               "  }\n"
-              "  func __assign__(self: *B, o: *B): void {\n"
+              "  func $f$7(self: *B, o: *B): void {\n"
               "    self.a = o.a;\n"
               "    self.b = o.b;\n"
               "  }\n"
-              "  func __dispose__(self: *B): void {\n"
+              "  func $f$8(self: *B): void {\n"
               "  }\n"
               "}\n"
               "class C {\n"
               "  a: i32;\n"
               "  b: i32;\n"
               "  c: i32;\n"
-              "  func __init__(self: *C, a: i32, b: i32, c: i32): void {\n"
+              "  func $f$9(self: *C, a: i32, b: i32, c: i32): void {\n"
               "    self.a = a;\n"
               "    self.b = b;\n"
               "    self.c = c;\n"
               "  }\n"
-              "  func __init_copy__(self: *C, o: *C): void {\n"
+              "  func $f$10(self: *C, o: *C): void {\n"
               "    self.a = o.a;\n"
               "    self.b = o.b;\n"
               "    self.c = o.c;\n"
               "  }\n"
-              "  func __assign__(self: *C, o: *C): void {\n"
+              "  func $f$11(self: *C, o: *C): void {\n"
               "    self.a = o.a;\n"
               "    self.b = o.b;\n"
               "    self.c = o.c;\n"
               "  }\n"
-              "  func __dispose__(self: *C): void {\n"
+              "  func $f$12(self: *C): void {\n"
               "  }\n"
               "}\n",
-              1);
+              1,
+              false);
   golden_env_destroy(&env);
 }
 
@@ -1212,36 +1220,37 @@ TEST(PhaseAExtendsTest, ResolvesForwardDefinedBase) {
               "class B {\n"
               "  x: i32;\n"
               "  z: i32;\n"
-              "  func __init__(self: *B, x: i32, z: i32): void {\n"
+              "  func $f$1(self: *B, x: i32, z: i32): void {\n"
               "    self.x = x;\n"
               "    self.z = z;\n"
               "  }\n"
-              "  func __init_copy__(self: *B, o: *B): void {\n"
+              "  func $f$2(self: *B, o: *B): void {\n"
               "    self.x = o.x;\n"
               "    self.z = o.z;\n"
               "  }\n"
-              "  func __assign__(self: *B, o: *B): void {\n"
+              "  func $f$3(self: *B, o: *B): void {\n"
               "    self.x = o.x;\n"
               "    self.z = o.z;\n"
               "  }\n"
-              "  func __dispose__(self: *B): void {\n"
+              "  func $f$4(self: *B): void {\n"
               "  }\n"
               "}\n"
               "class A {\n"
               "  x: i32;\n"
-              "  func __init__(self: *A, x: i32): void {\n"
+              "  func $f$5(self: *A, x: i32): void {\n"
               "    self.x = x;\n"
               "  }\n"
-              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "  func $f$6(self: *A, o: *A): void {\n"
               "    self.x = o.x;\n"
               "  }\n"
-              "  func __assign__(self: *A, o: *A): void {\n"
+              "  func $f$7(self: *A, o: *A): void {\n"
               "    self.x = o.x;\n"
               "  }\n"
-              "  func __dispose__(self: *A): void {\n"
+              "  func $f$8(self: *A): void {\n"
               "  }\n"
               "}\n",
-              1);
+              1,
+              false);
   golden_env_destroy(&env);
 }
 
@@ -1255,19 +1264,20 @@ TEST(PhaseAExtendsTest, ForwardDeclShellDropsExtendsSlot) {
               "class B;\n"
               "class A {\n"
               "  x: i32;\n"
-              "  func __init__(self: *A, x: i32): void {\n"
+              "  func $f$1(self: *A, x: i32): void {\n"
               "    self.x = x;\n"
               "  }\n"
-              "  func __init_copy__(self: *A, o: *A): void {\n"
+              "  func $f$2(self: *A, o: *A): void {\n"
               "    self.x = o.x;\n"
               "  }\n"
-              "  func __assign__(self: *A, o: *A): void {\n"
+              "  func $f$3(self: *A, o: *A): void {\n"
               "    self.x = o.x;\n"
               "  }\n"
-              "  func __dispose__(self: *A): void {\n"
+              "  func $f$4(self: *A): void {\n"
               "  }\n"
               "}\n",
-              1);
+              1,
+              false);
   golden_env_destroy(&env);
 }
 
@@ -1516,22 +1526,23 @@ TEST(PhaseAHookSynthTest, SynthesizesDefaultCtorAndCopyAssign) {
               "class C {\n"
               "  a: i32;\n"
               "  pub b: str;\n"
-              "  func __init__(self: *C, a: i32, b: str): void {\n"
+              "  func $f$1(self: *C, a: i32, b: str): void {\n"
               "    self.a = a;\n"
               "    self.b = b;\n"
               "  }\n"
-              "  func __init_copy__(self: *C, o: *C): void {\n"
+              "  func $f$2(self: *C, o: *C): void {\n"
               "    self.a = o.a;\n"
               "    self.b = o.b;\n"
               "  }\n"
-              "  func __assign__(self: *C, o: *C): void {\n"
+              "  func $f$3(self: *C, o: *C): void {\n"
               "    self.a = o.a;\n"
               "    self.b = o.b;\n"
               "  }\n"
-              "  func __dispose__(self: *C): void {\n"
+              "  func $f$4(self: *C): void {\n"
               "  }\n"
               "}\n",
-              1);
+              1,
+              false);
   golden_env_destroy(&env);
 }
 
@@ -1550,38 +1561,39 @@ TEST(PhaseAHookSynthTest, DisposesClassValueFieldsRecursively) {
               "}\n",
               "class Inner {\n"
               "  v: i32;\n"
-              "  func __init__(self: *Inner, v: i32): void {\n"
+              "  func $f$1(self: *Inner, v: i32): void {\n"
               "    self.v = v;\n"
               "  }\n"
-              "  func __init_copy__(self: *Inner, o: *Inner): void {\n"
+              "  func $f$2(self: *Inner, o: *Inner): void {\n"
               "    self.v = o.v;\n"
               "  }\n"
-              "  func __assign__(self: *Inner, o: *Inner): void {\n"
+              "  func $f$3(self: *Inner, o: *Inner): void {\n"
               "    self.v = o.v;\n"
               "  }\n"
-              "  func __dispose__(self: *Inner): void {\n"
+              "  func $f$4(self: *Inner): void {\n"
               "  }\n"
               "}\n"
               "class Outer {\n"
               "  inner: Inner;\n"
               "  n: i32;\n"
-              "  func __init__(self: *Outer, inner: Inner, n: i32): void {\n"
+              "  func $f$5(self: *Outer, inner: Inner, n: i32): void {\n"
               "    self.inner = inner;\n"
               "    self.n = n;\n"
               "  }\n"
-              "  func __init_copy__(self: *Outer, o: *Outer): void {\n"
+              "  func $f$6(self: *Outer, o: *Outer): void {\n"
               "    self.inner = o.inner;\n"
               "    self.n = o.n;\n"
               "  }\n"
-              "  func __assign__(self: *Outer, o: *Outer): void {\n"
+              "  func $f$7(self: *Outer, o: *Outer): void {\n"
               "    self.inner = o.inner;\n"
               "    self.n = o.n;\n"
               "  }\n"
-              "  func __dispose__(self: *Outer): void {\n"
+              "  func $f$8(self: *Outer): void {\n"
               "    #dispose(self.inner);\n"
               "  }\n"
               "}\n",
-              1);
+              1,
+              false);
   golden_env_destroy(&env);
 }
 
@@ -1598,17 +1610,18 @@ TEST(PhaseAHookSynthTest, ExplicitHookOverridesSynthesis) {
               "}\n",
               "class C {\n"
               "  x: i32;\n"
-              "  func __init_copy__(self: *C, o: *C): void {\n"
+              "  func $f$1(self: *C, o: *C): void {\n"
               "  }\n"
-              "  func __init__(self: *C, x: i32): void {\n"
+              "  func $f$2(self: *C, x: i32): void {\n"
               "    self.x = x;\n"
               "  }\n"
-              "  func __assign__(self: *C, o: *C): void {\n"
+              "  func $f$3(self: *C, o: *C): void {\n"
               "    self.x = o.x;\n"
               "  }\n"
-              "  func __dispose__(self: *C): void {\n"
+              "  func $f$4(self: *C): void {\n"
               "  }\n"
               "}\n",
-              1);
+              1,
+              false);
   golden_env_destroy(&env);
 }

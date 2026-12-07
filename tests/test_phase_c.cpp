@@ -66,8 +66,7 @@ static void pc_expect_diag(golden_env_t *env,
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
   EXPECT_EQ(pipeline_run_upto(env->sema, ast, 7), nullptr) << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
-  EXPECT_EQ(clux_context_diag_count(env->ctx), phase_c_count)
-      << "src=" << src;
+  EXPECT_EQ(clux_context_diag_count(env->ctx), phase_c_count) << "src=" << src;
   for (size_t s = 0; s < sub_count; s++) {
     bool found = false;
     for (size_t d = 0; d < clux_context_diag_count(env->ctx) && !found; d++) {
@@ -286,5 +285,35 @@ TEST(PhaseCDiagTest, ModuleVarDeclDefPairIsClean) {
   pc_expect_clean(&env,
                   "var x: i32 = undefined;\n"
                   "var x = 1;\n");
+  golden_env_destroy(&env);
+}
+
+/* ---- class 方法全局化（US202612050001 批 3：dup 撞名回归） ---- */
+
+/* 两 class 各带同名方法 + 各自合成四钩子：方法键带类名限定（"A.m"/
+   "B.m"，id + 命名空间容器名），mount 取号互不冲突；N2 对 class 方法
+   不条目化（不会合成裸名 callee 提升顶层）、N4 全局化后 phase_c dup
+   通道零撞名。批 3 前此源码在 phase_c 报同名重复定义。id 固化断言：
+   mount 先序取号，A.m=$f$1（用户方法先于合成钩子 $f$2-5）、
+   B.m=$f$6（钩子 $f$7-10），跨类零复用。 */
+TEST(PhaseCClassMethodTest, TwoClassesSameNameMethodsAndHooksAreClean) {
+  golden_env_t env;
+  golden_env_create(&env);
+  string_t *text = pc_run_unparse(&env,
+                                  "class A {\n"
+                                  "  func m(self: *A): i32 { return 1; }\n"
+                                  "}\n"
+                                  "class B {\n"
+                                  "  func m(self: *B): i32 { return 2; }\n"
+                                  "}\n",
+                                  7);
+  EXPECT_NE(text, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
+  if (text) {
+    const char *s = string_get_data(text);
+    EXPECT_NE(strstr(s, "func $f$1("), nullptr); /* A.m */
+    EXPECT_NE(strstr(s, "func $f$6("), nullptr); /* B.m */
+    delete_string(&text);
+  }
   golden_env_destroy(&env);
 }
