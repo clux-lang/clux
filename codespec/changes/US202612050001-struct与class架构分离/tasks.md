@@ -193,10 +193,14 @@
 
 ### #415 vscode 插件 + 周边同步
 
-- [ ] cxs.tmLanguage.json：`class`/`extends`/`pub` 关键字 pattern（修饰符关键字 pattern 放被修饰 declaration 之前）；对照 keyword 表核对补漏
-- [ ] highlight-check 断言 expected scope 防回归（oniguruma 引擎验证）
-- [ ] AST 节点落地五层清单核对（节点类型→节点文件→解析函数→双路径分派→测试三件套）
-- [ ] 验收：parser 插件高亮冒烟全绿
+- [x] clux.tmLanguage.json：`class`/`extends`/`pub` 关键字 pattern（修饰符关键字 pattern 放被修饰 declaration 之前）；对照 keyword 表核对补漏
+    - 勘误：原文「cxs.tmLanguage.json」系笔误——class/extends/pub 是 clux 源语言关键字，实际落点 `clux.tmLanguage.json`（cxs 是字节码文本语言）
+    - 对照 lexer.c keywords[] 42 项全量核对：补 class/interface/bitfield/type 声明 pattern + pub（visibility-modifier，置声明前）+ foreach/of/static_assert（control）+ implements（cast）+ none（literal）；清退退役残留 nil（#16/#17 淘汰）与 opaque（#139 以 *void 替代）；primitive 补 isize
+- [x] highlight-check 断言 expected scope 防回归（oniguruma 引擎验证）——新增 class 族断言块（class/extends/implements/pub/interface/type/bitfield/foreach/of/static_assert），声明断言用逐 token 精确匹配避免同行 func 关键字 join 污染
+- [x] AST 节点落地五层清单核对——node.h 9 处 kind / node_stmt_class.c 等 4 节点文件 / class.c 解析 / statement.c 包装 + unparse.c 7 处分派 / test_statement 15 + test_unparse 4 + test_phase_a 3 测试，#406 批 1 已完整落地，零改动
+- [x] 验收：插件高亮冒烟全绿（18 OK 行，oniguruma 引擎）
+    - 插件仓库提交：5219802 feat(syntax)（clux.tmLanguage.json + highlight-check.js）；另 2dd2ecf sync(struct-members) 提交前批次遗留的 cxs 助记符表同步
+    - 本任务主仓库无代码改动，免构建/ASAN
 
 **批 1 收尾**：全量 gtest 绿 + WSL ASAN 零泄漏（external_symbolizer_path=/usr/bin/addr2line）+ clang-format。
 
