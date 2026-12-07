@@ -2469,8 +2469,8 @@ TEST(SemaCheckTest, MagicDerefConstReceiverCannotDropConst) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct Inner { v: i32; }\n"
-                           "struct Outer {\n"
+                           "class Inner { v: i32; }\n"
+                           "class Outer {\n"
                            "  p: *Inner;\n"
                            "  func __deref__(self: *Outer): *Inner {\n"
                            "    return self.p;\n"
@@ -2502,13 +2502,13 @@ TEST(SemaCheckTest, MagicDerefFallbackInfersPointeeTypes) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct Inner {\n"
+                           "class Inner {\n"
                            "  v: i32;\n"
                            "  func get(self: *Inner): i32 {\n"
                            "    return self.v;\n"
                            "  }\n"
                            "}\n"
-                           "struct Outer {\n"
+                           "class Outer {\n"
                            "  p: *Inner;\n"
                            "  func __deref__(self: *Outer): *Inner {\n"
                            "    return self.p;\n"
@@ -2538,7 +2538,7 @@ TEST(SemaCheckTest, MagicDerefFallbackInfersPointeeTypes) {
   delete_allocator(&a);
 }
 
-/* §3.15.4 __index__ 下标回退 check 影子层正测：struct 带下标钩子，
+/* §3.15.4 __index__ 下标回退 check 影子层正测：class 带下标钩子，
    w[1] 静态同构走 check_magic_index_once——钩子返回类型 shadow 推进后
    补 deref 影子，r 锚点类型表回填 i32（与 exec 元素视图类型一致）。 */
 TEST(SemaCheckTest, MagicIndexFallbackInfersElementType) {
@@ -2548,7 +2548,7 @@ TEST(SemaCheckTest, MagicIndexFallbackInfersElementType) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct WI {\n"
+                           "class WI {\n"
                            "  data: [3]i32;\n"
                            "  func __index__(self: *WI, i: i32): *i32 {\n"
                            "    return self.data[i].&;\n"
@@ -2584,7 +2584,7 @@ TEST(SemaCheckTest, MagicIndexConstOnlyHookDegradesInShadow) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CW {\n"
+                           "class CW {\n"
                            "  data: [3]i32;\n"
                            "  func __const_index__(self: *const CW, "
                            "i: i32): *const i32 {\n"
@@ -2621,7 +2621,7 @@ TEST(SemaCheckTest, MagicIndexConstReceiverCannotDropConst) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct OW {\n"
+                           "class OW {\n"
                            "  data: [3]i32;\n"
                            "  func __index__(self: *OW, i: i32): *i32 {\n"
                            "    return self.data[i].&;\n"
@@ -2649,7 +2649,7 @@ TEST(SemaCheckTest, MagicIndexArgumentMismatchIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct AW {\n"
+                           "class AW {\n"
                            "  data: [3]i32;\n"
                            "  func __index__(self: *AW, i: i32): *i32 {\n"
                            "    return self.data[i].&;\n"
@@ -2676,7 +2676,7 @@ TEST(SemaCheckTest, MagicIndexNoHooksKeepsOriginalIndexError) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct PI {\n"
+                           "class PI {\n"
                            "  v: i32;\n"
                            "}\n"
                            "func f(p: PI): void {\n"
@@ -2691,7 +2691,7 @@ TEST(SemaCheckTest, MagicIndexNoHooksKeepsOriginalIndexError) {
   delete_allocator(&a);
 }
 
-/* §3.15.4 __slice__ 切片回退 check 影子层正测：struct 带切片钩子，
+/* §3.15.4 __slice__ 切片回退 check 影子层正测：class 带切片钩子，
    w[1:2] 静态同构走 check_magic_slice_once——钩子返回类型 shadow 推进，
    r 锚点回填 []i32；w[:] 兼测缺省两端（lo 补 usize 影子 0、hi 走
    __len__ 影子求值），q 锚点同型；与 exec 元素视图类型一致，结果为
@@ -2703,7 +2703,7 @@ TEST(SemaCheckTest, MagicSliceFallbackInfersSliceType) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct WS {\n"
+                           "class WS {\n"
                            "  data: [3]i32;\n"
                            "  func __slice__(self: *WS, lo: usize, "
                            "hi: usize): []i32 {\n"
@@ -2748,7 +2748,7 @@ TEST(SemaCheckTest, MagicSliceConstOnlyHookDegradesInShadow) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CW {\n"
+                           "class CW {\n"
                            "  data: [3]i32;\n"
                            "  func __const_slice__(self: *const CW, "
                            "lo: usize, hi: usize): []i32 {\n"
@@ -2784,7 +2784,7 @@ TEST(SemaCheckTest, MagicSliceConstReceiverCannotDropConst) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct OW {\n"
+                           "class OW {\n"
                            "  data: [3]i32;\n"
                            "  func __slice__(self: *OW, lo: usize, "
                            "hi: usize): []i32 {\n"
@@ -2813,7 +2813,7 @@ TEST(SemaCheckTest, MagicSliceOmittedUpperBoundRequiresLen) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct SW {\n"
+                           "class SW {\n"
                            "  data: [3]i32;\n"
                            "  func __slice__(self: *SW, lo: usize, "
                            "hi: usize): []i32 {\n"
@@ -2843,7 +2843,7 @@ TEST(SemaCheckTest, MagicSliceArgumentMismatchIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct AW {\n"
+                           "class AW {\n"
                            "  data: [3]i32;\n"
                            "  func __slice__(self: *AW, lo: usize, "
                            "hi: usize): []i32 {\n"
@@ -2871,7 +2871,7 @@ TEST(SemaCheckTest, MagicSliceNoHooksKeepsOriginalSliceError) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct PS {\n"
+                           "class PS {\n"
                            "  v: i32;\n"
                            "}\n"
                            "func f(p: PS): void {\n"
@@ -2895,7 +2895,7 @@ TEST(SemaCheckTest, MagicBinaryFallbackInfersResultType) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct VA {\n"
+                           "class VA {\n"
                            "  v: i32;\n"
                            "  func __add__(self: *const VA, rhs: *const VA)"
                            ": i32 {\n"
@@ -2931,7 +2931,7 @@ TEST(SemaCheckTest, MagicBinaryLtGeInferBool) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct LT {\n"
+                           "class LT {\n"
                            "  v: i32;\n"
                            "  func __lt__(self: *const LT, rhs: *const LT)"
                            ": bool {\n"
@@ -2975,7 +2975,7 @@ TEST(SemaCheckTest, MagicBinaryRhsPointerShadowIsAccepted) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct RV {\n"
+                           "class RV {\n"
                            "  v: i32;\n"
                            "  func __add__(self: *const RV, "
                            "rhs: *const i32): i32 {\n"
@@ -3011,7 +3011,7 @@ TEST(SemaCheckTest, MagicBinaryCompareMustReturnBoolIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CB {\n"
+                           "class CB {\n"
                            "  v: i32;\n"
                            "  func __lt__(self: *const CB, rhs: *const CB)"
                            ": i32 {\n"
@@ -3040,7 +3040,7 @@ TEST(SemaCheckTest, MagicBinaryNoHooksKeepsOriginalOperatorError) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct PV {\n"
+                           "class PV {\n"
                            "  v: i32;\n"
                            "}\n"
                            "func main(x: PV, y: PV): void {\n"
@@ -3059,7 +3059,9 @@ TEST(SemaCheckTest, MagicBinaryNoHooksKeepsOriginalOperatorError) {
    __add__（不走魔法自动派发链，走 member_call 语法糖通道，接收者
    查找归一化 unwrap/deref 为既有独立决议）。零诊断；c 锚点回填 i32。
    显式调用按普通调用通道交验签名：self/rhs 形参用 *EP 与 p/y.& 的
-   实形态精确匹配（*const 形参的 mismatch 见下例现状固化）。 */
+   实形态精确匹配（*const 形参的 mismatch 见下例现状固化）。
+   class 侧（#412）：成员默认 private，跨实例显式调用的钩子按需补
+   pub；自动派发不经可见性门。 */
 TEST(SemaCheckTest, MagicHookExplicitCallOnPointerReceiver) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -3067,9 +3069,9 @@ TEST(SemaCheckTest, MagicHookExplicitCallOnPointerReceiver) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct EP {\n"
+                           "class EP {\n"
                            "  v: i32;\n"
-                           "  func __add__(self: *EP, rhs: *EP): i32 {\n"
+                           "  pub func __add__(self: *EP, rhs: *EP): i32 {\n"
                            "    return self.v + rhs.v;\n"
                            "  }\n"
                            "}\n"
@@ -3107,9 +3109,9 @@ TEST(SemaCheckTest, MagicHookExplicitCallConstSelfMismatchIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct EPC {\n"
+                           "class EPC {\n"
                            "  v: i32;\n"
-                           "  func __add__(self: *const EPC,"
+                           "  pub func __add__(self: *const EPC,"
                            " rhs: *const EPC): i32 {\n"
                            "    return self.v + rhs.v;\n"
                            "  }\n"
@@ -3140,7 +3142,7 @@ TEST(SemaCheckTest, MagicPrefixFallbackInfersReturnType) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct NG {\n"
+                           "class NG {\n"
                            "  v: i32;\n"
                            "  func __neg__(self: *const NG): i32 {\n"
                            "    return -self.v;\n"
@@ -3175,7 +3177,7 @@ TEST(SemaCheckTest, MagicPrefixNotMustReturnBoolIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct NB {\n"
+                           "class NB {\n"
                            "  v: i32;\n"
                            "  func __not__(self: *const NB): i32 {\n"
                            "    return self.v;\n"
@@ -3204,7 +3206,7 @@ TEST(SemaCheckTest, MagicAssignFallbackSignatureChecksPass) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct AS {\n"
+                           "class AS {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *AS, rhs: *const AS)"
                            ": void {\n"
@@ -3237,7 +3239,7 @@ TEST(SemaCheckTest, MagicAssignTakesTooFewArgumentsIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct TF {\n"
+                           "class TF {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *TF): void {\n"
                            "    self.v = 1;\n"
@@ -3268,7 +3270,7 @@ TEST(SemaCheckTest, MagicAssignMustReturnVoidIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct NVX {\n"
+                           "class NVX {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *NVX, rhs: *const NVX)"
                            ": i32 {\n"
@@ -3297,7 +3299,7 @@ TEST(SemaCheckTest, MagicAssignSelfGapIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct SG {\n"
+                           "class SG {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *i32, rhs: *const SG)"
                            ": void {\n"
@@ -3324,7 +3326,7 @@ TEST(SemaCheckTest, MagicAssignRhsGapIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct RG {\n"
+                           "class RG {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *RG, rhs: *const i32)"
                            ": void {\n"
@@ -3342,10 +3344,11 @@ TEST(SemaCheckTest, MagicAssignRhsGapIsReported) {
   delete_allocator(&a);
 }
 
-/* §3.15.2 const 目标链断 + check 层 const 静态拒绝：const 限定形参不
-   走 __assign__ 派发（写保护不被钩子层撕毁），链断落回原通道——CS→
-   const CS 鸭子 cast 合法通过，赋值被 EXPR_ASSIGN 的 const 静态检查按
-   与运行期 context_assign 一致的文案拒绝。非 void 钩子探针保持静默
+/* §3.15.2 const 目标链断 + check 层 const 写保护：const 限定形参不
+   走 __assign__ 派发（写保护不被钩子层撕毁），链断落回原通道——
+   class 严格相等（#412）下 CS → const CS 不再走 struct 鸭子 cast，
+   保护在 safe_cast 阶段即以 cast 错误浮出（struct 宿主时为
+   EXPR_ASSIGN 的 const 静态检查文案）。非 void 钩子探针保持静默
    （无 "must return 'void'" 诊断）即证明派发未发生。 */
 TEST(SemaCheckTest, MagicAssignConstTargetBypassesHook) {
   allocator_t *a = create_allocator(malloc, free);
@@ -3354,7 +3357,7 @@ TEST(SemaCheckTest, MagicAssignConstTargetBypassesHook) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CS {\n"
+                           "class CS {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *CS, rhs: *const CS)"
                            ": i32 {\n"
@@ -3366,7 +3369,8 @@ TEST(SemaCheckTest, MagicAssignConstTargetBypassesHook) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(ctx, 1u, 0, "cannot assign to a value of type 'const CS'");
+  expect_diag_count(
+      ctx, 1u, 0, "type 'CS' cannot be safely cast to 'const CS'");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -3477,7 +3481,7 @@ TEST(SemaCheckTest, MagicAssignNotUsedForInitialization) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct IN {\n"
+                           "class IN {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *IN, rhs: *const IN)"
                            ": i32 {\n"
@@ -3507,7 +3511,7 @@ TEST(SemaCheckTest, MagicAssignNotUsedForCompoundAssign) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CA {\n"
+                           "class CA {\n"
                            "  v: i32;\n"
                            "  func __add__(self: *const CA, rhs: *const CA)"
                            ": CA {\n"
@@ -3532,17 +3536,17 @@ TEST(SemaCheckTest, MagicAssignNotUsedForCompoundAssign) {
   delete_allocator(&a);
 }
 
-/* 场景: 无 __assign__ 钩子的 struct——check_magic_assign_once 链断
+/* 场景: 无 __assign__ 钩子的 class——check_magic_assign_once 链断
         （is_method 为假返回 NULL），同型赋值走原 safe_cast 判定
    预期: 零诊断——钩子查找 miss 不得把好赋值误报为错误 */
-TEST(SemaCheckTest, MagicAssignNoHookStructPureAssignFallsBack) {
+TEST(SemaCheckTest, MagicAssignNoHookClassPureAssignFallsBack) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct NH {\n"
+                           "class NH {\n"
                            "  v: i32;\n"
                            "}\n"
                            "func main(x: NH, y: NH): void {\n"
@@ -3552,7 +3556,7 @@ TEST(SemaCheckTest, MagicAssignNoHookStructPureAssignFallsBack) {
   node_t *final_tree = pipeline_run_upto(sema, ast, 1);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
-      << "a hookless struct assign must chain-break to safe_cast, which "
+      << "a hookless class assign must chain-break to safe_cast, which "
          "accepts the same type";
   sema_destroy(&sema);
   delete_parser(&p);
@@ -3571,7 +3575,7 @@ TEST(SemaCheckTest, MagicAssignOpaqueRhsValueShortCircuitsHook) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct AS {\n"
+                           "class AS {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *AS, rhs: *const AS)"
                            ": void {\n"
@@ -3778,7 +3782,7 @@ TEST(SemaCheckTest, AliasInMagicSignatureResolvesToFactType) {
   delete_allocator(&a);
 }
 
-/* 魔法签名对照：具体类型签名 + 跨型 rhs——struct T 值赋给 S 变量被拒。 */
+/* 魔法签名对照：具体类型签名 + 跨型 rhs——class T 值赋给 S 变量被拒。 */
 TEST(SemaCheckTest, MagicAssignCrossTypeRejectedControl) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -3786,14 +3790,14 @@ TEST(SemaCheckTest, MagicAssignCrossTypeRejectedControl) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct S {\n"
+                           "class S {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *S, rhs: *const S)"
                            ": void {\n"
                            "    return;\n"
                            "  }\n"
                            "}\n"
-                           "struct T {\n"
+                           "class T {\n"
                            "  w: i32;\n"
                            "}\n"
                            "func main(x: S, t: T): void {\n"
@@ -3810,7 +3814,7 @@ TEST(SemaCheckTest, MagicAssignCrossTypeRejectedControl) {
 
 /* ---------- __call__ 调用魔法方法（批D） ---------- */
 
-/* 正例：带 __call__ 的 struct 值调用零诊断；返回类型 shadow 正确
+/* 正例：带 __call__ 的 class 值调用零诊断；返回类型 shadow 正确
    登记——var r 标注消费放行。指针形态 callee 不再派发（见下例）。 */
 TEST(SemaCheckTest, MagicCallSignatureChecksPass) {
   allocator_t *a = create_allocator(malloc, free);
@@ -3819,7 +3823,7 @@ TEST(SemaCheckTest, MagicCallSignatureChecksPass) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CC1 {\n"
+                           "class CC1 {\n"
                            "  v: i32;\n"
                            "  func __call__(self: *const CC1, a: i32)"
                            ": i32 {\n"
@@ -3838,9 +3842,9 @@ TEST(SemaCheckTest, MagicCallSignatureChecksPass) {
   delete_allocator(&a);
 }
 
-/* 指针形态 callee：严格适用 struct 本体 T，*CC1 不自动解引用派发。
+/* 指针形态 callee：严格适用 class 本体 T，指针不自动解引用派发。
    check 层对 PTR callee 返回 NULL 降级沉默（check_call_value 对
-   struct callee 非 FUNC 同样沉默）——check 零诊断放行，错误由
+   class callee 非 FUNC 同样沉默）——check 零诊断放行，错误由
    exec 运行期报出（见 ExecLiteralTest.MagicCallPointerCalleeDoesNotDispatch）。 */
 TEST(SemaCheckTest, MagicCallPointerCalleeStaysSilentAtCheck) {
   allocator_t *a = create_allocator(malloc, free);
@@ -3849,7 +3853,7 @@ TEST(SemaCheckTest, MagicCallPointerCalleeStaysSilentAtCheck) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CC2 {\n"
+                           "class CC2 {\n"
                            "  v: i32;\n"
                            "  func __call__(self: *const CC2, a: i32)"
                            ": i32 {\n"
@@ -3877,7 +3881,7 @@ TEST(SemaCheckTest, MagicCallTooFewArgumentsIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CA {\n"
+                           "class CA {\n"
                            "  v: i32;\n"
                            "  func __call__(self: *const CA, a: i32,"
                            " b: i32): void {\n"
@@ -3904,7 +3908,7 @@ TEST(SemaCheckTest, MagicCallTooManyArgumentsSingularIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CB {\n"
+                           "class CB {\n"
                            "  v: i32;\n"
                            "  func __call__(self: *const CB): void {\n"
                            "    return;\n"
@@ -3930,7 +3934,7 @@ TEST(SemaCheckTest, MagicCallArgumentTypeMismatchIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CM {\n"
+                           "class CM {\n"
                            "  v: i32;\n"
                            "  func __call__(self: *const CM, a: i32)"
                            ": void {\n"
@@ -3959,7 +3963,7 @@ TEST(SemaCheckTest, MagicCallConstReceiverSelfGapIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct KC {\n"
+                           "class KC {\n"
                            "  v: i32;\n"
                            "  func __call__(self: *KC): void {\n"
                            "    return;\n"
@@ -3977,16 +3981,16 @@ TEST(SemaCheckTest, MagicCallConstReceiverSelfGapIsReported) {
   delete_allocator(&a);
 }
 
-/* 无 __call__ 的 struct callee：降级 check_call_value 原路径，
+/* 无 __call__ 的 class callee：降级 check_call_value 原路径，
    非 FUNC 沉默（现状固化探针）。 */
-TEST(SemaCheckTest, MagicCallNoHookStructCalleeStaysSilent) {
+TEST(SemaCheckTest, MagicCallNoHookClassCalleeStaysSilent) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct NH {\n"
+                           "class NH {\n"
                            "  v: i32;\n"
                            "}\n"
                            "func main(y: NH): void {\n"
@@ -4010,7 +4014,7 @@ TEST(SemaCheckTest, MagicCallVoidReturnResultIsNotUsable) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct CV {\n"
+                           "class CV {\n"
                            "  v: i32;\n"
                            "  func __call__(self: *const CV, a: i32)"
                            ": void {\n"
@@ -4038,7 +4042,7 @@ TEST(SemaCheckTest, MagicCallReturnTypeFeedsVarInference) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct RC {\n"
+                           "class RC {\n"
                            "  v: i32;\n"
                            "  func __call__(self: *const RC, a: i32)"
                            ": i32 {\n"
@@ -4060,7 +4064,7 @@ TEST(SemaCheckTest, MagicCallReturnTypeFeedsVarInference) {
 
 /* ---------- #len 内建 + __len__ 魔法派发（批E，check_len_value） ---------- */
 
-/* 正例：slice/array/str 三内建形态 + struct 本体钩子形态均产
+/* 正例：slice/array/str 三内建形态 + class 本体钩子形态均产
    usize 影子——var 标注消费放行；*const self 形参由 safe_cast 吸收。
    指针形态 *T 不在正例内（不剥层派发，见负例）。 */
 TEST(SemaCheckTest, MagicLenSignatureChecksPass) {
@@ -4070,7 +4074,7 @@ TEST(SemaCheckTest, MagicLenSignatureChecksPass) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct WIN {\n"
+                           "class WIN {\n"
                            "  v: i32;\n"
                            "  func __len__(self: *const WIN): usize {\n"
                            "    return 4usize;\n"
@@ -4092,7 +4096,7 @@ TEST(SemaCheckTest, MagicLenSignatureChecksPass) {
   delete_allocator(&a);
 }
 
-/* 负例：#len(*WIN) 指针实参不剥层派发（严格适用 struct 本体 T），
+/* 负例：#len(*WIN) 指针实参不剥层派发（严格适用 class 本体 T），
    check 层按内建非法实参诊断——与 exec 运行期文案逐字一致。 */
 TEST(SemaCheckTest, MagicLenPointerArgumentIsReported) {
   allocator_t *a = create_allocator(malloc, free);
@@ -4101,7 +4105,7 @@ TEST(SemaCheckTest, MagicLenPointerArgumentIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct WINP {\n"
+                           "class WINP {\n"
                            "  v: i32;\n"
                            "  func __len__(self: *const WINP): usize {\n"
                            "    return 4usize;\n"
@@ -4132,7 +4136,7 @@ TEST(SemaCheckTest, MagicLenNonUsizeReturnIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct LB {\n"
+                           "class LB {\n"
                            "  v: i32;\n"
                            "  func __len__(self: *const LB): bool {\n"
                            "    return true;\n"
@@ -4160,7 +4164,7 @@ TEST(SemaCheckTest, MagicLenExtraParamIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct LP {\n"
+                           "class LP {\n"
                            "  v: i32;\n"
                            "  func __len__(self: *const LP, x: i32)"
                            ": usize {\n"
@@ -4189,7 +4193,7 @@ TEST(SemaCheckTest, MagicLenConstReceiverSelfGapIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct KWL {\n"
+                           "class KWL {\n"
                            "  v: i32;\n"
                            "  func __len__(self: *KWL): usize {\n"
                            "    return 4usize;\n"
@@ -5214,168 +5218,6 @@ TEST(SemaCheckTest, StructEmbedStructIsAllowed) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* ---- #421 前移：class 生效半边——magic/member 派发双宿主（§3.15）----
-   check 影子层的宿主判定从 STRUCT-only 放宽为 STRUCT|CLASS：
-   class 上的 __deref__ 链 / 二元运算符 / __slice__+__len__ / #len
-   均按钩子签名影子交验并推进类型。锚点断言与 struct 侧同构
-   （MagicDerefFallbackInfersPointeeTypes /
-   MagicBinaryFallbackInfersResultType / MagicSliceFallbackInfersSliceType /
-   MagicLenSignatureChecksPass 的 class 镜像）。 */
-
-/* class __deref__ 链：字段回退与 member_call 回退均走钩子返回类型
-   shadow 推进——零诊断，r/g 锚点回填 i32。 */
-TEST(SemaCheckTest, ClassMagicDerefFallbackInfersPointeeTypes) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "class Inner {\n"
-                           "  v: i32;\n"
-                           "  func get(self: *Inner): i32 {\n"
-                           "    return self.v;\n"
-                           "  }\n"
-                           "}\n"
-                           "class Outer {\n"
-                           "  p: *Inner;\n"
-                           "  func __deref__(self: *Outer): *Inner {\n"
-                           "    return self.p;\n"
-                           "  }\n"
-                           "}\n"
-                           "func main(o: Outer): void {\n"
-                           "  var r = o.v;\n"
-                           "  var g = o.get();\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
-  node_t *vars[2];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
-  ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
-      << "class fallback through '__deref__' must produce no diagnostics";
-  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
-  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
-  ASSERT_NE(r_type, nullptr);
-  EXPECT_STREQ(clux_type_get_name(r_type), "i32");
-  clux_type_t *g_type = sema_get_node_type(sema, vars[1]);
-  ASSERT_NE(g_type, nullptr);
-  EXPECT_STREQ(clux_type_get_name(g_type), "i32");
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* class 二元 __add__：check 影子层交验签名后产出 rtype shadow——
-   零诊断，r 锚点回填 i32。 */
-TEST(SemaCheckTest, ClassMagicBinaryFallbackInfersResultType) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "class CVA {\n"
-                           "  v: i32;\n"
-                           "  func __add__(self: *const CVA, "
-                           "rhs: *const CVA): i32 {\n"
-                           "    return self.v + rhs.v;\n"
-                           "  }\n"
-                           "}\n"
-                           "func main(x: CVA, y: CVA): void {\n"
-                           "  var r = x + y;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
-  node_t *vars[1];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
-  ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
-      << "class '__add__' fallback in shadow layer must produce no "
-         "diagnostics";
-  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
-  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
-  ASSERT_NE(r_type, nullptr);
-  EXPECT_STREQ(clux_type_get_name(r_type), "i32");
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* class __slice__ 切片回退：w[1:2] 走钩子返回类型 shadow，w[:] 兼测
-   缺省两端（hi 走 __len__ 影子求值）——r/q 锚点均回填 []i32。 */
-TEST(SemaCheckTest, ClassMagicSliceFallbackInfersSliceType) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "class CWS {\n"
-                           "  data: [3]i32;\n"
-                           "  func __slice__(self: *CWS, lo: usize, "
-                           "hi: usize): []i32 {\n"
-                           "    return self.data[lo:hi];\n"
-                           "  }\n"
-                           "  func __len__(self: *const CWS): usize {\n"
-                           "    return 2usize;\n"
-                           "  }\n"
-                           "}\n"
-                           "func main(w: CWS): void {\n"
-                           "  var r = w[1usize:2usize];\n"
-                           "  var q = w[:];\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
-  node_t *vars[2];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
-  ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
-      << "class slice fallback through '__slice__' must produce no "
-         "diagnostics";
-  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
-  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
-  ASSERT_NE(r_type, nullptr);
-  EXPECT_STREQ(clux_type_get_name(r_type), "[]i32");
-  clux_type_t *q_type = sema_get_node_type(sema, vars[1]);
-  ASSERT_NE(q_type, nullptr);
-  EXPECT_STREQ(clux_type_get_name(q_type), "[]i32")
-      << "class omitted endpoints must fill defaults via '__len__' shadow";
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* class __len__ + #len 内建：本体钩子形态产 usize 影子——var 标注
-   消费放行，零诊断。 */
-TEST(SemaCheckTest, ClassMagicLenChecksPass) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "class CWIN {\n"
-                           "  v: i32;\n"
-                           "  func __len__(self: *const CWIN): usize {\n"
-                           "    return 4usize;\n"
-                           "  }\n"
-                           "}\n"
-                           "func main(w: CWIN): void {\n"
-                           "  var n: usize = #len(w);\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
