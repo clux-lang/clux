@@ -18435,7 +18435,11 @@ TEST_F(ExecLiteralTest, MemberCallPassesPointerReceiverAsIs) {
   delete_node(&decl);
 }
 
-/* 场景: 裁决固化——魔法方法也是方法：__add__ 在 struct 方法表里可经
+/* #416 批 2 class 两阶段装表基建的前置声明（定义在魔测共享基建区）。 */
+static clux_value_t *
+exec_class_decl_of(clux_context_t *ctx, node_t *members, const char *name);
+
+/* 场景: 裁决固化——魔法方法也是方法：__add__ 在 class 方法表里可经
         指针接收者显式 member_call 调用（e1p.__add__(e2.&)，不走
         魔法自动派发链），指针接收者原样前置为首参
    预期: 返回 i32 42（self.v + rhs.v = 10 + 32） */
@@ -18495,8 +18499,9 @@ TEST_F(ExecLiteralTest, MagicHookExplicitCallOnPointerReceiver) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       body);
   struct_members_node_add_member(members, make_stmt_func_of(a, add_decl));
-  node_t *decl = make_struct_decl_of(a, "EPX", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  /* class 宿主（#416 批 2）：members 树直接交两阶段通道，decl 即成员树。 */
+  node_t *decl = members;
+  ASSERT_FALSE(clux_value_is_error(exec_class_decl_of(ctx, members, "EPX")));
 
   for (int idx = 0; idx < 2; idx++) {
     node_t *ctor = make_construct_of(
@@ -23470,7 +23475,7 @@ make_type_ptr_to(allocator_t *allocator, const char *name, bool constant) {
 }
 
 /* 合成 func name(self: self_type): ret_type { return ret_value; } 的
-   struct 方法成员（STMT_FUNC 包装，delete struct 声明根时一并释放）。 */
+   方法成员（STMT_FUNC 包装，delete 所在 members 成员树时一并释放）。 */
 static node_t *make_method_member_of(allocator_t *allocator,
                                      const char *name,
                                      node_t *self_type,
@@ -23495,18 +23500,135 @@ static node_t *make_method_member_of(allocator_t *allocator,
           make_return_body_of(allocator, ret_value)));
 }
 
+/* #416 批 2 宿主硬切共享基建：class 两阶段手工建类。members AST 与
+   struct 通道同构（FIELD 字段 + STMT_FUNC 方法成员），内部按
+   begin_class_type（字段壳+托管进 named_types）→ create_type_value（具名
+   define，方法签名可解析类名）→ exec_func_decl_value（匿名求值产方法
+   func 值，借用方法体 AST）→ install_class_tables（attrs=方法名+func
+   值，methods=名字名单）顺序装表——exec_stmt_class 语句通道只装字段壳
+   不装方法，带钩子宿主必须走此两阶段通道。members 树所有权留在调用方
+   （方法体 AST 被函数值借用，测试结束 delete_node 释放）。返回 define
+   的 type value（宿主 CLUX_TYPE_CLASS）；失败返回 error 值。 */
+#define MAGIC_CLASS_MEMBER_MAX 8
+static clux_value_t *
+exec_class_decl_of(clux_context_t *ctx, node_t *members, const char *name) {
+  allocator_t *allocator = clux_context_get_allocator(ctx);
+  size_t count = struct_members_node_get_member_count(members);
+  clux_struct_field_t fields[MAGIC_CLASS_MEMBER_MAX];
+  char *field_names[MAGIC_CLASS_MEMBER_MAX];
+  size_t field_filled = 0;
+  clux_struct_attr_t attrs[MAGIC_CLASS_MEMBER_MAX];
+  char *method_names[MAGIC_CLASS_MEMBER_MAX];
+  size_t method_filled = 0;
+  clux_value_t *fail = NULL;
+  /* pass 1：字段表——类型表达式经 exec_operand_type 求值（内建名与已
+     define 的类型名均可解析）。 */
+  for (size_t idx = 0; idx < count && !fail; idx++) {
+    node_t *member = struct_members_node_get_member(members, idx);
+    if (!member || node_get_kind(member) != CLUX_NODE_FIELD) {
+      continue;
+    }
+    node_t *name_node = field_node_get_name(member);
+    node_t *type_node = field_node_get_type(member);
+    if (!name_node || !type_node || field_filled == MAGIC_CLASS_MEMBER_MAX) {
+      fail = clux_context_create_error_message(ctx,
+                                               node_get_location(member),
+                                               "test class '%s' field overflow",
+                                               name);
+      break;
+    }
+    char *field_name = location_get(node_get_location(name_node), allocator);
+    clux_value_t *err = NULL;
+    clux_type_t *field_type = exec_operand_type(ctx, type_node, &err);
+    if (!field_type) {
+      fail = err;
+      allocator_free(allocator, (void **)&field_name);
+      break;
+    }
+    fields[field_filled].name = field_name;
+    fields[field_filled].type = field_type;
+    field_names[field_filled] = field_name;
+    field_filled++;
+  }
+  clux_type_t *type = NULL;
+  if (!fail) {
+    type = clux_context_begin_class_type(ctx, name, fields, field_filled);
+    if (!type) {
+      fail = clux_context_create_error_message(
+          ctx, NULL, "test class '%s' field collection failed", name);
+    }
+  }
+  for (size_t idx = 0; idx < field_filled; idx++) {
+    allocator_free(allocator, (void **)&field_names[idx]);
+  }
+  clux_value_t *bound = NULL;
+  if (!fail) {
+    bound = clux_context_create_type_value(ctx, type, name, NULL);
+    if (!bound || clux_value_is_error(bound)) {
+      fail = bound;
+      bound = NULL;
+    }
+  }
+  /* pass 2：方法成员匿名产值——类名已 define，钩子签名可回引类名
+     （*T / *const T 指针形态同理）。 */
+  for (size_t idx = 0; idx < count && !fail; idx++) {
+    node_t *member = struct_members_node_get_member(members, idx);
+    if (!member || node_get_kind(member) != CLUX_NODE_STMT_FUNC) {
+      continue;
+    }
+    node_t *func_decl = stmt_func_node_get_func_decl(member);
+    node_t *name_node = func_decl ? func_decl_node_get_name(func_decl) : NULL;
+    if (!name_node || method_filled == MAGIC_CLASS_MEMBER_MAX) {
+      fail =
+          clux_context_create_error_message(ctx,
+                                            node_get_location(member),
+                                            "test class '%s' method overflow",
+                                            name);
+      break;
+    }
+    char *method_name = location_get(node_get_location(name_node), allocator);
+    clux_value_t *func = exec_func_decl_value(ctx, func_decl);
+    if (!func || clux_value_is_error(func)) {
+      fail = func ? func
+                  : clux_context_create_error_message(
+                        ctx,
+                        node_get_location(member),
+                        "test class '%s' method '%s' evaluation failed",
+                        name,
+                        method_name);
+      allocator_free(allocator, (void **)&method_name);
+      break;
+    }
+    attrs[method_filled].name = method_name;
+    attrs[method_filled].value = func;
+    method_names[method_filled] = method_name;
+    method_filled++;
+  }
+  if (!fail &&
+      !clux_context_install_class_tables(
+          ctx, type, attrs, method_filled, method_names, method_filled)) {
+    fail = clux_context_create_error_message(
+        ctx, NULL, "test class '%s' table installation failed", name);
+  }
+  for (size_t idx = 0; idx < method_filled; idx++) {
+    allocator_free(allocator, (void **)&method_names[idx]);
+  }
+  if (fail) {
+    return fail;
+  }
+  return bound;
+}
+
 /* 安装 Inner{<ifield>: i32; get(self: *Inner): i32} / Outer{[v: i32;]
-   p: *Inner; [hook(self: *Outer | *const Outer): *Inner]} 双 struct 并构造
+   p: *Inner; [hook(self: *Outer | *const Outer): *Inner]} 双 class 并构造
    声明 <ibind> = .Inner{.<ifield> = 7} 与
    <obind> = .Outer{[.v = 99] [.p = <ibind>.&]}。
    hook_name 为 NULL 时不装钩子；const_self 决定钩子 self 形参是否为
    *const Outer；own_v 决定 Outer 是否自带 v 字段（直接成员优先测试）。
-   同一 ctx 安装多对时 <ifield> 已统一为 "v"：引擎判等内置 coinduction
-   环检测（假设对栈，type.c），两个同形且方法同名的 struct（签名经
-   *self 指回自身）判等经回边假设终止，历史规避（字段名互异使比较
-   在 fields 段先行终止）已放开。
-   两个 struct 声明结点经 decls 返还调用方（方法体 AST 被函数值借用，
-   测试结束方可 delete）。 */
+   同一 ctx 安装多对时 <ifield> 已统一为 "v"（历史遗留：class 是类型
+   身份制判等，不再依赖 struct 结构判等的 coinduction 终止）。
+   两个 class 的成员树结点经 decls 返还调用方（方法体 AST 被函数值
+   借用，测试结束方可 delete）。 */
 static void magic_install_pair(clux_context_t *ctx,
                                allocator_t *allocator,
                                const char *inner,
@@ -23539,8 +23661,8 @@ static void magic_install_pair(clux_context_t *ctx,
                          make_static_node_of(allocator,
                                              CLUX_NODE_LITERAL_IDENTIFIER,
                                              ifield))));
-  decls[0] = make_struct_decl_of(allocator, inner, NULL, inner_members);
-  clux_value_t *inner_type = exec_expr_struct_decl(ctx, decls[0]);
+  decls[0] = inner_members;
+  clux_value_t *inner_type = exec_class_decl_of(ctx, inner_members, inner);
   ASSERT_NE(inner_type, nullptr);
   ASSERT_FALSE(clux_value_is_error(inner_type)) << error_message_of(inner_type);
 
@@ -23576,8 +23698,8 @@ static void magic_install_pair(clux_context_t *ctx,
                 make_static_node_of(
                     allocator, CLUX_NODE_LITERAL_IDENTIFIER, "p"))));
   }
-  decls[1] = make_struct_decl_of(allocator, outer, NULL, outer_members);
-  clux_value_t *outer_type = exec_expr_struct_decl(ctx, decls[1]);
+  decls[1] = outer_members;
+  clux_value_t *outer_type = exec_class_decl_of(ctx, outer_members, outer);
   ASSERT_NE(outer_type, nullptr);
   ASSERT_FALSE(clux_value_is_error(outer_type)) << error_message_of(outer_type);
 
@@ -23784,8 +23906,8 @@ TEST_F(ExecLiteralTest, MagicDerefConstMatrixDegradesAndEnforces) {
   delete_node(&pair_decl_w[1]);
 }
 
-/* 场景: o.*——struct 接收者引擎无 deref 槽位，回退 __deref__ 一步钩子；
-        钩子返回 *Inner 由引擎补 deref 产 base 视图；无钩子 struct
+/* 场景: o.*——class 接收者引擎无 deref 槽位，回退 __deref__ 一步钩子；
+        钩子返回 *Inner 由引擎补 deref 产 base 视图；无钩子 class
         保留引擎 deref 语义化错误
    预期: o.* 产 Inner 视图（类型名命中）；o.*.v 链式读回 7；无钩子时
          "type 'PD4' does not support operator '*'" */
@@ -23802,7 +23924,7 @@ TEST_F(ExecLiteralTest, MagicDerefPostfixInvokesHookAndEngineDerefsResult) {
   clux_value_t *base = exec_expr_binary(ctx, deref);
   ASSERT_NE(base, nullptr);
   ASSERT_FALSE(clux_value_is_error(base)) << error_message_of(base);
-  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(base)), CLUX_TYPE_STRUCT);
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(base)), CLUX_TYPE_CLASS);
   EXPECT_STREQ(clux_type_get_name(clux_type_unwrap(clux_value_get_type(base))),
                "IN4");
 
@@ -23819,7 +23941,7 @@ TEST_F(ExecLiteralTest, MagicDerefPostfixInvokesHookAndEngineDerefsResult) {
   ASSERT_FALSE(clux_value_is_error(value)) << error_message_of(value);
   EXPECT_EQ(read_i32(value), 7);
 
-  /* 无钩子 struct：.* 保留引擎 deref 原错误。 */
+  /* 无钩子 class：.* 保留引擎 deref 原错误。 */
   node_t *plain_members = create_struct_members_node(a);
   struct_members_node_add_member(
       plain_members,
@@ -23827,8 +23949,9 @@ TEST_F(ExecLiteralTest, MagicDerefPostfixInvokesHookAndEngineDerefsResult) {
           a,
           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x"),
           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
-  node_t *plain_decl = make_struct_decl_of(a, "PD4", NULL, plain_members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, plain_decl)));
+  node_t *plain_decl = plain_members;
+  ASSERT_FALSE(
+      clux_value_is_error(exec_class_decl_of(ctx, plain_members, "PD4")));
   node_t *plain_ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "PD4"));
   construct_node_add_elem(
@@ -23851,7 +23974,7 @@ TEST_F(ExecLiteralTest, MagicDerefPostfixInvokesHookAndEngineDerefsResult) {
   EXPECT_STREQ(error_message_of(plain_result),
                "type 'PD4' does not support operator '*'");
 
-  /* 非 struct 接收者（i32 字面量）不归 magic 通道：.* 保留引擎 deref
+  /* 非 class 接收者（i32 字面量）不归 magic 通道：.* 保留引擎 deref
      原错误，magic 回退链不介入。 */
   node_t *num_deref =
       make_binary_of(a,
@@ -23891,8 +24014,8 @@ TEST_F(ExecLiteralTest, MagicDerefChainDepthLimitReportsError) {
           make_type_ptr_to(a, "LOOP5", false),
           make_type_ptr_to(a, "LOOP5", false),
           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "self")));
-  node_t *decl = make_struct_decl_of(a, "LOOP5", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  node_t *decl = members;
+  ASSERT_FALSE(clux_value_is_error(exec_class_decl_of(ctx, members, "LOOP5")));
 
   node_t *ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "LOOP5"));
@@ -23920,7 +24043,7 @@ TEST_F(ExecLiteralTest, MagicDerefChainDepthLimitReportsError) {
 
 /* 场景: set_magic_deref_depth(ctx, 0) 禁用整条展开——字段/方法/.* 三路
         均链断，保留各入口的原语义化错误
-   预期: o.v → "struct 'OU6' has no field 'v'"；o.get() → "type 'OU6'
+   预期: o.v → "class 'OU6' has no field 'v'"；o.get() → "type 'OU6'
          has no method 'get'"；o.* → "type 'OU6' does not support
          operator '*'"；恢复 8 后回退重新生效 */
 TEST_F(ExecLiteralTest, MagicDerefDepthZeroDisablesFallback) {
@@ -23937,7 +24060,7 @@ TEST_F(ExecLiteralTest, MagicDerefDepthZeroDisablesFallback) {
   clux_value_t *field_result = exec_expr_binary(ctx, field);
   ASSERT_NE(field_result, nullptr);
   EXPECT_TRUE(clux_value_is_error(field_result));
-  EXPECT_STREQ(error_message_of(field_result), "struct 'OU6' has no field 'v'");
+  EXPECT_STREQ(error_message_of(field_result), "class 'OU6' has no field 'v'");
 
   node_t *call = make_call_of(
       a,
@@ -24015,7 +24138,7 @@ TEST_F(ExecLiteralTest, MagicDerefDirectMemberShadowsChain) {
 
 /* 场景: 双钩子皆缺（Plain Outer 无 __deref__/__const_deref__）——链断，
         三路入口均保留原错误
-   预期: p.zzz → "struct 'OU8' has no field 'zzz'"；p.get() → "type
+   预期: p.zzz → "class 'OU8' has no field 'zzz'"；p.get() → "type
          'OU8' has no method 'get'"（Inner.get 不可达） */
 TEST_F(ExecLiteralTest, MagicDerefNoHooksKeepsOriginalError) {
   node_t *decls[2];
@@ -24031,7 +24154,7 @@ TEST_F(ExecLiteralTest, MagicDerefNoHooksKeepsOriginalError) {
   ASSERT_NE(field_result, nullptr);
   EXPECT_TRUE(clux_value_is_error(field_result));
   EXPECT_STREQ(error_message_of(field_result),
-               "struct 'OU8' has no field 'zzz'");
+               "class 'OU8' has no field 'zzz'");
 
   node_t *call = make_call_of(
       a,
@@ -24073,7 +24196,7 @@ TEST_F(ExecLiteralTest, MagicDerefNoHooksKeepsOriginalError) {
   ASSERT_NE(const_result, nullptr);
   EXPECT_TRUE(clux_value_is_error(const_result));
   EXPECT_STREQ(error_message_of(const_result),
-               "struct 'OU8' has no field 'zzz'");
+               "class 'OU8' has no field 'zzz'");
 
   delete_node(&const_field);
   delete_node(&call);
@@ -24150,7 +24273,7 @@ static node_t *make_index_hook_member_of(allocator_t *allocator,
 /* 安装 <Type>{data: [3]i32; [<hook>]} 并构造绑定
         <bind> = .<Type>{.data = .[3]i32{10, 11, 12}}。
    hook_name 为 NULL 不装钩子（链断保留原下标错误测试）；
-   const_self / ret_const 传入钩子合成。struct 声明结点经 decl_out 返还
+   const_self / ret_const 传入钩子合成。members 成员树经 decl_out 返还
    调用方（方法体 AST 被函数值借用，测试结束方可 delete）。 */
 static void magic_index_install(clux_context_t *ctx,
                                 allocator_t *allocator,
@@ -24173,8 +24296,10 @@ static void magic_index_install(clux_context_t *ctx,
         make_index_hook_member_of(
             allocator, hook_name, type, const_self, ret_const));
   }
-  *decl_out = make_struct_decl_of(allocator, type, NULL, members);
-  clux_value_t *type_value = exec_expr_struct_decl(ctx, *decl_out);
+  /* class 宿主（#416 批 2）：members 树直接交两阶段通道（字段壳+方法装
+     表），decls 语义为成员树结点。 */
+  *decl_out = members;
+  clux_value_t *type_value = exec_class_decl_of(ctx, members, type);
   ASSERT_NE(type_value, nullptr);
   ASSERT_FALSE(clux_value_is_error(type_value)) << error_message_of(type_value);
 
@@ -24404,7 +24529,7 @@ TEST_F(ExecLiteralTest, MagicIndexArgumentMismatchPropagatesInvokeError) {
   delete_node(&decl);
 }
 
-/* 场景: 双钩子皆缺（Plain struct 无 __index__/__const_index__）——一次性
+/* 场景: 双钩子皆缺（Plain class 无 __index__/__const_index__）——一次性
         派发链断，保留引擎原下标错误（不是硬错误）
    预期: 报 "type 'WI6' does not support indexing" */
 TEST_F(ExecLiteralTest, MagicIndexNoHooksKeepsOriginalIndexError) {
@@ -24436,9 +24561,9 @@ TEST_F(ExecLiteralTest, MagicIndexNoHooksKeepsOriginalIndexError) {
   delete_node(&decl);
 }
 
-/* 场景: 内建语义优先——元素为带 __index__ 钩子 struct 的 [2]WI7 数组与
+/* 场景: 内建语义优先——元素为带 __index__ 钩子 class 的 [2]WI7 数组与
         []WI7 切片，下标仍走引擎数组/切片原通道，魔法方法不劫持
-   预期: 数组/切片下标均产 WI7 struct 元素视图（而非钩子的 i32 结果） */
+   预期: 数组/切片下标均产 WI7 class 元素视图（而非钩子的 i32 结果） */
 TEST_F(ExecLiteralTest, MagicIndexBuiltinArrayAndSliceAreUnaffected) {
   node_t *decl = nullptr;
   magic_index_install(ctx, a, "WI7", "wi7", "__index__", false, false, &decl);
@@ -24459,7 +24584,7 @@ TEST_F(ExecLiteralTest, MagicIndexBuiltinArrayAndSliceAreUnaffected) {
   ASSERT_NE(arr_elem, nullptr);
   ASSERT_FALSE(clux_value_is_error(arr_elem)) << error_message_of(arr_elem);
   EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(arr_elem)),
-            CLUX_TYPE_STRUCT)
+            CLUX_TYPE_CLASS)
       << "array subscript must keep the builtin element view";
   EXPECT_STREQ(
       clux_type_get_name(clux_type_unwrap(clux_value_get_type(arr_elem))),
@@ -24478,7 +24603,7 @@ TEST_F(ExecLiteralTest, MagicIndexBuiltinArrayAndSliceAreUnaffected) {
   ASSERT_NE(slice_elem, nullptr);
   ASSERT_FALSE(clux_value_is_error(slice_elem)) << error_message_of(slice_elem);
   EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(slice_elem)),
-            CLUX_TYPE_STRUCT)
+            CLUX_TYPE_CLASS)
       << "slice subscript must keep the builtin element view";
   EXPECT_STREQ(
       clux_type_get_name(clux_type_unwrap(clux_value_get_type(slice_elem))),
@@ -24489,7 +24614,7 @@ TEST_F(ExecLiteralTest, MagicIndexBuiltinArrayAndSliceAreUnaffected) {
   delete_node(&decl);
 }
 
-/* 场景: R 为带 __deref__ 的 struct——复用 exec_magic_deref_once 一步钩子
+/* 场景: R 为带 __deref__ 的 class——复用 exec_magic_deref_once 一步钩子
         产视图：w[0] → __index__ 返回 Box 值 → Box.__deref__ 返回 *i32 →
         引擎 deref 产 i32 视图（读 + 写穿）
    预期: w[0] 读回 5（bi8 初值）；写 6 后读回 6 */
@@ -24518,8 +24643,9 @@ TEST_F(ExecLiteralTest, MagicIndexStructReturnDerefsViaDerefHook) {
               make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "self"),
               make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
               make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "p"))));
-  node_t *box_decl = make_struct_decl_of(a, "BOX8", NULL, box_members);
-  clux_value_t *box_type = exec_expr_struct_decl(ctx, box_decl);
+  /* class 宿主（#416 批 2）：members 树直接交两阶段通道，decl 即成员树。 */
+  node_t *box_decl = box_members;
+  clux_value_t *box_type = exec_class_decl_of(ctx, box_members, "BOX8");
   ASSERT_NE(box_type, nullptr);
   ASSERT_FALSE(clux_value_is_error(box_type)) << error_message_of(box_type);
 
@@ -24564,8 +24690,9 @@ TEST_F(ExecLiteralTest, MagicIndexStructReturnDerefsViaDerefHook) {
                       make_static_node_of(a, CLUX_NODE_SYMBOL, "."),
                       make_static_node_of(
                           a, CLUX_NODE_LITERAL_IDENTIFIER, "box"))))));
-  node_t *wo_decl = make_struct_decl_of(a, "WO8", NULL, wo_members);
-  clux_value_t *wo_type = exec_expr_struct_decl(ctx, wo_decl);
+  /* class 宿主（#416 批 2）：members 树直接交两阶段通道，decl 即成员树。 */
+  node_t *wo_decl = wo_members;
+  clux_value_t *wo_type = exec_class_decl_of(ctx, wo_members, "WO8");
   ASSERT_NE(wo_type, nullptr);
   ASSERT_FALSE(clux_value_is_error(wo_type)) << error_message_of(wo_type);
 
@@ -24716,7 +24843,7 @@ static node_t *make_len_hook_member_of(allocator_t *allocator,
    slice_hook 为 NULL 不装切片钩子（链断保留原切片错误测试）；
    const_self 控制 slice_hook 的 self 形参限定（__const_slice__ 取
    true）；len_text 为 NULL 不装 __len__（省略上界报错测试）。
-   struct 声明结点经 decl_out 返还调用方（方法体 AST 被函数值借用，
+   members 成员树经 decl_out 返还调用方（方法体 AST 被函数值借用，
    测试结束方可 delete）。 */
 static void magic_slice_install(clux_context_t *ctx,
                                 allocator_t *allocator,
@@ -24742,8 +24869,10 @@ static void magic_slice_install(clux_context_t *ctx,
     struct_members_node_add_member(
         members, make_len_hook_member_of(allocator, type, len_text));
   }
-  *decl_out = make_struct_decl_of(allocator, type, NULL, members);
-  clux_value_t *type_value = exec_expr_struct_decl(ctx, *decl_out);
+  /* class 宿主（#416 批 2）：members 树直接交两阶段通道（字段壳+方法装
+     表），decls 语义为成员树结点。 */
+  *decl_out = members;
+  clux_value_t *type_value = exec_class_decl_of(ctx, members, type);
   ASSERT_NE(type_value, nullptr);
   ASSERT_FALSE(clux_value_is_error(type_value)) << error_message_of(type_value);
 
@@ -25022,7 +25151,7 @@ TEST_F(ExecLiteralTest, MagicSliceArgumentMismatchPropagatesInvokeError) {
   delete_node(&decl);
 }
 
-/* 场景: 双钩子皆缺（Plain struct 无 __slice__/__const_slice__）——一次性
+/* 场景: 双钩子皆缺（Plain class 无 __slice__/__const_slice__）——一次性
         派发链断，保留引擎原切片错误（不是硬错误）
    预期: ws7[0:1] 与 const 视图 ws7c[0:1] 均报 "type 'WS7' does not
          support slicing" */
@@ -25058,10 +25187,11 @@ TEST_F(ExecLiteralTest, MagicSliceNoHooksKeepsOriginalSliceError) {
   delete_node(&decl);
 }
 
-/* 场景: 内建语义优先——元素为带 __slice__ 钩子 struct 的 [2]WS8 数组，
-        切片仍走引擎数组原通道（魔法方法只接管 struct base，非 struct
-        base 不派发）
-   预期: ws8_arr[0:1] 产 []WS8 切片：len 1，元素类型为 struct WS8 */
+/* 场景: 内建语义优先——元素为带 __slice__ 钩子 class 的 [2]WS8 数组，
+        切片仍走引擎数组原通道（魔法方法只接管 class 宿主值本体，数组/
+        切片等复合 base 不派发）
+   预期: ws8_arr[0:1] 产 []WS8 切片：len 1，元素类型为 class WS8
+   （用例名保留 HookedStruct 历史拼写，#416 批 2 宿主已切 class） */
 TEST_F(ExecLiteralTest, MagicSliceBuiltinArrayOfHookedStructUnaffected) {
   node_t *decl = nullptr;
   magic_slice_install(ctx, a, "WS8", "ws8", "__slice__", false, NULL, &decl);
@@ -25088,7 +25218,7 @@ TEST_F(ExecLiteralTest, MagicSliceBuiltinArrayOfHookedStructUnaffected) {
       ctx, view, clux_context_create_usize(ctx, 0, NULL, NULL), NULL);
   ASSERT_NE(elem, nullptr);
   ASSERT_FALSE(clux_value_is_error(elem)) << error_message_of(elem);
-  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(elem)), CLUX_TYPE_STRUCT)
+  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(elem)), CLUX_TYPE_CLASS)
       << "array slicing must keep the builtin element view";
   EXPECT_STREQ(clux_type_get_name(clux_type_unwrap(clux_value_get_type(elem))),
                "WS8");
@@ -25174,9 +25304,9 @@ static node_t *make_prefix_hook_member_of(allocator_t *allocator,
           make_return_body_of(allocator, ret_value)));
 }
 
-/* 安装 <Type>{members}（members 含全部字段与钩子成员，所有权移交 decl）
-   并构造绑定 <bind> = .<Type>{.v = <v_text> [; extra]}（bind/extra 为
-   NULL 时跳过该绑定）。struct 声明结点经 decl_out 返还调用方（方法体
+/* 安装 class <Type>{members}（members 含全部字段与钩子成员，所有权移交
+   decl）并构造绑定 <bind> = .<Type>{.v = <v_text> [; extra]}（bind/extra
+   为 NULL 时跳过该绑定）。members 成员树经 decl_out 返还调用方（方法体
    AST 被函数值借用，测试结束方可 delete）。 */
 static void magic_op_install(clux_context_t *ctx,
                              allocator_t *allocator,
@@ -25189,8 +25319,10 @@ static void magic_op_install(clux_context_t *ctx,
                              const char *vb_text,
                              node_t *extra_b,
                              node_t **decl_out) {
-  *decl_out = make_struct_decl_of(allocator, type, NULL, members);
-  clux_value_t *type_value = exec_expr_struct_decl(ctx, *decl_out);
+  /* class 宿主（#416 批 2）：members 树直接交两阶段通道（字段壳+方法装
+     表），decls 语义为成员树结点。 */
+  *decl_out = members;
+  clux_value_t *type_value = exec_class_decl_of(ctx, members, type);
   ASSERT_NE(type_value, nullptr);
   ASSERT_FALSE(clux_value_is_error(type_value)) << error_message_of(type_value);
 
@@ -25223,7 +25355,7 @@ static void magic_op_install(clux_context_t *ctx,
   }
 }
 
-/* 场景: __add__ 基本派发——mb1a + mb1b 引擎无 struct ADD 槽位，回退
+/* 场景: __add__ 基本派发——mb1a + mb1b 引擎无 class ADD 槽位，回退
         MB1::__add__(mb1a.&, mb1b.&)，钩子体 self.v + rhs.v 交内建 i32 ADD
    预期: 结果 i32 42（10 + 32），证明 self/rhs 双取址与 *const 吸收 */
 TEST_F(ExecLiteralTest, MagicBinaryAddFallsBackToHook) {
@@ -25265,7 +25397,7 @@ TEST_F(ExecLiteralTest, MagicBinaryAddFallsBackToHook) {
   delete_node(&decl);
 }
 
-/* 场景: 比较族 __lt__ 派发——struct 无内建 LT 槽位，回退钩子产 bool；
+/* 场景: 比较族 __lt__ 派发——class 无内建 LT 槽位，回退钩子产 bool；
         正反两向对照
    预期: mb2a(1) < mb2b(2) 为 true；mb2b < mb2a 为 false，类型均 bool */
 TEST_F(ExecLiteralTest, MagicBinaryLtComparesThroughHook) {
@@ -25319,7 +25451,7 @@ TEST_F(ExecLiteralTest, MagicBinaryLtComparesThroughHook) {
   delete_node(&decl);
 }
 
-/* 场景: __eq__ 服务 == 与 !=——struct 内建 eq 槽位逐字段比较，enum 字段
+/* 场景: __eq__ 服务 == 与 !=——class 内建 eq 槽位逐字段比较，enum 字段
         （EQE 无 eq vtable）使内建失败回退 __eq__ 钩子；!= 对钩子 bool
         结果经引擎逻辑非槽位取反
    预期: mb3a == mb3b（v 相等）为 true；mb3a != mb3b 为 false（取反值），
@@ -25397,7 +25529,7 @@ TEST_F(ExecLiteralTest, MagicBinaryEqServesEqAndNe) {
   ASSERT_NE(eq, nullptr);
   ASSERT_FALSE(clux_value_is_error(eq)) << error_message_of(eq);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(eq)), CLUX_TYPE_BOOL);
-  EXPECT_TRUE(read_bool(eq)) << "builtin struct-eq must fail on the enum field"
+  EXPECT_TRUE(read_bool(eq)) << "builtin class-eq must fail on the enum field"
                              << " and fall back to '__eq__'";
 
   node_t *ne_node = make_binary_of(
@@ -25456,8 +25588,8 @@ TEST_F(ExecLiteralTest, MagicCompareHookMustReturnBool) {
   delete_node(&decl);
 }
 
-/* 场景: 链断契约——struct 无 __add__ 钩子时回退链断，保留引擎原运算
-        错误；同款无 __eq__ 钩子的纯 i32 字段 struct `==` 走内建逐字段
+/* 场景: 链断契约——class 无 __add__ 钩子时回退链断，保留引擎原运算
+        错误；同款无 __eq__ 钩子的纯 i32 字段 class `==` 走内建逐字段
         比较成功（内建语义永远优先，无需钩子）
    预期: mb5a + mb5b 报 "type 'MB5' does not support operator '+'"；
          mb5a == mb5b 内建产 true */
@@ -25494,14 +25626,14 @@ TEST_F(ExecLiteralTest, MagicBinaryNoHookKeepsOriginalOperatorError) {
   ASSERT_FALSE(clux_value_is_error(eq_result)) << error_message_of(eq_result);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(eq_result)), CLUX_TYPE_BOOL);
   EXPECT_TRUE(read_bool(eq_result))
-      << "builtin fieldwise struct-eq must answer without any hook";
+      << "builtin fieldwise class-eq must answer without any hook";
 
   delete_node(&eq);
   delete_node(&add);
   delete_node(&decl);
 }
 
-/* 场景: 内建优先——i32 二元运算不经魔法通道；无槽位的非 struct 左操作数
+/* 场景: 内建优先——i32 二元运算不经魔法通道；无槽位的非 class 左操作数
         （f64 无位运算）回退链不介入，保留引擎原错误
    预期: 3 + 4 产 i32 7；2.5f64 & 3.0f64 报 "type 'f64' does not support
          operator '&'" */
@@ -25752,7 +25884,7 @@ TEST_F(ExecLiteralTest, MagicPrefixNegBnotNotDispatchHooks) {
   delete_node(&decl);
 }
 
-/* 场景: 前缀链断——struct 无 __neg__ 时 -a 保留引擎原错误；一元 + 无
+/* 场景: 前缀链断——class 无 __neg__ 时 -a 保留引擎原错误；一元 + 无
         钩子映射（不派发），+a 同样保留引擎原错误
    预期: -mp2a 报 "type 'MP2' does not support operator '-'"；+mp2a 报
          "type 'MP2' does not support operator '+'" */
@@ -25837,7 +25969,7 @@ TEST_F(ExecLiteralTest, MagicPrefixNotMustReturnBool) {
 /* ---- __assign__ 赋值魔法方法（exec/magic.c 尾部 + expr.c 纯 "="
         回退接入，白皮书 §3.15.2 L483）：a = b ⇒ T::__assign__(a.&, b.&)
         ——void 钩子定义赋值语义（跳过通用 memcpy）、成功后清 TDZ 并产
-        target；const 目标/非 struct/无钩子链断走原 safe_cast + memcpy
+        target；const 目标/非 class/无钩子链断走原 safe_cast + memcpy
         通道；复合赋值与初始化不经此处 ---- */
 
 /* 合成赋值钩子方法成员（void 单钩子，self 恒 *T）：
@@ -25944,7 +26076,7 @@ TEST_F(ExecLiteralTest, MagicAssignFallsBackToHook) {
   delete_node(&decl);
 }
 
-/* 场景: TDZ 首赋值经钩子——ma2a 为 TDZ struct 目标，纯 "=" 派发
+/* 场景: TDZ 首赋值经钩子——ma2a 为 TDZ class 目标，纯 "=" 派发
         __assign__ 成功后清除 TDZ
    预期: 赋值产 target 本身；TDZ 清除；钩子副作用可见（gsn2 == 1032）；
          随后 exec_operand 可正常消费 ma2a（不报 before initialization） */
@@ -25995,7 +26127,7 @@ TEST_F(ExecLiteralTest, MagicAssignClearsTdzAfterHookDispatch) {
   delete_node(&decl);
 }
 
-/* 场景: 链断回退原通道——无钩子普通 struct 与内建 i32 的纯 "=" 均
+/* 场景: 链断回退原通道——无钩子普通 class 与内建 i32 的纯 "=" 均
         不经魔法派发
    预期: mo_a = mo_b 走 safe_cast + memcpy，v 读回 32 且产 target；
          i32 目标赋值照常覆写为 7 */
@@ -26024,7 +26156,7 @@ TEST_F(ExecLiteralTest, MagicAssignNoHookKeepsMemcpyPath) {
   ASSERT_NE(field, nullptr);
   ASSERT_FALSE(clux_value_is_error(field)) << error_message_of(field);
   EXPECT_EQ(read_i32(field), 32)
-      << "hookless struct assign must take the plain memcpy path";
+      << "hookless class assign must take the plain memcpy path";
   delete_node(&read);
   delete_node(&node);
   delete_node(&decl);
@@ -26040,12 +26172,14 @@ TEST_F(ExecLiteralTest, MagicAssignNoHookKeepsMemcpyPath) {
   delete_node(&num_node);
 }
 
-/* 场景: const struct 目标不派发——const 视图共享实例内存，纯 "=" 不走
-        __assign__ 钩子，写保护不被钩子层撕毁；MC → const MC 鸭子 cast
-        合法通过（engine meta 解包修复后），拒绝由 context_assign 的
-        静态 const 检查兜底
-   预期: mca_c = mcb 报 "cannot assign to a value of type 'const MC'"；
-         钩子副作用未发生（gsn4 保持 0）；底层实例 v 保持 7 */
+/* 场景: const class 目标不派发——const 视图共享实例内存，纯 "=" 不走
+        __assign__ 钩子，写保护不被钩子层撕毁；MC → const MC 限定视图
+        构造合法通过（engine meta 解包修复后）
+   预期: mca_c = mcb 报 "type 'MC' cannot be safely cast to 'const MC'"
+         （#412 class 严格相等语义翻转：宿主 struct 时 memcpy 兜底走
+         鸭子 cast 放行 MC→const MC，拒绝由 context_assign 静态 const
+         检查兜底；宿主 class 后 cast 先行拒绝，写保护经 safe_cast 通道
+         生效）；钩子副作用未发生（gsn4 保持 0）；底层实例 v 保持 7 */
 TEST_F(ExecLiteralTest, MagicAssignConstTargetKeepsOriginalError) {
   clux_value_t *gsn4 = clux_context_create_i32(ctx, 0, "gsn4", NULL);
   ASSERT_NE(gsn4, nullptr);
@@ -26086,11 +26220,11 @@ TEST_F(ExecLiteralTest, MagicAssignConstTargetKeepsOriginalError) {
   clux_value_t *result = exec_expr_assign(ctx, node);
   ASSERT_NE(result, nullptr);
   EXPECT_TRUE(clux_value_is_error(result));
-  /* engine 修复后 MC→const MC 鸭子 cast 合法通过（字段表一致），真正的
-     拒绝来自 context_assign 的静态 const 检查——语义化文案取代修复前
-     误报的 "cannot safely cast"（struct meta 越界读 garbage 的症状）。 */
+  /* #412 翻转点：宿主 struct 时 memcpy 兜底的鸭子 cast 放行 MC→const MC，
+     拒绝文案来自 context_assign 静态 const 检查；宿主 class 后严格相等使
+     safe_cast 先行拒绝——错误更早暴露，const 写保护语义不变。 */
   EXPECT_STREQ(error_message_of(result),
-               "cannot assign to a value of type 'const MC'")
+               "type 'MC' cannot be safely cast to 'const MC'")
       << "actual: " << error_message_of(result);
   EXPECT_EQ(read_i32(gsn4), 0)
       << "the hook must not run for a const target (write protection stays)";
@@ -26143,7 +26277,7 @@ TEST_F(ExecLiteralTest, MagicAssignHookMustReturnVoid) {
 
 /* 场景: rhs 指针协议——钩子形参 *const i32：右值为 i32 字面量时经
         clux_context_ref 取址派发；右值已是 *i32 指针（t8.&）时原样
-        透传不再取址；同型 struct 值 rhs 与钩子形参不匹配（safe_cast
+        透传不再取址；同型 class 值 rhs 与钩子形参不匹配（safe_cast
         拒绝）报错
    预期: 前两路钩子派发且成功（gsn6 依次 10、4——取址/透传协议成立；
          NULL 是帧出口 void 协议产物，按成功处理不回退通用通道）；
@@ -26359,7 +26493,7 @@ TEST_F(ExecLiteralTest, MagicAssignShadowInvokeVoidShadowFails) {
 }
 
 /* 场景: type-value 作赋值 rhs（x = Alias）的运行期行为
-   预期: safe_cast 拒绝 'type' 类型到数值/struct 目标——运行期有防御，
+   预期: safe_cast 拒绝 'type' 类型到数值/class 目标——运行期有防御，
    check 层的零诊断静默（opaque 链断，MagicAssignOpaqueRhsValue 已固化）
    不是穿透性缺口 */
 TEST_F(ExecLiteralTest, AssignTypeValueAsRhsIsRejectedBySafeCast) {
@@ -26381,13 +26515,13 @@ TEST_F(ExecLiteralTest, AssignTypeValueAsRhsIsRejectedBySafeCast) {
 
 /* ---- __call__ 调用魔法方法（exec/magic.c 尾部 + call.c EXPR_CALL
         分流，白皮书 §3.15.2）：x(args) 在被调用者类型（qualifier unwrap
-        后）为带 __call__ 的 struct 时派发 T::__call__(x.&, args...)——
+        后）为带 __call__ 的 class 时派发 T::__call__(x.&, args...)——
         单钩子（无 const 对偶），const 语义由 self 形参 safe_cast 吸收通道
         保持；值接收者取址前置，指针形态原样；实参各自经 safe_cast 吸收
         （VLA 化后无个数上限）；NULL 是 void 钩子裸 return; 的合法产物，
         *dispatched==false 才是链断（调用方走原调用通道） ---- */
 
-/* 合成 __call__ 钩子方法成员：func __call__(self: [*const]<struct>,
+/* 合成 __call__ 钩子方法成员：func __call__(self: [*const]<class>,
    <arg_names[k]: arg_types[k]>...): <ret_type> { <body> }。body 结点由
    调用方构造（返回值钩子用 make_return_body_of；void 钩子含副作用语句
    + 显式 return;——exec 的 missing-return 检查不区分 rtype）。 */
@@ -26568,7 +26702,7 @@ TEST_F(ExecLiteralTest, MagicCallFiveArgsPassVlaWithoutCap) {
 }
 
 /* 场景: 指针形态 callee 不派发——mcp_p: *MCP 即使底层 MCP 定义了
-        __call__，指针形态也走原调用通道（严格适用 struct 本体 T，
+        __call__，指针形态也走原调用通道（严格适用 class 本体 T，
         *T 不自动解引用派发）
    预期: exec 产 error 值，报非函数值不可调用（含指针类型名 '*MCP'） */
 TEST_F(ExecLiteralTest, MagicCallPointerCalleeDoesNotDispatch) {
@@ -26852,7 +26986,7 @@ TEST_F(ExecLiteralTest, MagicCallArityMismatchReportedAtRuntime) {
 /* ---- #len 内建 + __len__ 魔法派发（exec/builtin.c "len" 分支 +
         exec/magic.c exec_magic_len，白皮书 §3.15.2）：#len(a) 内建语义
         永远优先（slice/array/str 三形态不走钩子），其余形态在 unwrap 后
-        （含指针 base 剥层）为带 __len__ 的 struct 时派发
+        （含指针 base 剥层）为带 __len__ 的 class 时派发
         T::__len__(a.&)——self 形参 *const T 由 safe_cast 吸收；签名
         (self: *const T) -> usize，非 usize 返回是签名违规 ---- */
 
@@ -26911,7 +27045,7 @@ TEST_F(ExecLiteralTest, MagicLenStringYieldsByteLength) {
   delete_node(&node);
 }
 
-/* 场景: #len(struct 值) 带 __len__ 派发——ml4a 无内建 len 语义，回退
+/* 场景: #len(class 值) 带 __len__ 派发——ml4a 无内建 len 语义，回退
         ML4::__len__(ml4a.&)，钩子体 return 7usize；值接收者经 ref 取址，
         *const ML4 形参由 safe_cast 吸收（加 const 安全方向）
    预期: 结果类型 usize，值 7（钩子返回值，非任何字段值） */
@@ -26944,7 +27078,7 @@ TEST_F(ExecLiteralTest, MagicLenStructValueDispatchesHook) {
 }
 
 /* 场景: #len(*T 指针) 不派发——ml5_p: *ML5 即使底层 ML5 定义了
-        __len__，指针形态也不剥层派发（严格适用 struct 本体 T，
+        __len__，指针形态也不剥层派发（严格适用 class 本体 T，
         *T 与内建非法实参同文案）
    预期: exec 产 error 值，报与内建非法实参逐字一致的错误 */
 TEST_F(ExecLiteralTest, MagicLenPointerOperandDoesNotDispatch) {
@@ -27014,7 +27148,7 @@ TEST_F(ExecLiteralTest, MagicLenArityMismatchReported) {
 }
 
 /* 场景: 整数实参链断——#len(mli_v) 对 i32 值：非 slice/array/str，也非
-        带 __len__ 的 struct（exec_magic_len 链断），落内建错误通道
+        带 __len__ 的 class（exec_magic_len 链断），落内建错误通道
    预期: 报 "builtin '#len' requires a slice, array, string, or a struct "
          "with '__len__', got 'i32'" */
 TEST_F(ExecLiteralTest, MagicLenIntOperandRejected) {
@@ -27035,9 +27169,9 @@ TEST_F(ExecLiteralTest, MagicLenIntOperandRejected) {
   delete_node(&node);
 }
 
-/* 场景: 无 __len__ 的 struct 链断——MLN 只有 v 字段，exec_magic_len
+/* 场景: 无 __len__ 的 class 链断——MLN 只有 v 字段，exec_magic_len
         按 clux_struct_is_method 判定链断，落内建错误通道（类型名取
-        struct 名）
+        class 类型名）
    预期: 报 "builtin '#len' requires ... got 'MLN'" */
 TEST_F(ExecLiteralTest, MagicLenHooklessStructRejected) {
   node_t *members = create_struct_members_node(a);
