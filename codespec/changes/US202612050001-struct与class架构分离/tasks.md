@@ -265,10 +265,23 @@
 
 ### #418 sema/check/接口系测试改写
 
-- [ ] test_sema_check.cpp 构造/assign/鸭子互赋用例：带钩子/方法 struct 用例改 class；**四条绕过缺口用例改写为「class 场景报类型错误」**（proposal US-02 验收）
-- [ ] interface 用例、`...` 嵌入用例、struct-members 一等公民重构面用例改写
-- [ ] conformance/ 自声明用例集同步（.cx + test 块）
-- [ ] 验收：该组全绿；US-02 绕过链消失断言成立
+- [x] test_sema_check.cpp 构造/assign/鸭子互赋用例：带钩子/方法 struct 用例改 class；**四条绕过缺口用例改写为「class 场景报类型错误」**（proposal US-02 验收）
+- [x] interface 用例、`...` 嵌入用例、struct-members 一等公民重构面用例改写
+- [x] conformance/ 自声明用例集同步（.cx + test 块）
+- [x] 验收：该组全绿；US-02 绕过链消失断言成立
+  > **实现缺口两处随批修复（2026-12-07）**：
+  > ① `check_class_install_methods` 签名求值 report 0→1——class 方法按设计不走
+  > exec-1 声明期通道（exec_stmt_class：方法/钩子不入 exec 值层），struct 侧由
+  > exec-1 检查的「签名中类型声明先于使用」职责由 install 承担（register 循环
+  > 时序等价）；AliasInMagicSignatureRequiresDeclarationBeforeUse 切 check 层
+  > 消息 `undeclared type 'SA'`。
+  > ② `check1_run` class 方法体循环设置 `current_class_type`（检查完恢复）——
+  > #412 可见性门的类内留缝原依赖该字段，但全库无赋值点（批前 check-1 不 walk
+  > 类方法体故无害）；本批方法体纳入后类内 `self.x` 误报 private，批3测试
+  > Lifecycle/MagicAssign 两例暴露。
+  > 测试适配一处：MagicAssignNotUsedForCompoundAssign `__add__` 返回体具名字段
+  >构造 `.CA{...}` 改 `i32` 返回（class 有 `__init__` 时具名字段构造被拒系
+  > #411/#413 既定协议，非本批回归）。全量 3177 绿 + WSL ASAN 零泄漏。
 
 ### #419 exec/引擎/管线系测试改写 + 存量扫描清零
 

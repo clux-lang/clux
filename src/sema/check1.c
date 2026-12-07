@@ -945,9 +945,14 @@ static clux_type_t *check_build_class(clux_sema_t *sema, node_t *stmt) {
 }
 
 /* class 方法三表安装（#411，与 struct 侧同构）：壳 define 之后调用，
-   STMT_FUNC 成员静默构建签名 + 产 func shadow 值（含 ②d 合成四钩子
+   STMT_FUNC 成员构建签名 + 产 func shadow 值（含 ②d 合成四钩子
    ——__init__ 天然在方法表中，位置构造签名交验的输入）。泛型方法跳过
-   （随实例化通道）。安装失败静默（只允许一次，重复路径 no-op）。 */
+   （随实例化通道）。安装失败静默（只允许一次，重复路径 no-op）。
+   签名求值 report=1（#418）：class 方法按设计不走 exec-1 声明期通道
+   （exec_stmt_class：方法/钩子不在 exec 值层），struct 侧由 exec-1
+   检查的「签名中类型声明先于使用」职责由 install 承担——install 发生
+   在 register 循环逐条处理本 class 语句时，时序与 struct 的 exec 期
+   检查等价（后续顶层类型尚未登记），未解析名字即报。 */
 static void check_class_install_methods(clux_sema_t *sema,
                                         node_t *stmt,
                                         clux_type_t *type) {
@@ -980,10 +985,21 @@ static void check_class_install_methods(clux_sema_t *sema,
       continue; /* 泛型方法/缺名：随实例化通道，不进名单 */
     }
     char *mname = location_get(node_get_location(name_node), allocator);
-    clux_type_t *signature = check_func_signature(sema, func_decl, 0);
+    clux_type_t *signature = check_func_signature(sema, func_decl, 1);
     if (!mname || !signature) {
       allocator_free(allocator, (void **)&mname);
       continue;
+    }
+    /* 方法装饰器链式交验（与 struct 侧同构）：实参不符恰报一条，
+       回退原签名安装。 */
+    clux_type_t *subject = signature;
+    for (size_t didx = 0; didx < stmt_func_node_get_decorator_count(member);
+         didx++) {
+      subject = check_decorator(
+          sema, stmt_func_node_get_decorator(member, didx), subject);
+      if (subject) {
+        signature = subject;
+      }
     }
     attrs[filled].name = mname;
     attrs[filled].value = clux_context_create_shadow_value(ctx, signature);
@@ -5143,7 +5159,9 @@ static int check_constraint_satisfied(clux_sema_t *sema,
       const clux_interface_member_t *member =
           clux_interface_get_member(req, idx);
       const clux_struct_attr_t *attr = NULL;
-      if (clux_type_get_kind(actual) == CLUX_TYPE_STRUCT) {
+      if (clux_type_get_kind(actual) == CLUX_TYPE_CLASS) {
+        attr = clux_class_find_attr(actual, member->name);
+      } else if (clux_type_get_kind(actual) == CLUX_TYPE_STRUCT) {
         attr = clux_struct_find_attr(actual, member->name);
       }
       if (!attr || !attr->value) {
@@ -5325,10 +5343,48 @@ int check1_run(clux_sema_t *sema, node_t *tree) {
      register 循环安装三表（check_struct_install_methods），这里逐个非
      泛型方法走 check_func_decl（帧 + 语句检查 + DFA）；泛型方法随实例
      化通道。方法名归三表（不裸 define），check_func_decl 只登记形参，
-     不产生重复登记。 */
+     不产生重复登记。class 方法体同构（#418：STMT_CLASS 的
+     CLASS_MEMBER 包装内 STMT_FUNC，含 ②d 合成四钩子）。 */
   for (size_t idx = 0; idx < count; idx++) {
     node_t *stmt = vec_get(tops, idx);
-    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_STRUCT) {
+    if (!stmt || (node_get_kind(stmt) != CLUX_NODE_STMT_STRUCT &&
+                  node_get_kind(stmt) != CLUX_NODE_STMT_CLASS)) {
+      continue;
+    }
+    if (node_get_kind(stmt) == CLUX_NODE_STMT_CLASS) {
+      node_t *cdecl = stmt_class_node_get_class_decl(stmt);
+      node_t *cbody = cdecl ? class_decl_node_get_body(cdecl) : NULL;
+      if (!cbody) {
+        continue;
+      }
+      /* #418：方法体检查期间设置 current_class_type——类内访问私有成员
+         （self.x）经可见性门留缝放行（#412 语义：类外才判 private）；
+         名字在 register 循环已 define，按名反查类型。检查完恢复 NULL。 */
+      node_t *cname = class_decl_node_get_name(cdecl);
+      char *class_name =
+          cname ? location_get(node_get_location(cname),
+                               clux_context_get_allocator(sema->ctx))
+                : NULL;
+      clux_type_t *saved_class_type = sema->current_class_type;
+      sema->current_class_type =
+          class_name ? check_type_find(sema, class_name) : NULL;
+      if (class_name) {
+        allocator_free(clux_context_get_allocator(sema->ctx),
+                       (void **)&class_name);
+      }
+      size_t mcount = class_members_node_get_member_count(cbody);
+      for (size_t midx = 0; midx < mcount; midx++) {
+        node_t *wrapper = class_members_node_get_member(cbody, midx);
+        node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+        if (!member || node_get_kind(member) != CLUX_NODE_STMT_FUNC) {
+          continue;
+        }
+        node_t *func_decl = stmt_func_node_get_func_decl(member);
+        if (func_decl && !func_decl_node_get_generics(func_decl)) {
+          check_func_decl(sema, func_decl);
+        }
+      }
+      sema->current_class_type = saved_class_type;
       continue;
     }
     node_t *decl = stmt_struct_node_get_struct_decl(stmt);

@@ -737,12 +737,11 @@ TEST(SemaCheckTest, MemberCallTypeIsInferred) {
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast =
-      parse_clux(a,
-                 &p,
-                 "struct Box { v: i32; func get(self: *Box): i32 "
-                 "{ return self.v; } }\n"
-                 "func main(): void { var r = .Box{ .v = 7 }.get(); }\n");
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class Box { v: i32; pub func get(self: *Box): i32 "
+                           "{ return self.v; } }\n"
+                           "func main(): void { var r = .Box{ 7 }.get(); }\n");
   ASSERT_NE(ast, nullptr);
   /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
@@ -823,12 +822,12 @@ TEST(SemaCheckTest, CallAndConstructRootTypesAreRecorded) {
   node_t *ast =
       parse_clux(a,
                  &p,
-                 "struct S { a: i32; func get(self: *S): i32 { return "
+                 "class S { a: i32; pub func get(self: *S): i32 { return "
                  "self.a; } }\n"
-                 "func make(): S { return .S{ .a = 1 }; }\n"
+                 "func make(): S { return .S{ 1 }; }\n"
                  "func main(): void {\n"
                  "  var u = make();\n"
-                 "  var v: S = .S{ .a = 2 };\n"
+                 "  var v: S = .S{ 2 };\n"
                  "  var w = v.get();\n"
                  "}\n");
   ASSERT_NE(ast, nullptr);
@@ -1181,7 +1180,7 @@ TEST(SemaCheckTest, StructMethodBodyDfaIsChecked) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct B {\n"
+                           "class B {\n"
                            "  func m(self: *B): void {\n"
                            "    var x: i32 = undefined;\n"
                            "    var y = x;\n"
@@ -1205,7 +1204,7 @@ TEST(SemaCheckTest, StructMethodBodyReturnIsChecked) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct B {\n"
+                           "class B {\n"
                            "  func m(self: *B): i32 { return true; }\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -1225,7 +1224,7 @@ TEST(SemaCheckTest, StructMethodBodyCleanHasNoDiag) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct B {\n"
+                           "class B {\n"
                            "  func m(self: *B): i32 { var x = 1; return x; }\n"
                            "  func n(self: *B): void { var y: i32 = 2; }\n"
                            "}\n");
@@ -1433,7 +1432,7 @@ TEST(SemaCheckTest, GenericStructMethodBodyIsChecked) {
   node_t *ast =
       parse_clux(a,
                  &p,
-                 "struct Box[T] {\n"
+                 "class Box[T] {\n"
                  "  v: T;\n"
                  "  func get(self: *Box[T]): T { return self.missing; }\n"
                  "}\n"
@@ -1485,16 +1484,18 @@ TEST(SemaCheckTest, GenericInterfaceConstraintSatisfiedHasNoDiag) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct File {\n"
+                           "class File {\n"
                            "  func write(self: *File, data: []u8): void { }\n"
                            "}\n"
                            "interface IW {\n"
                            "  func write(self: *File, data: []u8): void;\n"
                            "}\n"
                            "func g[W extends IW](w: *W): void { }\n"
-                           "var f: File = .File{ };\n"
-                           "var pf: *File = f.&;\n"
-                           "func main(): void { var use = g[File](pf); }\n");
+                           "func main(): void {\n"
+                           "  var f: File = .File{ };\n"
+                           "  var pf: *File = f.&;\n"
+                           "  var use = g[File](pf);\n"
+                           "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
@@ -1546,7 +1547,7 @@ TEST(SemaCheckTest, FBoundConstraintSatisfiedHasNoDiag) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct Buf {\n"
+                           "class Buf {\n"
                            "  func cmp(self: *Buf, other: Buf): i32 { "
                            "return 0; }\n"
                            "}\n"
@@ -1554,9 +1555,11 @@ TEST(SemaCheckTest, FBoundConstraintSatisfiedHasNoDiag) {
                            "  func cmp(self: *Buf, other: W): i32;\n"
                            "}\n"
                            "func g[T extends IW[T]](t: *T): void { }\n"
-                           "var b: Buf = .Buf{ };\n"
-                           "var pb: *Buf = b.&;\n"
-                           "func main(): void { var use = g[Buf](pb); }\n");
+                           "func main(): void {\n"
+                           "  var b: Buf = .Buf{ };\n"
+                           "  var pb: *Buf = b.&;\n"
+                           "  var use = g[Buf](pb);\n"
+                           "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
@@ -1605,7 +1608,7 @@ TEST(SemaCheckTest, GenericConstraintSignatureMismatchReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct S {\n"
+                           "class S {\n"
                            "  func write(self: *S, n: i64): void { }\n"
                            "}\n"
                            "interface IW {\n"
@@ -1984,7 +1987,7 @@ TEST(SemaCheckTest, StructMethodDecoratorMismatchIsReported) {
   node_t *ast = parse_clux(a,
                            &p,
                            "func wants_str(s: str): str { return s; }\n"
-                           "struct S {\n"
+                           "class S {\n"
                            "  [[wants_str]] func m(): i32 { return 1; }\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -2006,7 +2009,7 @@ TEST(SemaCheckTest, StructMethodDecoratorTypePreservingHasNoDiag) {
                            &p,
                            "func idm(f: func() -> i32): func() -> i32"
                            " { return f; }\n"
-                           "struct T {\n"
+                           "class T {\n"
                            "  [[idm]] func m(): i32 { return 1; }\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -3514,8 +3517,8 @@ TEST(SemaCheckTest, MagicAssignNotUsedForCompoundAssign) {
                            "class CA {\n"
                            "  v: i32;\n"
                            "  func __add__(self: *const CA, rhs: *const CA)"
-                           ": CA {\n"
-                           "    return .CA{ .v = self.v + rhs.v };\n"
+                           ": i32 {\n"
+                           "    return self.v + rhs.v;\n"
                            "  }\n"
                            "  func __assign__(self: *CA, rhs: *const CA)"
                            ": i32 {\n"
@@ -3733,7 +3736,7 @@ TEST(SemaCheckTest, AliasInMagicSignatureRequiresDeclarationBeforeUse) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct S {\n"
+                           "class S {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *S, rhs: *const SA)"
                            ": void {\n"
@@ -3746,7 +3749,7 @@ TEST(SemaCheckTest, AliasInMagicSignatureRequiresDeclarationBeforeUse) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'SA'");
+  expect_diag_count(ctx, 1u, 0, "undeclared type 'SA'");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -3763,7 +3766,7 @@ TEST(SemaCheckTest, AliasInMagicSignatureResolvesToFactType) {
   node_t *ast = parse_clux(a,
                            &p,
                            "type IA = i32;\n"
-                           "struct S {\n"
+                           "class S {\n"
                            "  v: i32;\n"
                            "  func __assign__(self: *S, rhs: *const IA)"
                            ": void {\n"

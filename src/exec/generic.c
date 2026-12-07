@@ -4,6 +4,7 @@
 #include <string.h>
 #include "core/allocator.h"
 #include "core/location.h"
+#include "engine/class.h"
 #include "engine/context.h"
 #include "engine/error.h"
 #include "engine/interface.h"
@@ -181,7 +182,9 @@ static clux_value_t *check_generic_constraint(clux_context_t *ctx,
       const clux_interface_member_t *member =
           clux_interface_get_member(req, idx);
       const clux_struct_attr_t *attr = NULL;
-      if (clux_type_get_kind(actual) == CLUX_TYPE_STRUCT) {
+      if (clux_type_get_kind(actual) == CLUX_TYPE_CLASS) {
+        attr = clux_class_find_attr(actual, member->name);
+      } else if (clux_type_get_kind(actual) == CLUX_TYPE_STRUCT) {
         attr = clux_struct_find_attr(actual, member->name);
       }
       if (!attr || !attr->value) {
