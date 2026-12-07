@@ -5,6 +5,11 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* 魔法派发宿主判定（#421 前移：struct 与 class 双宿主）。 */
+bool exec_magic_is_host(clux_type_t *type);
+/* 宿主方法名单判定：class 走 clux_class_is_method，struct 走
+   clux_struct_is_method（按 kind 分派，不依赖 meta 布局巧合）。 */
+bool exec_magic_is_method(clux_type_t *type, const char *name);
 /* `.` 成员访问回退（白皮书 §3.15/§3.15.5）：直接成员永远优先，接收者
    为 struct 且字段未命中时沿 __deref__/__const_deref__ 链推进视图，
    返回"拥有字段 name 的视图"（调用方再走引擎 field 通道取值）。

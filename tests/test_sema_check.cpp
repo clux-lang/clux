@@ -5219,3 +5219,165 @@ TEST(SemaCheckTest, StructEmbedStructIsAllowed) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* ---- #421 前移：class 生效半边——magic/member 派发双宿主（§3.15）----
+   check 影子层的宿主判定从 STRUCT-only 放宽为 STRUCT|CLASS：
+   class 上的 __deref__ 链 / 二元运算符 / __slice__+__len__ / #len
+   均按钩子签名影子交验并推进类型。锚点断言与 struct 侧同构
+   （MagicDerefFallbackInfersPointeeTypes /
+   MagicBinaryFallbackInfersResultType / MagicSliceFallbackInfersSliceType /
+   MagicLenSignatureChecksPass 的 class 镜像）。 */
+
+/* class __deref__ 链：字段回退与 member_call 回退均走钩子返回类型
+   shadow 推进——零诊断，r/g 锚点回填 i32。 */
+TEST(SemaCheckTest, ClassMagicDerefFallbackInfersPointeeTypes) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class Inner {\n"
+                           "  v: i32;\n"
+                           "  func get(self: *Inner): i32 {\n"
+                           "    return self.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "class Outer {\n"
+                           "  p: *Inner;\n"
+                           "  func __deref__(self: *Outer): *Inner {\n"
+                           "    return self.p;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(o: Outer): void {\n"
+                           "  var r = o.v;\n"
+                           "  var g = o.get();\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[2];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "class fallback through '__deref__' must produce no diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "i32");
+  clux_type_t *g_type = sema_get_node_type(sema, vars[1]);
+  ASSERT_NE(g_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(g_type), "i32");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* class 二元 __add__：check 影子层交验签名后产出 rtype shadow——
+   零诊断，r 锚点回填 i32。 */
+TEST(SemaCheckTest, ClassMagicBinaryFallbackInfersResultType) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class CVA {\n"
+                           "  v: i32;\n"
+                           "  func __add__(self: *const CVA, "
+                           "rhs: *const CVA): i32 {\n"
+                           "    return self.v + rhs.v;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(x: CVA, y: CVA): void {\n"
+                           "  var r = x + y;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[1];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "class '__add__' fallback in shadow layer must produce no "
+         "diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "i32");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* class __slice__ 切片回退：w[1:2] 走钩子返回类型 shadow，w[:] 兼测
+   缺省两端（hi 走 __len__ 影子求值）——r/q 锚点均回填 []i32。 */
+TEST(SemaCheckTest, ClassMagicSliceFallbackInfersSliceType) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class CWS {\n"
+                           "  data: [3]i32;\n"
+                           "  func __slice__(self: *CWS, lo: usize, "
+                           "hi: usize): []i32 {\n"
+                           "    return self.data[lo:hi];\n"
+                           "  }\n"
+                           "  func __len__(self: *const CWS): usize {\n"
+                           "    return 2usize;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(w: CWS): void {\n"
+                           "  var r = w[1usize:2usize];\n"
+                           "  var q = w[:];\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  node_t *vars[2];
+  node_t *final_tree = pipeline_run_upto(sema, ast, 1);
+  ASSERT_NE(final_tree, nullptr);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+      << "class slice fallback through '__slice__' must produce no "
+         "diagnostics";
+  ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
+  clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
+  ASSERT_NE(r_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(r_type), "[]i32");
+  clux_type_t *q_type = sema_get_node_type(sema, vars[1]);
+  ASSERT_NE(q_type, nullptr);
+  EXPECT_STREQ(clux_type_get_name(q_type), "[]i32")
+      << "class omitted endpoints must fill defaults via '__len__' shadow";
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* class __len__ + #len 内建：本体钩子形态产 usize 影子——var 标注
+   消费放行，零诊断。 */
+TEST(SemaCheckTest, ClassMagicLenChecksPass) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class CWIN {\n"
+                           "  v: i32;\n"
+                           "  func __len__(self: *const CWIN): usize {\n"
+                           "    return 4usize;\n"
+                           "  }\n"
+                           "}\n"
+                           "func main(w: CWIN): void {\n"
+                           "  var n: usize = #len(w);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

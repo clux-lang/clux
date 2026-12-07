@@ -251,6 +251,13 @@
 
 ### #421 exec 派发宿主收口 + 门禁终态确认
 
+> **#421 范围收窄注记（2026-12-07 裁决）**：宿主门禁的 **class 生效半边**
+> 已前移至批 2 开头落地——magic/member 派发通道（exec/magic.c、exec/call.c、
+> exec/expr.c construct、check1.c check_magic_*）宿主判定从 STRUCT-only 放宽为
+> STRUCT|CLASS 双宿主，class 值构造通道（clux_context_create_class）同批落成；
+> check 侧 ClassMagic* 四用例（__deref__ 链/__add__/__slice__+__len__/#len）固化。
+> 本任务收窄为 **struct 拒绝半边 + 终态核查**。
+
 - [ ] method 派发/魔法方法派发宿主门禁终态：struct 声明一律报错（若 #414 已实现共存窗口报错，本任务核查终态 + 删共存分支）
 - [ ] 泛型约束 interface 满足者终态：struct 拒绝
 - [ ] 鸭子互赋域终态确认：`struct_safe_cast` 对端含 class 拒绝；鸭子域 = struct↔struct 字段表判等；非平凡（含 class 字段）struct 互赋执行走递归通道（class 字段经钩子、平凡区段 memcpy 块）

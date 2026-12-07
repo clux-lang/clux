@@ -355,8 +355,8 @@ static clux_value_t *exec_member_call(clux_context_t *ctx, node_t *node) {
   if (!receiver_type) {
     receiver_type = clux_value_get_type(lookup);
   }
-  if (clux_type_get_kind(receiver_type) != CLUX_TYPE_STRUCT ||
-      !clux_struct_is_method(receiver_type, name)) {
+  if (!exec_magic_is_host(receiver_type) ||
+      !exec_magic_is_method(receiver_type, name)) {
     /* __deref__/__const_deref__ 魔法方法链回退（白皮书 §3.15.5）：方法
        名单 miss 时沿链推进视图，命中方法名单的视图成为新的 receiver
        （C++ operator-> 语义：(p.operator->())->m()）；链断（NULL）保留
@@ -375,8 +375,8 @@ static clux_value_t *exec_member_call(clux_context_t *ctx, node_t *node) {
         return target;
       }
     }
-    if (clux_type_get_kind(receiver_type) != CLUX_TYPE_STRUCT ||
-        !clux_struct_is_method(receiver_type, name)) {
+    if (!exec_magic_is_host(receiver_type) ||
+        !exec_magic_is_method(receiver_type, name)) {
       const char *type_name = clux_type_get_name(receiver_type);
       clux_value_t *fail =
           clux_context_create_error_message(ctx,

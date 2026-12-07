@@ -13,6 +13,7 @@
    0 禁用整条展开）。 */
 #include "exec/magic.h"
 #include "engine/context.h"
+#include "engine/class.h"
 #include "engine/func.h"
 #include "engine/error.h"
 #include "engine/ptr.h"
@@ -36,12 +37,32 @@
 
 typedef bool (*magic_accept_fn)(clux_type_t *unwrapped, const char *name);
 
+/* 派发宿主双宿主判定（#421 前移半边）：魔法方法的宿主是 struct 与
+   class（delta-design §4.4 宿主门禁的 class 生效半边；struct 拒绝
+   半边留批 3）。按 kind 分派到各自正式 API——meta 布局刻意同构
+   （class.h「结构不动，宿主换 class」），分派不依赖布局巧合。 */
+bool exec_magic_is_host(clux_type_t *type) {
+  clux_type_kind_t kind = clux_type_get_kind(type);
+  return kind == CLUX_TYPE_STRUCT || kind == CLUX_TYPE_CLASS;
+}
+
+/* method 名单查找（双宿主）：member_call 与 hook 查找共用。 */
+bool exec_magic_is_method(clux_type_t *type, const char *name) {
+  if (clux_type_get_kind(type) == CLUX_TYPE_CLASS) {
+    return clux_class_is_method(type, name);
+  }
+  return clux_struct_is_method(type, name);
+}
+
 static bool magic_accept_field(clux_type_t *type, const char *name) {
+  if (clux_type_get_kind(type) == CLUX_TYPE_CLASS) {
+    return clux_class_find_field(type, name) != NULL;
+  }
   return clux_struct_find_field(type, name) != NULL;
 }
 
 static bool magic_accept_method(clux_type_t *type, const char *name) {
-  return clux_struct_is_method(type, name);
+  return exec_magic_is_method(type, name);
 }
 
 static clux_type_t *magic_unwrap(clux_value_t *value) {
@@ -61,8 +82,8 @@ static clux_value_t *magic_select_hook(clux_context_t *ctx,
                                        const location_t *loc,
                                        const char **hook) {
   bool is_const = clux_type_is_const(clux_value_get_type(current));
-  bool has_prefer = clux_struct_is_method(unwrapped, prefer);
-  bool has_fallback = clux_struct_is_method(unwrapped, fallback);
+  bool has_prefer = exec_magic_is_method(unwrapped, prefer);
+  bool has_fallback = exec_magic_is_method(unwrapped, fallback);
   if (is_const) {
     if (has_fallback) {
       *hook = fallback;
@@ -172,7 +193,7 @@ static clux_value_t *magic_walk(clux_context_t *ctx,
       }
       continue;
     }
-    if (kind != CLUX_TYPE_STRUCT) {
+    if (kind != CLUX_TYPE_STRUCT && kind != CLUX_TYPE_CLASS) {
       return NULL; /* 不可解析形态：链断 */
     }
     if (accept(unwrapped, name)) {
@@ -224,7 +245,7 @@ clux_value_t *exec_magic_deref_once(clux_context_t *ctx,
     return NULL;
   }
   clux_type_t *unwrapped = magic_unwrap(operand);
-  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+  if (!exec_magic_is_host(unwrapped)) {
     return NULL; /* 指针走引擎 deref 原通道，其余形态不归此处 */
   }
   if (clux_context_get_magic_deref_depth(ctx) == 0) {
@@ -265,7 +286,7 @@ clux_value_t *exec_magic_index_view(clux_context_t *ctx,
     return NULL;
   }
   clux_type_t *unwrapped = magic_unwrap(receiver);
-  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+  if (!exec_magic_is_host(unwrapped)) {
     return NULL; /* 内建下标形态不归此处（引擎 index 原通道优先） */
   }
   const char *hook = NULL;
@@ -287,7 +308,7 @@ clux_value_t *exec_magic_index_view(clux_context_t *ctx,
   if (clux_type_get_kind(next_unwrapped) == CLUX_TYPE_PTR) {
     return clux_context_deref(ctx, next, loc);
   }
-  if (clux_type_get_kind(next_unwrapped) == CLUX_TYPE_STRUCT) {
+  if (exec_magic_is_host(next_unwrapped)) {
     return exec_magic_deref_once(ctx, next, loc);
   }
   return NULL;
@@ -308,7 +329,7 @@ clux_value_t *exec_magic_slice_view(clux_context_t *ctx,
     return NULL;
   }
   clux_type_t *unwrapped = magic_unwrap(receiver);
-  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+  if (!exec_magic_is_host(unwrapped)) {
     return NULL; /* 内建切片形态不归此处（引擎 slice 原通道优先） */
   }
   const char *hook = NULL;
@@ -330,7 +351,7 @@ clux_value_t *exec_magic_slice_view(clux_context_t *ctx,
   clux_value_t *high = hi;
   if (!high) {
     /* 省略上界 ⇒ #len(a)：__len__ 缺失按白皮书报错。 */
-    if (!clux_struct_is_method(unwrapped, MAGIC_LEN)) {
+    if (!exec_magic_is_method(unwrapped, MAGIC_LEN)) {
       const char *type_name = clux_type_get_name(unwrapped);
       return clux_context_create_error_message(
           ctx,
@@ -442,11 +463,11 @@ clux_value_t *exec_magic_binary_view(clux_context_t *ctx,
     return NULL;
   }
   clux_type_t *unwrapped = magic_unwrap(left);
-  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+  if (!exec_magic_is_host(unwrapped)) {
     return NULL; /* 内建运算语义永远优先，其余形态不归此处 */
   }
   const char *hook = magic_binary_hook(op);
-  if (!hook || !clux_struct_is_method(unwrapped, hook)) {
+  if (!hook || !exec_magic_is_method(unwrapped, hook)) {
     return NULL; /* 链断：调用方保留原运算错误 */
   }
   clux_value_t *rhs = right;
@@ -489,10 +510,10 @@ clux_value_t *exec_magic_prefix_view(clux_context_t *ctx,
     return NULL; /* 一元 '+' 无钩子 */
   }
   clux_type_t *unwrapped = magic_unwrap(operand);
-  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+  if (!exec_magic_is_host(unwrapped)) {
     return NULL;
   }
-  if (!clux_struct_is_method(unwrapped, hook)) {
+  if (!exec_magic_is_method(unwrapped, hook)) {
     return NULL; /* 链断：调用方保留原运算错误 */
   }
   clux_value_t *result = magic_invoke_hook(ctx, operand, hook, NULL, 0, loc);
@@ -530,10 +551,10 @@ clux_value_t *exec_magic_assign_view(clux_context_t *ctx,
     return NULL; /* const 目标走原通道报错，不在钩子层撕毁写保护 */
   }
   clux_type_t *unwrapped = magic_unwrap(target);
-  if (clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
-    return NULL; /* 只有 struct 归魔法派发 */
+  if (!exec_magic_is_host(unwrapped)) {
+    return NULL; /* 只有 struct/class 归魔法派发 */
   }
-  if (!clux_struct_is_method(unwrapped, MAGIC_ASSIGN)) {
+  if (!exec_magic_is_method(unwrapped, MAGIC_ASSIGN)) {
     return NULL; /* 链断：调用方走原 assign 通道 */
   }
   clux_value_t *src = rhs;
@@ -590,10 +611,10 @@ clux_value_t *exec_magic_call(clux_context_t *ctx,
     return NULL;
   }
   clux_type_t *unwrapped = magic_unwrap(callee);
-  if (!unwrapped || clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+  if (!unwrapped || !exec_magic_is_host(unwrapped)) {
     return NULL; /* 函数值/闭包等可调用形态不归魔法派发 */
   }
-  if (!clux_struct_is_method(unwrapped, MAGIC_CALL)) {
+  if (!exec_magic_is_method(unwrapped, MAGIC_CALL)) {
     return NULL; /* 链断：调用方走原调用通道 */
   }
   *dispatched = true;
@@ -616,10 +637,10 @@ clux_value_t *exec_magic_len(clux_context_t *ctx,
     return NULL;
   }
   clux_type_t *unwrapped = magic_unwrap(operand);
-  if (!unwrapped || clux_type_get_kind(unwrapped) != CLUX_TYPE_STRUCT) {
+  if (!unwrapped || !exec_magic_is_host(unwrapped)) {
     return NULL;
   }
-  if (!clux_struct_is_method(unwrapped, MAGIC_LEN)) {
+  if (!exec_magic_is_method(unwrapped, MAGIC_LEN)) {
     return NULL; /* 链断：调用方走内建错误通道 */
   }
   *dispatched = true;

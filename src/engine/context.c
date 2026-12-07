@@ -2450,6 +2450,22 @@ clux_value_t *clux_context_create_struct(clux_context_t *self,
   memset(ptr_to_raw(data, 0), 0, size);
   return clux_context_create_value(self, type, data, name, loc);
 }
+/* class 值构造（与 struct 侧同构的裸分配通道）：构造的出生协议是
+   语义期改写的 __init__ 钩子（#411），本通道只负责分配零值实例供
+   到位构造（exec construct 分支与钩子帧共同消费）。 */
+clux_value_t *clux_context_create_class(clux_context_t *self,
+                                        clux_type_t *type,
+                                        const char *name,
+                                        const location_t *loc) {
+  if (!type || clux_type_get_kind(type) != CLUX_TYPE_CLASS) {
+    return clux_context_create_error_message(
+        self, loc, "class value creation requires a class type");
+  }
+  size_t size = clux_type_get_size(type);
+  ptr_handle_t data = safe_alloc(self->safe_allocator, size, loc);
+  memset(ptr_to_raw(data, 0), 0, size);
+  return clux_context_create_value(self, type, data, name, loc);
+}
 clux_value_t *clux_context_struct_attr(clux_context_t *self,
                                        clux_type_t *type,
                                        const char *name,
@@ -2469,8 +2485,12 @@ clux_value_t *clux_context_struct_attr(clux_context_t *self,
   }
   /* attribute/method 是类型命名空间成员：借用返回值本体（不拷贝）。
      method 也是 func 值，调用方经 clux_context_invoke 调用并自行组
-     receiver 首参（白皮书 §3.5.1 实例调用是语法糖）。 */
-  const clux_struct_attr_t *found = clux_struct_find_attr(type, name);
+     receiver 首参（白皮书 §3.5.1 实例调用是语法糖）。双宿主：class 走
+     clux_class_find_attr（meta 布局同构但不依赖巧合，按 kind 分派）。 */
+  const clux_struct_attr_t *found =
+      clux_type_get_kind(type) == CLUX_TYPE_CLASS
+          ? clux_class_find_attr(type, name)
+          : clux_struct_find_attr(type, name);
   if (!found) {
     const char *type_name = clux_type_get_name(type);
     return clux_context_create_error_message(

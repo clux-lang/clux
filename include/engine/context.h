@@ -548,10 +548,18 @@ clux_value_t *clux_context_create_struct(clux_context_t *self,
                                          clux_type_t *type,
                                          const char *name,
                                          const location_t *loc);
-/* attribute/method 读取（T::a / a.b 的类型命名空间形态）：返回成员值本
-   身（借用，不拷贝）——method 也是 func 值，拿到后经 clux_context_invoke
-   调用并自行将 receiver 作首参（白皮书 §3.5.1：实例调用 a.b(args) 是
-   T::b(a, args) 的语法糖）。非 struct 类型或未知成员返回语义化 error。 */
+/* 创建 class 零值实例（与 struct 同构的裸分配通道）：构造的出生协议是
+   语义期改写的 __init__ 钩子（#411），本通道只负责分配零值供到位构造
+   消费。type 须是 CLUX_TYPE_CLASS。 */
+clux_value_t *clux_context_create_class(clux_context_t *self,
+                                        clux_type_t *type,
+                                        const char *name,
+                                        const location_t *loc);
+/* attribute/method 读取（T::a / a.b 的类型命名空间形态，双宿主：struct
+   与 class）：返回成员值本身（借用，不拷贝）——method 也是 func 值，拿到
+   后经 clux_context_invoke 调用并自行将 receiver 作首参（白皮书
+   §3.5.1：实例调用 a.b(args) 是 T::b(a, args) 的语法糖）。非 struct/class
+   类型或未知成员返回语义化 error。 */
 clux_value_t *clux_context_struct_attr(clux_context_t *self,
                                        clux_type_t *type,
                                        const char *name,

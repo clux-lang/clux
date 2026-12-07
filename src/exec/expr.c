@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include "core/allocator.h"
 #include "core/location.h"
+#include "engine/class.h"
 #include "engine/context.h"
 #include "engine/error.h"
 #include "engine/interface.h"
@@ -2889,11 +2890,24 @@ static clux_value_t *construct_write_view(clux_context_t *ctx,
   return clux_context_assign(ctx, view, cast, loc);
 }
 
-/* 按名查 struct 字段下标（线性扫描），未找到返回 (size_t)-1。 */
+/* 构造通道字段 API（#421 前移：struct 与 class 双宿主，按 kind 分派到
+   各自正式 API，不依赖 meta 布局巧合）。 */
+static size_t construct_field_count(clux_type_t *type) {
+  return clux_type_get_kind(type) == CLUX_TYPE_CLASS
+             ? clux_class_field_count(type)
+             : clux_struct_field_count(type);
+}
+static const clux_struct_field_t *construct_get_field(clux_type_t *type,
+                                                      size_t idx) {
+  return clux_type_get_kind(type) == CLUX_TYPE_CLASS
+             ? clux_class_get_field(type, idx)
+             : clux_struct_get_field(type, idx);
+}
+/* 按名查宿主字段下标（线性扫描），未找到返回 (size_t)-1。 */
 static size_t struct_field_index(clux_type_t *type, const char *name) {
-  size_t count = clux_struct_field_count(type);
+  size_t count = construct_field_count(type);
   for (size_t idx = 0; idx < count; idx++) {
-    if (strcmp(clux_struct_get_field(type, idx)->name, name) == 0) {
+    if (strcmp(construct_get_field(type, idx)->name, name) == 0) {
       return idx;
     }
   }
@@ -2961,16 +2975,21 @@ static clux_value_t *construct_spread_struct(clux_context_t *ctx,
   return NULL;
 }
 
-/* 具名 struct 构造：字段顺序任意、构造必穷尽（缺字段报语义化 error）；
-   spread 合并按名展开（后写覆盖先展开），spread 之后显式同名字段覆盖
-   重写，两个显式同名字段才是 duplicate。 */
+/* 具名宿主构造（struct 与 class 同构的四槽到位构造，#421 前移：class
+   出生协议是语义期改写的 __init__ 钩子，exec 层本通道与合成 __init__
+   默认体一致——分配零值 + 逐字段写入；方法/钩子不在此通道）：
+   字段顺序任意、构造必穷尽（缺字段报语义化 error）；spread 合并按名
+   展开（后写覆盖先展开），spread 之后显式同名字段覆盖重写，两个显式
+   同名字段才是 duplicate。 */
 static clux_value_t *
 construct_struct(clux_context_t *ctx, node_t *node, clux_type_t *type) {
   const location_t *loc = node_get_location(node);
-  size_t field_count = clux_struct_field_count(type);
+  size_t field_count = construct_field_count(type);
   unsigned char covered[field_count ? field_count : 1];
   memset(covered, 0, sizeof(covered));
-  clux_value_t *target = clux_context_create_struct(ctx, type, NULL, loc);
+  clux_value_t *target = clux_type_get_kind(type) == CLUX_TYPE_CLASS
+                             ? clux_context_create_class(ctx, type, NULL, loc)
+                             : clux_context_create_struct(ctx, type, NULL, loc);
   if (clux_value_is_error(target)) {
     return target;
   }
@@ -3051,7 +3070,7 @@ construct_struct(clux_context_t *ctx, node_t *node, clux_type_t *type) {
           ctx,
           loc,
           "missing field '%s' in construction of '%s'",
-          clux_struct_get_field(type, fidx)->name,
+          construct_get_field(type, fidx)->name,
           type_name);
     }
   }
@@ -3642,6 +3661,7 @@ clux_value_t *exec_expr_construct(clux_context_t *ctx, node_t *node) {
   }
   switch (clux_type_get_kind(type)) {
   case CLUX_TYPE_STRUCT:
+  case CLUX_TYPE_CLASS:
     return construct_struct(ctx, node, type);
   case CLUX_TYPE_UNION:
   case CLUX_TYPE_CUNION:
