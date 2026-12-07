@@ -4384,7 +4384,7 @@ TEST(SemaCheckTest, LifecycleConstructNamedFieldsWithHookIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct Res {\n"
+                           "class Res {\n"
                            "  v: i32;\n"
                            "  func __init__(self: *Res, n: i32): void {\n"
                            "    return;\n"

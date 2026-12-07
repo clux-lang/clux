@@ -210,9 +210,9 @@
 
 ### #416 magic 系测试改写（struct→class）
 
-- [ ] tests/ 中魔法方法用例（MagicCall/MagicLen/MagicAssign/运算符/`__deref__`/`__index__`/`__slice__` 系）宿主 struct 改 `class` + 按需补 `pub`
-- [ ] `#400 前缀` 相关批 D/E/F 用例同步（批F __init__/__init_copy__ 矩阵用例宿主切换）
-- [ ] 验收：该组全绿；指针不自动派发语义用例（0a18a67 回退）保持 class 本体裁决
+- [x] tests/ 中魔法方法用例（MagicCall/MagicLen/MagicAssign/运算符/`__deref__`/`__index__`/`__slice__` 系）宿主 struct 改 `class` + 按需补 `pub`——check 侧 48 例（31c326f）+ exec 侧 63 例（782d614，新增 exec_class_decl_of 两阶段建类基建：begin_class_type→create_type_value→exec_func_decl_value→install_class_tables）
+- [ ] `#400 前缀` 相关批 D/E/F 用例同步——批 D/E（__call__/#len）已含 Magic 系切完；批F Lifecycle 矩阵 11 例中 2 例已切（LifecycleConstructNamedFieldsWithHookIsReported / exec 侧 LifecycleImplicitInitHookBodyExecutes），其余 9 例实跑证实依赖 struct-only 钩子链路（N4 方法全局化 / N5 隐式构造退化 / phase_c 层2层3 钩子体 TDZ），**待批 3 class 钩子全局化落地后再切**
+- [x] 验收：该组全绿（3172）；指针不自动派发语义用例（0a18a67 回退）保持 class 本体裁决
 
 ### #417 RAII/N5 系测试改写
 

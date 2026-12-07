@@ -27255,14 +27255,14 @@ TEST_F(ExecLiteralTest, MagicLenNonUsizeHookRejected) {
 /* ---- 生命周期隐式构造退化产物（§3.15.5 批F-2）运行期形态复刻 ---- */
 
 /* 场景: N5 退化产物 var w: WI1 = undefined; wi_init(w.&, wis) 的运行期
-        形态——self: *WI1 指针形参接受 TDZ struct 变量的后缀 .&（
+        形态——self: *WI1 指针形参接受 TDZ class 变量的后缀 .&（
         §3.15.5a 运行期取址豁免 + TDZ 随取址清除），源名字叶直传（单参
         __init__ src_ptr=0，不加 .&）；钩子体副作用经模块级 sink 观测
         （exec 赋值目标仅支持 name 形态，字段写暂无 exec 通道）
    预期: 调用后 sink 读回 42（n * 2 证钩子体已执行）；wiw 的 TDZ 已被
          首参 .& 清除——identifier 读取放行且产 wiw 本身（非 error） */
 TEST_F(ExecLiteralTest, LifecycleImplicitInitHookBodyExecutes) {
-  /* struct WI1 { v: i32 } */
+  /* class WI1 { v: i32 }——两阶段建类（字段壳 + 具名 define） */
   node_t *members = create_struct_members_node(a);
   struct_members_node_add_member(
       members,
@@ -27270,8 +27270,9 @@ TEST_F(ExecLiteralTest, LifecycleImplicitInitHookBodyExecutes) {
           a,
           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
-  node_t *decl = make_struct_decl_of(a, "WI1", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  clux_value_t *wi1_type = exec_class_decl_of(ctx, members, "WI1");
+  ASSERT_NE(wi1_type, nullptr);
+  ASSERT_FALSE(clux_value_is_error(wi1_type)) << error_message_of(wi1_type);
 
   /* 模块级 sink（钩子副作用观测） */
   clux_value_t *sink = clux_context_create_i32(ctx, 0, "wii_sink", NULL);
@@ -27368,5 +27369,5 @@ TEST_F(ExecLiteralTest, LifecycleImplicitInitHookBodyExecutes) {
   delete_node(&read);
   delete_node(&call);
   delete_node(&init_decl);
-  delete_node(&decl);
+  delete_node(&members);
 }
