@@ -523,6 +523,42 @@
 >   经 grep 核实已由 #415 落地（勾选 + 注记）；开放项余 2（extends 链环
 >   检测、__init_copy__ 鸭子互赋调用形态）。
 
+### #444 非平凡鸭子互赋 + 构造源按字段分流（2026-12-08 用户裁决）
+
+> **裁决原**：关于 memcpy 绕过 class 的问题，当结构体内有非平凡的
+> class 时，应该退化为其他地址段 memcpy + class 字段走正确性的钩子，
+> 实际上非平凡只是在具体的字段上要求严格相等，例如
+> `struct A { a: i32; b: T; c: i32; };` 其中 T 是类，那么他自然可以接受
+> `.{123, .T{}, 234}` 这种非平凡鸭子类型而不是直接拒绝（逐字段赋值）。
+
+- [x] #444a 批次前置：全管线冒烟（check+exec）实证 duck 构造/互赋今日行为
+- [x] #444 批次0：check-1 DFA 形态级修复（src/sema/check1.c，前置）
+- [x] #444 批次1：非平凡鸭子互赋——n5_assign_rewrite 赋值槽改写 +
+  n5_types_duck_equal 鸭子判等 + 跨型 `$assign$<dst>$<src>` 合成体
+  （跳过宿主钩子纯字段转交，src/sema/pass_n5_anon_raii.c）
+- [x] #444 批次2：构造源按字段分流——匿名位置源 ANON_FIELDS 逐字段
+  构造（undefined 起底 + 平凡直赋 + class 字段 `__init_copy__` 转交 +
+  非平凡 struct 字段 `$copy$F`；ANON_COPY 用户钩子三连优先）
+- [x] 测试：三冒烟 expect 固化 + 具名位置构造负例（P9 mixed 拒绝基线）
+  + 幂等复跑用例 + 两资格拒绝负例（元素数不匹配/嵌套匿名落 nonamed）
+- [x] 文档回写：白皮书 03-declarations §3.5（跨型鸭子互赋条款）+
+  §3.15（按字段分流 + 钩子选择表加匿名位置源行）；delta-spec
+  5.16.5-3/-6 增补；delta-design §5.2 mermaid + §7 开放项勾选
+
+> **实现注记（#444 收口，2026-12-08）**：
+> - 批次1 改写门槛：纯 `=`（复合赋值不改写）、两侧 name-form、左类型
+>   STRUCT 且非平凡；右类型异名经鸭子判等放行改写跨型
+>   `$assign$<dst>$<src>(left.&, right.&)`。DFA 置位由 phase_c 层1
+>   豁免的 `$assign$` 前缀承接；kind 换 EXPR_CALL 单遍封口（幂等）。
+> - 批次2 资格：匿名位置源元素为常量/已有值/嵌套构造（不含再嵌套
+>   匿名）；不满足落既有 nonamed 具名化通道。具名位置构造
+>   `.T{...}`（无 `__init__` struct）维持 P9 mixed 拒绝（设计现状，
+>   负例固化）。
+> - 验证：Windows 全量 3198 绿（基线 3192 + 6 新例）+ WSL ASAN 3198
+>   零泄漏（PASSED 末行）+ clang-format 清洁。
+> - 落点：src/sema/check1.c + pass_n5_anon_raii.c +
+>   tests/test_pass_n5.cpp + test_phase_c.cpp。
+
 ---
 
 ## 任务依赖关系

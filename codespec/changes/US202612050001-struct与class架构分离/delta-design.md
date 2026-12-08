@@ -393,12 +393,22 @@ flowchart TD
 ```mermaid
 flowchart TD
     A[构造源节点] --> B{语法形态}
-    B -->|匿名 .{...}| C[临时物化<br/>class字段槽经 __init__]
+    B -->|匿名 .{...}| B2{宿主 struct 有<br/>用户 __init_copy__?}
+    B2 -->|有 ANON_COPY| C[临时物化<br/>class字段槽经 __init__]
     C --> D[__init_copy__ 复制到目标位<br/>非平凡递归]
     D --> E[__dispose__ 临时析构]
+    B2 -->|无 ANON_FIELDS| C2[目标位 undefined 后<br/>按声明序逐字段落位:<br/>平凡直赋/class字段钩子/<br/>非平凡struct字段 $copy$F]
     B -->|显式类型化 .T{...}| F[目标位逐槽构造<br/>class字段槽经 __init__]
     F --> G[无临时无copy 无dispose]
 ```
+
+**ANON_FIELDS 按字段分流（#444 批次2，2026-12-08 裁决）**：匿名位置
+构造源（元素为常量/已有值/嵌套构造，不含再嵌套匿名构造）+ struct 宿主 +
+无用户 `__init_copy__` → 逐字段构造。含 class 字段的非平凡 struct 由此
+接受 `.{123, .C{456}, 234}` 非平凡鸭子形态——非平凡只在具体的字段上
+要求严格相等，不再整块拒绝（整块 memcpy 会绕过 class 字段钩子）。
+资格不满足（元素数不匹配/嵌套匿名）落回 nonamed 具名化通道；
+ANON_COPY（用户钩子三连）优先于 ANON_FIELDS。
 
 ---
 
@@ -434,7 +444,18 @@ flowchart TD
 - [x] 批1 中「struct 三表暂留共存」期的测试形态：存量 struct 方法用例在批1 仍须绿（批2 才改写）——确认共存窗口内 N4/check 通道双宿主分派策略。
   - validation 修订落定：struct 声明门禁（func/type 成员收窄）推迟到批 3（#420/#421 收口），
     共存窗口内 N4/check 通道按 struct 现行形态双宿主分派，存量 struct 方法用例批 1 全绿不动。
-- [ ] `__init_copy__` 合成体在鸭子互赋通道（非平凡 struct 互赋）中的调用形态：经钩子协议（三槽到位构造）还是 memcpy 优化直通——与 §5.16.5-3 分流条款的实现细节对齐。
+- [x] `__init_copy__` 合成体在鸭子互赋通道（非平凡 struct 互赋）中的调用形态：经钩子协议（三槽到位构造）还是 memcpy 优化直通——与 §5.16.5-3 分流条款的实现细节对齐。
+  - #444 批次1 收口（2026-12-08 裁决）：非平凡只在具体的字段上要求严格
+    相等，宿主类型名可不同。赋值槽改写 `n5_assign_rewrite`——纯 `=`、
+    两侧 name-form、左类型 STRUCT 且非平凡 → 整句改写
+    `$assign$T(left.&, right.&)` 模块级合成函数调用；右类型异名时经
+    鸭子判等（`n5_types_duck_equal`：字段数/声明序逐字段名+类型 equal）
+    放行，改写为跨型 `$assign$<dst>$<src>`——合成体**跳过两侧宿主钩子、
+    纯按字段转交**（class 字段经其 `__assign__` 全局化钩子、非平凡嵌套
+    struct 递归 `$assign$`、平凡字段直赋）。DFA 置位语义由 phase_c 层1
+    豁免的 `$assign$` 前缀识别承接。批次0（check-1 DFA 形态级修复）+
+    批次2（ANON_FIELDS 构造源按字段分流）同批收口，全量 3198 绿 +
+    WSL ASAN 零泄漏。
 - [x] 插件高亮：`class`/`extends`/`pub` pattern 顺序（修饰符关键字 pattern 放 declaration 之前）+ highlight-check 断言 expected scope。
   - #415 落地核实（2026-12-08）：clux.tmLanguage.json 已含 class-declaration
     include、pub modifier、class/extends declaration pattern。

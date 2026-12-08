@@ -1518,7 +1518,7 @@ static void check_module_register(clux_sema_t *sema, node_t *stmt) {
   case CLUX_NODE_STMT_EXTERN_CFUNC: {
     /* §4.17.6 FFI 禁令（2026-12-05 裁决，#424）：cfunc 形参与返回类型
        拒绝非平凡——判定统一走 #408 trivial 正交字段（与 cunion 域门禁
-       同一谓词，非平凡 ⊇ 需析构）。指针恒平凡（*T/*void 借用通道）。
+       同一谓词，非平凡 ⊇ 需析构）。指针恒平凡（*T、*void 借用通道）。
        预扫描通道（report=0）：类型可解析才判，照常登记。 */
     node_t *params = stmt_extern_cfunc_node_get_params(stmt);
     size_t count = params ? func_params_node_get_param_count(params) : 0;
@@ -2253,9 +2253,15 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
     }
     check_define_value_name(sema, stmt_var_node_get_name(stmt), bind, 1);
     sema_record_node_type(sema, stmt, bind);
-    /* P10：函数体局部 var 登记赋值状态（初值可演算即已赋；`var x: T;`
-       与 `= undefined` 均未赋）。 */
-    check_dfa_define(sema, stmt_var_node_get_name(stmt), value != NULL);
+    /* P10：函数体局部 var 登记赋值状态（形态级，与 phase_c 同粒度：有
+       初值且非 undefined 即已赋；`var x: T;` 与 `= undefined` 均未赋）。
+       不得以演算值非 NULL 判已赋——匿名构造源（TYPE 槽 NULL）check 演算
+       按设计降级返回 NULL（EXPR_CONSTRUCT 出口），以其判已赋会让构造源
+       var 的消费误报 use before assignment。 */
+    check_dfa_define(sema,
+                     stmt_var_node_get_name(stmt),
+                     value_node && node_get_kind(value_node) !=
+                                       CLUX_NODE_LITERAL_UNDEFINED);
     return;
   }
   case CLUX_NODE_STMT_IF: {

@@ -2082,36 +2082,6 @@ TEST(PassN5GoldenTest, LifecycleConstructFieldForm3Desugar) {
 /* ---- 批 #402 form 4（匿名构造 + 单参 __init__ → $tmp 中转）验收面
    ---- */
 
-/* form 4 验收面：匿名构造（TYPE 槽 NULL）+ 单参 __init__（param 类型
-   经 safe_cast 兼容构造源）应经双 $tmp 中转退化（$src:U 构造移入 +
-   $tmp:init:T undefined + init 调用 + 槽位替换）。本组测试钉住验收
-   面：管线产物非空且零错误诊断（check-1 对匿名字段源 values[idx]
-   NULL 走 !value 静默放行，N5 退化面内）。字段槽形态已修复 check 层
-   NULL 解引用崩溃（check1.c values[idx] 守卫），见批 #402。 */
-static void p402_form4_expect_clean(const char *tag, const char *src) {
-  golden_env_t env;
-  golden_env_create(&env);
-  allocator_t *a = env.a;
-  parser_t *p = create_parser(a, "golden.clux", src);
-  node_t *ast = parser_read_program(a, p);
-  ASSERT_NE(ast, nullptr) << tag << " src=" << src;
-  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << tag << " src=" << src;
-  node_t *out = pipeline_run_upto(env.sema, ast, 6);
-  string_t *diag =
-      clux_context_diag_count(env.ctx) > 0
-          ? clux_diag_to_string(
-                (clux_diag_t *)clux_context_get_diag(env.ctx, 0), a)
-          : NULL;
-  EXPECT_NE(out, nullptr)
-      << tag << ": N5 must consume the anonymous construct; first diag: "
-      << (diag ? string_get_data(diag) : "<none>") << "\nsrc=" << src;
-  EXPECT_FALSE(clux_context_diag_has_error(env.ctx))
-      << tag << ": diag=" << (diag ? string_get_data(diag) : "<none>");
-  delete_string(&diag);
-  delete_parser(&p); /* 输入树已被 pass 链消耗，不释放 */
-  golden_env_destroy(&env);
-}
-
 /* form 4 var 槽（批 3 #420 死亡改写）：宿主 Res 随 struct 纯化切
    class 后，#413 裁决的 class 侧交验语义落地——异型匿名源
    `.{ .m = n }`（m 命中 __init__ 形参 Inner 的字段而非 Res 字段）
@@ -2870,6 +2840,389 @@ TEST(PassN5GoldenTest, SynthAssignRewriteNegativeForms) {
                        "func $assign$S(self: *S, o: *S): void {\n"
                        "  $f$2(self.c.&, o.c.&);\n"
                        "  self.n = o.n;\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* #444 批次1：非平凡鸭子互赋——struct S/D 字段表一致（名字+类型）但
+   异名，x = b 整句改写为跨型 $assign$S$D(x.&, b.&)：合成体
+   self: *S / o: *D、跳过宿主 __assign__ 纯按字段转交（class 字段走
+   全局化钩子直调、平凡字段直赋——非平凡只在具体字段上严格相等）。 */
+TEST(PassN5GoldenTest, SynthAssignCrossTypeDuckNonTrivial) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "class C {\n"
+                    "  v: i32;\n"
+                    "  func __init_copy__(self: *C, o: *C): void { return; }\n"
+                    "  func __assign__(self: *C, o: *C): void { return; }\n"
+                    "  func __dispose__(self: *C): void { return; }\n"
+                    "}\n"
+                    "struct S {\n"
+                    "  c: C;\n"
+                    "  n: i32;\n"
+                    "}\n"
+                    "struct D {\n"
+                    "  c: C;\n"
+                    "  n: i32;\n"
+                    "}\n"
+                    "func f(a: S, b: D): void {\n"
+                    "  var x: S = a;\n"
+                    "  x = b;\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect = "class C {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "struct S {\n"
+                       "  c: C;\n"
+                       "  n: i32;\n"
+                       "}\n"
+                       "struct D {\n"
+                       "  c: C;\n"
+                       "  n: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, S, D) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, a: S, b: D): void {\n"
+                       "  var x: S = undefined;\n"
+                       "  $copy$S(x.&, a.&);\n"
+                       "  $assign$S$D(x.&, b.&);\n"
+                       "  $dispose$S(x.&);\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$2(self: *C, o: *C): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *C, o: *C): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *C): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$5(self: *C, v: i32): void {\n"
+                       "  self.v = v;\n"
+                       "}\n"
+                       "func $dispose$S(self: *S): void {\n"
+                       "  $dispose$C(self.c.&);\n"
+                       "}\n"
+                       "func $dispose$C(self: *C): void {\n"
+                       "  $f$4(self);\n"
+                       "}\n"
+                       "func $copy$S(self: *S, o: *S): void {\n"
+                       "  $f$2(self.c.&, o.c.&);\n"
+                       "  self.n = o.n;\n"
+                       "}\n"
+                       "func $assign$S$D(self: *S, o: *D): void {\n"
+                       "  $f$3(self.c.&, o.c.&);\n"
+                       "  self.n = o.n;\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* #444 批次1 负例：异名鸭子但平凡（无 class 字段/钩子）不触发跨型
+   改写——assign 谓词判非平凡是改写前置，保守直通透传 exec 层 memcpy
+   鸭子通道。 */
+TEST(PassN5GoldenTest, SynthAssignCrossTypeDuckTrivialUntouched) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct T {\n"
+                    "  a: i32;\n"
+                    "  b: i32;\n"
+                    "}\n"
+                    "struct U {\n"
+                    "  a: i32;\n"
+                    "  b: i32;\n"
+                    "}\n"
+                    "func f(a: T, b: U): void {\n"
+                    "  var x: T = a;\n"
+                    "  x = b;\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect = "struct T {\n"
+                       "  a: i32;\n"
+                       "  b: i32;\n"
+                       "}\n"
+                       "struct U {\n"
+                       "  a: i32;\n"
+                       "  b: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, T, U) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, a: T, b: U): void {\n"
+                       "  var x: T = a;\n"
+                       "  x = b;\n"
+                       "  return;\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* #444 批次2 冒烟：用户裁决样例——struct A 含非平凡 class 字段，
+   匿名构造源 .{123, .C{456}, 234} 逐字段构造退化：VALUE → undefined
+   + 平凡字段直赋 + class 字段 __init_copy__ 转交（$f$3），.C{456}
+   经 __init__（$f$2）到 lift 临时物化后取址转交。$dispose$A 递归
+   展开 $dispose$C(self.b.&)。非平凡不再整块拒绝。 */
+TEST(PassN5GoldenTest, ConstructAnonNonTrivialPerFieldSmoke) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "class C {\n"
+                    "  v: i32;\n"
+                    "}\n"
+                    "struct A {\n"
+                    "  a: i32;\n"
+                    "  b: C;\n"
+                    "  c: i32;\n"
+                    "}\n"
+                    "func f(): void {\n"
+                    "  var x: A = .{ 123, .C{ 456 }, 234 };\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect = "class C {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "struct A {\n"
+                       "  a: i32;\n"
+                       "  b: C;\n"
+                       "  c: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1): void {\n"
+                       "  var $tmp$0: C = undefined;\n"
+                       "  $f$2($tmp$0.&, 456);\n"
+                       "  var x: A = undefined;\n"
+                       "  x.a = 123;\n"
+                       "  $f$3(x.b.&, $tmp$0.&);\n"
+                       "  x.c = 234;\n"
+                       "  $dispose$C($tmp$0.&);\n"
+                       "  $dispose$A(x.&);\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$2(self: *C, v: i32): void {\n"
+                       "  self.v = v;\n"
+                       "}\n"
+                       "func $f$3(self: *C, o: *C): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
+                       "func $f$4(self: *C, o: *C): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
+                       "func $f$5(self: *C): void {\n"
+                       "}\n"
+                       "func $dispose$A(self: *A): void {\n"
+                       "  $dispose$C(self.b.&);\n"
+                       "}\n"
+                       "func $dispose$C(self: *C): void {\n"
+                       "  $f$5(self);\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* #444 批次2 负例：同型具名位置构造 .A{...} 到无 __init__ 钩子的
+   struct 今日基线——check P9 维持 mixed 报错（位置构造只经 __init__
+   到位协议放行），批次2 退化通道仅覆盖匿名构造源（用户裁决样例
+   .{123,.T{},234}）。具名形态被整块拒绝是设计现状而非缺口。 */
+TEST(PassN5GoldenTest, ConstructNamedNonTrivialPerFieldRejected) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "class C {\n"
+                    "  v: i32;\n"
+                    "}\n"
+                    "struct A {\n"
+                    "  a: i32;\n"
+                    "  b: C;\n"
+                    "  c: i32;\n"
+                    "}\n"
+                    "func f(): void {\n"
+                    "  var x: A = .A{ 123, .C{ 456 }, 234 };\n"
+                    "  return;\n"
+                    "}\n";
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "golden.clux", src);
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr) << "src=" << src;
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
+  node_t *out = pipeline_run_upto(env.sema, ast, 6);
+  EXPECT_EQ(out, nullptr) << "src=" << src;
+  ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  ASSERT_NE(diag, nullptr);
+  EXPECT_TRUE(strstr(string_get_data(diag),
+                     "named and positional elements cannot be mixed "
+                     "in construction") != nullptr)
+      << "diag=" << string_get_data(diag);
+  delete_string(&diag);
+  delete_parser(&p); /* 输入树已被 pass 链消耗，不释放 */
+  golden_env_destroy(&env);
+}
+
+/* #444 批次2 冒烟C：平凡 struct 匿名位置源 .{1,2} 同走逐字段退化
+   （undefined + 直赋，等价 memcpy 语义且统一走 assign 通道）——
+   资格谓词对全平凡字段同样成立。 */
+TEST(PassN5GoldenTest, ConstructAnonTrivialPositionalSmoke) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct T {\n"
+                    "  p: i32;\n"
+                    "  q: i32;\n"
+                    "}\n"
+                    "func f(): void {\n"
+                    "  var y: T = .{ 1, 2 };\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect = "struct T {\n"
+                       "  p: i32;\n"
+                       "  q: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1): void {\n"
+                       "  var y: T = undefined;\n"
+                       "  y.p = 1;\n"
+                       "  y.q = 2;\n"
+                       "  return;\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* #444 批次2 幂等复跑：退化产物 VALUE=undefined + 逐字段赋值语句，
+   复跑无可退化形态（构造源已 consumed 消失），文本稳定。 */
+TEST(PassN5IdempotentTest, ConstructAnonPerFieldRerunKeepsSameText) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "class C {\n"
+                    "  v: i32;\n"
+                    "}\n"
+                    "struct A {\n"
+                    "  a: i32;\n"
+                    "  b: C;\n"
+                    "  c: i32;\n"
+                    "}\n"
+                    "func f(): void {\n"
+                    "  var x: A = .{ 123, .C{ 456 }, 234 };\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect = "class C {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "struct A {\n"
+                       "  a: i32;\n"
+                       "  b: C;\n"
+                       "  c: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1): void {\n"
+                       "  var $tmp$0: C = undefined;\n"
+                       "  $f$2($tmp$0.&, 456);\n"
+                       "  var x: A = undefined;\n"
+                       "  x.a = 123;\n"
+                       "  $f$3(x.b.&, $tmp$0.&);\n"
+                       "  x.c = 234;\n"
+                       "  $dispose$C($tmp$0.&);\n"
+                       "  $dispose$A(x.&);\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$2(self: *C, v: i32): void {\n"
+                       "  self.v = v;\n"
+                       "}\n"
+                       "func $f$3(self: *C, o: *C): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
+                       "func $f$4(self: *C, o: *C): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
+                       "func $f$5(self: *C): void {\n"
+                       "}\n"
+                       "func $dispose$A(self: *A): void {\n"
+                       "  $dispose$C(self.b.&);\n"
+                       "}\n"
+                       "func $dispose$C(self: *C): void {\n"
+                       "  $f$5(self);\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* #444 批次2 负例：元素数(3) != 字段数(2)——资格谓词拒绝，不进
+   逐字段退化，落旧 nonamed 具名化通道（空壳 nonamed$1 + 鸭子互赋，
+   #413 收窄前既有形态，今日基线固化）。 */
+TEST(PassN5GoldenTest, ConstructAnonFieldCountMismatch) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct T {\n"
+                    "  p: i32;\n"
+                    "  q: i32;\n"
+                    "}\n"
+                    "func f(): void {\n"
+                    "  var y: T = .{ 1, 2, 3 };\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect = "struct T {\n"
+                       "  p: i32;\n"
+                       "  q: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1): void {\n"
+                       "  var y: T = .nonamed$1{1, 2, 3};\n"
+                       "  return;\n"
+                       "}\n"
+                       "struct nonamed$1 {\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* #444 批次2 负例：平凡字段源为 TYPE NULL 匿名 CONSTRUCT（嵌套
+   .{...}）——资格谓词拒绝（consumed 后 nonamed 空壳不可执行），
+   不进逐字段退化，落旧 nonamed 通道（嵌套空壳形态，今日基线固化）。 */
+TEST(PassN5GoldenTest, ConstructAnonNestedAnonFieldNotDegraded) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct T {\n"
+                    "  p: i32;\n"
+                    "  q: i32;\n"
+                    "}\n"
+                    "func f(): void {\n"
+                    "  var y: T = .{ .{ 1 }, 2 };\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect = "struct T {\n"
+                       "  p: i32;\n"
+                       "  q: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1): void {\n"
+                       "  var y: T = .nonamed$1{.nonamed$2{1}, 2};\n"
+                       "  return;\n"
+                       "}\n"
+                       "struct nonamed$1 {\n"
+                       "}\n"
+                       "struct nonamed$2 {\n"
                        "}\n";
   golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
   golden_env_destroy(&env);

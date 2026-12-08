@@ -234,6 +234,23 @@ TEST(PhaseCDiagTest, IfBothArmsAssignedMergesClean) {
   golden_env_destroy(&env);
 }
 
+/* 匿名构造源 var 定义后消费为干净路径（#444 批次0）：DFA 已赋登记是
+   形态级（有初值且非 undefined 即已赋）——匿名构造源 check 演算按设计
+   降级返回 NULL（TYPE 槽 NULL），以演算值判已赋会让消费误报 use
+   before assignment。pass 7 端到端钉死 check-1（pass 1）半边。 */
+TEST(PhaseCDiagTest, AnonConstructSourceVarConsumeIsClean) {
+  golden_env_t env;
+  golden_env_create(&env);
+  pc_expect_clean(&env,
+                  "struct A { a: i32; b: i32; }\n"
+                  "func f(): void {\n"
+                  "  var x: A = .{.a=1, .b=2};\n"
+                  "  var y: i32 = x.b;\n"
+                  "  return;\n"
+                  "}\n");
+  golden_env_destroy(&env);
+}
+
 /* ---- no definition：声明/定义分离完备性（5.14 规则 3/4） ---- */
 
 /* 无体 func 前向声明：完备性走 fixpoint 表（display 优先/key 回退；
