@@ -195,6 +195,25 @@ clux_type_t *sema_get_node_type(clux_sema_t *sema, node_t *node) {
   return NULL;
 }
 
+/* 类型结果表按管线单轮生命周期治理（§8.5）：表键是节点指针，上一轮
+   固化树释放后 malloc 地址复用会让残留表项假命中（同 sema 复跑管线
+   时 mount 的 STMT_VAR TYPE 槽回填兜底由此读出上一轮的错误类型——
+   RerunKeepsSameText 第 2 轮偶发 `var x: i32` 标注即此）。轮入口清
+   表，表只描述本轮固化树；条目全借用，只释放条目本体。 */
+void sema_clear_type_results(clux_sema_t *sema) {
+  if (!sema) {
+    return;
+  }
+  allocator_t *allocator = clux_context_get_allocator(sema->ctx);
+  size_t size = vec_get_size(sema->type_results);
+  while (size > 0) {
+    sema_type_result_t *entry =
+        (sema_type_result_t *)vec_erase(sema->type_results, size - 1);
+    allocator_free(allocator, (void **)&entry);
+    size--;
+  }
+}
+
 /* ---- 声明元数据表（kind 为行、pass 为列） ----
    声明 kind 的元数据查询（名字槽/泛型槽）收敛为一张静态表：新增声明
    种类只填一行，漏填即查询返回 NULL（与原 switch default 等价），不会

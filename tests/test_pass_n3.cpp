@@ -47,25 +47,32 @@ TEST(PassN3GoldenTest, LocalStructLiftsToModuleEnd) {
   golden_env_destroy(&env);
 }
 
-/* ---- 方法本体不条目化（N2 豁免）+ 方法体内局部声明照常提升 ---- */
-/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——本例锁定 struct
-   方法本体的 N3 提升豁免 + 方法体内局部声明的现行提升输出；class
-   方法侧豁免/提升已由 #426/#421q 批独立覆盖。struct 方法通道回归面
-   随 #420 struct 删除批一并处置。 */
+/* ---- 方法体内局部声明照常提升 ---- */
+/* 批 3 #420 struct 纯化：struct 方法通道已死（parser 门禁），宿主
+   切 class 保覆盖；class 方法本体条目化不阻断局部 struct 提升行为
+   的验证（局部提升仍在，方法体照常提升内部声明）。 */
 
 TEST(PassN3GoldenTest, MethodBodyLocalStructLifts) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "struct S {\n"
+              "class S {\n"
               "  func m(): void {\n"
               "    struct T { w: i32; }\n"
               "    var a = 1;\n"
               "  }\n"
               "}\n",
-              "struct S {\n"
+              "class S {\n"
               "  func $f$1(): void {\n"
               "    var a: i32 = 1i32;\n"
+              "  }\n"
+              "  func $f$2(self: *S): void {\n"
+              "  }\n"
+              "  func $f$3(self: *S, o: *S): void {\n"
+              "  }\n"
+              "  func $f$4(self: *S, o: *S): void {\n"
+              "  }\n"
+              "  func $f$5(self: *S): void {\n"
               "  }\n"
               "}\n"
               "struct T {\n"

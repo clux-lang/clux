@@ -389,7 +389,7 @@ static clux_value_t *exec_member_call(clux_context_t *ctx, node_t *node) {
     }
   }
   clux_value_t *method =
-      clux_context_struct_attr(ctx, receiver_type, name, op_loc);
+      clux_context_class_attr(ctx, receiver_type, name, op_loc);
   if (clux_value_is_error(method)) {
     allocator_free(allocator, (void **)&name);
     return method;

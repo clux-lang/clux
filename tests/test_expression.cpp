@@ -4,6 +4,8 @@
 #include "parser/node.h"
 #include "parser/node_builtin.h"
 #include "parser/node_call.h"
+#include "parser/node_class_decl.h"
+#include "parser/node_class_member.h"
 #include "parser/node_construct_field.h"
 #include "parser/node_stmt_func.h"
 #include "parser/parser.h"
@@ -9058,24 +9060,39 @@ TEST(ExpressionStructDeclTest, ImplementsMultiple) {
   delete_allocator(&a);
 }
 
-/* 成员可以是字段、var 语句、func 语句与嵌入。 */
+/* 成员可以是字段、var 语句、func 语句与嵌入。#420 struct 纯化：带
+   func 方法的混合成员宿主切 class 保正面（struct 侧已由 parser 门禁
+   拒绝，见 StructDeclTest 系负面断言）。 */
 TEST(ExpressionStructDeclTest, MixedMembers) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
   node_t *expr = parse_postfix(
       a,
       &p,
-      "struct Counter { var total: i32 = 0; value: i32; "
+      "class Counter { var total: i32 = 0; value: i32; "
       "func bump(self: *Counter, by: i32): void { a; } ...Base; }");
-  expect_struct_decl(expr, "Counter");
-  node_t *body = node_get_child(expr, CLUX_EXPR_STRUCT_DECL_BODY);
+  /* class 声明节点形态断言。 */
+  ASSERT_NE(expr, nullptr);
+  EXPECT_EQ(node_get_kind(expr), CLUX_NODE_EXPR_CLASS_DECL);
+  node_t *body = node_get_child(expr, CLUX_EXPR_CLASS_DECL_BODY);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(node_get_kind(body), CLUX_NODE_CLASS_MEMBERS);
   ASSERT_EQ(vec_get_size(node_get_children(body)), 4u);
-  EXPECT_EQ(node_get_kind(node_get_child(body, 0)), CLUX_NODE_STMT_VAR);
-  EXPECT_EQ(node_get_kind(node_get_child(body, 1)), CLUX_NODE_FIELD);
-  EXPECT_EQ(node_get_kind(node_get_child(body, 2)), CLUX_NODE_STMT_FUNC);
-  EXPECT_EQ(node_get_kind(node_get_child(body, 3)), CLUX_NODE_STRUCT_EMBED);
-  node_t *embed = node_get_child(body, 3);
-  EXPECT_NE(struct_embed_node_get_type(embed), nullptr);
+  /* class 成员统一包 CLASS_MEMBER（pub 槽 + member 槽），按源码序
+     解包断言原成员 kind。 */
+  node_t *m0 = class_member_node_get_member(node_get_child(body, 0));
+  node_t *m1 = class_member_node_get_member(node_get_child(body, 1));
+  node_t *m2 = class_member_node_get_member(node_get_child(body, 2));
+  node_t *m3 = class_member_node_get_member(node_get_child(body, 3));
+  ASSERT_NE(m0, nullptr);
+  ASSERT_NE(m1, nullptr);
+  ASSERT_NE(m2, nullptr);
+  ASSERT_NE(m3, nullptr);
+  EXPECT_EQ(node_get_kind(m0), CLUX_NODE_STMT_VAR);
+  EXPECT_EQ(node_get_kind(m1), CLUX_NODE_FIELD);
+  EXPECT_EQ(node_get_kind(m2), CLUX_NODE_STMT_FUNC);
+  EXPECT_EQ(node_get_kind(m3), CLUX_NODE_STRUCT_EMBED);
+  EXPECT_NE(struct_embed_node_get_type(m3), nullptr);
   EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
   delete_node(&expr);
   delete_parser(&p);
@@ -9103,16 +9120,18 @@ TEST(ExpressionStructDeclTest, FieldDecorator) {
   delete_allocator(&a);
 }
 
-/* 方法可以带装饰器。 */
+/* 方法可以带装饰器。#420 struct 纯化：带方法宿主切 class 保正面。 */
 TEST(ExpressionStructDeclTest, MethodDecorator) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
   node_t *expr = parse_postfix(
-      a, &p, "struct D { [[add100m]] func get(self: *D): i32 { a; } }");
-  expect_struct_decl(expr, "D");
-  node_t *body = node_get_child(expr, CLUX_EXPR_STRUCT_DECL_BODY);
+      a, &p, "class D { [[add100m]] func get(self: *D): i32 { a; } }");
+  ASSERT_NE(expr, nullptr);
+  EXPECT_EQ(node_get_kind(expr), CLUX_NODE_EXPR_CLASS_DECL);
+  node_t *body = node_get_child(expr, CLUX_EXPR_CLASS_DECL_BODY);
+  ASSERT_NE(body, nullptr);
   ASSERT_EQ(vec_get_size(node_get_children(body)), 1u);
-  node_t *method = node_get_child(body, 0);
+  node_t *method = class_member_node_get_member(node_get_child(body, 0));
   ASSERT_NE(method, nullptr);
   EXPECT_EQ(node_get_kind(method), CLUX_NODE_STMT_FUNC);
   EXPECT_EQ(stmt_func_node_get_decorator_count(method), 1u);
@@ -9266,6 +9285,154 @@ TEST(ExpressionStructDeclTest, ImplementsMissingTypeReportsError) {
   ASSERT_GE(vec_get_size(errors), 1u);
   EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
                "expected interface type after 'implements'");
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* ================= struct 纯度门禁（#420） =================
+   struct 是纯数据记录（delta-spec 5.16/5.1/5.5/5.8）：方法/属性形态
+   一律拒绝并提示改用 class。整段仍解析以保错误恢复，其余合法字段
+   不受牵连。 */
+
+/* 在成员列表里按 kind 计数（分号空语句教训：勿依赖位置/总数断言）。 */
+static size_t count_member_kind(node_t *body, node_kind_t kind) {
+  size_t count = 0;
+  size_t n = vec_get_size(node_get_children(body));
+  for (size_t i = 0; i < n; i++) {
+    if (node_get_kind(node_get_child(body, i)) == kind) {
+      count++;
+    }
+  }
+  return count;
+}
+
+/* 裸 func 方法成员：拒绝且恰好一条错误，恢复后后续字段仍解析。 */
+TEST(ExpressionStructDeclTest, MethodMemberIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr =
+      parse_postfix(a, &p, "struct S { func f(): void {} age: i32; }");
+  ASSERT_NE(expr, nullptr);
+  vec_t *errors = parser_get_error(p);
+  EXPECT_EQ(vec_get_size(errors), 1u);
+  if (vec_get_size(errors) == 1u) {
+    EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+                 "struct cannot declare methods; use 'class'");
+  }
+  node_t *body = node_get_child(expr, CLUX_EXPR_STRUCT_DECL_BODY);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_STMT_FUNC), 1u);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_FIELD), 1u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 带装饰器的 func 方法成员：先解析整段保恢复，同一错误文案。 */
+TEST(ExpressionStructDeclTest, DecoratedMethodMemberIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(
+      a, &p, "struct S { [[trace]] func f(): void {} age: i32; }");
+  ASSERT_NE(expr, nullptr);
+  vec_t *errors = parser_get_error(p);
+  EXPECT_EQ(vec_get_size(errors), 1u);
+  if (vec_get_size(errors) == 1u) {
+    EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+                 "struct cannot declare methods; use 'class'");
+  }
+  node_t *body = node_get_child(expr, CLUX_EXPR_STRUCT_DECL_BODY);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_STMT_FUNC), 1u);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_FIELD), 1u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 裸 var 属性成员：拒绝且恰好一条错误，恢复后后续字段仍解析。 */
+TEST(ExpressionStructDeclTest, AttributeMemberIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "struct S { var x: i32 = 1; age: i32; }");
+  ASSERT_NE(expr, nullptr);
+  vec_t *errors = parser_get_error(p);
+  EXPECT_EQ(vec_get_size(errors), 1u);
+  if (vec_get_size(errors) == 1u) {
+    EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+                 "struct cannot declare attributes; use 'class'");
+  }
+  node_t *body = node_get_child(expr, CLUX_EXPR_STRUCT_DECL_BODY);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_STMT_VAR), 1u);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_FIELD), 1u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 带装饰器的 var 属性成员：同一通道拒绝，错误恰好一条。 */
+TEST(ExpressionStructDeclTest, DecoratedAttributeMemberIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr =
+      parse_postfix(a, &p, "struct S { [[trace]] var x: i32 = 1; age: i32; }");
+  ASSERT_NE(expr, nullptr);
+  vec_t *errors = parser_get_error(p);
+  EXPECT_EQ(vec_get_size(errors), 1u);
+  if (vec_get_size(errors) == 1u) {
+    EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+                 "struct cannot declare attributes; use 'class'");
+  }
+  node_t *body = node_get_child(expr, CLUX_EXPR_STRUCT_DECL_BODY);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_STMT_VAR), 1u);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_FIELD), 1u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* cfunc 方法成员与 func 同通道（read_member 的 func/cfunc 分支合并拒绝）。 */
+TEST(ExpressionStructDeclTest, CfuncMethodMemberIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(
+      a, &p, "struct S { cfunc f(x: i32): i32 { x; } age: i32; }");
+  ASSERT_NE(expr, nullptr);
+  vec_t *errors = parser_get_error(p);
+  EXPECT_EQ(vec_get_size(errors), 1u);
+  if (vec_get_size(errors) == 1u) {
+    EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+                 "struct cannot declare methods; use 'class'");
+  }
+  node_t *body = node_get_child(expr, CLUX_EXPR_STRUCT_DECL_BODY);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_STMT_FUNC), 1u);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_FIELD), 1u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* __init__ 钩子本质是 func 成员，同一门禁通道拒绝（#420 归因说明单列）。 */
+TEST(ExpressionStructDeclTest, InitHookMethodIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(
+      a, &p, "struct S { func __init__(n: i32): void { return; } n: i32; }");
+  ASSERT_NE(expr, nullptr);
+  vec_t *errors = parser_get_error(p);
+  EXPECT_EQ(vec_get_size(errors), 1u);
+  if (vec_get_size(errors) == 1u) {
+    EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+                 "struct cannot declare methods; use 'class'");
+  }
+  node_t *body = node_get_child(expr, CLUX_EXPR_STRUCT_DECL_BODY);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_STMT_FUNC), 1u);
+  EXPECT_EQ(count_member_kind(body, CLUX_NODE_FIELD), 1u);
   delete_node(&expr);
   delete_parser(&p);
   delete_allocator(&a);

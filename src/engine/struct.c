@@ -9,22 +9,12 @@
 #include <stddef.h>
 #include <string.h>
 
-/* meta 连体单块布局：meta 本体 | 字段表。字段表在构造时一次定局
-   （布局即时 seal）；attribute/method/subtype 三表是类型命名空间
-   成员，不参与布局，经 clux_struct_type_install 二次安装（独立块，
-   tables_block 持有，delete_meta 释放）——两阶段构造适配方法签名
-   引用 struct 自身（func 形参类型急切求值时壳须已按名可见）。 */
+/* #420 struct 三表删除（2026-12-07）：struct 是纯数据记录，meta 只携带
+   字段表与 deferred/别名占位通道；attribute/method/subtype 三表归
+   class 宿主（见 class.c）。 */
 typedef struct _clux_struct_meta_t {
   clux_struct_field_t *fields;
   size_t count;
-  clux_struct_attr_t *attrs;
-  size_t attr_count;
-  const char **methods;
-  size_t method_count;
-  clux_struct_subtype_t *subtypes;
-  size_t subtype_count;
-  bool installed; /* 三表安装只允许一次（全空也置位） */
-  void *tables_block;
   size_t capacity;   /* deferred 路径字段块容量（常规路径 = count） */
   bool fields_owned; /* 字段表独立块（deferred 增长路径）才释放 */
   bool alias_placeholder; /* 别名前向声明占位壳（type A;）——struct 定义
@@ -118,8 +108,7 @@ struct_field(clux_context_t *ctx, clux_value_t *value, const char *name) {
 }
 
 /* 同类型比较（白皮书 §5.5）：按声明序逐字段递归比较（复用字段类型
-   vtable 的 eq 槽位，padding 不参与比较）。attribute/method/subtype 是
-   类型命名空间成员，不属于实例数据，不参与实例比较。 */
+   vtable 的 eq 槽位，padding 不参与比较）。 */
 static clux_value_t *struct_compare(clux_context_t *ctx,
                                     clux_value_t *left,
                                     clux_value_t *right,
@@ -193,197 +182,33 @@ struct_ne(clux_context_t *ctx, clux_value_t *left, clux_value_t *right) {
   return struct_compare(ctx, left, right, CLUX_OP_NE);
 }
 
-size_t clux_struct_attr_count(clux_type_t *type) {
-  clux_struct_meta_t *meta = type ? struct_meta(type) : NULL;
-  return meta ? meta->attr_count : 0;
-}
-
-const clux_struct_attr_t *clux_struct_get_attr(clux_type_t *type, size_t idx) {
-  clux_struct_meta_t *meta = type ? struct_meta(type) : NULL;
-  if (!meta || idx >= meta->attr_count) {
-    return NULL;
-  }
-  return &meta->attrs[idx];
-}
-
-const clux_struct_attr_t *clux_struct_find_attr(clux_type_t *type,
-                                                const char *name) {
-  clux_struct_meta_t *meta = type ? struct_meta(type) : NULL;
-  if (!meta || !name) {
-    return NULL;
-  }
-  for (size_t idx = 0; idx < meta->attr_count; idx++) {
-    if (strcmp(meta->attrs[idx].name, name) == 0) {
-      return &meta->attrs[idx];
-    }
-  }
-  return NULL;
-}
-
-bool clux_struct_is_method(clux_type_t *type, const char *name) {
-  clux_struct_meta_t *meta = type ? struct_meta(type) : NULL;
-  if (!meta || !name) {
-    return false;
-  }
-  for (size_t idx = 0; idx < meta->method_count; idx++) {
-    if (strcmp(meta->methods[idx], name) == 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-size_t clux_struct_subtype_count(clux_type_t *type) {
-  clux_struct_meta_t *meta = type ? struct_meta(type) : NULL;
-  return meta ? meta->subtype_count : 0;
-}
-
-const clux_struct_subtype_t *clux_struct_get_subtype(clux_type_t *type,
-                                                     size_t idx) {
-  clux_struct_meta_t *meta = type ? struct_meta(type) : NULL;
-  if (!meta || idx >= meta->subtype_count) {
-    return NULL;
-  }
-  return &meta->subtypes[idx];
-}
-
-const clux_struct_subtype_t *clux_struct_find_subtype(clux_type_t *type,
-                                                      const char *name) {
-  clux_struct_meta_t *meta = type ? struct_meta(type) : NULL;
-  if (!meta || !name) {
-    return NULL;
-  }
-  for (size_t idx = 0; idx < meta->subtype_count; idx++) {
-    if (strcmp(meta->subtypes[idx].name, name) == 0) {
-      return &meta->subtypes[idx];
-    }
-  }
-  return NULL;
-}
-
-/* 结构判等子例程：四张表按声明序逐项比较。attribute 参与判等的身份是
-   （名, 值类型）——attr 值本体是运行期对象，值恒等不可行（同名同类型的
-   声明即视为同一结构成员）。可选表 count 为 0 时只看 count（meta 内
-   段指针恒指向连体块内位置，不以 NULL 判缺席）。 */
-static bool fields_segment_equal(const clux_struct_field_t *self,
-                                 const clux_struct_field_t *fields,
-                                 size_t count) {
-  if (!self || !fields || count == 0) {
-    return false;
-  }
-  for (size_t idx = 0; idx < count; idx++) {
-    if (strcmp(self[idx].name, fields[idx].name) != 0 ||
-        !clux_type_equal(self[idx].type, fields[idx].type)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-static bool attrs_segment_equal(const clux_struct_attr_t *self,
-                                const clux_struct_attr_t *attrs,
-                                size_t count) {
-  if (count == 0) {
-    return true;
-  }
-  if (!self || !attrs) {
-    return false;
-  }
-  for (size_t idx = 0; idx < count; idx++) {
-    if (strcmp(self[idx].name, attrs[idx].name) != 0 ||
-        !clux_type_equal(clux_value_get_type(self[idx].value),
-                         clux_value_get_type(attrs[idx].value))) {
-      return false;
-    }
-  }
-  return true;
-}
-
-static bool methods_segment_equal(const char **self,
-                                  const char *const *methods,
-                                  size_t count) {
-  if (count == 0) {
-    return true;
-  }
-  if (!self || !methods) {
-    return false;
-  }
-  for (size_t idx = 0; idx < count; idx++) {
-    if (strcmp(self[idx], methods[idx]) != 0) {
-      return false;
-    }
-  }
-  return true;
-}
-
-static bool subtypes_segment_equal(const clux_struct_subtype_t *self,
-                                   const clux_struct_subtype_t *subtypes,
-                                   size_t count) {
-  if (count == 0) {
-    return true;
-  }
-  if (!self || !subtypes) {
-    return false;
-  }
-  for (size_t idx = 0; idx < count; idx++) {
-    if (strcmp(self[idx].name, subtypes[idx].name) != 0 ||
-        !clux_type_equal(self[idx].type, subtypes[idx].type)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-static bool decls_segment_equal(const clux_struct_meta_t *self,
-                                const clux_struct_decl_t *decl) {
-  if (self->count != decl->field_count ||
-      self->attr_count != decl->attr_count ||
-      self->method_count != decl->method_count ||
-      self->subtype_count != decl->subtype_count ||
-      !fields_segment_equal(self->fields, decl->fields, decl->field_count)) {
-    return false;
-  }
-  return attrs_segment_equal(self->attrs, decl->attrs, decl->attr_count) &&
-         methods_segment_equal(
-             self->methods, decl->methods, decl->method_count) &&
-         subtypes_segment_equal(
-             self->subtypes, decl->subtypes, decl->subtype_count);
-}
-
-bool clux_struct_decls_equal(clux_type_t *self,
-                             const clux_struct_decl_t *decl) {
-  if (!decl || !struct_kind(clux_type_get_kind(self))) {
-    return false;
-  }
-  return decls_segment_equal(struct_meta(self), decl);
-}
-
 /* 类型相等核心：类型名不参与判等（白皮书：结构兼容的不同具名类型可以
-   比较），四张声明表按声明序一一对应即相等。 */
+   比较），字段表按声明序一一对应（名+类型一致）即相等（#420 三表删除
+   后判等面只剩字段表）。 */
 static bool struct_type_equal(clux_type_t *self, clux_type_t *other) {
   if (!struct_kind(clux_type_get_kind(other))) {
     return false;
   }
   clux_struct_meta_t *self_meta = struct_meta(self);
   clux_struct_meta_t *other_meta = struct_meta(other);
-  clux_struct_decl_t other_decl = {
-      other_meta->fields,
-      other_meta->count,
-      other_meta->attrs,
-      other_meta->attr_count,
-      /* C 不允许 const char** 隐式转 const char*const*，显式转型消除 */
-      (const char *const *)other_meta->methods,
-      other_meta->method_count,
-      other_meta->subtypes,
-      other_meta->subtype_count,
-  };
-  return decls_segment_equal(self_meta, &other_decl);
+  if (!self_meta || !other_meta || self_meta->count != other_meta->count) {
+    return false;
+  }
+  for (size_t idx = 0; idx < self_meta->count; idx++) {
+    if (strcmp(self_meta->fields[idx].name, other_meta->fields[idx].name) !=
+            0 ||
+        !clux_type_equal(self_meta->fields[idx].type,
+                         other_meta->fields[idx].type)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /* 向下兼容（struct 指针隐式转换的白皮书依据）：base 的字段表是 self
    字段表的前缀（按声明序名+类型一致）即 self extends base——额外字段
-   与 attribute/method/subtype 均不参与（只看字段兼容）。指针协变递归
-   由此接通：*Derived extends *Base。 */
+   不参与（只看字段兼容）。指针协变递归由此接通：*Derived extends
+   *Base。 */
 static bool struct_type_extends(clux_type_t *self, clux_type_t *base) {
   if (!struct_kind(clux_type_get_kind(base))) {
     return false;
@@ -404,9 +229,9 @@ static bool struct_type_extends(clux_type_t *self, clux_type_t *base) {
 }
 
 /* 鸭子类型互赋（值的隐式转换点）：两边字段表逐项一致（名+类型按声明序，
-   即内存布局一致）即互相可赋值——类型名与 attribute/method/subtype 均
-   不参与（不看声明身份，只看结构）。字段表必须完全一致而非前缀：值语义
-   memcpy 按 target 平铺，target 多出的字段会越界读 source。 */
+   即内存布局一致）即互相可赋值——类型名不参与（不看声明身份，只看
+   结构）。字段表必须完全一致而非前缀：值语义 memcpy 按 target 平铺，
+   target 多出的字段会越界读 source。 */
 static clux_value_t *struct_safe_cast(clux_context_t *ctx,
                                       clux_value_t *value,
                                       clux_type_t *target) {
@@ -459,16 +284,14 @@ static clux_value_t *struct_safe_cast(clux_context_t *ctx,
       ctx, target, clux_value_get_data(value), NULL, NULL);
 }
 
-/* meta 析构：三表独立块（attribute/method/subtype，install 分配）随
-   delete_clux_type 释放；字段表与 meta 连体由统一通道释放。 */
+/* meta 析构：deferred 路径字段表是独立块，须单独释放；常规连体块随
+   meta 释放，delete_clux_type 统一通道接管。 */
 static void struct_delete_meta(clux_type_t *self) {
   clux_struct_meta_t *meta = struct_meta(self);
   if (!meta) {
     return;
   }
   allocator_t *allocator = clux_type_get_allocator(self);
-  allocator_free(allocator, &meta->tables_block);
-  /* deferred 路径字段表是独立块，须单独释放；常规连体块随 meta 释放。 */
   if (meta->fields_owned) {
     allocator_free(allocator, (void **)&meta->fields);
   }
@@ -486,56 +309,6 @@ static clux_vtable_t g_struct_vtable = {
 
 clux_vtable_t *get_clux_struct_vtable(void) { return &g_struct_vtable; }
 
-/* 三表安装核心（create 完整构造与 context 两阶段通道共用）：三表整体
-   拷入独立单块（tables_block 持有，delete_meta 释放），各名字由调用方
-   保证生命周期（context 路径经 strs 驻留）。已安装返回 false。 */
-bool clux_struct_type_install(clux_type_t *self,
-                              allocator_t *allocator,
-                              const clux_struct_attr_t *attrs,
-                              size_t attr_count,
-                              const char *const *methods,
-                              size_t method_count,
-                              const clux_struct_subtype_t *subtypes,
-                              size_t subtype_count) {
-  clux_struct_meta_t *meta = struct_meta(self);
-  if (!meta || meta->installed) {
-    return false;
-  }
-  size_t bytes = sizeof(clux_struct_attr_t) * attr_count +
-                 sizeof(const char *) * method_count +
-                 sizeof(clux_struct_subtype_t) * subtype_count;
-  char *block = bytes > 0 ? (char *)allocator_alloc(allocator, bytes) : NULL;
-  char *cursor = block;
-  meta->attrs = (clux_struct_attr_t *)cursor;
-  cursor += sizeof(clux_struct_attr_t) * attr_count;
-  if (attr_count > 0) {
-    (void)memcpy(block, attrs, sizeof(clux_struct_attr_t) * attr_count);
-  }
-  meta->attr_count = attr_count;
-  meta->methods = (const char **)cursor;
-  cursor += sizeof(const char *) * method_count;
-  if (method_count > 0) {
-    (void)memcpy(
-        (char *)meta->methods, methods, sizeof(const char *) * method_count);
-  }
-  meta->method_count = method_count;
-  meta->subtypes = (clux_struct_subtype_t *)cursor;
-  if (subtype_count > 0) {
-    (void)memcpy((char *)meta->subtypes,
-                 subtypes,
-                 sizeof(clux_struct_subtype_t) * subtype_count);
-  }
-  meta->subtype_count = subtype_count;
-  meta->tables_block = block;
-  meta->installed = true;
-  return true;
-}
-
-/* 建壳核心：字段按声明序顺序平铺（各自按自身对齐取偏移），
-   align = max(字段 align)，size = round_up(平铺末尾, align)。
-   attribute/method/subtype 是类型命名空间成员，不参与 Data 布局。
-   字段表一次定局（布局即时 seal），三表留空待 install——两阶段构造
-   适配方法签名引用 struct 自身（壳先按名 define）。 */
 /* 布局计算（建壳与 deferred seal 共用）：字段按声明序顺序平铺（各自按
    自身对齐取偏移），align = max(字段 align)，size = round_up(平铺末尾,
    align)，零字段 size 定 1（有大小才有地址与内存分配）。 */
@@ -587,14 +360,6 @@ struct_type_create_from_fields(allocator_t *allocator,
         meta->fields, fields, sizeof(clux_struct_field_t) * field_count);
   }
   meta->count = field_count;
-  meta->attrs = NULL;
-  meta->attr_count = 0;
-  meta->methods = NULL;
-  meta->method_count = 0;
-  meta->subtypes = NULL;
-  meta->subtype_count = 0;
-  meta->installed = false;
-  meta->tables_block = NULL;
   meta->capacity = field_count;
   meta->fields_owned = false;
   meta->alias_placeholder = false;
@@ -612,14 +377,6 @@ clux_type_t *create_clux_struct_type_deferred(allocator_t *allocator,
   clux_struct_meta_t *meta = clux_type_create_meta(type, sizeof(*meta));
   meta->fields = NULL;
   meta->count = 0;
-  meta->attrs = NULL;
-  meta->attr_count = 0;
-  meta->methods = NULL;
-  meta->method_count = 0;
-  meta->subtypes = NULL;
-  meta->subtype_count = 0;
-  meta->installed = false;
-  meta->tables_block = NULL;
   meta->capacity = 0;
   meta->fields_owned = true;
   meta->alias_placeholder = false;
@@ -698,24 +455,4 @@ clux_type_t *create_clux_struct_type_shell(allocator_t *allocator,
                                            const clux_struct_field_t *fields,
                                            size_t field_count) {
   return struct_type_create_from_fields(allocator, name, fields, field_count);
-}
-
-clux_type_t *create_clux_struct_type(allocator_t *allocator,
-                                     const char *name,
-                                     const clux_struct_decl_t *decl) {
-  clux_type_t *type = struct_type_create_from_fields(
-      allocator, name, decl->fields, decl->field_count);
-  if (!type) {
-    return NULL;
-  }
-  /* 完整构造：三表即装（对外语义与一次性构造保持一致） */
-  (void)clux_struct_type_install(type,
-                                 allocator,
-                                 decl->attrs,
-                                 decl->attr_count,
-                                 decl->methods,
-                                 decl->method_count,
-                                 decl->subtypes,
-                                 decl->subtype_count);
-  return type;
 }

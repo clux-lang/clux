@@ -565,10 +565,10 @@ static int pc_hook_member_split(pc_env_t *env,
   if (!pc_is_name_leaf(base) || !pc_is_name_leaf(field)) {
     return 0;
   }
+  /* 不拒绝合成名叶：合成钩子体（②d pa_hook_synth_method）与 ②e 平铺
+     进用户 __init__ 前部的合成字段赋值同为合法检查目标，且 self 基名
+     与字段名均有精确 memcmp 判据，synthetic 标记本身无判据价值。 */
   const location_t *bloc = node_get_location(base);
-  if (location_is_synthetic(bloc)) {
-    return 0;
-  }
   const char *btext = NULL;
   size_t blen = 0;
   if (!pc_name_text(bloc, &btext, &blen) || blen != env->hook_self_len ||
@@ -576,9 +576,6 @@ static int pc_hook_member_split(pc_env_t *env,
     return 0;
   }
   const location_t *floc = node_get_location(field);
-  if (location_is_synthetic(floc)) {
-    return 0;
-  }
   const char *ftext = NULL;
   size_t flen = 0;
   if (!pc_name_text(floc, &ftext, &flen)) {

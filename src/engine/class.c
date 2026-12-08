@@ -16,11 +16,11 @@
 typedef struct _clux_class_meta_t {
   clux_struct_field_t *fields;
   size_t count;
-  clux_struct_attr_t *attrs;
+  clux_class_attr_t *attrs;
   size_t attr_count;
   const char **methods;
   size_t method_count;
-  clux_struct_subtype_t *subtypes;
+  clux_class_subtype_t *subtypes;
   size_t subtype_count;
   bool installed; /* 三表安装只允许一次（全空也置位） */
   void *tables_block;
@@ -199,7 +199,7 @@ size_t clux_class_attr_count(clux_type_t *type) {
   return meta ? meta->attr_count : 0;
 }
 
-const clux_struct_attr_t *clux_class_get_attr(clux_type_t *type, size_t idx) {
+const clux_class_attr_t *clux_class_get_attr(clux_type_t *type, size_t idx) {
   clux_class_meta_t *meta = type ? class_meta(type) : NULL;
   if (!meta || idx >= meta->attr_count) {
     return NULL;
@@ -207,7 +207,7 @@ const clux_struct_attr_t *clux_class_get_attr(clux_type_t *type, size_t idx) {
   return &meta->attrs[idx];
 }
 
-const clux_struct_attr_t *clux_class_find_attr(clux_type_t *type,
+const clux_class_attr_t *clux_class_find_attr(clux_type_t *type,
                                                const char *name) {
   clux_class_meta_t *meta = type ? class_meta(type) : NULL;
   if (!meta || !name) {
@@ -239,7 +239,7 @@ size_t clux_class_subtype_count(clux_type_t *type) {
   return meta ? meta->subtype_count : 0;
 }
 
-const clux_struct_subtype_t *clux_class_get_subtype(clux_type_t *type,
+const clux_class_subtype_t *clux_class_get_subtype(clux_type_t *type,
                                                     size_t idx) {
   clux_class_meta_t *meta = type ? class_meta(type) : NULL;
   if (!meta || idx >= meta->subtype_count) {
@@ -248,7 +248,7 @@ const clux_struct_subtype_t *clux_class_get_subtype(clux_type_t *type,
   return &meta->subtypes[idx];
 }
 
-const clux_struct_subtype_t *clux_class_find_subtype(clux_type_t *type,
+const clux_class_subtype_t *clux_class_find_subtype(clux_type_t *type,
                                                      const char *name) {
   clux_class_meta_t *meta = type ? class_meta(type) : NULL;
   if (!meta || !name) {
@@ -280,8 +280,8 @@ static bool fields_segment_equal(const clux_struct_field_t *self,
   return true;
 }
 
-static bool attrs_segment_equal(const clux_struct_attr_t *self,
-                                const clux_struct_attr_t *attrs,
+static bool attrs_segment_equal(const clux_class_attr_t *self,
+                                const clux_class_attr_t *attrs,
                                 size_t count) {
   if (count == 0) {
     return true;
@@ -316,8 +316,8 @@ static bool methods_segment_equal(const char **self,
   return true;
 }
 
-static bool subtypes_segment_equal(const clux_struct_subtype_t *self,
-                                   const clux_struct_subtype_t *subtypes,
+static bool subtypes_segment_equal(const clux_class_subtype_t *self,
+                                   const clux_class_subtype_t *subtypes,
                                    size_t count) {
   if (count == 0) {
     return true;
@@ -335,7 +335,7 @@ static bool subtypes_segment_equal(const clux_struct_subtype_t *self,
 }
 
 static bool decls_segment_equal(const clux_class_meta_t *self,
-                                const clux_struct_decl_t *decl) {
+                                const clux_class_decl_t *decl) {
   if (self->count != decl->field_count ||
       self->attr_count != decl->attr_count ||
       self->method_count != decl->method_count ||
@@ -350,7 +350,7 @@ static bool decls_segment_equal(const clux_class_meta_t *self,
              self->subtypes, decl->subtypes, decl->subtype_count);
 }
 
-bool clux_class_decls_equal(clux_type_t *self, const clux_struct_decl_t *decl) {
+bool clux_class_decls_equal(clux_type_t *self, const clux_class_decl_t *decl) {
   if (!decl || !class_kind(clux_type_get_kind(self))) {
     return false;
   }
@@ -475,25 +475,25 @@ clux_vtable_t *get_clux_class_vtable(void) { return &g_class_vtable; }
    保证生命周期（context 路径经 strs 驻留）。已安装返回 false。 */
 bool clux_class_type_install(clux_type_t *self,
                              allocator_t *allocator,
-                             const clux_struct_attr_t *attrs,
+                             const clux_class_attr_t *attrs,
                              size_t attr_count,
                              const char *const *methods,
                              size_t method_count,
-                             const clux_struct_subtype_t *subtypes,
+                             const clux_class_subtype_t *subtypes,
                              size_t subtype_count) {
   clux_class_meta_t *meta = class_meta(self);
   if (!meta || meta->installed) {
     return false;
   }
-  size_t bytes = sizeof(clux_struct_attr_t) * attr_count +
+  size_t bytes = sizeof(clux_class_attr_t) * attr_count +
                  sizeof(const char *) * method_count +
-                 sizeof(clux_struct_subtype_t) * subtype_count;
+                 sizeof(clux_class_subtype_t) * subtype_count;
   char *block = bytes > 0 ? (char *)allocator_alloc(allocator, bytes) : NULL;
   char *cursor = block;
-  meta->attrs = (clux_struct_attr_t *)cursor;
-  cursor += sizeof(clux_struct_attr_t) * attr_count;
+  meta->attrs = (clux_class_attr_t *)cursor;
+  cursor += sizeof(clux_class_attr_t) * attr_count;
   if (attr_count > 0) {
-    (void)memcpy(block, attrs, sizeof(clux_struct_attr_t) * attr_count);
+    (void)memcpy(block, attrs, sizeof(clux_class_attr_t) * attr_count);
   }
   meta->attr_count = attr_count;
   meta->methods = (const char **)cursor;
@@ -503,11 +503,11 @@ bool clux_class_type_install(clux_type_t *self,
         (char *)meta->methods, methods, sizeof(const char *) * method_count);
   }
   meta->method_count = method_count;
-  meta->subtypes = (clux_struct_subtype_t *)cursor;
+  meta->subtypes = (clux_class_subtype_t *)cursor;
   if (subtype_count > 0) {
     (void)memcpy((char *)meta->subtypes,
                  subtypes,
-                 sizeof(clux_struct_subtype_t) * subtype_count);
+                 sizeof(clux_class_subtype_t) * subtype_count);
   }
   meta->subtype_count = subtype_count;
   meta->tables_block = block;
@@ -595,7 +595,7 @@ clux_type_t *create_clux_class_type_shell(allocator_t *allocator,
 
 clux_type_t *create_clux_class_type(allocator_t *allocator,
                                     const char *name,
-                                    const clux_struct_decl_t *decl) {
+                                    const clux_class_decl_t *decl) {
   clux_type_t *type = class_type_create_from_fields(
       allocator, name, decl->fields, decl->field_count);
   if (!type) {

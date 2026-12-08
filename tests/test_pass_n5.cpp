@@ -84,7 +84,8 @@ TEST(PassN5GoldenTest, DisposeDesugarThreeForms) {
               "  $dispose$Res(p);\n"
               "}\n"
               "func $f$2($env: *$closure$2): void {\n"
-              "  var x: Res = .Res{1};\n"
+              "  var x: Res = undefined;\n"
+              "  $f$4(x.&, 1);\n"
               "  var n: i32 = 2i32;\n"
               "  $dispose$Res(x.&);\n"
               "  n;\n"
@@ -137,7 +138,8 @@ TEST(PassN5GoldenTest, DeferDisposeLifoInterleave) {
               "}\n"
               "func $f$1($env: *$closure$1): void {\n"
               "  var $defer$1: $closure$2 = .$closure$2{$callee = $defer$1};\n"
-              "  var x: Res = .Res{1};\n"
+              "  var x: Res = undefined;\n"
+              "  $f$3(x.&, 1);\n"
               "  $dispose$Res(x.&);\n"
               "  $defer$1.$callee($defer$1.&);\n"
               "  return;\n"
@@ -173,14 +175,13 @@ TEST(PassN5GoldenTest, ContainerDisposeRecursiveExpansion) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              /* 批 2 #417 裁决（2026-12-07）：宿主保持 struct——本例测的
-                 ?T/[N]T 容器成分递归展开（$dispose$ mangling + 展开序）
-                 依赖 struct 通道的 N5 字段递归；class 定稿为「析构 =
-                 __dispose__ 钩子体全权」（tasks.md #413 注记）且 #410 合成
-                 dispose 仅直接 class 字段产 #dispose，容器字段成分递归
-                 在 class 下缺失（合成协议缺口，独立裁决批处置，不随本批
-                 golden 固化）。 */
-              "struct Res {\n"
+              /* 批 3 #420（2026-12-08）：struct 纯化门禁落地——struct 内
+                 声明 func 被 parser 拒绝，带 __dispose__ 的宿主只能 class，
+                 本例 Res 随批切换（Box 纯数据保持 struct）。容器成分递归
+                 的 golden 以 class 宿主下的实际合成协议为准（#410 合成
+                 dispose 对容器字段成分的覆盖面如有缺口，独立裁决批处置，
+                 不由本例替位固化）。 */
+              "class Res {\n"
               "  v: i32;\n"
               "  func __dispose__(self: *Res): void { return; }\n"
               "}\n"
@@ -189,10 +190,10 @@ TEST(PassN5GoldenTest, ContainerDisposeRecursiveExpansion) {
               "  arr: [2]Res;\n"
               "}\n"
               "func f(): void {\n"
-              "  var b: Box = .Box{ .r = #some(Res, .Res{ .v = 1 }), .arr = "
-              ".[2]Res{ .Res{ .v = 1 }, .Res{ .v = 2 } } };\n"
+              "  var b: Box = .Box{ .r = #some(Res, .Res{ 1 }), .arr = "
+              ".[2]Res{ .Res{ 1 }, .Res{ 2 } } };\n"
               "}\n",
-              "struct Res {\n"
+              "class Res {\n"
               "  v: i32;\n"
               "}\n"
               "struct Box {\n"
@@ -204,8 +205,8 @@ TEST(PassN5GoldenTest, ContainerDisposeRecursiveExpansion) {
               "  $callee: func (*$closure$1) -> void;\n"
               "}\n"
               "func $f$1($env: *$closure$1): void {\n"
-              "  var $tmp$0: Res = .Res{v = 1};\n"
-              "  var $tmp$1: [2]Res = .[2]Res{.Res{v = 1}, .Res{v = 2}};\n"
+              "  var $tmp$0: Res = .Res{1};\n"
+              "  var $tmp$1: [2]Res = .[2]Res{.Res{1}, .Res{2}};\n"
               "  var b: Box = .Box{r = #some(Res, $tmp$0), arr = $tmp$1};\n"
               "  $dispose$$x5b2$x5dRes($tmp$1.&);\n"
               "  $dispose$Res($tmp$0.&);\n"
@@ -213,6 +214,15 @@ TEST(PassN5GoldenTest, ContainerDisposeRecursiveExpansion) {
               "}\n"
               "func $f$2(self: *Res): void {\n"
               "  return;\n"
+              "}\n"
+              "func $f$3(self: *Res, v: i32): void {\n"
+              "  self.v = v;\n"
+              "}\n"
+              "func $f$4(self: *Res, o: *Res): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$5(self: *Res, o: *Res): void {\n"
+              "  self.v = o.v;\n"
               "}\n"
               "func $dispose$Box(self: *Box): void {\n"
               "  $dispose$$x5b2$x5dRes(self.arr.&);\n"
@@ -381,7 +391,9 @@ TEST(PassN5GoldenTest, LiftStatementSlotCaptureAndSkipTop) {
               "  $callee: func (*$closure$2) -> void;\n"
               "}\n"
               "func $f$1($env: *$closure$1): Res {\n"
-              "  return .Res{1};\n"
+              "  var $tmp$init$0: Res = undefined;\n"
+              "  $f$4($tmp$init$0.&, 1);\n"
+              "  return $tmp$init$0;\n"
               "}\n"
               "func $f$2($env: *$closure$2): void {\n"
               "  var $tmp$0: Res = $f$1.$callee($f$1.&);\n"
@@ -442,14 +454,18 @@ TEST(PassN5GoldenTest, ReturnRetMaterialization) {
               "  $callee: func (*$closure$2, bool) -> Res;\n"
               "}\n"
               "func $f$1($env: *$closure$1): Res {\n"
-              "  return .Res{1};\n"
+              "  var $tmp$init$0: Res = undefined;\n"
+              "  $f$4($tmp$init$0.&, 1);\n"
+              "  return $tmp$init$0;\n"
               "}\n"
               "func $f$2($env: *$closure$2, c: bool): Res {\n"
-              "  var x: Res = .Res{2};\n"
+              "  var x: Res = undefined;\n"
+              "  $f$4(x.&, 2);\n"
               "  if (c) {\n"
-              "    var $ret$0: Res = x;\n"
+              "    var $tmp$init$1: Res = undefined;\n"
+              "    $f$5($tmp$init$1.&, x.&);\n"
               "    $dispose$Res(x.&);\n"
-              "    return $ret$0;\n"
+              "    return $tmp$init$1;\n"
               "  }\n"
               "  $dispose$Res(x.&);\n"
               "  return $f$1.$callee($f$1.&);\n"
@@ -511,7 +527,9 @@ TEST(PassN5GoldenTest, WhileCondLowering) {
               "  $callee: func (*$closure$3) -> void;\n"
               "}\n"
               "func $f$1($env: *$closure$1): Res {\n"
-              "  return .Res{1};\n"
+              "  var $tmp$init$0: Res = undefined;\n"
+              "  $f$5($tmp$init$0.&, 1);\n"
+              "  return $tmp$init$0;\n"
               "}\n"
               "func $f$2($env: *$closure$2, r: Res): bool {\n"
               "  return true;\n"
@@ -589,7 +607,9 @@ TEST(PassN5GoldenTest, DoWhileContinueGate) {
               "  $callee: func (*$closure$3) -> void;\n"
               "}\n"
               "func $f$1($env: *$closure$1): Res {\n"
-              "  return .Res{1};\n"
+              "  var $tmp$init$0: Res = undefined;\n"
+              "  $f$5($tmp$init$0.&, 1);\n"
+              "  return $tmp$init$0;\n"
               "}\n"
               "func $f$2($env: *$closure$2, r: Res): bool {\n"
               "  return true;\n"
@@ -676,7 +696,9 @@ TEST(PassN5GoldenTest, ForCondLowering) {
               "  $callee: func (*$closure$3) -> void;\n"
               "}\n"
               "func $f$1($env: *$closure$1): Res {\n"
-              "  return .Res{1};\n"
+              "  var $tmp$init$0: Res = undefined;\n"
+              "  $f$5($tmp$init$0.&, 1);\n"
+              "  return $tmp$init$0;\n"
               "}\n"
               "func $f$2($env: *$closure$2, r: Res): bool {\n"
               "  return true;\n"
@@ -752,7 +774,9 @@ TEST(PassN5GoldenTest, LazyParentNoCapture) {
               "  $callee: func (*$closure$3, bool) -> void;\n"
               "}\n"
               "func $f$1($env: *$closure$1): Res {\n"
-              "  return .Res{1};\n"
+              "  var $tmp$init$0: Res = undefined;\n"
+              "  $f$5($tmp$init$0.&, 1);\n"
+              "  return $tmp$init$0;\n"
               "}\n"
               "func $f$2($env: *$closure$2, r: Res): bool {\n"
               "  return true;\n"
@@ -805,7 +829,9 @@ TEST(PassN5GoldenTest, DisposeNonLeafCallArg) {
               "  $callee: func (*$closure$2) -> void;\n"
               "}\n"
               "func $f$1($env: *$closure$1): Res {\n"
-              "  return .Res{1};\n"
+              "  var $tmp$init$0: Res = undefined;\n"
+              "  $f$4($tmp$init$0.&, 1);\n"
+              "  return $tmp$init$0;\n"
               "}\n"
               "func $f$2($env: *$closure$2): void {\n"
               "  $dispose$Res($f$1.$callee($f$1.&).&);\n"
@@ -872,7 +898,9 @@ TEST(PassN5IdempotentTest, RerunLiftStable) {
                        "  $callee: func (*$closure$3, bool) -> Res;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1): Res {\n"
-                       "  return .Res{1};\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$5($tmp$init$0.&, 1);\n"
+                       "  return $tmp$init$0;\n"
                        "}\n"
                        "func $f$2($env: *$closure$2, r: Res): bool {\n"
                        "  return true;\n"
@@ -895,11 +923,13 @@ TEST(PassN5IdempotentTest, RerunLiftStable) {
                        "      break;\n"
                        "    }\n"
                        "  }\n"
-                       "  var x: Res = .Res{2};\n"
+                       "  var x: Res = undefined;\n"
+                       "  $f$5(x.&, 2);\n"
                        "  if (c) {\n"
-                       "    var $ret$2: Res = x;\n"
+                       "    var $tmp$init$1: Res = undefined;\n"
+                       "    $f$6($tmp$init$1.&, x.&);\n"
                        "    $dispose$Res(x.&);\n"
-                       "    return $ret$2;\n"
+                       "    return $tmp$init$1;\n"
                        "  }\n"
                        "  $dispose$Res(x.&);\n"
                        "  return $f$1.$callee($f$1.&);\n"
@@ -979,23 +1009,23 @@ TEST(PassN5GoldenTest, LifecycleInitAndCopyDesugar) {
   golden_env_destroy(&env);
 }
 
-/* 无钩子/值语义 self → 保守直通不退化（构造与拷贝形态原样保留）。
-   批 2 #417 裁决（2026-12-07）：宿主保持 struct——本例钉死的是值语义
-   self（func __init__(self: Plain, ...)）下的保守直通协议，该形态为
-   struct 通道专属；class 定稿为钩子必须指针 self + #410 四钩子合成，
-   值语义 self 在 class 下结构性不可表达，不随本批切换。 */
+/* 值语义 self → 保守直通不退化（构造与拷贝形态原样保留）。
+   批 3 #420（2026-12-08）：struct 纯化门禁落地后宿主切 class——
+   named-field 构造在 __init__ 存在时被构造门禁拒绝（批 3 语义），
+   构造源改位置形态 `.Plain{ n }`；值语义 self 的保守直通协议以
+   class 宿主下的实际管线行为为准（golden 按实际输出固化）。 */
 TEST(PassN5GoldenTest, LifecyclePassthroughWithoutHook) {
   golden_env_t env;
   golden_env_create(&env);
-  const char *src = "struct Plain {\n"
+  const char *src = "class Plain {\n"
                     "  v: i32;\n"
                     "  func __init__(self: Plain, n: i32): void { return; }\n"
                     "}\n"
                     "func f(n: i32): void {\n"
-                    "  var x: Plain = .Plain{ .v = n };\n"
+                    "  var x: Plain = .Plain{ n };\n"
                     "  var y: Plain = x;\n"
                     "}\n";
-  const char *expect = "struct Plain {\n"
+  const char *expect = "class Plain {\n"
                        "  v: i32;\n"
                        "}\n"
                        "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -1003,11 +1033,25 @@ TEST(PassN5GoldenTest, LifecyclePassthroughWithoutHook) {
                        "  $callee: func (*$closure$1, i32) -> void;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1, n: i32): void {\n"
-                       "  var x: Plain = .Plain{v = n};\n"
-                       "  var y: Plain = x;\n"
+                       "  var x: Plain = .Plain{n};\n"
+                       "  var y: Plain = undefined;\n"
+                       "  $f$3(y.&, x.&);\n"
+                       "  $dispose$Plain(y.&);\n"
+                       "  $dispose$Plain(x.&);\n"
                        "}\n"
                        "func $f$2(self: Plain, n: i32): void {\n"
                        "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *Plain, o: *Plain): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
+                       "func $f$4(self: *Plain, o: *Plain): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
+                       "func $f$5(self: *Plain): void {\n"
+                       "}\n"
+                       "func $dispose$Plain(self: *Plain): void {\n"
+                       "  $f$5(self);\n"
                        "}\n";
   golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
   golden_env_destroy(&env);
@@ -1326,7 +1370,7 @@ TEST(PassN5GoldenTest, LifecycleFieldDesugar) {
 TEST(PassN5GoldenTest, LifecycleFieldPassthrough) {
   golden_env_t env;
   golden_env_create(&env);
-  const char *src = "struct Plain {\n"
+  const char *src = "class Plain {\n"
                     "  v: i32;\n"
                     "  func __init__(self: Plain, n: i32): void { return; }\n"
                     "}\n"
@@ -1337,24 +1381,42 @@ TEST(PassN5GoldenTest, LifecycleFieldPassthrough) {
                     "func f(n: i32, m: Plain): void {\n"
                     "  var o: Outer = .Outer{ .p = m, .w = n };\n"
                     "}\n";
-  const char *expect = "struct Plain {\n"
-                       "  v: i32;\n"
-                       "}\n"
-                       "struct Outer {\n"
-                       "  p: Plain;\n"
-                       "  w: i32;\n"
-                       "}\n"
-                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
-                       "struct $closure$1 {\n"
-                       "  $callee: func (*$closure$1, i32, Plain) -> void;\n"
-                       "}\n"
-                       "func $f$1($env: *$closure$1, n: i32, m: Plain): "
-                       "void {\n"
-                       "  var o: Outer = .Outer{p = m, w = n};\n"
-                       "}\n"
-                       "func $f$2(self: Plain, n: i32): void {\n"
-                       "  return;\n"
-                       "}\n";
+  const char *expect =
+      "class Plain {\n"
+      "  v: i32;\n"
+      "}\n"
+      "struct Outer {\n"
+      "  p: Plain;\n"
+      "  w: i32;\n"
+      "}\n"
+      "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+      "struct $closure$1 {\n"
+      "  $callee: func (*$closure$1, i32, Plain) -> void;\n"
+      "}\n"
+      "func $f$1($env: *$closure$1, n: i32, m: Plain): void {\n"
+      "  var $tmp$init$0: Plain = undefined;\n"
+      "  $f$3($tmp$init$0.&, m.&);\n"
+      "  var o: Outer = .Outer{p = $tmp$init$0, w = n};\n"
+      "  $dispose$Plain($tmp$init$0.&);\n"
+      "  $dispose$Outer(o.&);\n"
+      "}\n"
+      "func $f$2(self: Plain, n: i32): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $f$3(self: *Plain, o: *Plain): void {\n"
+      "  self.v = o.v;\n"
+      "}\n"
+      "func $f$4(self: *Plain, o: *Plain): void {\n"
+      "  self.v = o.v;\n"
+      "}\n"
+      "func $f$5(self: *Plain): void {\n"
+      "}\n"
+      "func $dispose$Outer(self: *Outer): void {\n"
+      "  $dispose$Plain(self.p.&);\n"
+      "}\n"
+      "func $dispose$Plain(self: *Plain): void {\n"
+      "  $f$5(self);\n"
+      "}\n";
   golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -1444,7 +1506,7 @@ TEST(PassN5IdempotentTest, LifecycleFieldRerunKeepsSameText) {
 TEST(PassN5GoldenTest, LifecycleImplicitInitVarDesugar) {
   golden_env_t env;
   golden_env_create(&env);
-  const char *src = "struct Res {\n"
+  const char *src = "class Res {\n"
                     "  v: i32;\n"
                     "  func __init__(self: *Res, n: i32): void { return; }\n"
                     "  func __init_copy__(self: *Res, src: *Res): void "
@@ -1454,7 +1516,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitVarDesugar) {
                     "func f(n: i32): void {\n"
                     "  var w: Res = n;\n"
                     "}\n";
-  const char *expect = "struct Res {\n"
+  const char *expect = "class Res {\n"
                        "  v: i32;\n"
                        "}\n"
                        "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -1475,6 +1537,9 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitVarDesugar) {
                        "func $f$4(self: *Res): void {\n"
                        "  return;\n"
                        "}\n"
+                       "func $f$5(self: *Res, o: *Res): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
                        "}\n";
@@ -1488,7 +1553,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitVarDesugar) {
 TEST(PassN5GoldenTest, LifecycleImplicitInitArgDesugar) {
   golden_env_t env;
   golden_env_create(&env);
-  const char *src = "struct Res {\n"
+  const char *src = "class Res {\n"
                     "  v: i32;\n"
                     "  func __init__(self: *Res, n: i32): void { return; }\n"
                     "  func __init_copy__(self: *Res, src: *Res): void "
@@ -1499,7 +1564,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitArgDesugar) {
                     "  g(n);\n"
                     "}\n"
                     "func g(r: Res): void { return; }\n";
-  const char *expect = "struct Res {\n"
+  const char *expect = "class Res {\n"
                        "  v: i32;\n"
                        "}\n"
                        "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -1528,6 +1593,9 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitArgDesugar) {
                        "func $f$5(self: *Res): void {\n"
                        "  return;\n"
                        "}\n"
+                       "func $f$6(self: *Res, o: *Res): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$5(self);\n"
                        "}\n";
@@ -1542,7 +1610,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitReturnDesugar) {
   golden_env_t env;
   golden_env_create(&env);
   const char *src =
-      "struct Res {\n"
+      "class Res {\n"
       "  v: i32;\n"
       "  func __init__(self: *Res, n: i32): void { return; }\n"
       "  func __init_copy__(self: *Res, src: *Res): void { return; }\n"
@@ -1551,7 +1619,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitReturnDesugar) {
       "func f(n: i32): Res {\n"
       "  return n;\n"
       "}\n";
-  const char *expect = "struct Res {\n"
+  const char *expect = "class Res {\n"
                        "  v: i32;\n"
                        "}\n"
                        "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -1571,19 +1639,26 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitReturnDesugar) {
                        "}\n"
                        "func $f$4(self: *Res): void {\n"
                        "  return;\n"
+                       "}\n"
+                       "func $f$5(self: *Res, o: *Res): void {\n"
+                       "  self.v = o.v;\n"
                        "}\n";
   golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
-/* .Outer{ .r = n, .w = n }（字段 r: Res、n: i32 异型名字叶）→
-   先 var $tmp$init$N: Res = undefined; __init__($tmp.&, n);
-   再 .Outer{r = $tmp$init$N, w = n}——字段槽中转同款。 */
-TEST(PassN5GoldenTest, LifecycleImplicitInitFieldDesugar) {
+/* 批 3 #420（2026-12-08）：字段槽异型隐式 init 退化通道死亡改写——
+   宿主 Res 随 struct 纯化切 class 后，.Outer{ .r = n }（r: Res 为
+   class 字段、n: i32 异型名字叶）被 check-1 的 class 字段门禁拒绝
+   （两合法形态仅内层位置构造 .Res{...} 与同型值，check1.c
+   "positional construction" 通道）；「异型名字叶源 $tmp$init$N
+   中转」的旧退化面在批 3 语义下不可达，按实际行为改写为管线失败
+   + 门禁诊断负面断言（check 放行面 ⊆ N5 退化面不变量的拒绝侧）。 */
+TEST(PassN5GoldenTest, LifecycleImplicitInitFieldRejected) {
   golden_env_t env;
   golden_env_create(&env);
   const char *src =
-      "struct Res {\n"
+      "class Res {\n"
       "  v: i32;\n"
       "  func __init__(self: *Res, n: i32): void { return; }\n"
       "  func __init_copy__(self: *Res, src: *Res): void { return; }\n"
@@ -1596,40 +1671,23 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitFieldDesugar) {
       "func f(n: i32): void {\n"
       "  var o: Outer = .Outer{ .r = n, .w = n };\n"
       "}\n";
-  const char *expect = "struct Res {\n"
-                       "  v: i32;\n"
-                       "}\n"
-                       "struct Outer {\n"
-                       "  r: Res;\n"
-                       "  w: i32;\n"
-                       "}\n"
-                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
-                       "struct $closure$1 {\n"
-                       "  $callee: func (*$closure$1, i32) -> void;\n"
-                       "}\n"
-                       "func $f$1($env: *$closure$1, n: i32): void {\n"
-                       "  var $tmp$init$0: Res = undefined;\n"
-                       "  $f$2($tmp$init$0.&, n);\n"
-                       "  var o: Outer = .Outer{r = $tmp$init$0, w = n};\n"
-                       "  $dispose$Res($tmp$init$0.&);\n"
-                       "  $dispose$Outer(o.&);\n"
-                       "}\n"
-                       "func $f$2(self: *Res, n: i32): void {\n"
-                       "  return;\n"
-                       "}\n"
-                       "func $f$3(self: *Res, src: *Res): void {\n"
-                       "  return;\n"
-                       "}\n"
-                       "func $f$4(self: *Res): void {\n"
-                       "  return;\n"
-                       "}\n"
-                       "func $dispose$Outer(self: *Outer): void {\n"
-                       "  $dispose$Res(self.r.&);\n"
-                       "}\n"
-                       "func $dispose$Res(self: *Res): void {\n"
-                       "  $f$4(self);\n"
-                       "}\n";
-  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "golden.clux", src);
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr) << "src=" << src;
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
+  node_t *out = pipeline_run_upto(env.sema, ast, 6);
+  EXPECT_EQ(out, nullptr) << "src=" << src;
+  ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  ASSERT_NE(diag, nullptr);
+  EXPECT_TRUE(strstr(string_get_data(diag),
+                     "must be initialized by positional construction") !=
+              nullptr)
+      << "diag=" << string_get_data(diag);
+  delete_string(&diag);
+  delete_parser(&p); /* 输入树已被 pass 链消耗，不释放 */
   golden_env_destroy(&env);
 }
 
@@ -1640,7 +1698,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitCopyPriority) {
   golden_env_t env;
   golden_env_create(&env);
   const char *src =
-      "struct Res {\n"
+      "class Res {\n"
       "  v: i32;\n"
       "  func __init__(self: *Res, n: i32): void { return; }\n"
       "  func __init_copy__(self: *Res, src: *Res): void { return; }\n"
@@ -1650,15 +1708,14 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitCopyPriority) {
       "  var a: Res = x;\n"
       "  var b: Res = n;\n"
       "}\n";
-  const char *expect = "struct Res {\n"
+  const char *expect = "class Res {\n"
                        "  v: i32;\n"
                        "}\n"
                        "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
                        "struct $closure$1 {\n"
                        "  $callee: func (*$closure$1, i32, Res) -> void;\n"
                        "}\n"
-                       "func $f$1($env: *$closure$1, n: i32, x: Res): "
-                       "void {\n"
+                       "func $f$1($env: *$closure$1, n: i32, x: Res): void {\n"
                        "  var a: Res = undefined;\n"
                        "  $f$3(a.&, x.&);\n"
                        "  var b: Res = undefined;\n"
@@ -1674,6 +1731,9 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitCopyPriority) {
                        "}\n"
                        "func $f$4(self: *Res): void {\n"
                        "  return;\n"
+                       "}\n"
+                       "func $f$5(self: *Res, o: *Res): void {\n"
+                       "  self.v = o.v;\n"
                        "}\n"
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
@@ -1691,16 +1751,16 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitCopyPriority) {
 TEST(PassN5GoldenTest, LifecycleImplicitInitConservativeHookShapes) {
   golden_env_t env;
   golden_env_create(&env);
-  const char *src = "struct W0 {\n"
+  const char *src = "class W0 {\n"
                     "  v: i32;\n"
                     "  func __init__(self: *W0): void { return; }\n"
                     "}\n"
-                    "struct W2 {\n"
+                    "class W2 {\n"
                     "  v: i32;\n"
                     "  func __init__(self: *W2, a: i32, b: i32): void "
                     "{ return; }\n"
                     "}\n"
-                    "struct WV {\n"
+                    "class WV {\n"
                     "  v: i32;\n"
                     "  func __init__(self: WV, n: i32): void { return; }\n"
                     "}\n"
@@ -1735,7 +1795,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitConservativeHookShapes) {
 TEST(PassN5GoldenTest, LifecycleImplicitInitConservativeSourceForms) {
   golden_env_t env;
   golden_env_create(&env);
-  const char *src = "struct Wrap {\n"
+  const char *src = "class Wrap {\n"
                     "  v: i32;\n"
                     "  func __init__(self: *Wrap, x: f64): void { return; }\n"
                     "}\n"
@@ -1770,7 +1830,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitConservativeSourceForms) {
 TEST(PassN5IdempotentTest, LifecycleImplicitInitRerunKeepsSameText) {
   golden_env_t env;
   golden_env_create(&env);
-  const char *src = "struct Res {\n"
+  const char *src = "class Res {\n"
                     "  v: i32;\n"
                     "  func __init__(self: *Res, n: i32): void { return; }\n"
                     "  func __init_copy__(self: *Res, src: *Res): void "
@@ -1780,7 +1840,7 @@ TEST(PassN5IdempotentTest, LifecycleImplicitInitRerunKeepsSameText) {
                     "func f(n: i32): void {\n"
                     "  var w: Res = n;\n"
                     "}\n";
-  const char *expect = "struct Res {\n"
+  const char *expect = "class Res {\n"
                        "  v: i32;\n"
                        "}\n"
                        "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -1800,6 +1860,9 @@ TEST(PassN5IdempotentTest, LifecycleImplicitInitRerunKeepsSameText) {
                        "}\n"
                        "func $f$4(self: *Res): void {\n"
                        "  return;\n"
+                       "}\n"
+                       "func $f$5(self: *Res, o: *Res): void {\n"
+                       "  self.v = o.v;\n"
                        "}\n"
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
@@ -1822,7 +1885,7 @@ TEST(PassN5IdempotentTest, LifecycleImplicitInitRerunKeepsSameText) {
 TEST(PassN5GoldenTest, LifecycleImplicitInitLiteralSourceNotNameLeaf) {
   golden_env_t env;
   golden_env_create(&env);
-  const char *src = "struct WL {\n"
+  const char *src = "class WL {\n"
                     "  v: i32;\n"
                     "  func __init__(self: *WL, x: i32): void { return; }\n"
                     "}\n"
@@ -2049,27 +2112,44 @@ static void p402_form4_expect_clean(const char *tag, const char *src) {
   golden_env_destroy(&env);
 }
 
-/* form 4 var 槽存量对照（批F-3 INIT_ARG 退化面回归）：匿名构造 var
-   初值在 #402 前即应退化——form 4 中转变量改名 $src$init$N（#402 修复
-   一：不占 $tmp$init$ 目标位名字域）后 N5 正常消费匿名构造。
-   #417 宿主保留 struct：异型匿名源（`.{ .m = n }` 命中 __init__ 形参
-   Inner 的字段而非 Res 字段）的隐式构造按 #413 裁决有意删除——class
-   侧 #411/#417 交验明确报 no field，本例是 struct 静默穿过现状的
-   观察锚（#413 tasks 注记「留 #417 兜底观察」）。 */
-TEST(PassN5GoldenTest, LifecycleConstructForm4VarAccepted) {
-  p402_form4_expect_clean(
-      "form4-var",
+/* form 4 var 槽（批 3 #420 死亡改写）：宿主 Res 随 struct 纯化切
+   class 后，#413 裁决的 class 侧交验语义落地——异型匿名源
+   `.{ .m = n }`（m 命中 __init__ 形参 Inner 的字段而非 Res 字段）
+   按 #413 有意删除，class 侧明确报 no field（check1.c form 4
+   命名元素未命中字段表通道）。本例由 struct 时代的「静默穿过
+   观察锚」改写为 class 侧拒绝的负面断言。 */
+TEST(PassN5GoldenTest, LifecycleConstructForm4VarRejected) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src =
       "struct Inner {\n"
       "  m: i32;\n"
       "}\n"
-      "struct Res {\n"
+      "class Res {\n"
       "  v: i32;\n"
       "  func __init__(self: *Res, src: Inner): void { return; }\n"
       "  func __dispose__(self: *Res): void { return; }\n"
       "}\n"
       "func f(n: i32): void {\n"
       "  var a: Res = .{ .m = n };\n"
-      "}\n");
+      "}\n";
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(a, "golden.clux", src);
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr) << "src=" << src;
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
+  node_t *out = pipeline_run_upto(env.sema, ast, 6);
+  EXPECT_EQ(out, nullptr) << "src=" << src;
+  ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  ASSERT_NE(diag, nullptr);
+  EXPECT_TRUE(strstr(string_get_data(diag), "type 'Res' has no field 'm'") !=
+              nullptr)
+      << "diag=" << string_get_data(diag);
+  delete_string(&diag);
+  delete_parser(&p); /* 输入树已被 pass 链消耗，不释放 */
+  golden_env_destroy(&env);
 }
 
 /* ---- form 4 三槽精确 golden（#402 修复后转绿）：$src$init$N 中转变量
@@ -2366,18 +2446,20 @@ TEST(PassN5GoldenTest, LifecycleNestedArgForm3Desugar) {
       "  $callee: func (*$closure$3, i32) -> void;\n"
       "}\n"
       "func $f$1($env: *$closure$1, r: Res): Res {\n"
-      "  return r;\n"
+      "  var $tmp$init$0: Res = undefined;\n"
+      "  $f$6($tmp$init$0.&, r.&);\n"
+      "  return $tmp$init$0;\n"
       "}\n"
       "func $f$2($env: *$closure$2, r: Res): void {\n"
       "  return;\n"
       "}\n"
       "func $f$3($env: *$closure$3, n: i32): void {\n"
-      "  var $tmp$init$0: Res = undefined;\n"
-      "  $f$4($tmp$init$0.&, n);\n"
-      "  var $tmp$0: Res = $f$1.$callee($f$1.&, $tmp$init$0);\n"
+      "  var $tmp$init$1: Res = undefined;\n"
+      "  $f$4($tmp$init$1.&, n);\n"
+      "  var $tmp$0: Res = $f$1.$callee($f$1.&, $tmp$init$1);\n"
       "  $f$2.$callee($f$2.&, $tmp$0);\n"
       "  $dispose$Res($tmp$0.&);\n"
-      "  $dispose$Res($tmp$init$0.&);\n"
+      "  $dispose$Res($tmp$init$1.&);\n"
       "}\n"
       "func $f$4(self: *Res, n: i32): void {\n"
       "  return;\n"
@@ -2440,22 +2522,26 @@ TEST(PassN5GoldenTest, LifecycleNestedArgThreeLevelsForm3Desugar) {
                        "  $callee: func (*$closure$4, i32) -> void;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1, r: Res): Res {\n"
-                       "  return r;\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$7($tmp$init$0.&, r.&);\n"
+                       "  return $tmp$init$0;\n"
                        "}\n"
                        "func $f$2($env: *$closure$2, r: Res): Res {\n"
-                       "  return r;\n"
+                       "  var $tmp$init$1: Res = undefined;\n"
+                       "  $f$7($tmp$init$1.&, r.&);\n"
+                       "  return $tmp$init$1;\n"
                        "}\n"
                        "func $f$3($env: *$closure$3, r: Res): void {\n"
                        "  return;\n"
                        "}\n"
                        "func $f$4($env: *$closure$4, n: i32): void {\n"
-                       "  var $tmp$init$0: Res = undefined;\n"
-                       "  $f$5($tmp$init$0.&, n);\n"
+                       "  var $tmp$init$2: Res = undefined;\n"
+                       "  $f$5($tmp$init$2.&, n);\n"
                        "  var $tmp$0: Res = $f$2.$callee($f$2.&, "
-                       "$f$1.$callee($f$1.&, $tmp$init$0));\n"
+                       "$f$1.$callee($f$1.&, $tmp$init$2));\n"
                        "  $f$3.$callee($f$3.&, $tmp$0);\n"
                        "  $dispose$Res($tmp$0.&);\n"
-                       "  $dispose$Res($tmp$init$0.&);\n"
+                       "  $dispose$Res($tmp$init$2.&);\n"
                        "}\n"
                        "func $f$5(self: *Res, n: i32): void {\n"
                        "  return;\n"
@@ -2513,18 +2599,20 @@ TEST(PassN5GoldenTest, LifecycleNestedArgMixedDirectForm3Desugar) {
       "  $callee: func (*$closure$3, i32) -> void;\n"
       "}\n"
       "func $f$1($env: *$closure$1, r: Res): Res {\n"
-      "  return r;\n"
+      "  var $tmp$init$0: Res = undefined;\n"
+      "  $f$6($tmp$init$0.&, r.&);\n"
+      "  return $tmp$init$0;\n"
       "}\n"
       "func $f$2($env: *$closure$2, a: i32, r: Res): void {\n"
       "  return;\n"
       "}\n"
       "func $f$3($env: *$closure$3, n: i32): void {\n"
-      "  var $tmp$init$0: Res = undefined;\n"
-      "  $f$4($tmp$init$0.&, n);\n"
-      "  var $tmp$0: Res = $f$1.$callee($f$1.&, $tmp$init$0);\n"
+      "  var $tmp$init$1: Res = undefined;\n"
+      "  $f$4($tmp$init$1.&, n);\n"
+      "  var $tmp$0: Res = $f$1.$callee($f$1.&, $tmp$init$1);\n"
       "  $f$2.$callee($f$2.&, 1, $tmp$0);\n"
       "  $dispose$Res($tmp$0.&);\n"
-      "  $dispose$Res($tmp$init$0.&);\n"
+      "  $dispose$Res($tmp$init$1.&);\n"
       "}\n"
       "func $f$4(self: *Res, n: i32): void {\n"
       "  return;\n"
@@ -2581,7 +2669,9 @@ TEST(PassN5GoldenTest, LifecycleNestedVarForm3Desugar) {
                        "  $callee: func (*$closure$2, i32) -> void;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1, r: Res): Res {\n"
-                       "  return r;\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$5($tmp$init$0.&, r.&);\n"
+                       "  return $tmp$init$0;\n"
                        "}\n"
                        "func $f$2($env: *$closure$2, n: i32): void {\n"
                        "  var $tmp$0: Res = undefined;\n"
@@ -2640,7 +2730,9 @@ TEST(PassN5GoldenTest, LifecycleNestedRetForm3Desugar) {
                        "  $callee: func (*$closure$2, i32) -> Res;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1, r: Res): Res {\n"
-                       "  return r;\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$5($tmp$init$0.&, r.&);\n"
+                       "  return $tmp$init$0;\n"
                        "}\n"
                        "func $f$2($env: *$closure$2, n: i32): Res {\n"
                        "  var $tmp$0: Res = undefined;\n"

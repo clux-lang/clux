@@ -19,6 +19,7 @@
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/struct.h"
+#include "engine/class.h"
 #include "engine/type.h"
 #include "engine/value.h"
 #include "exec/call.h"
@@ -37,21 +38,16 @@
 
 typedef bool (*magic_accept_fn)(clux_type_t *unwrapped, const char *name);
 
-/* 派发宿主双宿主判定（#421 前移半边）：魔法方法的宿主是 struct 与
-   class（delta-design §4.4 宿主门禁的 class 生效半边；struct 拒绝
-   半边留批 3）。按 kind 分派到各自正式 API——meta 布局刻意同构
-   （class.h「结构不动，宿主换 class」），分派不依赖布局巧合。 */
+/* 派发宿主判定（#420 三表删除收口）：魔法方法的宿主只有 class——
+   struct 是纯数据记录（delta-spec 5.16），无方法/钩子表。 */
 bool exec_magic_is_host(clux_type_t *type) {
-  clux_type_kind_t kind = clux_type_get_kind(type);
-  return kind == CLUX_TYPE_STRUCT || kind == CLUX_TYPE_CLASS;
+  return clux_type_get_kind(type) == CLUX_TYPE_CLASS;
 }
 
-/* method 名单查找（双宿主）：member_call 与 hook 查找共用。 */
+/* method 名单查找：member_call 与 hook 查找共用（#420 后 CLASS-only）。 */
 bool exec_magic_is_method(clux_type_t *type, const char *name) {
-  if (clux_type_get_kind(type) == CLUX_TYPE_CLASS) {
-    return clux_class_is_method(type, name);
-  }
-  return clux_struct_is_method(type, name);
+  return clux_type_get_kind(type) == CLUX_TYPE_CLASS &&
+         clux_class_is_method(type, name);
 }
 
 static bool magic_accept_field(clux_type_t *type, const char *name) {
@@ -127,7 +123,7 @@ static clux_value_t *magic_invoke_hook(clux_context_t *ctx,
   if (!unwrapped) {
     return NULL;
   }
-  clux_value_t *method = clux_context_struct_attr(ctx, unwrapped, hook, loc);
+  clux_value_t *method = clux_context_class_attr(ctx, unwrapped, hook, loc);
   if (!method || clux_value_is_error(method)) {
     return method;
   }

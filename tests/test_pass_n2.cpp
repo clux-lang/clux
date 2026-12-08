@@ -172,25 +172,32 @@ TEST(PassN2GoldenTest, NestedCrossLevelViaEnv) {
 
 /* ---- F-12：struct 方法体内的闭包照常退化，方法本体不条目化 ---- */
 /* 批 2 #419 归因（2026-12-07）：宿主保持 struct——本例锁定 N2 对
-   struct 方法的条目化豁免 + 方法体内闭包退化的现行输出；class 侧
-   N2 豁免已由 #426 class 方法全局化批独立实现并各有 golden。struct
-   方法通道回归面随 #420 struct 删除批一并处置。 */
+   方法体内闭包退化的现行输出；class 方法全局化后本体照常条目化。
+   批 3 #420 struct 纯化：struct 方法通道已死（parser 门禁），宿主
+   切 class 保覆盖。 */
 
 TEST(PassN2GoldenTest, StructMethodBodyClosureDegrades) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "struct S {\n"
+              "class S {\n"
               "  func m(): void {\n"
               "    func |(k: i32)| inner(): i32 { return k; }\n"
               "    var r = inner();\n"
               "  }\n"
               "}\n",
-              "struct S {\n"
+              "class S {\n"
               "  func $f$1(): void {\n"
-              "    var $f$2: $closure$1 = .$closure$1{$callee = $f$2"
-              ", k = k};\n"
+              "    var $f$2: $closure$1 = .$closure$1{$callee = $f$2, k = k};\n"
               "    var r: i32 = $f$2.$callee($f$2.&);\n"
+              "  }\n"
+              "  func $f$3(self: *S): void {\n"
+              "  }\n"
+              "  func $f$4(self: *S, o: *S): void {\n"
+              "  }\n"
+              "  func $f$5(self: *S, o: *S): void {\n"
+              "  }\n"
+              "  func $f$6(self: *S): void {\n"
               "  }\n"
               "}\n"
               "struct $closure$1 {\n"

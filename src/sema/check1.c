@@ -256,11 +256,11 @@ static int check_is_opaque_value(clux_value_t *value) {
 }
 
 /* §4.17 disposable 谓词（T12 切换批自旧链路 dispose.c 迁入，仅存
-   check-1 诊断面消费点）：struct __dispose__ 钩子判定改查引擎方法
-   表——check_struct_install_methods 在 struct 语句检查时已 install
-   三表，旧链路的 sema->methods 预扫描表已随切换批删除。递归成分
-   （字段/?T/[N]T/tag union/元组）判定照旧。指针/切片/基础类型/
-   cunion 不析构。 */
+   check-1 诊断面消费点）：__dispose__ 钩子判定查引擎方法表（#420 三表
+   删除后仅 class 宿主——struct 是纯数据记录，无方法表，只递归字段）。
+   §4.17 三个禁位（模块级 var/cunion 成员/FFI 边界）同语义拒绝
+   class + __dispose__。递归成分（字段/?T/[N]T/tag union/元组）判定
+   照旧。指针/切片/基础类型/cunion 不析构。 */
 static int sema_type_needs_dispose(clux_sema_t *sema, clux_type_t *type) {
   (void)sema;
   if (!type) {
@@ -268,11 +268,7 @@ static int sema_type_needs_dispose(clux_sema_t *sema, clux_type_t *type) {
   }
   clux_type_kind_t kind = clux_type_kind_unwrap(type);
   if (kind == CLUX_TYPE_STRUCT || kind == CLUX_TYPE_CLASS) {
-    /* #417 protocol refinement: class reuses the struct three-table
-       (clux_struct_*), disposable verdict covers both hosts in parallel—the
-       §4.17 three prohibition sites (module-level var/cunion member/FFI
-       boundary) must reject class + __dispose__ with the same semantics. */
-    if (clux_struct_is_method(type, "__dispose__")) {
+    if (kind == CLUX_TYPE_CLASS && clux_class_is_method(type, "__dispose__")) {
       return 1;
     }
     size_t count = clux_struct_field_count(type);
@@ -763,107 +759,6 @@ static clux_type_t *check_build_struct(clux_sema_t *sema, node_t *stmt) {
   return result;
 }
 
-/* struct 属性成员（STMT_VAR 成员）装饰器检查（§8.12 P15）：subject 取
-   类型标注（无标注/求值失败降级 eval-only），链式交验——exec pass C
-   同构（包装值成为 attr 值，绑定类型即链尾）。attr 值表达式 P9 不
-   检查（CTFE 通道），这里只验装饰器；TDZ（= undefined）与无初值成员
-   无值可包装，与 exec 同构跳过。 */
-static void check_struct_attr_decorators(clux_sema_t *sema, node_t *stmt) {
-  node_t *decl = stmt_struct_node_get_struct_decl(stmt);
-  node_t *body = decl ? struct_decl_node_get_body(decl) : NULL;
-  if (!body) {
-    return;
-  }
-  vec_t *members = node_get_children(body);
-  for (size_t idx = 0; idx < vec_get_size(members); idx++) {
-    node_t *member = vec_get(members, idx);
-    if (!member || node_get_kind(member) != CLUX_NODE_STMT_VAR) {
-      continue;
-    }
-    node_t *value_node = stmt_var_node_get_value(member);
-    if (!value_node ||
-        node_get_kind(value_node) == CLUX_NODE_LITERAL_UNDEFINED) {
-      continue; /* TDZ/无初值：exec 不适用装饰器 */
-    }
-    clux_type_t *subject =
-        check_type_eval(sema, stmt_var_node_get_type(member), 0);
-    for (size_t didx = 0; didx < stmt_var_node_get_decorator_count(member);
-         didx++) {
-      subject = check_decorator(
-          sema, stmt_var_node_get_decorator(member, didx), subject);
-      /* NULL 即失败/降级：后续装饰器经 subject=NULL 继续 eval-only。 */
-    }
-  }
-}
-
-/* struct 三表安装（P10）：壳建好且类型名 define 之后调用——方法签名
-   可解析 struct 自身（shell 先行，与 exec 的两阶段构造同构）。方法成员
-   （body 内 STMT_FUNC）静默构建签名 + 产 func shadow 值，经 context
-   install 通道驻留名字并拷入三表；P15：方法装饰器链式包装签名（exec
-   pass C 包装值接管 method 表的镜像），失败回退原签名（diag 已报）。
-   attribute（var 成员）P9 不安装（值表达式走 CTFE 通道——装饰器经
-   check_struct_attr_decorators 检查）。泛型方法跳过（随实例化通道——
-   实例体同名路径逐实例覆盖）。安装失败静默（install 只允许一次，
-   重复注册路径天然 no-op）。 */
-static void check_struct_install_methods(clux_sema_t *sema,
-                                         node_t *stmt,
-                                         clux_type_t *type) {
-  if (!type || clux_type_get_kind(type) != CLUX_TYPE_STRUCT) {
-    return;
-  }
-  node_t *decl = stmt_struct_node_get_struct_decl(stmt);
-  node_t *body = decl ? struct_decl_node_get_body(decl) : NULL;
-  if (!body) {
-    return;
-  }
-  vec_t *children = node_get_children(body);
-  size_t count = vec_get_size(children);
-  if (!count) {
-    return;
-  }
-  clux_context_t *ctx = sema->ctx;
-  allocator_t *allocator = clux_context_get_allocator(ctx);
-  clux_struct_attr_t attrs[count];
-  const char *methods[count];
-  size_t filled = 0;
-  for (size_t idx = 0; idx < count; idx++) {
-    node_t *member = vec_get(children, idx);
-    if (!member || node_get_kind(member) != CLUX_NODE_STMT_FUNC) {
-      continue;
-    }
-    node_t *func_decl = stmt_func_node_get_func_decl(member);
-    node_t *name_node = func_decl ? func_decl_node_get_name(func_decl) : NULL;
-    if (!func_decl || func_decl_node_get_generics(func_decl) || !name_node) {
-      continue; /* 泛型方法/缺名：随实例化通道，不进名单 */
-    }
-    char *mname = location_get(node_get_location(name_node), allocator);
-    clux_type_t *signature = check_func_signature(sema, func_decl, 0);
-    if (!mname || !signature) {
-      allocator_free(allocator, (void **)&mname);
-      continue;
-    }
-    clux_type_t *subject = signature;
-    for (size_t didx = 0; didx < stmt_func_node_get_decorator_count(member);
-         didx++) {
-      subject = check_decorator(
-          sema, stmt_func_node_get_decorator(member, didx), subject);
-      if (subject) {
-        signature = subject;
-      }
-    }
-    attrs[filled].name = mname;
-    attrs[filled].value = clux_context_create_shadow_value(ctx, signature);
-    methods[filled] = mname;
-    filled++;
-  }
-  if (filled) {
-    (void)clux_context_install_struct_tables(
-        ctx, type, attrs, filled, methods, filled, NULL, 0);
-  }
-  for (size_t idx = 0; idx < filled; idx++) {
-    allocator_free(allocator, (void **)&attrs[idx].name);
-  }
-}
 
 /* 非泛型 STMT_CLASS → class 类型（#411）：BODY 是 CLASS_MEMBERS 成员表
    （CLASS_MEMBER 包装，#406 协议），字段成员仅 FIELD——属性（STMT_VAR）
@@ -970,7 +865,7 @@ static void check_class_install_methods(clux_sema_t *sema,
   }
   clux_context_t *ctx = sema->ctx;
   allocator_t *allocator = clux_context_get_allocator(ctx);
-  clux_struct_attr_t attrs[count];
+  clux_class_attr_t attrs[count];
   const char *methods[count];
   size_t filled = 0;
   for (size_t idx = 0; idx < count; idx++) {
@@ -1602,10 +1497,7 @@ static void check_module_register(clux_sema_t *sema, node_t *stmt) {
            didx++) {
         check_decorator(sema, stmt_struct_node_get_decorator(stmt, didx), NULL);
       }
-      check_struct_attr_decorators(sema, stmt);
       check_define_type_name(sema, name, type, 0);
-      /* 类型名 define 后安装方法名单（签名可解析 struct 自身）。 */
-      check_struct_install_methods(sema, stmt, type);
     }
     return;
   }
@@ -2056,13 +1948,17 @@ static clux_value_t *check_safe_cast_gap(clux_sema_t *sema,
 }
 
 /* 隐式构造资格（白皮书 §3.15 统一钩子协议，批F-3 裁决三：有钩子必须
-   用钩子，与 N5 n5_implicit_init_hook 同谓词）：目标为 struct 且带
-   指针 self 的 __init__ method 即命中退化。形参个数与类型匹配不是
-   此处的特判，而是退化为 T::__init__(a.&, src) 调用后由 phase_c 调用
-   交验报错。check 放行面严格 ⊆ N5 退化面（var 定义槽/直调实参/
-   return/var VALUE 槽一层构造字段），命中即免 safe_cast 报错；不命中
-   仍按通道报错（memcpy 直通只限无钩子类型，§3.15）。值 self 钩子维持
-   非合法形态（不命中）。 */
+   用钩子，与 N5 n5_implicit_init_hook 同谓词）：目标为 class 且带
+   指针 self 的 __init__ method 即命中退化（#420 三表删除后钩子宿主
+   仅 class——struct 是纯数据记录，无钩子，走 memcpy/报错通道）。
+   命中还须退化为 T::__init__(a.&, src) 调用后可交验通过：__init__
+   恰一值形参且 source 判等（与调用交验同判据）——退化产物发生在
+   check-1 之后，phase_c 无实参交验通道，此处的静态镜像校验就是
+   唯一把关点（#420：class↔class / struct→class 异型赋值静默位拷贝
+   缺口由此收口）。check 放行面严格 ⊆ N5 退化面（var 定义槽/直调
+   实参/return/var VALUE 槽一层构造字段），命中即免 safe_cast 报错；
+   不命中仍按通道报错（memcpy 直通只限无钩子类型，§3.15）。值 self
+   钩子维持非合法形态（不命中）。 */
 static int check_implicit_init_hit(clux_type_t *target,
                                    clux_type_t *source,
                                    node_t *source_node) {
@@ -2070,22 +1966,22 @@ static int check_implicit_init_hit(clux_type_t *target,
      放行面须 ⊆ 退化面：字面量/成员访问等非名字叶源 N5 不退化，
      放行会造成静默位拷贝初始化（缺口 3b）。 */
   if (!check_is_name_form(source_node) || !target || !source ||
-      clux_type_get_kind(target) != CLUX_TYPE_STRUCT ||
-      !clux_struct_is_method(target, "__init__")) {
+      clux_type_get_kind(target) != CLUX_TYPE_CLASS ||
+      !clux_class_is_method(target, "__init__")) {
     return 0;
   }
-  const clux_struct_attr_t *attr = clux_struct_find_attr(target, "__init__");
+  const clux_class_attr_t *attr = clux_class_find_attr(target, "__init__");
   clux_value_t *fn = attr ? attr->value : NULL;
   clux_type_t *ftype = fn ? clux_value_get_type(fn) : NULL;
   if (!ftype || clux_type_get_kind(ftype) != CLUX_TYPE_FUNC ||
-      clux_func_param_count(ftype) < 1) {
+      clux_func_param_count(ftype) != 2) {
     return 0;
   }
   clux_type_t *self_param = clux_func_get_param(ftype, 0);
   if (!self_param || clux_type_get_kind(self_param) != CLUX_TYPE_PTR) {
     return 0;
   }
-  return 1;
+  return clux_type_equal(source, clux_func_get_param(ftype, 1));
 }
 
 /* 构造源隐式构造资格（批F-3 裁决一/二，与 N5 n5_lc_plan INIT_ARG 分支
@@ -2095,11 +1991,11 @@ static int check_implicit_init_hit(clux_type_t *target,
    safe_cast 通道兜底。命中即免 gap 报错；无 __init__ 或无值形参不命中
    （memcpy/报错通道不受影响）。 */
 static int check_construct_init_hit(clux_type_t *target) {
-  if (!target || clux_type_get_kind(target) != CLUX_TYPE_STRUCT ||
-      !clux_struct_is_method(target, "__init__")) {
+  if (!target || clux_type_get_kind(target) != CLUX_TYPE_CLASS ||
+      !clux_class_is_method(target, "__init__")) {
     return 0;
   }
-  const clux_struct_attr_t *attr = clux_struct_find_attr(target, "__init__");
+  const clux_class_attr_t *attr = clux_class_find_attr(target, "__init__");
   clux_value_t *fn = attr ? attr->value : NULL;
   clux_type_t *ftype = fn ? clux_value_get_type(fn) : NULL;
   if (!ftype || clux_type_get_kind(ftype) != CLUX_TYPE_FUNC ||
@@ -2121,11 +2017,11 @@ static int check_construct_init_hit(clux_type_t *target) {
    不要求首个非 self 形参——N5_LC_INIT unpack 退化面（位置构造成员直传
    钩子）无需 param1；INIT_ARG 中转退化面（$tmp:U 标注）才需要。 */
 static int check_init_hook_present(clux_type_t *target) {
-  if (!target || clux_type_get_kind(target) != CLUX_TYPE_STRUCT ||
-      !clux_struct_is_method(target, "__init__")) {
+  if (!target || clux_type_get_kind(target) != CLUX_TYPE_CLASS ||
+      !clux_class_is_method(target, "__init__")) {
     return 0;
   }
-  const clux_struct_attr_t *attr = clux_struct_find_attr(target, "__init__");
+  const clux_class_attr_t *attr = clux_class_find_attr(target, "__init__");
   clux_value_t *fn = attr ? attr->value : NULL;
   clux_type_t *ftype = fn ? clux_value_get_type(fn) : NULL;
   if (!ftype || clux_type_get_kind(ftype) != CLUX_TYPE_FUNC ||
@@ -2204,7 +2100,7 @@ static void check_class_init_protocol(clux_sema_t *sema,
   clux_context_t *ctx = sema->ctx;
   const char *type_name = clux_type_get_name(type);
   type_name = type_name ? type_name : "<anonymous>";
-  const clux_struct_attr_t *init_attr = clux_class_find_attr(type, "__init__");
+  const clux_class_attr_t *init_attr = clux_class_find_attr(type, "__init__");
   clux_value_t *fn = init_attr ? init_attr->value : NULL;
   clux_type_t *sig =
       fn && !check_is_opaque_value(fn) ? clux_value_get_type(fn) : NULL;
@@ -2715,7 +2611,6 @@ static void check_stmt(clux_sema_t *sema, node_t *stmt) {
            didx++) {
         check_decorator(sema, stmt_struct_node_get_decorator(stmt, didx), NULL);
       }
-      check_struct_attr_decorators(sema, stmt);
       break;
     }
     case CLUX_NODE_STMT_ENUM: {
@@ -2986,19 +2881,16 @@ static clux_value_t *check_logic_value(clux_sema_t *sema,
 
 typedef int (*check_magic_accept_fn)(clux_type_t *, const char *);
 
-/* 魔法派发宿主判定（#421 前移：struct 与 class 双宿主）。 */
+/* 魔法派发宿主判定（#420 三表删除收口）：魔法方法宿主只有 class——
+   struct 是纯数据记录（delta-spec 5.16），无方法/钩子表。 */
 static int check_magic_is_host(clux_type_t *type) {
-  clux_type_kind_t kind = clux_type_get_kind(type);
-  return kind == CLUX_TYPE_STRUCT || kind == CLUX_TYPE_CLASS;
+  return clux_type_get_kind(type) == CLUX_TYPE_CLASS;
 }
 
-/* 宿主方法名单判定：class 走 clux_class_is_method，struct 走
-   clux_struct_is_method（按 kind 分派，不依赖 meta 布局巧合）。 */
+/* 宿主方法名单判定（#420 后 CLASS-only）。 */
 static int check_magic_is_method(clux_type_t *type, const char *name) {
-  if (clux_type_get_kind(type) == CLUX_TYPE_CLASS) {
-    return clux_class_is_method(type, name);
-  }
-  return clux_struct_is_method(type, name);
+  return clux_type_get_kind(type) == CLUX_TYPE_CLASS &&
+         clux_class_is_method(type, name);
 }
 
 static int check_magic_accept_field(clux_type_t *type, const char *name) {
@@ -3070,7 +2962,7 @@ static clux_value_t *check_magic_invoke_hook(clux_sema_t *sema,
                                              const location_t *loc) {
   clux_context_t *ctx = sema->ctx;
   clux_type_t *unwrapped = check_magic_unwrap(current);
-  clux_value_t *method = clux_context_struct_attr(ctx, unwrapped, hook, loc);
+  clux_value_t *method = clux_context_class_attr(ctx, unwrapped, hook, loc);
   if (!method || check_is_real_error(method)) {
     return method;
   }
@@ -3298,7 +3190,7 @@ static clux_value_t *check_magic_assign_once(clux_sema_t *sema,
     return NULL; /* 链断：调用方走原 safe_cast 判定 */
   }
   clux_value_t *method =
-      clux_context_struct_attr(ctx, unwrapped, CHECK_MAGIC_ASSIGN, loc);
+      clux_context_class_attr(ctx, unwrapped, CHECK_MAGIC_ASSIGN, loc);
   if (!method || check_is_real_error(method)) {
     return method;
   }
@@ -3881,7 +3773,7 @@ static clux_value_t *check_member_call_value(clux_sema_t *sema, node_t *node) {
       break;
     }
     clux_value_t *method =
-        clux_context_struct_attr(ctx, receiver_type, name, op_loc);
+        clux_context_class_attr(ctx, receiver_type, name, op_loc);
     if (check_is_real_error(method)) {
       result = method;
       break;
@@ -3979,7 +3871,7 @@ static clux_value_t *check_magic_call_value(clux_sema_t *sema,
   if (!check_magic_is_method(callee_type, "__call__")) {
     return NULL; /* 无钩子：降级原调用通道（非 FUNC callee 维持沉默） */
   }
-  clux_value_t *method = clux_context_struct_attr(
+  clux_value_t *method = clux_context_class_attr(
       ctx, callee_type, "__call__", node_get_location(node));
   if (check_is_real_error(method)) {
     return method;
@@ -4064,7 +3956,7 @@ check_len_value(clux_sema_t *sema, node_t *node, clux_value_t *arg) {
   /* *T 指针形态不自动解引用派发（魔法方法严格适用 struct 本体）：
      落入下方与运行期逐字一致的内建错误。 */
   if (check_magic_is_host(atype) && check_magic_is_method(atype, "__len__")) {
-    clux_value_t *method = clux_context_struct_attr(
+    clux_value_t *method = clux_context_class_attr(
         ctx, atype, "__len__", node_get_location(node));
     if (check_is_real_error(method)) {
       return method;
@@ -5158,12 +5050,11 @@ static int check_constraint_satisfied(clux_sema_t *sema,
     for (size_t idx = 0; idx < count; idx++) {
       const clux_interface_member_t *member =
           clux_interface_get_member(req, idx);
-      const clux_struct_attr_t *attr = NULL;
-      if (clux_type_get_kind(actual) == CLUX_TYPE_CLASS) {
-        attr = clux_class_find_attr(actual, member->name);
-      } else if (clux_type_get_kind(actual) == CLUX_TYPE_STRUCT) {
-        attr = clux_struct_find_attr(actual, member->name);
-      }
+      /* #420 三表删除后 method 本体只在 class 的 attribute 表。 */
+      const clux_class_attr_t *attr =
+          clux_type_get_kind(actual) == CLUX_TYPE_CLASS
+              ? clux_class_find_attr(actual, member->name)
+              : NULL;
       if (!attr || !attr->value) {
         clux_context_diag(sema->ctx,
                           CLUX_DIAG_ERROR,

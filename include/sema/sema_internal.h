@@ -95,6 +95,10 @@ typedef struct {
 /* check-1 记录通道（§8.5）：NULL type 不覆盖既有条目。 */
 void sema_record_node_type(clux_sema_t *sema, node_t *node, clux_type_t *type);
 
+/* 管线轮入口清表（§8.5 单轮生命周期）：表键是节点指针，跨轮残留
+   条目遇输入树地址复用会假命中——pipeline_run_seq 每轮入口调用。 */
+void sema_clear_type_results(clux_sema_t *sema);
+
 /* 泛型定义条目（§2.3）：模块级泛型声明名 → 定义语句（借用原树）。
    恒空兼容表元素类型（check-1 循环代码零改写保留）。 */
 typedef struct {

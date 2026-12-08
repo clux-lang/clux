@@ -1851,15 +1851,17 @@ bool clux_value_is_continue_signal(clux_value_t *value) {
   return value && clux_type_kind_unwrap(clux_value_get_type(value)) ==
                       CLUX_TYPE_CONTINUE_SIGNAL;
 }
-/* 字段表校验（一次性 create 与两阶段 begin 共用）：缺名/空表/字段缺名
-   缺类型/重名记录语义化 error 并返回 false。 */
+/* 字段表校验（一次性 create 与两阶段 begin 共用，struct/class 侧复用，
+   kind 是错误文案里的种类措辞）：缺名/空表/字段缺名缺类型/重名记录
+   语义化 error 并返回 false。 */
 static bool struct_fields_valid(clux_context_t *self,
+                                const char *kind,
                                 const char *name,
                                 const clux_struct_field_t *fields,
                                 size_t field_count) {
   if (!name || (!fields && field_count > 0)) {
     (void)clux_context_create_error_message(
-        self, NULL, "struct requires a name");
+        self, NULL, "%s requires a name", kind);
     return false;
   }
   for (size_t idx = 0; idx < field_count; idx++) {
@@ -1867,7 +1869,8 @@ static bool struct_fields_valid(clux_context_t *self,
       (void)clux_context_create_error_message(
           self,
           NULL,
-          "struct '%s' field %zu requires a name and a type",
+          "%s '%s' field %zu requires a name and a type",
+          kind,
           name,
           idx);
       return false;
@@ -1877,7 +1880,8 @@ static bool struct_fields_valid(clux_context_t *self,
         (void)clux_context_create_error_message(
             self,
             NULL,
-            "struct '%s' has duplicate field '%s'",
+            "%s '%s' has duplicate field '%s'",
+            kind,
             name,
             fields[idx].name);
         return false;
@@ -1891,7 +1895,8 @@ static bool struct_fields_valid(clux_context_t *self,
       (void)clux_context_create_error_message(
           self,
           NULL,
-          "struct '%s' field '%s' has an incomplete type '%s'",
+          "%s '%s' field '%s' has an incomplete type '%s'",
+          kind,
           name,
           fields[idx].name,
           field_type_name ? field_type_name : "<unknown>");
@@ -1900,23 +1905,26 @@ static bool struct_fields_valid(clux_context_t *self,
   }
   return true;
 }
-/* 三表校验（两阶段 install 使用；一次性 create 内联同构段）：attribute
-   缺名缺值/重名、method 缺名/重名/不在 attribute 表/对应值非 func、
-   subtype 缺名缺类型/重名记录语义化 error 并返回 false。 */
+/* 三表校验（两阶段 install 使用；一次性 create 内联同构段；class 侧重
+   复用，kind 是错误文案里的种类措辞）：attribute 缺名缺值/重名、method
+   缺名/重名/不在 attribute 表/对应值非 func、subtype 缺名缺类型/重名
+   记录语义化 error 并返回 false。 */
 static bool struct_tables_valid(clux_context_t *self,
+                                const char *kind,
                                 const char *name,
-                                const clux_struct_attr_t *attrs,
+                                const clux_class_attr_t *attrs,
                                 size_t attr_count,
                                 const char *const *methods,
                                 size_t method_count,
-                                const clux_struct_subtype_t *subtypes,
+                                const clux_class_subtype_t *subtypes,
                                 size_t subtype_count) {
   for (size_t idx = 0; idx < attr_count; idx++) {
     if (!attrs || !attrs[idx].name || !attrs[idx].value) {
       (void)clux_context_create_error_message(
           self,
           NULL,
-          "struct '%s' attribute %zu requires a name and a value",
+          "%s '%s' attribute %zu requires a name and a value",
+          kind,
           name,
           idx);
       return false;
@@ -1926,7 +1934,8 @@ static bool struct_tables_valid(clux_context_t *self,
         (void)clux_context_create_error_message(
             self,
             NULL,
-            "struct '%s' has duplicate attribute '%s'",
+            "%s '%s' has duplicate attribute '%s'",
+            kind,
             name,
             attrs[idx].name);
         return false;
@@ -1937,19 +1946,19 @@ static bool struct_tables_valid(clux_context_t *self,
     const char *method = methods ? methods[idx] : NULL;
     if (!method) {
       (void)clux_context_create_error_message(
-          self, NULL, "struct '%s' method %zu requires a name", name, idx);
+          self, NULL, "%s '%s' method %zu requires a name", kind, name, idx);
       return false;
     }
     for (size_t prev = 0; prev < idx; prev++) {
       if (strcmp(method, methods[prev]) == 0) {
         (void)clux_context_create_error_message(
-            self, NULL, "struct '%s' has duplicate method '%s'", name, method);
+            self, NULL, "%s '%s' has duplicate method '%s'", kind, name, method);
         return false;
       }
     }
     /* method 判定看声明形式：名单里的名字须有同名 attribute 且值为 func
        （var fn = func(...){...} 是 attr 不是 method，不进名单）。 */
-    const clux_struct_attr_t *attr = NULL;
+    const clux_class_attr_t *attr = NULL;
     for (size_t pos = 0; pos < attr_count; pos++) {
       if (strcmp(attrs[pos].name, method) == 0) {
         attr = &attrs[pos];
@@ -1960,7 +1969,8 @@ static bool struct_tables_valid(clux_context_t *self,
       (void)clux_context_create_error_message(
           self,
           NULL,
-          "struct '%s' method '%s' is not declared as an attribute",
+          "%s '%s' method '%s' is not declared as an attribute",
+          kind,
           name,
           method);
       return false;
@@ -1970,7 +1980,8 @@ static bool struct_tables_valid(clux_context_t *self,
       (void)clux_context_create_error_message(
           self,
           NULL,
-          "struct '%s' method '%s' requires a func value",
+          "%s '%s' method '%s' requires a func value",
+          kind,
           name,
           method);
       return false;
@@ -1981,7 +1992,8 @@ static bool struct_tables_valid(clux_context_t *self,
       (void)clux_context_create_error_message(
           self,
           NULL,
-          "struct '%s' subtype %zu requires a name and a type",
+          "%s '%s' subtype %zu requires a name and a type",
+          kind,
           name,
           idx);
       return false;
@@ -1991,7 +2003,8 @@ static bool struct_tables_valid(clux_context_t *self,
         (void)clux_context_create_error_message(
             self,
             NULL,
-            "struct '%s' has duplicate subtype '%s'",
+            "%s '%s' has duplicate subtype '%s'",
+            kind,
             name,
             subtypes[idx].name);
         return false;
@@ -2008,7 +2021,7 @@ clux_type_t *clux_context_begin_struct_type(clux_context_t *self,
                                             const char *name,
                                             const clux_struct_field_t *fields,
                                             size_t field_count) {
-  if (!struct_fields_valid(self, name, fields, field_count)) {
+  if (!struct_fields_valid(self, "struct", name, fields, field_count)) {
     return NULL;
   }
   /* 零长度 VLA 是 UB，count 为 0 的表占位 1 个槽位（不会被读取）。
@@ -2056,8 +2069,11 @@ bool clux_context_complete_struct_type(clux_context_t *self,
     return false;
   }
   const char *type_name = clux_type_get_name(type);
-  if (!struct_fields_valid(
-          self, type_name ? type_name : "struct", fields, field_count)) {
+  if (!struct_fields_valid(self,
+                          "struct",
+                          type_name ? type_name : "struct",
+                          fields,
+                          field_count)) {
     return false;
   }
   /* 零长度 VLA 是 UB，count 为 0 的表占位 1 个槽位（不会被读取）。 */
@@ -2082,70 +2098,6 @@ bool clux_context_complete_struct_type(clux_context_t *self,
   }
   return clux_struct_type_seal(type);
 }
-/* 两阶段构造收尾：三表校验 + 名字驻留 + 安装（只允许一次）。type 须是
-   本 context 的 struct 类型；已安装返回 false 并记录 error。 */
-bool clux_context_install_struct_tables(clux_context_t *self,
-                                        clux_type_t *type,
-                                        const clux_struct_attr_t *attrs,
-                                        size_t attr_count,
-                                        const char *const *methods,
-                                        size_t method_count,
-                                        const clux_struct_subtype_t *subtypes,
-                                        size_t subtype_count) {
-  if (!type || clux_type_get_kind(type) != CLUX_TYPE_STRUCT) {
-    (void)clux_context_create_error_message(
-        self, NULL, "struct table installation requires a struct type");
-    return false;
-  }
-  const char *type_name = clux_type_get_name(type);
-  if (!struct_tables_valid(self,
-                           type_name ? type_name : "<unknown>",
-                           attrs,
-                           attr_count,
-                           methods,
-                           method_count,
-                           subtypes,
-                           subtype_count)) {
-    return false;
-  }
-  clux_struct_attr_t interned_attrs[attr_count ? attr_count : 1];
-  for (size_t idx = 0; idx < attr_count; idx++) {
-    char *attr_name = clux_context_alloc_str(self, strlen(attrs[idx].name));
-    (void)memcpy(attr_name, attrs[idx].name, strlen(attrs[idx].name));
-    interned_attrs[idx].name = attr_name;
-    interned_attrs[idx].value = attrs[idx].value;
-  }
-  const char *interned_methods[method_count ? method_count : 1];
-  for (size_t idx = 0; idx < method_count; idx++) {
-    char *method_name = clux_context_alloc_str(self, strlen(methods[idx]));
-    (void)memcpy(method_name, methods[idx], strlen(methods[idx]));
-    interned_methods[idx] = method_name;
-  }
-  clux_struct_subtype_t interned_subtypes[subtype_count ? subtype_count : 1];
-  for (size_t idx = 0; idx < subtype_count; idx++) {
-    char *subtype_name =
-        clux_context_alloc_str(self, strlen(subtypes[idx].name));
-    (void)memcpy(subtype_name, subtypes[idx].name, strlen(subtypes[idx].name));
-    interned_subtypes[idx].name = subtype_name;
-    interned_subtypes[idx].type = subtypes[idx].type;
-  }
-  if (!clux_struct_type_install(type,
-                                self->allocator,
-                                attr_count ? interned_attrs : NULL,
-                                attr_count,
-                                method_count ? interned_methods : NULL,
-                                method_count,
-                                subtype_count ? interned_subtypes : NULL,
-                                subtype_count)) {
-    (void)clux_context_create_error_message(
-        self,
-        NULL,
-        "struct '%s' tables are already installed",
-        type_name ? type_name : "<unknown>");
-    return false;
-  }
-  return true;
-}
 /* class 两阶段构造（#411，与 struct 侧同构）：字段壳 + 三表收尾。
    字段校验复用 struct 规则（name/seal 门禁/重名），名字经 strs 驻留；
    subtype 通道随后续批次（install 只装 attr/method 名单）。 */
@@ -2153,7 +2105,7 @@ clux_type_t *clux_context_begin_class_type(clux_context_t *self,
                                            const char *name,
                                            const clux_struct_field_t *fields,
                                            size_t field_count) {
-  if (!struct_fields_valid(self, name, fields, field_count)) {
+  if (!struct_fields_valid(self, "class", name, fields, field_count)) {
     return NULL;
   }
   /* 零长度 VLA 是 UB，count 为 0 的表占位 1 个槽位（不会被读取）。 */
@@ -2173,7 +2125,7 @@ clux_type_t *clux_context_begin_class_type(clux_context_t *self,
 }
 bool clux_context_install_class_tables(clux_context_t *self,
                                        clux_type_t *type,
-                                       const clux_struct_attr_t *attrs,
+                                       const clux_class_attr_t *attrs,
                                        size_t attr_count,
                                        const char *const *methods,
                                        size_t method_count) {
@@ -2184,6 +2136,7 @@ bool clux_context_install_class_tables(clux_context_t *self,
   }
   const char *type_name = clux_type_get_name(type);
   if (!struct_tables_valid(self,
+                           "class",
                            type_name ? type_name : "<unknown>",
                            attrs,
                            attr_count,
@@ -2193,7 +2146,7 @@ bool clux_context_install_class_tables(clux_context_t *self,
                            0)) {
     return false;
   }
-  clux_struct_attr_t interned_attrs[attr_count ? attr_count : 1];
+  clux_class_attr_t interned_attrs[attr_count ? attr_count : 1];
   for (size_t idx = 0; idx < attr_count; idx++) {
     char *attr_name = clux_context_alloc_str(self, strlen(attrs[idx].name));
     (void)memcpy(attr_name, attrs[idx].name, strlen(attrs[idx].name));
@@ -2262,181 +2215,6 @@ bool clux_context_install_class_visibility(clux_context_t *self,
   }
   return true;
 }
-clux_type_t *clux_context_create_struct_type(clux_context_t *self,
-                                             const char *name,
-                                             const clux_struct_decl_t *decl) {
-  if (!name || !decl || (!decl->fields && decl->field_count > 0)) {
-    (void)clux_context_create_error_message(
-        self, NULL, "struct requires a name");
-    return NULL;
-  }
-  for (size_t idx = 0; idx < decl->field_count; idx++) {
-    if (!decl->fields[idx].name || !decl->fields[idx].type) {
-      (void)clux_context_create_error_message(
-          self,
-          NULL,
-          "struct '%s' field %zu requires a name and a type",
-          name,
-          idx);
-      return NULL;
-    }
-    for (size_t prev = 0; prev < idx; prev++) {
-      if (strcmp(decl->fields[idx].name, decl->fields[prev].name) == 0) {
-        (void)clux_context_create_error_message(
-            self,
-            NULL,
-            "struct '%s' has duplicate field '%s'",
-            name,
-            decl->fields[idx].name);
-        return NULL;
-      }
-    }
-  }
-  for (size_t idx = 0; idx < decl->attr_count; idx++) {
-    if (!decl->attrs || !decl->attrs[idx].name || !decl->attrs[idx].value) {
-      (void)clux_context_create_error_message(
-          self,
-          NULL,
-          "struct '%s' attribute %zu requires a name and a value",
-          name,
-          idx);
-      return NULL;
-    }
-    for (size_t prev = 0; prev < idx; prev++) {
-      if (strcmp(decl->attrs[idx].name, decl->attrs[prev].name) == 0) {
-        (void)clux_context_create_error_message(
-            self,
-            NULL,
-            "struct '%s' has duplicate attribute '%s'",
-            name,
-            decl->attrs[idx].name);
-        return NULL;
-      }
-    }
-  }
-  for (size_t idx = 0; idx < decl->method_count; idx++) {
-    const char *method = decl->methods ? decl->methods[idx] : NULL;
-    if (!method) {
-      (void)clux_context_create_error_message(
-          self, NULL, "struct '%s' method %zu requires a name", name, idx);
-      return NULL;
-    }
-    for (size_t prev = 0; prev < idx; prev++) {
-      if (strcmp(method, decl->methods[prev]) == 0) {
-        (void)clux_context_create_error_message(
-            self, NULL, "struct '%s' has duplicate method '%s'", name, method);
-        return NULL;
-      }
-    }
-    /* method 判定看声明形式：名单里的名字须有同名 attribute 且值为 func
-       （var fn = func(...){...} 是 attr 不是 method，不进名单）。 */
-    const clux_struct_attr_t *attr = NULL;
-    for (size_t pos = 0; pos < decl->attr_count; pos++) {
-      if (strcmp(decl->attrs[pos].name, method) == 0) {
-        attr = &decl->attrs[pos];
-        break;
-      }
-    }
-    if (!attr) {
-      (void)clux_context_create_error_message(
-          self,
-          NULL,
-          "struct '%s' method '%s' is not declared as an attribute",
-          name,
-          method);
-      return NULL;
-    }
-    if (clux_type_get_kind(clux_value_get_type(attr->value)) !=
-        CLUX_TYPE_FUNC) {
-      (void)clux_context_create_error_message(
-          self,
-          NULL,
-          "struct '%s' method '%s' requires a func value",
-          name,
-          method);
-      return NULL;
-    }
-  }
-  for (size_t idx = 0; idx < decl->subtype_count; idx++) {
-    if (!decl->subtypes || !decl->subtypes[idx].name ||
-        !decl->subtypes[idx].type) {
-      (void)clux_context_create_error_message(
-          self,
-          NULL,
-          "struct '%s' subtype %zu requires a name and a type",
-          name,
-          idx);
-      return NULL;
-    }
-    for (size_t prev = 0; prev < idx; prev++) {
-      if (strcmp(decl->subtypes[idx].name, decl->subtypes[prev].name) == 0) {
-        (void)clux_context_create_error_message(
-            self,
-            NULL,
-            "struct '%s' has duplicate subtype '%s'",
-            name,
-            decl->subtypes[idx].name);
-        return NULL;
-      }
-    }
-  }
-  /* 结构去重：已存在四张声明表一致的实例时恒等返回。 */
-  for (size_t idx = 0; idx < vec_get_size(self->named_types); idx++) {
-    clux_type_t *existing = vec_get(self->named_types, idx);
-    if (clux_struct_decls_equal(existing, decl)) {
-      return existing;
-    }
-  }
-  /* 各名字经 strs 驻留（随 context 释放），声明表由类型 meta 持有；
-     零长度 VLA 是 UB，count 为 0 的表占位 1 个槽位（不会被读取）。 */
-  clux_struct_field_t interned_fields[decl->field_count];
-  for (size_t idx = 0; idx < decl->field_count; idx++) {
-    char *field_name =
-        clux_context_alloc_str(self, strlen(decl->fields[idx].name));
-    (void)memcpy(
-        field_name, decl->fields[idx].name, strlen(decl->fields[idx].name));
-    interned_fields[idx].name = field_name;
-    interned_fields[idx].type = decl->fields[idx].type;
-  }
-  clux_struct_attr_t interned_attrs[decl->attr_count ? decl->attr_count : 1];
-  for (size_t idx = 0; idx < decl->attr_count; idx++) {
-    char *attr_name =
-        clux_context_alloc_str(self, strlen(decl->attrs[idx].name));
-    (void)memcpy(
-        attr_name, decl->attrs[idx].name, strlen(decl->attrs[idx].name));
-    interned_attrs[idx].name = attr_name;
-    interned_attrs[idx].value = decl->attrs[idx].value;
-  }
-  const char *interned_methods[decl->method_count ? decl->method_count : 1];
-  for (size_t idx = 0; idx < decl->method_count; idx++) {
-    char *method_name =
-        clux_context_alloc_str(self, strlen(decl->methods[idx]));
-    (void)memcpy(method_name, decl->methods[idx], strlen(decl->methods[idx]));
-    interned_methods[idx] = method_name;
-  }
-  clux_struct_subtype_t
-      interned_subtypes[decl->subtype_count ? decl->subtype_count : 1];
-  for (size_t idx = 0; idx < decl->subtype_count; idx++) {
-    char *subtype_name =
-        clux_context_alloc_str(self, strlen(decl->subtypes[idx].name));
-    (void)memcpy(subtype_name,
-                 decl->subtypes[idx].name,
-                 strlen(decl->subtypes[idx].name));
-    interned_subtypes[idx].name = subtype_name;
-    interned_subtypes[idx].type = decl->subtypes[idx].type;
-  }
-  clux_struct_decl_t interned = {interned_fields,
-                                 decl->field_count,
-                                 decl->attr_count ? interned_attrs : NULL,
-                                 decl->attr_count,
-                                 decl->method_count ? interned_methods : NULL,
-                                 decl->method_count,
-                                 decl->subtype_count ? interned_subtypes : NULL,
-                                 decl->subtype_count};
-  clux_type_t *type = create_clux_struct_type(self->allocator, name, &interned);
-  (void)vec_push(self->named_types, type);
-  return type;
-}
 clux_value_t *clux_context_create_struct(clux_context_t *self,
                                          clux_type_t *type,
                                          const char *name,
@@ -2466,76 +2244,41 @@ clux_value_t *clux_context_create_class(clux_context_t *self,
   memset(ptr_to_raw(data, 0), 0, size);
   return clux_context_create_value(self, type, data, name, loc);
 }
-clux_value_t *clux_context_struct_attr(clux_context_t *self,
-                                       clux_type_t *type,
-                                       const char *name,
-                                       const location_t *loc) {
+clux_value_t *clux_context_class_attr(clux_context_t *self,
+                                      clux_type_t *type,
+                                      const char *name,
+                                      const location_t *loc) {
   if (!type || !name) {
     return clux_context_create_error_message(
-        self, loc, "attribute access requires a struct type and a name");
+        self, loc, "attribute access requires a class type and a name");
   }
-  if (clux_type_get_kind(type) != CLUX_TYPE_STRUCT &&
-      clux_type_get_kind(type) != CLUX_TYPE_CLASS) {
+  if (clux_type_get_kind(type) != CLUX_TYPE_CLASS) {
     const char *type_name = clux_type_get_name(type);
     return clux_context_create_error_message(
         self,
         loc,
-        "attribute access requires a struct type, got '%s'",
+        "attribute access requires a class type, got '%s'",
         type_name ? type_name : "<unknown>");
   }
   /* attribute/method 是类型命名空间成员：借用返回值本体（不拷贝）。
      method 也是 func 值，调用方经 clux_context_invoke 调用并自行组
-     receiver 首参（白皮书 §3.5.1 实例调用是语法糖）。双宿主：class 走
-     clux_class_find_attr（meta 布局同构但不依赖巧合，按 kind 分派）。 */
-  const clux_struct_attr_t *found =
-      clux_type_get_kind(type) == CLUX_TYPE_CLASS
-          ? clux_class_find_attr(type, name)
-          : clux_struct_find_attr(type, name);
+     receiver 首参（白皮书 §3.5.1 实例调用是语法糖）。#420 三表删除后
+     仅 class 宿主（struct 是纯数据记录，无 attribute 表）。 */
+  const clux_class_attr_t *found = clux_class_find_attr(type, name);
   if (!found) {
     const char *type_name = clux_type_get_name(type);
     return clux_context_create_error_message(
         self,
         loc,
-        "struct '%s' has no attribute '%s'",
+        "class '%s' has no attribute '%s'",
         type_name ? type_name : "<unknown>",
         name);
   }
   return found->value;
 }
-clux_type_t *clux_context_struct_subtype(clux_context_t *self,
-                                         clux_type_t *type,
-                                         const char *name,
-                                         const location_t *loc) {
-  if (!type || !name) {
-    (void)clux_context_create_error_message(
-        self, loc, "subtype access requires a struct type and a name");
-    return NULL;
-  }
-  if (clux_type_get_kind(type) != CLUX_TYPE_STRUCT) {
-    const char *type_name = clux_type_get_name(type);
-    (void)clux_context_create_error_message(
-        self,
-        loc,
-        "subtype access requires a struct type, got '%s'",
-        type_name ? type_name : "<unknown>");
-    return NULL;
-  }
-  const clux_struct_subtype_t *found = clux_struct_find_subtype(type, name);
-  if (!found) {
-    const char *type_name = clux_type_get_name(type);
-    (void)clux_context_create_error_message(self,
-                                            loc,
-                                            "struct '%s' has no subtype '%s'",
-                                            type_name ? type_name : "<unknown>",
-                                            name);
-    return NULL;
-  }
-  return found->type;
-}
 /* 类型命名空间成员访问（Type::member，白皮书 §3.5/§3.5.1/§3.6）：
-   - struct：attribute/method 本体存 attribute 表，method 也是 func 值
-     （借用返回值本体，不拷贝——method_call 的静态调用与一等函数取值
-     共用此通道）；attribute 未命中时查 subtype（封装 type value 返回）
+   - struct：纯数据记录（#420 三表删除后），Type::member 不再支持
+   - class：attribute/method 本体（方法 shadow 值，借用返回）→ subtype
    - enum：variant 命中产出该 enum 类型的值——整数底层按位型截断建值，
      str 底层取 variant 驻留的字符串常量建值
    其余类型报语义化 error。qualifier 包装不遮蔽命名空间（先 unwrap）。 */
@@ -2552,33 +2295,15 @@ clux_value_t *clux_context_get_member(clux_context_t *self,
     unwrapped = type;
   }
   clux_type_kind_t kind = clux_type_get_kind(unwrapped);
-  if (kind == CLUX_TYPE_STRUCT) {
-    const clux_struct_attr_t *attr = clux_struct_find_attr(unwrapped, name);
-    if (attr) {
-      return attr->value;
-    }
-    const clux_struct_subtype_t *subtype =
-        clux_struct_find_subtype(unwrapped, name);
-    if (subtype) {
-      return clux_context_create_type_value(self, subtype->type, NULL, loc);
-    }
-    const char *type_name = clux_type_get_name(unwrapped);
-    return clux_context_create_error_message(self,
-                                             loc,
-                                             "type '%s' has no member '%s'",
-                                             type_name ? type_name
-                                                       : "<unknown>",
-                                             name);
-  }
   if (kind == CLUX_TYPE_CLASS) {
     /* class 命名空间（#412）：attribute/method 本体（方法 shadow 值，
        借用返回）→ subtype，与 struct 同构。字段不进命名空间（实例成
        员经 "." 访问）。 */
-    const clux_struct_attr_t *attr = clux_class_find_attr(unwrapped, name);
+    const clux_class_attr_t *attr = clux_class_find_attr(unwrapped, name);
     if (attr) {
       return attr->value;
     }
-    const clux_struct_subtype_t *subtype =
+    const clux_class_subtype_t *subtype =
         clux_class_find_subtype(unwrapped, name);
     if (subtype) {
       return clux_context_create_type_value(self, subtype->type, NULL, loc);

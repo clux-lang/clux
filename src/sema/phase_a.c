@@ -2348,7 +2348,10 @@ static node_t *pa_symbol_leaf(pass_ctx_t *ctx,
   return node;
 }
 
-/* 前缀指针类型 *name（EXPR_BINARY：left=NULL 前缀形态）。 */
+/* 前缀指针类型 *name（EXPR_BINARY：left=NULL 前缀形态）。节点 loc 须
+   完整跨越合成文本 "*name"（文本投 mount_arena，pa_symbol_leaf 同协议
+   ）——TYPE 槽 loc 原文是消费面判据（n5_param_is_ptr 首字符判指针形
+   态、unparse 按区间原文输出），借类名 loc 会让文本退化为裸类名。 */
 static node_t *pa_hook_ptr_type(pass_ctx_t *ctx,
                                 allocator_t *channel,
                                 const char *name,
@@ -2359,7 +2362,21 @@ static node_t *pa_hook_ptr_type(pass_ctx_t *ctx,
   if (!binary) {
     return NULL;
   }
-  pa_synth_loc(binary, ref);
+  size_t len = strlen(name);
+  pass_arena_t *text_arena = (ctx->sema && ctx->sema->mount_arena)
+                                 ? ctx->sema->mount_arena
+                                 : ctx->arena;
+  char *owned = (char *)pass_arena_alloc(text_arena, len + 2);
+  if (!owned) {
+    return NULL;
+  }
+  owned[0] = '*';
+  memcpy(owned + 1, name, len + 1);
+  location_t loc = *ref;
+  loc.begin.offset = owned;
+  loc.end.offset = owned + len + 1;
+  location_mark_synthetic(&loc);
+  node_set_location(binary, &loc);
   binary_node_set_left(binary, NULL);
   binary_node_set_symbol(binary, sym);
   binary_node_set_right(binary, inner);

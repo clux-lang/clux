@@ -209,6 +209,11 @@ node_t *pipeline_run_seq(clux_sema_t *sema,
     sema->module = module;
   }
   clux_context_set_current_module(engine, module);
+  /* 类型结果表轮入口清空（§8.5 单轮生命周期）：表键是节点指针，上一
+     轮固化树释放后新树节点 malloc 地址复用会让残留表项假命中（mount
+     的 STMT_VAR TYPE 槽回填兜底读出上一轮类型）。清后表只描述本轮
+     树；轮后查询（sema_borrow_final_tree 断言等）不受影响。 */
+  sema_clear_type_results(sema);
   allocator_t *channel = clux_context_get_allocator(engine);
   pass_arena_t *prev = NULL;
   node_t *cur = program;

@@ -40,6 +40,7 @@
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/struct.h"
+#include "engine/class.h"
 #include "engine/type.h"
 #include "parser/node_assign.h"
 #include "parser/node_binary.h"
@@ -783,16 +784,12 @@ static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
     by_ptr = 1;
     type = clux_type_unwrap(clux_type_get_ptr_base(type));
   }
-  /* 双宿主方法名单门禁（批 3，镜像 exec_magic_is_host）：class 接收者
-     同走固化——class 退化为 struct+方法（2026-12-07 裁决），方法键带
-     类名限定（"C.m"），固化后调用点直接命中 N4 全局化的模块级真值。 */
+  /* 方法名单门禁（#420 三表删除后 CLASS-only，镜像 exec_magic_is_host）：
+     class 退化为 struct+方法（2026-12-07 裁决），方法键带类名限定
+     （"C.m"），固化后调用点直接命中 N4 全局化的模块级真值。struct 是
+     纯数据记录，无方法表，走通用路径。 */
   clux_type_kind_t host_kind = type ? clux_type_get_kind(type) : CLUX_TYPE_VOID;
-  int is_method = 0;
-  if (host_kind == CLUX_TYPE_STRUCT) {
-    is_method = clux_struct_is_method(type, mname);
-  } else if (host_kind == CLUX_TYPE_CLASS) {
-    is_method = clux_class_is_method(type, mname);
-  }
+  int is_method = host_kind == CLUX_TYPE_CLASS && clux_class_is_method(type, mname);
   if (!type || !is_method) {
     allocator_free(m->scratch, (void **)&mname);
     return; /* func 值字段调用/非方法名/非宿主接收者：通用路径 */
@@ -1089,10 +1086,10 @@ static int mnt_visit(mnt_env_t *m, node_t *node) {
     mnt_value(m, node);
     return m->failed ? -1 : 0;
   case CLUX_NODE_STMT_STRUCT: {
-    /* struct 帧（T9）：prefix=struct 名 → 方法键 "S.m" 带类型限定，
-       跨类型同名方法不撞 id；方法体帧随之嵌套 "S.m.<inner>"。无名/
-       非名字形态（不可能出现在合法声明，防御）退化为不 push，行为
-       与旧键形态一致。 */
+    /* struct 帧（T9→#420 收口）：struct 是纯数据记录，方法/属性成员
+       已被 parser 门禁拒绝，本帧不再产出 "S.m" 方法键；保留仅作
+       children 遍历的前缀限定与过渡期防御（批 3 收死前若仍有方法
+       形态混入，键形态不漂移）。无名/非名字形态退化为不 push。 */
     node_t *decl = stmt_struct_node_get_struct_decl(node);
     node_t *name = decl ? struct_decl_node_get_name(decl) : NULL;
     if (!name || !mnt_is_name_form(name)) {

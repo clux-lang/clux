@@ -29,38 +29,37 @@
 #include <gtest/gtest.h>
 
 /* ---- 值接收者：callee 固化为方法 id + receiver 包 .&，方法搬运 ---- */
-/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——本例锁定 N4 struct
-   方法搬运（callee 固化/"S.m" 结构化键定夺）的现行输出；class 方法
-   全局化采用「容器名+id」命名协议（#425 裁决），已由 #426/#427 的
-   class golden 独立覆盖。struct 方法通道回归面随 #420 struct 删除批
-   一并处置。 */
+/* 批 3 #420 struct 纯化：struct 方法通道已死（parser 门禁），宿主
+   切 class——方法搬运（callee 固化/"S.m" 结构化键定夺）语义在 class
+   宿主下延续验证；#410 字段型 class 自动合成全套钩子，故 golden 含
+   __init__/__init_copy__/__assign__/__dispose__ 平铺。 */
 
 TEST(PassN4GoldenTest, ValueReceiverCallFixedAndMethodsLifted) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "struct S {\n"
+              "class S {\n"
               "  v: bool;\n"
-              "  func m(self: *S): void {\n"
+              "  pub func m(self: *S): void {\n"
               "    var x = 1;\n"
               "  }\n"
               "}\n"
-              "struct T {\n"
+              "class T {\n"
               "  v: bool;\n"
-              "  func m(self: *T): void {\n"
+              "  pub func m(self: *T): void {\n"
               "    var y = 1;\n"
               "  }\n"
               "}\n"
               "func use(): void {\n"
-              "  var s: S = .S{ .v = true };\n"
-              "  var t: T = .T{ .v = true };\n"
+              "  var s: S = .S{ true };\n"
+              "  var t: T = .T{ true };\n"
               "  s.m();\n"
               "  t.m();\n"
               "}\n",
-              "struct S {\n"
+              "class S {\n"
               "  v: bool;\n"
               "}\n"
-              "struct T {\n"
+              "class T {\n"
               "  v: bool;\n"
               "}\n"
               "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -68,16 +67,38 @@ TEST(PassN4GoldenTest, ValueReceiverCallFixedAndMethodsLifted) {
               "  $callee: func (*$closure$1) -> void;\n"
               "}\n"
               "func $f$1($env: *$closure$1): void {\n"
-              "  var s: S = .S{v = true};\n"
-              "  var t: T = .T{v = true};\n"
+              "  var s: S = .S{true};\n"
+              "  var t: T = .T{true};\n"
               "  $f$2(s.&);\n"
-              "  $f$3(t.&);\n"
+              "  $f$7(t.&);\n"
               "}\n"
               "func $f$2(self: *S): void {\n"
               "  var x: i32 = 1i32;\n"
               "}\n"
-              "func $f$3(self: *T): void {\n"
+              "func $f$3(self: *S, v: bool): void {\n"
+              "  self.v = v;\n"
+              "}\n"
+              "func $f$4(self: *S, o: *S): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$5(self: *S, o: *S): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$6(self: *S): void {\n"
+              "}\n"
+              "func $f$7(self: *T): void {\n"
               "  var y: i32 = 1i32;\n"
+              "}\n"
+              "func $f$8(self: *T, v: bool): void {\n"
+              "  self.v = v;\n"
+              "}\n"
+              "func $f$9(self: *T, o: *T): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$10(self: *T, o: *T): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$11(self: *T): void {\n"
               "}\n",
               5,
               /*roundtrip=*/false);
@@ -91,7 +112,7 @@ TEST(PassN4GoldenTest, ValueReceiverCallFixedAndMethodsLifted) {
   ASSERT_NE(s_m, nullptr);
   EXPECT_STREQ(s_m->key, "S.m");
   EXPECT_STREQ(s_m->display, "S$m");
-  sema_fixpoint_func_t *t_m = sema_fixpoint_find_func(fp, "$f$3");
+  sema_fixpoint_func_t *t_m = sema_fixpoint_find_func(fp, "$f$7");
   ASSERT_NE(t_m, nullptr);
   EXPECT_STREQ(t_m->key, "T.m");
   EXPECT_STREQ(t_m->display, "T$m");
@@ -100,23 +121,23 @@ TEST(PassN4GoldenTest, ValueReceiverCallFixedAndMethodsLifted) {
 }
 
 /* ---- 指针接收者：receiver 原样前置首参（exec 同构，不取址） ---- */
-/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——struct 方法通道
-   回归面，class 侧平铺/全局化已独立覆盖，随 #420 一并处置。 */
+/* 批 3 #420 struct 纯化：struct 方法通道已死（parser 门禁），宿主
+   切 class 保语义覆盖；golden 含 #410 合成钩子。 */
 
 TEST(PassN4GoldenTest, PointerReceiverPassesRaw) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "struct S {\n"
+              "class S {\n"
               "  v: bool;\n"
-              "  func m(self: *S): void {\n"
+              "  pub func m(self: *S): void {\n"
               "    var x = 1;\n"
               "  }\n"
               "}\n"
               "func use(p: *S): void {\n"
               "  p.m();\n"
               "}\n",
-              "struct S {\n"
+              "class S {\n"
               "  v: bool;\n"
               "}\n"
               "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -128,6 +149,17 @@ TEST(PassN4GoldenTest, PointerReceiverPassesRaw) {
               "}\n"
               "func $f$2(self: *S): void {\n"
               "  var x: i32 = 1i32;\n"
+              "}\n"
+              "func $f$3(self: *S, v: bool): void {\n"
+              "  self.v = v;\n"
+              "}\n"
+              "func $f$4(self: *S, o: *S): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$5(self: *S, o: *S): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$6(self: *S): void {\n"
               "}\n",
               5,
               /*roundtrip=*/false);
@@ -135,23 +167,23 @@ TEST(PassN4GoldenTest, PointerReceiverPassesRaw) {
 }
 
 /* ---- 方法带额外实参：self 前置 + 用户实参按序随行 ---- */
-/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——struct 方法通道
-   回归面，class 侧平铺/全局化已独立覆盖，随 #420 一并处置。 */
+/* 批 3 #420 struct 纯化：struct 方法通道已死（parser 门禁），宿主
+   切 class 保语义覆盖；golden 含 #410 合成钩子。 */
 
 TEST(PassN4GoldenTest, MethodWithExtraArgsKeepsArgOrder) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "struct S {\n"
+              "class S {\n"
               "  v: bool;\n"
-              "  func m(self: *S, k: i32): void {\n"
+              "  pub func m(self: *S, k: i32): void {\n"
               "    var x = k;\n"
               "  }\n"
               "}\n"
               "func use(s: S): void {\n"
               "  s.m(2);\n"
               "}\n",
-              "struct S {\n"
+              "class S {\n"
               "  v: bool;\n"
               "}\n"
               "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -163,6 +195,17 @@ TEST(PassN4GoldenTest, MethodWithExtraArgsKeepsArgOrder) {
               "}\n"
               "func $f$2(self: *S, k: i32): void {\n"
               "  var x: i32 = k;\n"
+              "}\n"
+              "func $f$3(self: *S, v: bool): void {\n"
+              "  self.v = v;\n"
+              "}\n"
+              "func $f$4(self: *S, o: *S): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$5(self: *S, o: *S): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$6(self: *S): void {\n"
               "}\n",
               5,
               /*roundtrip=*/false);
@@ -170,44 +213,55 @@ TEST(PassN4GoldenTest, MethodWithExtraArgsKeepsArgOrder) {
 }
 
 /* ---- 无体方法壳：纯形态搬运，原名保持（未挂 id 不定夺） ---- */
-/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——struct 方法通道
-   回归面，class 侧平铺/全局化已独立覆盖，随 #420 一并处置。 */
+/* 批 3 #420 struct 纯化：struct 方法通道已死（parser 门禁），宿主
+   切 class 保语义覆盖；golden 含 #410 合成钩子。 */
 
 TEST(PassN4GoldenTest, BodylessMethodShellLifts) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "struct S {\n"
+              "class S {\n"
               "  v: bool;\n"
               "  func m(): void;\n"
               "}\n",
-              "struct S {\n"
+              "class S {\n"
               "  v: bool;\n"
               "}\n"
-              "func m(): void;\n",
+              "func m(): void;\n"
+              "func $f$1(self: *S, v: bool): void {\n"
+              "  self.v = v;\n"
+              "}\n"
+              "func $f$2(self: *S, o: *S): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$3(self: *S, o: *S): void {\n"
+              "  self.v = o.v;\n"
+              "}\n"
+              "func $f$4(self: *S): void {\n"
+              "}\n",
               5,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
 /* ---- 幂等复跑：同 sema 上两次 run 文本一致 ---- */
-/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——struct 方法通道
-   回归面，class 侧平铺/全局化已独立覆盖，随 #420 一并处置。 */
+/* 批 3 #420 struct 纯化：struct 方法通道已死（parser 门禁），宿主
+   切 class 保语义覆盖；golden 含 #410 合成钩子。 */
 
 TEST(PassN4IdempotentTest, RerunKeepsSameText) {
   golden_env_t env;
   golden_env_create(&env);
-  const char *src = "struct S {\n"
+  const char *src = "class S {\n"
                     "  v: bool;\n"
-                    "  func m(self: *S): void {\n"
+                    "  pub func m(self: *S): void {\n"
                     "    var x = 1;\n"
                     "  }\n"
                     "}\n"
                     "func use(): void {\n"
-                    "  var s: S = .S{ .v = true };\n"
+                    "  var s: S = .S{ true };\n"
                     "  s.m();\n"
                     "}\n";
-  const char *expect = "struct S {\n"
+  const char *expect = "class S {\n"
                        "  v: bool;\n"
                        "}\n"
                        "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
@@ -215,11 +269,22 @@ TEST(PassN4IdempotentTest, RerunKeepsSameText) {
                        "  $callee: func (*$closure$1) -> void;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1): void {\n"
-                       "  var s: S = .S{v = true};\n"
+                       "  var s: S = .S{true};\n"
                        "  $f$2(s.&);\n"
                        "}\n"
                        "func $f$2(self: *S): void {\n"
                        "  var x: i32 = 1i32;\n"
+                       "}\n"
+                       "func $f$3(self: *S, v: bool): void {\n"
+                       "  self.v = v;\n"
+                       "}\n"
+                       "func $f$4(self: *S, o: *S): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
+                       "func $f$5(self: *S, o: *S): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
+                       "func $f$6(self: *S): void {\n"
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);

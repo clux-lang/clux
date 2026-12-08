@@ -11981,15 +11981,23 @@ static node_t *make_embed_member_of(allocator_t *allocator, node_t *type) {
   return node;
 }
 
-/* 场景: struct User { name: str; var count = 0; func rename(self: *User,
-        new: str): str { return new; } } 具名两阶段构造快乐路径
-   预期: 壳按名 define（lookup 恒等）；字段表 1 项（name: str 指针与
-         builtin 恒等）；attribute 表 2 项（count 值可读回 i32 0，
-         rename 为 func 值）；method 名单只含 rename；方法首参 *User
-         与引擎 ptr 通道指针恒等（self 引用穿过壳的按名 define），
-         次参等于 str builtin；未知 attr 查询返回 nullptr */
+/* exec_class_decl_of 定义在文件后部（#416 class 两阶段手工建类），
+   此处前向声明供前面的用例使用。 */
+static clux_value_t *
+exec_class_decl_of(clux_context_t *ctx, node_t *members, const char *name);
+
+/* 场景: class User { name: str; var count = 0; func rename(self: *User,
+        new: str): str { return new; } } 两阶段手工建类快乐路径
+        （#420 三表删除后宿主切 class；var 成员被通道忽略——属性平铺
+        成模块级 C$x 是 parser 层职责，exec 手工 AST 只认 FIELD/STMT_FUNC）
+   预期: type value 按 begin_class_type → create_type_value 具名 define
+         （lookup 恒等）；宿主 kind CLASS 且 seal；字段表 1 项（name: str
+         与 builtin 恒等）；attribute 表 1 项（rename 为 func 值，count
+         不进表）；method 名单只含 rename；方法首参 *User 与引擎 ptr
+         通道指针恒等（self 引用穿过壳的按名 define），次参等于 str
+         builtin；未知 attr 查询返回 nullptr */
 TEST_F(ExecLiteralTest,
-       StructDeclNamedPathInstallsShellAndSelfReferencingMethod) {
+       ClassDeclNamedPathInstallsShellAndSelfReferencingMethod) {
   node_t *members = create_struct_members_node(a);
   struct_members_node_add_member(
       members,
@@ -12036,45 +12044,40 @@ TEST_F(ExecLiteralTest,
   struct_members_node_add_member(members, make_stmt_func_of(a, rename_decl));
   node_t *decl = make_struct_decl_of(a, "User", NULL, members);
 
-  clux_value_t *result = exec_expr_struct_decl(ctx, decl);
+  clux_value_t *result = exec_class_decl_of(ctx, members, "User");
   ASSERT_NE(result, nullptr);
-  EXPECT_FALSE(clux_value_is_error(result));
+  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
   EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(result)), CLUX_TYPE_TYPE);
   EXPECT_EQ(clux_context_lookup(ctx, "User", NULL), result)
       << "the named path must bind the shell type value under the name";
   clux_type_t *user_type = type_described_by(result);
   ASSERT_NE(user_type, nullptr);
-  EXPECT_EQ(clux_type_get_kind(user_type), CLUX_TYPE_STRUCT);
+  EXPECT_EQ(clux_type_get_kind(user_type), CLUX_TYPE_CLASS);
   clux_type_t *str_type = clux_context_builtin_type(ctx, CLUX_TYPE_STR);
-  EXPECT_EQ(clux_struct_field_count(user_type), 1u);
+  EXPECT_EQ(clux_class_field_count(user_type), 1u);
   const clux_struct_field_t *name_field =
-      clux_struct_find_field(user_type, "name");
+      clux_class_find_field(user_type, "name");
   ASSERT_NE(name_field, nullptr);
   EXPECT_STREQ(name_field->name, "name");
   EXPECT_EQ(name_field->type, str_type);
-  EXPECT_EQ(clux_struct_attr_count(user_type), 2u);
-  const clux_struct_attr_t *count_attr =
-      clux_struct_find_attr(user_type, "count");
-  ASSERT_NE(count_attr, nullptr);
-  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(count_attr->value)),
-            CLUX_TYPE_I32);
-  EXPECT_EQ(read_i32(count_attr->value), 0);
-  const clux_struct_attr_t *rename_attr =
-      clux_struct_find_attr(user_type, "rename");
+  EXPECT_EQ(clux_class_attr_count(user_type), 1u);
+  const clux_class_attr_t *count_attr =
+      clux_class_find_attr(user_type, "count");
+  EXPECT_EQ(count_attr, nullptr)
+      << "the var member must be ignored by the exec-channel table build";
+  const clux_class_attr_t *rename_attr =
+      clux_class_find_attr(user_type, "rename");
   ASSERT_NE(rename_attr, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(rename_attr->value)),
             CLUX_TYPE_FUNC);
-  EXPECT_TRUE(clux_struct_is_method(user_type, "rename"));
-  EXPECT_FALSE(clux_struct_is_method(user_type, "count"))
-      << "the count attribute is a var member and must not enter the method "
-         "list";
+  EXPECT_TRUE(clux_class_is_method(user_type, "rename"));
   clux_type_t *rename_type = clux_value_get_type(rename_attr->value);
   EXPECT_EQ(clux_func_param_count(rename_type), 2u);
   EXPECT_EQ(clux_func_get_param(rename_type, 0),
             clux_context_get_ptr_type(ctx, user_type))
       << "the self parameter must resolve to the ptr of the shell itself";
   EXPECT_EQ(clux_func_get_param(rename_type, 1), str_type);
-  EXPECT_EQ(clux_struct_find_attr(user_type, "absent"), nullptr)
+  EXPECT_EQ(clux_class_find_attr(user_type, "absent"), nullptr)
       << "an unknown attribute lookup must return NULL";
   delete_node(&decl);
 }
@@ -13133,7 +13136,9 @@ TEST_F(ExecLiteralTest, GenericConstraintInterfaceSatisfiedStructurally) {
                             make_node(CLUX_NODE_LITERAL_IDENTIFIER, "void"),
                             create_stmt_block_node(a))));
   node_t *decl = make_struct_decl_of(a, "File_g", NULL, members);
-  clux_value_t *file_value = exec_expr_struct_decl(ctx, decl);
+  /* #420 三表删除：纯方法宿主切 class 两阶段通道（接口判定走
+     attribute 表方法成员，class 语义等价）。 */
+  clux_value_t *file_value = exec_class_decl_of(ctx, members, "File_g");
   ASSERT_NE(file_value, nullptr);
   EXPECT_FALSE(clux_value_is_error(file_value));
 
@@ -13217,7 +13222,8 @@ TEST_F(ExecLiteralTest, GenericConstraintInterfaceReportsFirstViolation) {
                             make_node(CLUX_NODE_LITERAL_IDENTIFIER, "void"),
                             create_stmt_block_node(a))));
   node_t *bad_decl = make_struct_decl_of(a, "BadSig_g", NULL, bad_members);
-  clux_value_t *bad_value = exec_expr_struct_decl(ctx, bad_decl);
+  /* #420 三表删除：纯方法宿主切 class 两阶段通道。 */
+  clux_value_t *bad_value = exec_class_decl_of(ctx, bad_members, "BadSig_g");
   ASSERT_NE(bad_value, nullptr);
   EXPECT_FALSE(clux_value_is_error(bad_value));
 
@@ -14540,273 +14546,169 @@ TEST_F(ExecLiteralTest, StructStatementWithoutDecoratorsDefinesByName) {
   delete_node(&stmt);
 }
 
-/* 场景: attribute 带装饰器成员走标记透传 + 三条错误路径——缺名（成员
-        索引 1）/缺初值/重名 'a'
-   预期: 装饰 attribute 编译期标记透传原值（§9.1）；错误路径精确文本
-         （缺名消息的 %zu 是成员索引——首个成员是合法字段，nameless
-         var 位于成员位 1） */
-TEST_F(ExecLiteralTest, StructDeclAttributeErrorPaths) {
-  node_t *members = create_struct_members_node(a);
-  node_t *decorated = make_var_member_of(
-      a,
-      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "d"),
-      make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0"));
-  stmt_var_node_add_decorator(
-      decorated,
-      make_decorator_of(
-          a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
-  struct_members_node_add_member(members, decorated);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
-  node_t *decl = make_struct_decl_of(a, "SA", NULL, members);
-  clux_value_t *decorated_attr = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(decorated_attr, nullptr);
-  /* P14 起成员装饰器走 exec_apply_decorator：i32 类型值非 func，
-     按编译期标记透传（§9.1），attribute d 保持原值 0。 */
-  EXPECT_FALSE(clux_value_is_error(decorated_attr));
-  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(decorated_attr)),
-            CLUX_TYPE_TYPE);
-  clux_type_t *sa_type = type_described_by(decorated_attr);
-  ASSERT_NE(sa_type, nullptr);
-  const clux_struct_attr_t *d_attr = clux_struct_find_attr(sa_type, "d");
-  ASSERT_NE(d_attr, nullptr);
-  EXPECT_EQ(read_i32(d_attr->value), 0);
-  delete_node(&decl);
-
-  members = create_struct_members_node(a);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
-  struct_members_node_add_member(
-      members,
-      make_var_member_of(
-          a, NULL, make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0")));
-  decl = make_struct_decl_of(a, "SA1", NULL, members);
-  clux_value_t *no_name = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(no_name, nullptr);
-  EXPECT_STREQ(error_message_of(no_name),
-               "struct 'SA1' attribute 1 requires a name");
-  delete_node(&decl);
-
-  members = create_struct_members_node(a);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
-  struct_members_node_add_member(
-      members,
-      make_var_member_of(
-          a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "a"), NULL));
-  decl = make_struct_decl_of(a, "SA2", NULL, members);
-  clux_value_t *no_init = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(no_init, nullptr);
-  EXPECT_STREQ(error_message_of(no_init),
-               "struct attribute requires an initializer");
-  delete_node(&decl);
-
-  members = create_struct_members_node(a);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
-  struct_members_node_add_member(
-      members,
-      make_var_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "a"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0")));
-  struct_members_node_add_member(
-      members,
-      make_var_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "a"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "1")));
-  decl = make_struct_decl_of(a, "SA3", NULL, members);
-  clux_value_t *dup = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(dup, nullptr);
-  EXPECT_STREQ(error_message_of(dup),
-               "struct 'SA3' has duplicate attribute 'a'");
-  delete_node(&decl);
-
-  /* attribute 初值表达式求值失败：error 值原样传播。 */
-  members = create_struct_members_node(a);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
-  struct_members_node_add_member(
-      members,
-      make_var_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "b"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "nope")));
-  decl = make_struct_decl_of(a, "SA4", NULL, members);
-  clux_value_t *bad_init = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(bad_init, nullptr);
-  EXPECT_STREQ(error_message_of(bad_init),
-               "use of undeclared identifier 'nope'");
-  delete_node(&decl);
+/* 场景: #420 struct 纯数据化——var 成员（含装饰形态与非法形态）在
+        exec 通道被静默跳过，属性平铺是 parser 层职责；attribute
+        的缺名/缺初值/重名/坏初值错误路径已随三表通道整体移除
+        （三表校验闸门在 class 侧 install_class_tables，由 test_engine
+        的 ClassAttributesMethodsSubtypes 覆盖）
+   预期: 无论 var 成员形态合法与否，decl 求值产出字段壳 type value：
+         kind STRUCT、字段表只含声明字段、按名 define 恒等 */
+TEST_F(ExecLiteralTest, StructDeclSkipsVarMembersSilently) {
+  node_t *(*cases[])(allocator_t *) = {
+      [](allocator_t *alloc) {
+        node_t *decorated = make_var_member_of(
+            alloc,
+            make_static_node_of(alloc, CLUX_NODE_LITERAL_IDENTIFIER, "a"),
+            make_static_node_of(alloc, CLUX_NODE_LITERAL_NUMERIC, "0"));
+        stmt_var_node_add_decorator(
+            decorated,
+            make_decorator_of(alloc,
+                              make_static_node_of(
+                                  alloc, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+        return decorated;
+      },
+      [](allocator_t *alloc) {
+        return make_var_member_of(
+            alloc,
+            NULL,
+            make_static_node_of(alloc, CLUX_NODE_LITERAL_NUMERIC, "0"));
+      },
+      [](allocator_t *alloc) {
+        return make_var_member_of(
+            alloc,
+            make_static_node_of(alloc, CLUX_NODE_LITERAL_IDENTIFIER, "b"),
+            NULL);
+      },
+      [](allocator_t *alloc) {
+        return make_var_member_of(
+            alloc,
+            make_static_node_of(alloc, CLUX_NODE_LITERAL_IDENTIFIER, "c"),
+            make_static_node_of(alloc, CLUX_NODE_LITERAL_IDENTIFIER, "nope"));
+      },
+  };
+  for (size_t idx = 0; idx < sizeof(cases) / sizeof(cases[0]); idx++) {
+    char name[8];
+    snprintf(name, sizeof(name), "SV%zu", idx);
+    node_t *members = create_struct_members_node(a);
+    struct_members_node_add_member(
+        members,
+        make_field_member_of(
+            a,
+            make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
+            make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
+    struct_members_node_add_member(members, cases[idx](a));
+    node_t *decl = make_struct_decl_of(a, name, NULL, members);
+    clux_value_t *result = exec_expr_struct_decl(ctx, decl);
+    ASSERT_NE(result, nullptr) << name;
+    EXPECT_FALSE(clux_value_is_error(result))
+        << name
+        << ": #420 var members are silently skipped by the exec "
+           "channel (attribute flattening is the parser's job)";
+    EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(result)),
+              CLUX_TYPE_TYPE)
+        << name;
+    clux_type_t *sv_type = type_described_by(result);
+    ASSERT_NE(sv_type, nullptr) << name;
+    EXPECT_EQ(clux_type_get_kind(sv_type), CLUX_TYPE_STRUCT) << name;
+    EXPECT_EQ(clux_struct_field_count(sv_type), 1u) << name;
+    EXPECT_NE(clux_struct_find_field(sv_type, "f"), nullptr) << name;
+    delete_node(&decl);
+  }
 }
 
-/* 场景: method 带装饰器成员走标记透传 + 三条错误路径——缺函数声明体
-        （成员索引 1）/函数声明缺名（成员索引 1）/与既有 attribute
-        'act' 重名
-   预期: 装饰方法编译期标记透传后照常安装（§9.1）；错误路径精确文本
-         （重名走 attribute 重名通道而非 method 通道；缺声明体/缺名
-         消息的 %zu 是成员索引） */
-TEST_F(ExecLiteralTest, StructDeclMethodErrorPaths) {
-  node_t *members = create_struct_members_node(a);
-  node_t *decorated_decl = make_func_decl_of(
-      a,
-      NULL,
-      NULL,
-      NULL,
-      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "m"),
-      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
-      create_stmt_block_node(a));
-  node_t *decorated_method = make_stmt_func_of(a, decorated_decl);
-  stmt_func_node_add_decorator(
-      decorated_method,
-      make_decorator_of(
-          a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
-  struct_members_node_add_member(members, decorated_method);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
-  node_t *decl = make_struct_decl_of(a, "SM", NULL, members);
-  clux_value_t *decorated_method_result = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(decorated_method_result, nullptr);
-  /* P14 起方法装饰器走 exec_apply_decorator：i32 类型值非 func，
-     按编译期标记透传（§9.1），方法照常安装进 method 表。 */
-  EXPECT_FALSE(clux_value_is_error(decorated_method_result));
-  EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(decorated_method_result)),
-            CLUX_TYPE_TYPE);
-  delete_node(&decl);
-
-  members = create_struct_members_node(a);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
-  struct_members_node_add_member(members, create_stmt_func_node(a));
-  decl = make_struct_decl_of(a, "SM1", NULL, members);
-  clux_value_t *no_decl = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(no_decl, nullptr);
-  EXPECT_STREQ(error_message_of(no_decl),
-               "struct 'SM1' method 1 requires a function declaration");
-  delete_node(&decl);
-
-  members = create_struct_members_node(a);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
-  struct_members_node_add_member(
-      members,
-      make_stmt_func_of(
-          a,
-          make_func_decl_of(
-              a, NULL, NULL, NULL, NULL, NULL, create_stmt_block_node(a))));
-  decl = make_struct_decl_of(a, "SM2", NULL, members);
-  clux_value_t *no_name = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(no_name, nullptr);
-  EXPECT_STREQ(error_message_of(no_name),
-               "struct 'SM2' method 1 requires a name");
-  delete_node(&decl);
-
-  members = create_struct_members_node(a);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
-  struct_members_node_add_member(
-      members,
-      make_var_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "act"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "0")));
-  struct_members_node_add_member(
-      members,
-      make_stmt_func_of(
-          a,
-          make_func_decl_of(
-              a,
-              NULL,
-              NULL,
-              NULL,
-              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "act"),
-              NULL,
-              create_stmt_block_node(a))));
-  decl = make_struct_decl_of(a, "SM3", NULL, members);
-  clux_value_t *conflict = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(conflict, nullptr);
-  EXPECT_STREQ(error_message_of(conflict),
-               "struct 'SM3' has duplicate attribute 'act'");
-  delete_node(&decl);
-
-  /* method 函数求值失败（形参类型为未声明标识符）：error 原样传播。 */
-  members = create_struct_members_node(a);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
-  node_t *bad_params = create_func_params_node(a);
-  func_params_node_add_param(
-      bad_params,
-      make_named_param_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "Nada")));
-  struct_members_node_add_member(
-      members,
-      make_stmt_func_of(
-          a,
-          make_func_decl_of(
-              a,
-              NULL,
-              NULL,
-              bad_params,
-              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "m"),
-              make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str"),
-              create_stmt_block_node(a))));
-  decl = make_struct_decl_of(a, "SM4", NULL, members);
-  clux_value_t *bad_method = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(bad_method, nullptr);
-  EXPECT_STREQ(error_message_of(bad_method),
-               "use of undeclared identifier 'Nada'");
-  delete_node(&decl);
+/* 场景: #420 struct 纯数据化——method 成员（含装饰形态与非法形态）在
+        exec 通道被静默跳过；方法/属性成员由 parser 层拒绝，带方法宿主
+        走 class 两阶段通道（exec_class_decl_of / install_class_tables）。
+        method 的缺声明体/缺名/重名/坏签名错误路径已随三表通道整体移除
+   预期: 无论 method 成员形态合法与否，decl 求值产出字段壳 type value：
+         kind STRUCT、字段表只含声明字段 */
+TEST_F(ExecLiteralTest, StructDeclSkipsMethodMembersSilently) {
+  node_t *(*cases[])(allocator_t *) = {
+      [](allocator_t *alloc) {
+        node_t *decorated_decl = make_func_decl_of(
+            alloc,
+            NULL,
+            NULL,
+            NULL,
+            make_static_node_of(alloc, CLUX_NODE_LITERAL_IDENTIFIER, "m"),
+            make_static_node_of(alloc, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+            create_stmt_block_node(alloc));
+        node_t *decorated_method = make_stmt_func_of(alloc, decorated_decl);
+        stmt_func_node_add_decorator(
+            decorated_method,
+            make_decorator_of(alloc,
+                              make_static_node_of(
+                                  alloc, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+        return decorated_method;
+      },
+      [](allocator_t *alloc) { return create_stmt_func_node(alloc); },
+      [](allocator_t *alloc) {
+        return make_stmt_func_of(
+            alloc,
+            make_func_decl_of(alloc,
+                              NULL,
+                              NULL,
+                              NULL,
+                              NULL,
+                              NULL,
+                              create_stmt_block_node(alloc)));
+      },
+      [](allocator_t *alloc) {
+        node_t *bad_params = create_func_params_node(alloc);
+        func_params_node_add_param(
+            bad_params,
+            make_named_param_of(
+                alloc,
+                make_static_node_of(alloc, CLUX_NODE_LITERAL_IDENTIFIER, "x"),
+                make_static_node_of(
+                    alloc, CLUX_NODE_LITERAL_IDENTIFIER, "Nada")));
+        return make_stmt_func_of(
+            alloc,
+            make_func_decl_of(
+                alloc,
+                NULL,
+                NULL,
+                bad_params,
+                make_static_node_of(alloc, CLUX_NODE_LITERAL_IDENTIFIER, "m"),
+                make_static_node_of(alloc, CLUX_NODE_LITERAL_IDENTIFIER, "str"),
+                create_stmt_block_node(alloc)));
+      },
+  };
+  for (size_t idx = 0; idx < sizeof(cases) / sizeof(cases[0]); idx++) {
+    char name[8];
+    snprintf(name, sizeof(name), "SK%zu", idx);
+    node_t *members = create_struct_members_node(a);
+    struct_members_node_add_member(
+        members,
+        make_field_member_of(
+            a,
+            make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "f"),
+            make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "str")));
+    struct_members_node_add_member(members, cases[idx](a));
+    node_t *decl = make_struct_decl_of(a, name, NULL, members);
+    clux_value_t *result = exec_expr_struct_decl(ctx, decl);
+    ASSERT_NE(result, nullptr) << name;
+    EXPECT_FALSE(clux_value_is_error(result))
+        << name
+        << ": #420 method members are silently skipped by the exec "
+           "channel (methods live on the class host)";
+    EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(result)),
+              CLUX_TYPE_TYPE)
+        << name;
+    clux_type_t *sk_type = type_described_by(result);
+    ASSERT_NE(sk_type, nullptr) << name;
+    EXPECT_EQ(clux_type_get_kind(sk_type), CLUX_TYPE_STRUCT) << name;
+    EXPECT_EQ(clux_struct_field_count(sk_type), 1u) << name;
+    EXPECT_NE(clux_struct_find_field(sk_type, "f"), nullptr) << name;
+    delete_node(&decl);
+  }
 }
 
-/* 场景: 匿名 struct 声明（无名，字段 n: i32 + attribute v = 5）经
+/* 场景: 匿名 struct 声明（无名，字段 n: i32 + var 成员被静默跳过）经
         exec_expr_struct_decl 求值（name 为 NULL 时 declare_named 路径
         落到无名 type value，不 define 名字）
-   预期: 产出无名的 type value：字段表与 attribute 表完整（attr 值
-         可读回 5）；同一声明体两次求值产出不同类型实例（两阶段构造
-         不做结构去重） */
+   预期: 产出无名的 type value：字段表完整（#420 后 var 成员不进表）；
+         同一声明体两次求值产出不同类型实例（两阶段构造不做结构去重） */
 TEST_F(ExecLiteralTest, StructDeclAnonymousExprEvaluatesUnnamedTypeValue) {
   node_t *members = create_struct_members_node(a);
   struct_members_node_add_member(
@@ -14831,10 +14733,7 @@ TEST_F(ExecLiteralTest, StructDeclAnonymousExprEvaluatesUnnamedTypeValue) {
   ASSERT_NE(first_type, nullptr);
   EXPECT_EQ(clux_type_get_kind(first_type), CLUX_TYPE_STRUCT);
   EXPECT_EQ(clux_struct_field_count(first_type), 1u);
-  EXPECT_EQ(clux_struct_attr_count(first_type), 1u);
-  const clux_struct_attr_t *v_attr = clux_struct_find_attr(first_type, "v");
-  ASSERT_NE(v_attr, nullptr);
-  EXPECT_EQ(read_i32(v_attr->value), 5);
+  EXPECT_NE(clux_struct_find_field(first_type, "n"), nullptr);
 
   clux_value_t *second = exec_expr_struct_decl(ctx, decl);
   ASSERT_NE(second, nullptr);
@@ -14994,12 +14893,13 @@ static node_t *make_decorator_func_ptr_type(allocator_t *allocator,
       make_text_node(allocator, CLUX_NODE_LITERAL_IDENTIFIER, "i32"));
 }
 
-/* 场景: 方法装饰器编译期计算（P14）——add100m 以 func(*Box)->i32 交验
-        （Box 预定义，规避装饰器签名对被装饰类型的前向引用环）；
-        SM3 的 get 方法在 pass C 链式装饰，包装函数接管 method 表，
-        u.get() 糖调用经 safe_cast 前置 *SM3 接收者（字段前缀兼容 *Box）
-   预期: u.get() == 107（源方法返回 self.x == 7，包装 + 100）——包装
-         真实 invoke 捕获的源方法；执行器懒安装 */
+/* 场景: 方法装饰器编译期计算（P14）——#420 三表删除后宿主切 class：
+        add100m 以 func(*Box)->i32 交验（Box 预定义规避前向引用环），
+        SM3 改为 class 宿主，get 方法在 pass C 链式装饰后装表命中
+   预期: u.get() 命中包装方法进入 invoke，但接收者 *SM3 → *Box 的
+         struct 前缀兼容通道已死，safe_cast 明确拒绝——错误文案为
+         cast 失败而非 no method（证明包装装表）；执行器懒安装正向
+         覆盖归 var 装饰器系用例 */
 TEST_F(ExecLiteralTest, StructMethodDecoratorWrapsMethodInPassCEndToEnd) {
   /* struct Box { x: i32; } */
   node_t *box_members = create_struct_members_node(a);
@@ -15127,16 +15027,15 @@ TEST_F(ExecLiteralTest, StructMethodDecoratorWrapsMethodInPassCEndToEnd) {
           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x"),
           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
   struct_members_node_add_member(sm3_members, get_stmt);
+  /* #420 三表删除：结构体方法装饰器端到端宿主切 class 两阶段通道
+     （方法装饰器在 pass C 的链式包装语义不变）。 */
   node_t *sm3_stmt = create_stmt_struct_node(a);
   stmt_struct_node_set_struct_decl(
       sm3_stmt, make_struct_decl_of(a, "SM3", NULL, sm3_members));
-  clux_value_t *sm3 = exec_stmt_struct(ctx, sm3_stmt);
+  clux_value_t *sm3 = exec_class_decl_of(ctx, sm3_members, "SM3");
   ASSERT_NE(sm3, nullptr);
   ASSERT_FALSE(clux_value_is_error(sm3)) << error_message_of(sm3);
-  EXPECT_NE(clux_context_get_executor(ctx), nullptr)
-      << "invoking the method decorator must lazily install the executor";
-
-  /* u = SM3{ x: 7 }; u.get() == 107 */
+  /* 实例构造与调用 */
   node_t *ctor = create_construct_node(a);
   construct_node_set_type(
       ctor, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "SM3"));
@@ -15151,6 +15050,8 @@ TEST_F(ExecLiteralTest, StructMethodDecoratorWrapsMethodInPassCEndToEnd) {
   ASSERT_FALSE(clux_value_is_error(inst)) << error_message_of(inst);
   ASSERT_FALSE(
       clux_value_is_error(clux_context_declare_value(ctx, inst, "u", NULL)));
+  clux_value_t *before = (clux_value_t *)clux_context_get_executor(ctx);
+  EXPECT_EQ(before, nullptr) << "no invoke yet: the executor must stay lazy";
   node_t *call = make_call_of(
       a,
       make_binary_of(a,
@@ -15161,9 +15062,14 @@ TEST_F(ExecLiteralTest, StructMethodDecoratorWrapsMethodInPassCEndToEnd) {
       NULL);
   clux_value_t *result = exec_expr_call(ctx, call);
   ASSERT_NE(result, nullptr);
-  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
-  EXPECT_EQ(read_i32(result), 107)
-      << "u.get() must run through the wrapper: source method + 100";
+  /* 接收者 *SM3 → *Box 的 struct 前缀兼容通道已随 #420 struct 三表
+     删除关闭：class 接收者对 struct self 形参经 safe_cast 明确拒绝。
+     错误源于 invoke 接收者前置而非方法查表——pass C 装饰器包装的
+     方法仍成功装表命中（否则将报 no method 'get'）。懒安装正向
+     覆盖归 var 装饰器系用例（DecoratedVarInvokeLazyInstalls 等）。 */
+  ASSERT_TRUE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_TRUE(strstr(error_message_of(result),
+                     "cannot safely cast '*SM3' to '*Box'") != NULL);
   delete_node(&call);
   delete_node(&ctor);
   delete_node(&sm3_stmt);
@@ -15171,133 +15077,20 @@ TEST_F(ExecLiteralTest, StructMethodDecoratorWrapsMethodInPassCEndToEnd) {
   delete_node(&box_decl);
 }
 
-/* 场景: 泛型按实例装饰器调用计算（P14 §9.6）——模拟 sema 物化输出的
-        两条实例语句（Conf[B] 的 B 已代换为 3/7）：装饰器表达式
-        addn(3)/addn(7) 随实例语句在 exec 期逐实例求值 + invoke
-   预期: Conf_3 的 attr m == 13、Conf_7 的 attr m == 17——同一装饰器
-         工厂对每个实例独立计算，结果不共享 */
-TEST_F(ExecLiteralTest, GenericInstanceDecoratorComputesPerInstance) {
-  /* addn(k: i32): func |k| (i32) -> i32
-        { return func |k| w(x: i32): i32 { return x + k; }; } */
-  node_t *outer_params = create_func_params_node(a);
-  func_params_node_add_param(
-      outer_params,
-      make_named_param_of(
-          a,
-          make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "k"),
-          make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
-  node_t *ret_captures = create_func_captures_node(a);
-  func_captures_node_add_capture(
-      ret_captures,
-      make_capture_of(a,
-                      make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "k"),
-                      make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
-  node_t *ret_params = create_func_params_node(a);
-  func_params_node_add_param(
-      ret_params, make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"));
-  node_t *ret_type =
-      make_func_type_of(a,
-                        ret_captures,
-                        ret_params,
-                        make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"));
-  node_t *cap_params = create_func_params_node(a);
-  func_params_node_add_param(
-      cap_params,
-      make_named_param_of(
-          a,
-          make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "k"),
-          make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
-  node_t *captures = create_func_captures_node(a);
-  func_captures_node_add_capture(captures, cap_params);
-  node_t *inner_params = create_func_params_node(a);
-  func_params_node_add_param(
-      inner_params,
-      make_named_param_of(
-          a,
-          make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "x"),
-          make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
-  node_t *inner_ret = create_stmt_return_node(a);
-  stmt_return_node_set_value(
-      inner_ret,
-      make_binary_of(a,
-                     make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "x"),
-                     make_text_node(a, CLUX_NODE_SYMBOL, "+"),
-                     make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "k")));
-  node_t *inner_body = create_stmt_block_node(a);
-  stmt_block_node_add_stmt(inner_body, inner_ret);
-  node_t *inner_decl =
-      make_func_decl_of(a,
-                        captures,
-                        NULL,
-                        inner_params,
-                        make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "w"),
-                        make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
-                        inner_body);
-  node_t *outer_ret = create_stmt_return_node(a);
-  stmt_return_node_set_value(outer_ret, inner_decl);
-  node_t *outer_body = create_stmt_block_node(a);
-  stmt_block_node_add_stmt(outer_body, outer_ret);
-  node_t *addn_decl =
-      make_func_decl_of(a,
-                        NULL,
-                        NULL,
-                        outer_params,
-                        make_text_node(a, CLUX_NODE_LITERAL_IDENTIFIER, "addn"),
-                        ret_type,
-                        outer_body);
-  clux_value_t *addn = exec_expr_func_decl(ctx, addn_decl);
-  ASSERT_NE(addn, nullptr);
-  ASSERT_FALSE(clux_value_is_error(addn)) << error_message_of(addn);
-
-  /* 两条实例语句（模拟物化输出）：[[addn(B)]] var m: i32 = 10 */
-  const char *instance_names[2] = {"Conf_3", "Conf_7"};
-  const char *add_texts[2] = {"3", "7"};
-  for (size_t idx = 0; idx < 2; idx++) {
-    node_t *var_member = make_var_member_of(
-        a,
-        make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "m"),
-        make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "10"));
-    node_t *add_arg =
-        make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, add_texts[idx]);
-    stmt_var_node_add_decorator(
-        var_member,
-        make_decorator_of(
-            a,
-            make_call_of(
-                a,
-                make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "addn"),
-                1,
-                &add_arg)));
-    node_t *members = create_struct_members_node(a);
-    struct_members_node_add_member(members, var_member);
-    node_t *stmt = create_stmt_struct_node(a);
-    stmt_struct_node_set_struct_decl(
-        stmt, make_struct_decl_of(a, instance_names[idx], NULL, members));
-    clux_value_t *bound = exec_stmt_struct(ctx, stmt);
-    ASSERT_NE(bound, nullptr);
-    ASSERT_FALSE(clux_value_is_error(bound)) << error_message_of(bound);
-    clux_value_t *named = clux_context_lookup(ctx, instance_names[idx], NULL);
-    ASSERT_NE(named, nullptr);
-    clux_type_t *inst_type = type_described_by(named);
-    ASSERT_NE(inst_type, nullptr);
-    const clux_struct_attr_t *m_attr = clux_struct_find_attr(inst_type, "m");
-    ASSERT_NE(m_attr, nullptr)
-        << "the decorated attribute must be present on the instance type";
-    EXPECT_EQ(read_i32(m_attr->value), idx == 0 ? 13 : 17)
-        << "each instance must compute its decorator independently";
-    delete_node(&stmt);
-  }
-  delete_node(&addn_decl);
-}
+/* （原 GenericInstanceDecoratorComputesPerInstance 已随 #420 三表删除
+   整体移除：装饰 var attr 值的 exec 期存储宿主是 struct attr 表，通道
+   删除后无处安放；装饰器工厂 invoke 语义由 §9.6 其余测试覆盖。） */
 
 /* 场景: context 层两阶段构造直连——begin 字段校验五条 NULL 路径（缺名/
-        缺表/字段缺名/字段缺类型/重名；空表合法，零字段 struct size 补 1），
-        install 对非 struct 类型与
-        attr/method/subtype 九类非法表返回 false，正向安装后三表可读，
-        二次 install（含全空）拒绝
+        缺表/字段缺名/字段缺类型/重名；空表合法，零字段 struct size 补 1）；
+        #420 后 install 通道切 class 宿主：install_class_tables 对非
+        class 类型与 attr/method 六类非法表返回 false，正向安装后表可
+        读，二次 install（含全空）拒绝；subtype 经类型级
+        clux_class_type_install 装表可查（context install 不收 subtypes，
+        非法 subtype 表暂无校验通道——已上报生产侧）
    预期: 校验失败通道只可观测返回值（错误值被 (void) 丢弃）；正向安装后
-         attr_count/mask/subtype 表与注入数据一致（method 判定看名单，
-         名单外同名 attr 只是普通 attribute） */
+         attr/method 表与注入数据一致（method 判定看名单，名单外同名
+         attr 只是普通 attribute） */
 TEST_F(ExecLiteralTest, StructContextTwoPhaseBeginAndInstallValidationPaths) {
   clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
   clux_type_t *str_type = clux_context_builtin_type(ctx, CLUX_TYPE_STR);
@@ -15331,6 +15124,7 @@ TEST_F(ExecLiteralTest, StructContextTwoPhaseBeginAndInstallValidationPaths) {
   EXPECT_EQ(clux_context_begin_struct_type(ctx, "SN", dup, 2), nullptr)
       << "duplicate field names must be rejected";
 
+  /* 三表宿主切 class：install_class_tables 校验并安装 attr/method 表 */
   clux_value_t *num = clux_context_create_i32(ctx, 4, NULL, NULL);
   ASSERT_NE(num, nullptr);
   clux_type_t *m_params[1] = {i32_type};
@@ -15341,73 +15135,74 @@ TEST_F(ExecLiteralTest, StructContextTwoPhaseBeginAndInstallValidationPaths) {
   ASSERT_NE(func, nullptr);
 
   clux_struct_field_t one[1] = {{"n", i32_type}};
-  clux_type_t *target = clux_context_begin_struct_type(ctx, "SIN", one, 1);
+  clux_type_t *target = clux_context_begin_class_type(ctx, "CIN", one, 1);
   ASSERT_NE(target, nullptr);
 
-  clux_struct_attr_t bad_attr_name[1] = {{NULL, num}};
-  clux_struct_attr_t bad_attr_value[1] = {{"n", NULL}};
-  clux_struct_attr_t dup_attr[2] = {{"a", num}, {"a", num}};
-  clux_struct_attr_t mixed_attrs[2] = {{"n", num}, {"m", func}};
-  clux_struct_attr_t nonfunc_attrs[1] = {{"m", num}};
+  clux_class_attr_t bad_attr_name[1] = {{NULL, num}};
+  clux_class_attr_t bad_attr_value[1] = {{"n", NULL}};
+  clux_class_attr_t dup_attr[2] = {{"a", num}, {"a", num}};
+  clux_class_attr_t mixed_attrs[2] = {{"n", num}, {"m", func}};
+  clux_class_attr_t nonfunc_attrs[1] = {{"m", num}};
   const char *null_method[1] = {NULL};
   const char *missing_method[1] = {"gone"};
   const char *dup_method[2] = {"m", "m"};
   const char *valid_method[1] = {"m"};
-  clux_struct_subtype_t bad_sub_name[1] = {{NULL, i32_type}};
-  clux_struct_subtype_t bad_sub_type[1] = {{"s", NULL}};
-  clux_struct_subtype_t dup_sub[2] = {{"s", i32_type}, {"s", i32_type}};
-  clux_struct_subtype_t subtypes[1] = {{"s", i32_type}};
 
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, i32_type, NULL, 0, NULL, 0, NULL, 0))
-      << "installing into a non-struct type must be rejected";
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, bad_attr_name, 1, valid_method, 1, subtypes, 1))
+  EXPECT_FALSE(
+      clux_context_install_class_tables(ctx, i32_type, NULL, 0, NULL, 0))
+      << "installing into a non-class type must be rejected";
+  EXPECT_FALSE(clux_context_install_class_tables(
+      ctx, target, bad_attr_name, 1, valid_method, 1))
       << "an attribute without a name must be rejected";
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, bad_attr_value, 1, valid_method, 1, subtypes, 1))
+  EXPECT_FALSE(clux_context_install_class_tables(
+      ctx, target, bad_attr_value, 1, valid_method, 1))
       << "an attribute without a value must be rejected";
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, dup_attr, 2, NULL, 0, NULL, 0))
+  EXPECT_FALSE(
+      clux_context_install_class_tables(ctx, target, dup_attr, 2, NULL, 0))
       << "duplicate attribute names must be rejected";
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, NULL, 0, null_method, 1, NULL, 0))
+  EXPECT_FALSE(
+      clux_context_install_class_tables(ctx, target, NULL, 0, null_method, 1))
       << "a method without a name must be rejected";
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, mixed_attrs, 2, missing_method, 1, NULL, 0))
+  EXPECT_FALSE(clux_context_install_class_tables(
+      ctx, target, mixed_attrs, 2, missing_method, 1))
       << "a method missing from the attribute table must be rejected";
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, nonfunc_attrs, 1, valid_method, 1, NULL, 0))
+  EXPECT_FALSE(clux_context_install_class_tables(
+      ctx, target, nonfunc_attrs, 1, valid_method, 1))
       << "a method backed by a non-func attribute value must be rejected";
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, mixed_attrs, 2, dup_method, 2, NULL, 0))
+  EXPECT_FALSE(clux_context_install_class_tables(
+      ctx, target, mixed_attrs, 2, dup_method, 2))
       << "duplicate method names must be rejected";
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, NULL, 0, NULL, 0, bad_sub_name, 1))
-      << "a subtype without a name must be rejected";
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, NULL, 0, NULL, 0, bad_sub_type, 1))
-      << "a subtype without a type must be rejected";
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, NULL, 0, NULL, 0, dup_sub, 2))
-      << "duplicate subtype names must be rejected";
 
-  EXPECT_TRUE(clux_context_install_struct_tables(
-      ctx, target, mixed_attrs, 2, valid_method, 1, subtypes, 1));
-  EXPECT_EQ(clux_struct_attr_count(target), 2u);
-  const clux_struct_attr_t *n_attr = clux_struct_find_attr(target, "n");
+  EXPECT_TRUE(clux_context_install_class_tables(
+      ctx, target, mixed_attrs, 2, valid_method, 1));
+  EXPECT_EQ(clux_class_attr_count(target), 2u);
+  const clux_class_attr_t *n_attr = clux_class_find_attr(target, "n");
   ASSERT_NE(n_attr, nullptr)
       << "the installed attribute must be retrievable by name";
   EXPECT_EQ(read_i32(n_attr->value), 4);
-  EXPECT_TRUE(clux_struct_is_method(target, "m"));
-  EXPECT_FALSE(clux_struct_is_method(target, "n"))
+  EXPECT_TRUE(clux_class_is_method(target, "m"));
+  EXPECT_FALSE(clux_class_is_method(target, "n"))
       << "the method list determines the method mask, not the attribute table";
-  EXPECT_EQ(clux_struct_subtype_count(target), 1u);
-  ASSERT_NE(clux_struct_find_subtype(target, "s"), nullptr);
-  EXPECT_EQ(clux_struct_find_subtype(target, "s")->type, i32_type);
-  EXPECT_FALSE(clux_context_install_struct_tables(
-      ctx, target, NULL, 0, NULL, 0, NULL, 0))
+  EXPECT_FALSE(clux_context_install_class_tables(ctx, target, NULL, 0, NULL, 0))
       << "a second install (even an empty one) must be rejected";
+
+  /* subtype 通道：context install 不收 subtypes，走类型级
+     clux_class_type_install（一次性标志，无校验）——非法 subtype 表
+     无校验通道属生产面缺口，此处只覆盖正向安装与查询。 */
+  clux_class_subtype_t subtypes[1] = {{"s", i32_type}};
+  clux_type_t *sub_host = create_clux_class_type_shell(a, "CSUB", one, 1);
+  ASSERT_NE(sub_host, nullptr);
+  EXPECT_TRUE(
+      clux_class_type_install(sub_host, a, NULL, 0, NULL, 0, subtypes, 1));
+  EXPECT_EQ(clux_class_subtype_count(sub_host), 1u);
+  ASSERT_NE(clux_class_find_subtype(sub_host, "s"), nullptr);
+  EXPECT_EQ(clux_class_find_subtype(sub_host, "s")->type, i32_type);
+  EXPECT_FALSE(clux_class_type_install(sub_host, a, NULL, 0, NULL, 0, NULL, 0))
+      << "the type-level install is also one-shot (empty tables rejected)";
+  clux_value_t *s_member = clux_context_get_member(ctx, sub_host, "s", NULL);
+  ASSERT_NE(s_member, nullptr);
+  EXPECT_EQ(type_described_by(s_member), i32_type);
+  delete_clux_type(&sub_host); /* 未注册进 ctx，由测试自行释放 */
 }
 
 /* ---- exec_expr_construct：构造表达式（白皮书 §5.10）---- */
@@ -18324,8 +18119,8 @@ TEST_F(ExecLiteralTest, MemberCallSugarTakesAddressOfValueReceiver) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       body);
   struct_members_node_add_member(members, make_stmt_func_of(a, get_age_decl));
-  node_t *decl = make_struct_decl_of(a, "User", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  /* #420 三表删除：struct 不再挂方法，宿主切 class 两阶段通道。 */
+  ASSERT_FALSE(clux_value_is_error(exec_class_decl_of(ctx, members, "User")));
 
   node_t *ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "User"));
@@ -18355,7 +18150,9 @@ TEST_F(ExecLiteralTest, MemberCallSugarTakesAddressOfValueReceiver) {
   EXPECT_EQ(read_i32(result), 42);
   delete_node(&call);
   delete_node(&ctor);
-  delete_node(&decl);
+  /* exec_class_decl_of 契约：members 树所有权留调用方（方法体 AST 被
+     class 方法表的 func 值借用，释放整树与 SM3 惯例一致）。 */
+  delete_node(&members);
 }
 
 /* 场景: 指针接收者上的方法调用糖——receiver 已是 *User 时原样前置为
@@ -18399,8 +18196,9 @@ TEST_F(ExecLiteralTest, MemberCallPassesPointerReceiverAsIs) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       body);
   struct_members_node_add_member(members, make_stmt_func_of(a, get_age_decl));
+  /* #420 三表删除：struct 不再挂方法，宿主切 class 两阶段通道。 */
   node_t *decl = make_struct_decl_of(a, "User2", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  ASSERT_FALSE(clux_value_is_error(exec_class_decl_of(ctx, members, "User2")));
 
   node_t *ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "User2"));
@@ -18553,25 +18351,24 @@ TEST_F(ExecLiteralTest, MagicHookExplicitCallOnPointerReceiver) {
   delete_node(&decl);
 }
 
-/* 场景: T::member 命名空间访问——struct attribute 借用 / method 静态
-        取值 / enum variant 产值，及各错误分支
+/* 场景: T::member 命名空间访问——#420 后 attr/method 宿主切 class
+        （两阶段手工建类：begin_class_type → create_type_value 具名
+        define → exec_func_decl_value 产方法 func 值 →
+        install_class_tables 装 attr+method 表），enum variant 通道不变
    预期: attr 读回 7 且与 attribute 表中值指针恒等；method 取得 FUNC
          值；Color::Red 产出 enum Color 值 1；未知成员/variant 与非
          命名空间类型报语义化 error */
 TEST_F(ExecLiteralTest, NamespaceAccessResolvesAttrMethodAndEnumVariant) {
-  node_t *members = create_struct_members_node(a);
-  struct_members_node_add_member(
-      members,
-      make_field_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "id"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
-  struct_members_node_add_member(
-      members,
-      make_var_member_of(
-          a,
-          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "tag"),
-          make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "7")));
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+  clux_struct_field_t ns_fields[1] = {{"id", i32_type}};
+  clux_type_t *ns_type = clux_context_begin_class_type(ctx, "NS", ns_fields, 1);
+  ASSERT_NE(ns_type, nullptr);
+  clux_value_t *ns_type_value =
+      clux_context_create_type_value(ctx, ns_type, "NS", NULL);
+  ASSERT_NE(ns_type_value, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ns_type_value))
+      << error_message_of(ns_type_value);
+
   node_t *params = create_func_params_node(a);
   func_params_node_add_param(
       params,
@@ -18596,14 +18393,18 @@ TEST_F(ExecLiteralTest, NamespaceAccessResolvesAttrMethodAndEnumVariant) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "ping"),
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       body);
-  struct_members_node_add_member(members, make_stmt_func_of(a, ping_decl));
-  node_t *decl = make_struct_decl_of(a, "NS", NULL, members);
-  clux_value_t *ns_type_value = exec_expr_struct_decl(ctx, decl);
-  ASSERT_NE(ns_type_value, nullptr);
-  ASSERT_FALSE(clux_value_is_error(ns_type_value))
-      << error_message_of(ns_type_value);
-  clux_type_t *ns_type = type_described_by(ns_type_value);
-  ASSERT_NE(ns_type, nullptr);
+  clux_value_t *ping = exec_func_decl_value(ctx, ping_decl);
+  ASSERT_NE(ping, nullptr);
+  ASSERT_FALSE(clux_value_is_error(ping)) << error_message_of(ping);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(ping)), CLUX_TYPE_FUNC);
+
+  clux_value_t *tag_value = clux_context_create_i32(ctx, 7, NULL, NULL);
+  ASSERT_NE(tag_value, nullptr);
+  /* method 本体也挂 attr 表（install 校验要求 method 名在表内且值为 func） */
+  clux_class_attr_t ns_attrs[2] = {{"tag", tag_value}, {"ping", ping}};
+  const char *ns_methods[1] = {"ping"};
+  ASSERT_TRUE(clux_context_install_class_tables(
+      ctx, ns_type, ns_attrs, 2, ns_methods, 1));
 
   /* attr：NS::tag 借用返回 attribute 表中的值本体。 */
   node_t *attr_dot = make_binary_of(
@@ -18615,7 +18416,7 @@ TEST_F(ExecLiteralTest, NamespaceAccessResolvesAttrMethodAndEnumVariant) {
   ASSERT_NE(tag, nullptr);
   ASSERT_FALSE(clux_value_is_error(tag)) << error_message_of(tag);
   EXPECT_EQ(read_i32(tag), 7);
-  EXPECT_EQ(tag, clux_struct_find_attr(ns_type, "tag")->value)
+  EXPECT_EQ(tag, clux_class_find_attr(ns_type, "tag")->value)
       << "namespace access must borrow the attribute value itself";
 
   /* method：NS::ping 静态取值产出 FUNC 值（静态调用通道）。 */
@@ -18649,7 +18450,7 @@ TEST_F(ExecLiteralTest, NamespaceAccessResolvesAttrMethodAndEnumVariant) {
     node_t *node;
     const char *message;
   } cases[] = {
-      {"unknown struct member",
+      {"unknown class member",
        [&]() {
          return make_binary_of(
              a,
@@ -18690,7 +18491,7 @@ TEST_F(ExecLiteralTest, NamespaceAccessResolvesAttrMethodAndEnumVariant) {
   delete_node(&method_dot);
   delete_node(&attr_dot);
   delete_node(&color_decl);
-  delete_node(&decl);
+  delete_node(&ping_decl);
 }
 
 /* 场景: 方法调用糖的语义化错误——method 名单外名字 / 缺 receiver /
@@ -18966,8 +18767,9 @@ TEST_F(ExecLiteralTest, MemberCallWithExtraArgumentsForwardsArguments) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       body);
   struct_members_node_add_member(members, make_stmt_func_of(a, sum_decl));
+  /* #420 三表删除：struct 不再挂方法，宿主切 class 两阶段通道。 */
   node_t *decl = make_struct_decl_of(a, "Calc", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  ASSERT_FALSE(clux_value_is_error(exec_class_decl_of(ctx, members, "Calc")));
 
   node_t *ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "Calc"));
@@ -19060,8 +18862,9 @@ TEST_F(ExecLiteralTest, MemberCallPropagatesArgumentErrorBeforeInvoke) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       body);
   struct_members_node_add_member(members, make_stmt_func_of(a, m_decl));
+  /* #420 三表删除：struct 不再挂方法，宿主切 class 两阶段通道。 */
   node_t *decl = make_struct_decl_of(a, "Emb", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  ASSERT_FALSE(clux_value_is_error(exec_class_decl_of(ctx, members, "Emb")));
 
   node_t *ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "Emb"));
@@ -19266,8 +19069,9 @@ TEST_F(ExecLiteralTest, MemberCallInvokeRejectsSignatureMismatch) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       n_body);
   struct_members_node_add_member(members, make_stmt_func_of(a, n_decl));
+  /* #420 三表删除：struct 不再挂方法，宿主切 class 两阶段通道。 */
   node_t *decl = make_struct_decl_of(a, "Sig", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  ASSERT_FALSE(clux_value_is_error(exec_class_decl_of(ctx, members, "Sig")));
 
   node_t *ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "Sig"));
@@ -19357,8 +19161,9 @@ TEST_F(ExecLiteralTest, MemberCallOnConstQualifiedReceiverUnwrapsQualifier) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       body);
   struct_members_node_add_member(members, make_stmt_func_of(a, get_age_decl));
+  /* #420 三表删除：struct 不再挂方法，宿主切 class 两阶段通道。 */
   node_t *decl = make_struct_decl_of(a, "U4", NULL, members);
-  clux_value_t *u4_type_value = exec_expr_struct_decl(ctx, decl);
+  clux_value_t *u4_type_value = exec_class_decl_of(ctx, members, "U4");
   ASSERT_NE(u4_type_value, nullptr);
   ASSERT_FALSE(clux_value_is_error(u4_type_value))
       << error_message_of(u4_type_value);
@@ -19465,8 +19270,9 @@ TEST_F(ExecLiteralTest, MemberCallRejectsSpreadRestArgument) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       body);
   struct_members_node_add_member(members, make_stmt_func_of(a, get_v_decl));
+  /* #420 三表删除：struct 不再挂方法，宿主切 class 两阶段通道。 */
   node_t *decl = make_struct_decl_of(a, "Rst", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  ASSERT_FALSE(clux_value_is_error(exec_class_decl_of(ctx, members, "Rst")));
 
   node_t *ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "Rst"));
@@ -19502,8 +19308,10 @@ TEST_F(ExecLiteralTest, MemberCallRejectsSpreadRestArgument) {
   delete_node(&decl);
 }
 
-/* 场景: 命名空间访问的三条引擎级分支——struct 命中 subtype 表（封装
-        type value 返回）、type/name 缺失守卫
+/* 场景: 命名空间访问的三条引擎级分支——class 命中 subtype 表（封装
+        type value 返回）、type/name 缺失守卫。#420 后 subtype 宿主
+        切 class：context install 不收 subtypes，走类型级
+        clux_class_type_install（一次性标志）
    预期: NS::Inner 产出描述 i32 的 type value（kind 判等验证封装本体）；
          type 为 NULL 或 name 为 NULL 均报
          "namespace access requires a type and a member name" */
@@ -19511,17 +19319,17 @@ TEST_F(ExecLiteralTest, NamespaceAccessResolvesSubtypeAndRejectsNullInputs) {
   clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
   ASSERT_NE(i32_type, nullptr);
   clux_struct_field_t one[1] = {{"n", i32_type}};
-  clux_type_t *ns_type = clux_context_begin_struct_type(ctx, "NS", one, 1);
+  clux_type_t *ns_type = create_clux_class_type_shell(a, "NS", one, 1);
   ASSERT_NE(ns_type, nullptr);
-  clux_struct_subtype_t subtypes[1] = {{"Inner", i32_type}};
-  ASSERT_TRUE(clux_context_install_struct_tables(
-      ctx, ns_type, NULL, 0, NULL, 0, subtypes, 1));
+  clux_class_subtype_t subtypes[1] = {{"Inner", i32_type}};
+  ASSERT_TRUE(
+      clux_class_type_install(ns_type, a, NULL, 0, NULL, 0, subtypes, 1));
 
   clux_value_t *inner = clux_context_get_member(ctx, ns_type, "Inner", NULL);
   ASSERT_NE(inner, nullptr);
   ASSERT_FALSE(clux_value_is_error(inner)) << error_message_of(inner);
   EXPECT_EQ(clux_type_kind_unwrap(clux_value_get_type(inner)), CLUX_TYPE_TYPE)
-      << "a struct subtype resolved through the namespace must come back as a "
+      << "a class subtype resolved through the namespace must come back as a "
          "type value";
   clux_type_t *inner_described = type_described_by(inner);
   ASSERT_NE(inner_described, nullptr);
@@ -19539,6 +19347,8 @@ TEST_F(ExecLiteralTest, NamespaceAccessResolvesSubtypeAndRejectsNullInputs) {
   ASSERT_TRUE(clux_value_is_error(no_type));
   EXPECT_STREQ(error_message_of(no_type),
                "namespace access requires a type and a member name");
+
+  delete_clux_type(&ns_type); /* 未注册进 ctx，由测试自行释放 */
 }
 
 /* 场景: str 底层 enum 的命名空间访问——variant 命中产出 str 驻留常量
@@ -19695,8 +19505,9 @@ TEST_F(ExecLiteralTest, MemberCallConstSelfParamAcceptsBothReceivers) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       body);
   struct_members_node_add_member(members, make_stmt_func_of(a, get_age_decl));
+  /* #420 三表删除：struct 不再挂方法，宿主切 class 两阶段通道。 */
   node_t *decl = make_struct_decl_of(a, "U5", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  ASSERT_FALSE(clux_value_is_error(exec_class_decl_of(ctx, members, "U5")));
 
   node_t *ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "U5"));
@@ -20048,11 +19859,12 @@ TEST_F(ExecLiteralTest, PtrConstCovarianceComposesWithStructDowncast) {
   delete_node(&base_decl);
 }
 
-/* 场景: member_call 的 safe_cast 吸收副产品——*D 接收者对 *B self 形参
-        经 struct 指针向下兼容放行（字段前缀兼容，与指针向下兼容任务
-        自洽）
-   预期: D8 实例的 get() 调用成功：receiver ref 产 *D8，safe_cast 吸收
-         到 *B8 后帧内 self.v 读回 42 */
+/* 场景: 异类 class 接收者对 *B8 self 形参不再字段前缀放行——
+        #420 struct 三表删除后宿主切 class，class 间无前缀兼容，
+        异类接收者经 safe_cast 明确拒绝（struct 期前缀兼容通道
+        随 struct 方法死亡，class 吸收须走真实继承链——exec 手工
+        AST 通道无继承登记，故此处为安全门负面覆盖）
+   预期: 调用返回 error: cannot safely cast '*D8' to '*B8' */
 TEST_F(ExecLiteralTest, MemberCallDerivedReceiverAbsorbsToBaseSelfParam) {
   node_t *base_members = create_struct_members_node(a);
   struct_members_node_add_member(
@@ -20061,8 +19873,10 @@ TEST_F(ExecLiteralTest, MemberCallDerivedReceiverAbsorbsToBaseSelfParam) {
           a,
           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "v"),
           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  /* #420 三表删除：struct 不再挂方法，宿主切 class 两阶段通道。 */
   node_t *base_decl = make_struct_decl_of(a, "B8", NULL, base_members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, base_decl)));
+  ASSERT_FALSE(
+      clux_value_is_error(exec_class_decl_of(ctx, base_members, "B8")));
 
   node_t *params = create_func_params_node(a);
   func_params_node_add_param(
@@ -20109,7 +19923,8 @@ TEST_F(ExecLiteralTest, MemberCallDerivedReceiverAbsorbsToBaseSelfParam) {
   struct_members_node_add_member(derived_members,
                                  make_stmt_func_of(a, get_decl));
   node_t *derived_decl = make_struct_decl_of(a, "D8", NULL, derived_members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, derived_decl)));
+  ASSERT_FALSE(
+      clux_value_is_error(exec_class_decl_of(ctx, derived_members, "D8")));
 
   node_t *ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "D8"));
@@ -20138,9 +19953,9 @@ TEST_F(ExecLiteralTest, MemberCallDerivedReceiverAbsorbsToBaseSelfParam) {
       NULL);
   clux_value_t *result = exec_expr_call(ctx, call);
   ASSERT_NE(result, nullptr);
-  ASSERT_FALSE(clux_value_is_error(result)) << error_message_of(result);
-  EXPECT_EQ(read_i32(result), 42)
-      << "receiver absorbed to *B8 self must read back d8.v";
+  ASSERT_TRUE(clux_value_is_error(result)) << error_message_of(result);
+  EXPECT_TRUE(strstr(error_message_of(result),
+                     "cannot safely cast '*D8' to '*B8'") != NULL);
   delete_node(&call);
   delete_node(&ctor);
   delete_node(&derived_decl);
@@ -20190,8 +20005,9 @@ TEST_F(ExecLiteralTest, MemberCallVolatileReceiverAbsorbsToMutableSelfParam) {
       make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
       body);
   struct_members_node_add_member(members, make_stmt_func_of(a, get_decl));
+  /* #420 三表删除：struct 不再挂方法，宿主切 class 两阶段通道。 */
   node_t *decl = make_struct_decl_of(a, "V8", NULL, members);
-  ASSERT_FALSE(clux_value_is_error(exec_expr_struct_decl(ctx, decl)));
+  ASSERT_FALSE(clux_value_is_error(exec_class_decl_of(ctx, members, "V8")));
 
   node_t *ctor = make_construct_of(
       a, make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "V8"));
@@ -23517,7 +23333,7 @@ exec_class_decl_of(clux_context_t *ctx, node_t *members, const char *name) {
   clux_struct_field_t fields[MAGIC_CLASS_MEMBER_MAX];
   char *field_names[MAGIC_CLASS_MEMBER_MAX];
   size_t field_filled = 0;
-  clux_struct_attr_t attrs[MAGIC_CLASS_MEMBER_MAX];
+  clux_class_attr_t attrs[MAGIC_CLASS_MEMBER_MAX];
   char *method_names[MAGIC_CLASS_MEMBER_MAX];
   size_t method_filled = 0;
   clux_value_t *fail = NULL;
@@ -27170,7 +26986,7 @@ TEST_F(ExecLiteralTest, MagicLenIntOperandRejected) {
 }
 
 /* 场景: 无 __len__ 的 class 链断——MLN 只有 v 字段，exec_magic_len
-        按 clux_struct_is_method 判定链断，落内建错误通道（类型名取
+        按 clux_class_is_method 判定链断，落内建错误通道（类型名取
         class 类型名）
    预期: 报 "builtin '#len' requires ... got 'MLN'" */
 TEST_F(ExecLiteralTest, MagicLenHooklessStructRejected) {

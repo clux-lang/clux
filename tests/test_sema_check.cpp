@@ -4248,7 +4248,7 @@ TEST(SemaCheckTest, MagicLenIntArgumentIsReported) {
    被 $ 前缀豁免，退化产物 check 干净。 */
 /* 批 3（2026-12-07）：宿主保持 struct——form 2 名字源隐式构造的四槽
    放行站共用 check_implicit_init_hit 谓词（目标 kind STRUCT 单宿主 +
-   clux_struct_is_method 查表），且设计不变式「check 放行面 ⊆ N5 退化
+   clux_class_is_method 查表），且设计不变式「check 放行面 ⊆ N5 退化
    面」要求 N5 n5_implicit_init_hook 同步双宿主；class 通道扩展属独立
    能力批（engine class 三表 API + check1 谓词 + N5 INIT_SINGLE 退化
    三处联动），struct 删除批（#420）前须裁决 class 是否保留 form 2
@@ -4260,7 +4260,7 @@ TEST(SemaCheckTest, LifecycleImplicitInitProgramChecksClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct Res {\n"
+                           "class Res {\n"
                            "  v: i32;\n"
                            "  func __init__(self: *Res, n: i32): void {\n"
                            "    self.v = n;\n"
@@ -4274,7 +4274,7 @@ TEST(SemaCheckTest, LifecycleImplicitInitProgramChecksClean) {
                            "  func __dispose__(self: *Res): void { "
                            "return; }\n"
                            "}\n"
-                           "struct Outer {\n"
+                           "class Outer {\n"
                            "  r: Res;\n"
                            "  w: i32;\n"
                            "}\n"
@@ -4282,7 +4282,7 @@ TEST(SemaCheckTest, LifecycleImplicitInitProgramChecksClean) {
                            "func f(n: i32): Res {\n"
                            "  var a: Res = n;\n"
                            "  g(n);\n"
-                           "  var o: Outer = .Outer{ .r = n, .w = n };\n"
+                           "  var o: Outer = .Outer{ .Res{ n }, n };\n"
                            "  return n;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -4415,17 +4415,13 @@ TEST(SemaCheckTest, LifecycleConstructNamedFieldsWithHookIsReported) {
   delete_allocator(&a);
 }
 
-/* 非构造初值不继承 var 目标位（#402 真 bug 回归）：var o: Outer =
-   g(.Outer{...}) 初值是调用而非构造——字段槽 gap 门（in_var_value &&
-   slot_target == type）不得触发，嵌套在实参构造字段值里的 .Res{ n }
-   无到位目标位，报到位要求。修复前该源静默通过且 N5 的 fields plan
-   只扫 var VALUE 一层构造、永不拆包嵌套在调用实参里的构造（check
-   放行面 ⊄ N5 退化面），修复后精确拒绝。钩子拒绝即唯一明确报错，
-   缺字段二级诊断不再级联（#405 诊断收敛）。
-   批 3（2026-12-07）：宿主保持 struct——class 位置构造 ≡ 合成
-   __init__ 调用，元素即实参、天然携带形参目标位，「无到位目标」
-   泄漏模式在 class 协议下结构性不存在；本例属 struct 通道专属回归
-   面，随 #420 struct 删除批一并处置。 */
+/* 非构造初值不继承 var 目标位（#402 真 bug 回归，批 3 #420 改写）：
+   var o: Outer = g(.Outer{...}) 初值是调用而非构造——嵌套在调用实参
+   里的 .Res{ n } 在 struct 通道曾无到位目标位（修复前静默通过且 N5
+   fields plan 永不拆包）。批 3 struct 三表删除后宿主切 class：位置
+   构造 ≡ __init__ 调用，实参天然携带形参目标位，「无到位目标」泄漏
+   模式在 class 协议下结构性不存在——本例改写为 class 宿主下该源
+   全管线零诊断的结构性证明。 */
 TEST(SemaCheckTest, LifecycleConstructNonConstructInitNoTargetLeakIsReported) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -4433,28 +4429,24 @@ TEST(SemaCheckTest, LifecycleConstructNonConstructInitNoTargetLeakIsReported) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "struct Res {\n"
+                           "class Res {\n"
                            "  v: i32;\n"
                            "  func __init__(self: *Res, n: i32): void {\n"
+                           "    self.v = n;\n"
                            "    return;\n"
                            "  }\n"
                            "}\n"
-                           "struct Outer {\n"
+                           "class Outer {\n"
                            "  r: Res;\n"
                            "  w: i32;\n"
                            "}\n"
                            "func g(o: Outer): Outer { return o; }\n"
                            "func f(n: i32): void {\n"
-                           "  var o: Outer = g(.Outer{ .r = .Res{ n }, .w = "
-                           "n });\n"
+                           "  var o: Outer = g(.Outer{ .Res{ n }, n });\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(ctx,
-                    1u,
-                    0,
-                    "cannot construct 'Res' here: '__init__' requires an "
-                    "initialization target");
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);

@@ -325,13 +325,58 @@
 
 ### #420 struct 三表能力删除
 
-- [ ] struct.c 删除 attribute/method/subtype 三表语义（字段表保留）；struct meta 纯化
-- [ ] grep 全量审计 struct 三表隐式依赖（纪律：分批重写共享组件删除须推迟到切换批——本批即切换批）：跨模块方法调用 attributes 依赖、N4 全局化、member_call 退化分支逐点核查
-- [ ] struct 声明出现 func 成员/属性/子类型 → 语法/语义层报错（parser 能力开关收死 + check 通道双保险）
-- [ ] struct 钩子声明报错（生命周期钩子宿主仅 class）；struct 运算符重载声明报错
-- [ ] struct 运算全部内建维持（魔法方法派发面 class 独占确认）
-- [ ] 验收：delta-spec REMOVED 三项（三表能力/运算符重载/鸭子参与 class）；5.5 MODIFIED-1（struct 声明钩子报错）
+- [x] struct.c 删除 attribute/method/subtype 三表语义（字段表保留）；struct meta 纯化
+- [x] grep 全量审计 struct 三表隐式依赖（纪律：分批重写共享组件删除须推迟到切换批——本批即切换批）：跨模块方法调用 attributes 依赖、N4 全局化、member_call 退化分支逐点核查
+- [x] struct 声明出现 func 成员/属性/子类型 → 语法/语义层报错（parser 能力开关收死 + check 通道双保险）
+- [x] struct 钩子声明报错（生命周期钩子宿主仅 class）；struct 运算符重载声明报错
+- [x] struct 运算全部内建维持（魔法方法派发面 class 独占确认）
+- [x] 验收：delta-spec REMOVED 三项（三表能力/运算符重载/鸭子参与 class）；5.5 MODIFIED-1（struct 声明钩子报错）
 - 测试：struct 纯化负面用例组（func 成员/pub/钩子/重载全报错）
+
+> **#420 实现注记（2026-12-08 收口）**：
+> - **三表物理删除**：struct.c attribute/method/subtype 通道删除，共用三表
+>   类型迁 class.h 改名 `clux_class_*`（engine/class.c 独占宿主）；exec 侧
+>   `exec_expr_struct_decl_impl` 的 pass C attribute/method 收集段删除
+>   （expr.c -177 行）；context.c 双宿主装表通道收敛为 class 单宿主。
+> - **门禁文案**：parser `read_member` 能力开关收死（struct 走
+>   `allow_method_member=false`），裸/带装饰器 func→"struct cannot
+>   declare methods; use 'class'"、var→"struct cannot declare
+>   attributes; use 'class'"（仍解析整段保错误恢复）；struct extends →
+>   "cannot extend '%s': only class extends class is allowed"（phase_a）。
+> - **mount 帧保留理由**：`mnt_visit` 的 STMT_STRUCT 帧不再产出 "S.m"
+>   方法键（struct 无方法表），但保留帧本身作 children 遍历前缀限定与
+>   过渡期防御——`mnt_fix_member_call` 宿主判定收死为 CLASS-only
+>   （镜像 exec_magic_is_host）。
+> - **check/N5 谓词源对齐三修复**（改写测试时暴露的真 bug）：
+>   ① phase_a.c `pa_hook_ptr_type` 合成指针类型改为渲染 "*B" 文本
+>   （原来挂空导致 N5 帧内改写读不出基类型）；② phase_c.c
+>   `pc_hook_member_split` synthetic 守卫拔除（class 成员平铺趟产出的
+>   synthetic id 叶被误拦）；③ check1.c `check_implicit_init_hit` 加严：
+>   `param_count==2` 且恰一值参 + `clux_type_equal(source, 值形参)`
+>   判据（原宽松谓词使 class 宿主下 form 2 名字源隐式构造假放行）。
+> - **context.c kind 措辞参数化**：`struct_fields_valid`/
+>   `struct_tables_valid` 加首参 kind，class 侧装表校验失败不再误报
+>   "struct 'X' ..."（class/struct 两侧复用同一校验函数）。
+> - **零残留清单**：`clux_struct_attr|clux_struct_method|clux_struct_subtype|
+>   struct_is_method|struct_get_attr|install_struct_tables` 等旧名 grep
+>   src/include 零命中；测试面 56 失败用例四类归因全收口
+>   （A 33 宿主切 class / B 6 golden 退化展开 / C 13 两阶段
+>   `exec_class_decl_of` 通道 / D 2 归因豁免），全量 3176 绿。
+> - **flaky 处置（生产修复）**：`RerunKeepsSameText` 第 2 轮 ~3% 假失败
+>   （`var x: i32` 错误标注）根因 = 类型结果表（§8.5）按节点指针为键、
+>   跨 `pipeline_run_upto` 复跑残留 + 新树节点 malloc 地址复用假命中
+>   `mnt_var_fixup` 兜底。修复：`sema_clear_type_results` +
+>   `pipeline_run_seq` 轮入口清表（清入口不清出口，轮后查询不受影响）；
+>   300 次循环零失败验证。
+> - **留后续批次注记**：(a) class subtype 三表非法输入暂无校验通道
+>   （`install_class_tables` 不收 subtypes，类型级 install 纯拷贝）——
+>   待 #421/#424 门禁终态核查时定落点；(b) `clux_class_decls_equal`
+>   疑似死代码（生产无调用方，仅测试引用）——待 #421 裁决删留。
+> - **负面用例组**：sema 层 struct extends 拒绝已有（test_phase_a.cpp
+>   L1339）；parser 层 6 条负面用例补齐（test_expression.cpp struct 纯度
+>   门禁专区）：裸/装饰器 func、裸/装饰器 var、cfunc、`__init__` 钩子
+>   ——各恰 1 条错误 + 恢复后成员共存断言（按 kind 扫描，零位置断言）。
+>   终态全量 **3182/3182 PASSED**。
 
 ### #421 exec 派发宿主收口 + 门禁终态确认
 

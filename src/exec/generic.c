@@ -12,6 +12,7 @@
 #include "engine/qualifier.h"
 #include "engine/scope.h"
 #include "engine/struct.h"
+#include "engine/class.h"
 #include "engine/type.h"
 #include "engine/value.h"
 #include "exec/exec.h"
@@ -181,12 +182,11 @@ static clux_value_t *check_generic_constraint(clux_context_t *ctx,
     for (size_t idx = 0; idx < count; idx++) {
       const clux_interface_member_t *member =
           clux_interface_get_member(req, idx);
-      const clux_struct_attr_t *attr = NULL;
-      if (clux_type_get_kind(actual) == CLUX_TYPE_CLASS) {
-        attr = clux_class_find_attr(actual, member->name);
-      } else if (clux_type_get_kind(actual) == CLUX_TYPE_STRUCT) {
-        attr = clux_struct_find_attr(actual, member->name);
-      }
+      /* #420 三表删除后 method 本体只在 class 的 attribute 表。 */
+      const clux_class_attr_t *attr =
+          clux_type_get_kind(actual) == CLUX_TYPE_CLASS
+              ? clux_class_find_attr(actual, member->name)
+              : NULL;
       if (!attr || !attr->value) {
         return clux_context_create_error_message(
             ctx,

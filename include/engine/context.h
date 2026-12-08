@@ -5,6 +5,7 @@
 #include "core/location.h"
 #include "core/safe_alloc.h"
 #include "engine/bitfield.h"
+#include "engine/class.h"
 #include "engine/cunion.h"
 #include "engine/diag.h"
 #include "engine/enum.h"
@@ -481,35 +482,14 @@ clux_value_t *clux_context_create_break_signal(clux_context_t *self);
 bool clux_value_is_break_signal(clux_value_t *value);
 clux_value_t *clux_context_create_continue_signal(clux_context_t *self);
 bool clux_value_is_continue_signal(clux_value_t *value);
-/* 创建具名 struct 类型（白皮书 §3.5）：声明体一次性传入——字段表必填，
-   attribute（含 method 本体）/method 名单/subtype 三表可选。字段按声明
-   序顺序平铺（C 布局），所有字段同时有效；attribute/method/subtype 是
-   类型命名空间成员，不参与 Data 布局。声明表整体拷入 meta，各名字经
-   strs 驻留。结构判等（四张表按声明序：字段名+类型、attribute 名+值类
-   型、method 名单、subtype 名+类型）：已存在结构相同的实例时恒等返回
-   之，类型由 context 的具名类型表托管释放。入参非法（缺名/空字段表/字
-   段缺名缺类型/重名/attribute 缺名缺值/重名/method 缺名/重名/不在
-   attribute 表/对应值非 func/subtype 缺名缺类型/重名）返回 NULL 并记录
-   error。 */
-clux_type_t *clux_context_create_struct_type(clux_context_t *self,
-                                             const char *name,
-                                             const clux_struct_decl_t *decl);
-/* struct 两阶段构造（适配方法签名引用 struct 自身——方法形参类型急切求值
-   时字段壳须已按名 define）：begin 建字段壳（布局即时 seal，三表留空，
-   不做结构去重）并托管；install 是收尾（三表校验+驻留+安装，只允许
-   一次）。字段校验与一次性通道同构，入参非法返回 NULL/记录 error。 */
+/* struct 壳构造（#420 三表删除后 struct 只剩字段表）：begin 建字段壳
+   （布局即时 seal，不做结构去重）并托管；方法/属性/子类型三表能力已
+   迁 class（见 install_class_tables）。字段校验规则不变，入参非法返回
+   NULL/记录 error。 */
 clux_type_t *clux_context_begin_struct_type(clux_context_t *self,
                                             const char *name,
                                             const clux_struct_field_t *fields,
                                             size_t field_count);
-bool clux_context_install_struct_tables(clux_context_t *self,
-                                        clux_type_t *type,
-                                        const clux_struct_attr_t *attrs,
-                                        size_t attr_count,
-                                        const char *const *methods,
-                                        size_t method_count,
-                                        const clux_struct_subtype_t *subtypes,
-                                        size_t subtype_count);
 /* class 两阶段构造（#411，与 struct 侧同构）：begin 建字段壳（布局即时
    seal，三表留空）并托管进 named_types；install 收尾（三表校验+驻留+
    安装，只允许一次）。字段校验与 struct 侧同一套规则；subtype（extends/
@@ -521,7 +501,7 @@ clux_type_t *clux_context_begin_class_type(clux_context_t *self,
                                            size_t field_count);
 bool clux_context_install_class_tables(clux_context_t *self,
                                        clux_type_t *type,
-                                       const clux_struct_attr_t *attrs,
+                                       const clux_class_attr_t *attrs,
                                        size_t attr_count,
                                        const char *const *methods,
                                        size_t method_count);
@@ -555,26 +535,21 @@ clux_value_t *clux_context_create_class(clux_context_t *self,
                                         clux_type_t *type,
                                         const char *name,
                                         const location_t *loc);
-/* attribute/method 读取（T::a / a.b 的类型命名空间形态，双宿主：struct
-   与 class）：返回成员值本身（借用，不拷贝）——method 也是 func 值，拿到
-   后经 clux_context_invoke 调用并自行将 receiver 作首参（白皮书
-   §3.5.1：实例调用 a.b(args) 是 T::b(a, args) 的语法糖）。非 struct/class
-   类型或未知成员返回语义化 error。 */
-clux_value_t *clux_context_struct_attr(clux_context_t *self,
-                                       clux_type_t *type,
-                                       const char *name,
-                                       const location_t *loc);
-/* subtype 读取（T::S）：返回嵌套类型本体（借用）。非 struct 类型或未知
-   成员返回 NULL 并记录 error。 */
-clux_type_t *clux_context_struct_subtype(clux_context_t *self,
-                                         clux_type_t *type,
-                                         const char *name,
-                                         const location_t *loc);
+/* attribute/method 读取（T::a / a.b 的类型命名空间形态，#420 三表删除后
+   仅 class 宿主）：返回成员值本身（借用，不拷贝）——method 也是 func 值，
+   拿到后经 clux_context_invoke 调用并自行将 receiver 作首参（白皮书
+   §3.5.1：实例调用 a.b(args) 是 T::b(a, args) 的语法糖）。非 class 类型
+   或未知成员返回语义化 error。 */
+clux_value_t *clux_context_class_attr(clux_context_t *self,
+                                      clux_type_t *type,
+                                      const char *name,
+                                      const location_t *loc);
 /* 类型命名空间成员访问（Type::member，白皮书 §3.5/§3.5.1/§3.6）：
-   struct 按 attribute 表（含 method 本体 func 值，借用返回）→ subtype
-   （封装 type value 返回）顺序解析；enum 按 variant 表产出该 enum 类型
-   的值（整数底层按位型截断、str 底层取驻留常量）。qualifier 包装不
-   遮蔽命名空间。其余类型或未知成员返回语义化 error。 */
+   struct 是纯数据记录（#420 三表删除后不再支持）；class 按 attribute 表
+   （含 method 本体 func 值，借用返回）→ subtype（封装 type value 返回）
+   顺序解析；enum 按 variant 表产出该 enum 类型的值（整数底层按位型截断、
+   str 底层取驻留常量）。qualifier 包装不遮蔽命名空间。其余类型或未知
+   成员返回语义化 error。 */
 clux_value_t *clux_context_get_member(clux_context_t *self,
                                       clux_type_t *type,
                                       const char *name,

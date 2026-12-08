@@ -85,11 +85,29 @@ static node_t *read_member(allocator_t *allocator,
     token_t *keyword = parser_peek_token_after_decorators(parser);
     if (token_is(keyword, CLUX_TOKEN_KEYWORD, "func") ||
         token_is(keyword, CLUX_TOKEN_KEYWORD, "cfunc")) {
-      if (allow_method_member) {
-        member = parser_read_stmt_func(allocator, parser);
+      member = parser_read_stmt_func(allocator, parser);
+      if (!allow_method_member) {
+        /* #420 门禁收死：struct 是纯数据记录（delta-spec 5.16），
+           方法形态不再收留——仍解析整段以保错误恢复。 */
+        location_t loc =
+            expression_error_location(parser, node_get_location(member));
+        parser_push_error(
+            parser,
+            create_error(allocator,
+                         &loc,
+                         "struct cannot declare methods; use 'class'"));
       }
     } else if (token_is(keyword, CLUX_TOKEN_KEYWORD, "var")) {
       member = parser_read_stmt_var(allocator, parser);
+      if (!allow_method_member) {
+        location_t loc =
+            expression_error_location(parser, node_get_location(member));
+        parser_push_error(
+            parser,
+            create_error(allocator,
+                         &loc,
+                         "struct cannot declare attributes; use 'class'"));
+      }
     } else if (is_class && token_is(keyword, CLUX_TOKEN_KEYWORD, "type")) {
       member = parser_read_stmt_type(allocator, parser);
     } else {
@@ -98,11 +116,27 @@ static node_t *read_member(allocator_t *allocator,
     }
   } else if (token_is(token, CLUX_TOKEN_KEYWORD, "func") ||
              token_is(token, CLUX_TOKEN_KEYWORD, "cfunc")) {
-    if (allow_method_member) {
-      member = parser_read_stmt_func(allocator, parser);
+    member = parser_read_stmt_func(allocator, parser);
+    if (!allow_method_member) {
+      location_t loc =
+          expression_error_location(parser, node_get_location(member));
+      parser_push_error(
+          parser,
+          create_error(allocator,
+                       &loc,
+                       "struct cannot declare methods; use 'class'"));
     }
   } else if (token_is(token, CLUX_TOKEN_KEYWORD, "var")) {
     member = parser_read_stmt_var(allocator, parser);
+    if (!allow_method_member) {
+      location_t loc =
+          expression_error_location(parser, node_get_location(member));
+      parser_push_error(
+          parser,
+          create_error(allocator,
+                       &loc,
+                       "struct cannot declare attributes; use 'class'"));
+    }
   } else if (is_class && token_is(token, CLUX_TOKEN_KEYWORD, "type")) {
     member = parser_read_stmt_type(allocator, parser);
   } else if (token && token_get_kind(token) == CLUX_TOKEN_IDENTIFIER) {
@@ -254,9 +288,11 @@ static node_t *read_members(allocator_t *allocator,
   return node;
 }
 
-/* struct 成员列表入口：struct 侧批 1 全形态收（方法门禁批 3 收紧）。 */
+/* struct 成员列表入口：#420 门禁收死——struct 是纯数据记录，只收
+   数据字段与 `...` 嵌入 struct；方法/属性形态在 read_member 内报错
+   （仍解析整段保错误恢复）。 */
 node_t *parser_read_struct_members(allocator_t *allocator, parser_t *parser) {
-  return read_members(allocator, parser, true, false);
+  return read_members(allocator, parser, false, false);
 }
 
 /* class 成员列表入口：全成员形态 + pub 前缀 + CLASS_MEMBER 包装。 */

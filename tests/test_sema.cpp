@@ -769,15 +769,15 @@ TEST(SemaTest, RaiiRejectsModuleLevelDisposableVar) {
   delete_allocator(&a);
 }
 
-/* §4.17 禁令：cunion 成员禁 disposable（无 vtable，析构无法分派）。
-   #417 宿主保留 struct——class 值形态成员被 #414/#415 域门禁在
-   phase_a exec-1 全树求值中先报 non-trivial（fast-fail 于 ⑦ check-1
-   之前），check-1 期本诊断无法到达；check-1 侧禁令经 struct 宿主
-   观察即可，exec-1 侧 class 断言由 #414 cunion 用例覆盖。 */
+/* §4.17（批 3 #420 改写）：cunion 成员禁 disposable（无 vtable，析构
+   无法分派）。struct 纯化后 struct 不再携带钩子——disposable 谓词只
+   绑定 class，cunion 的 class 值形态成员被 #414/#415 non-trivial 域
+   门禁拒绝（见 test_sema_check.cpp cunion 系用例），trivial struct
+   成员照常放行。本例改写为现行语义：纯数据 struct 成员在 cunion 中
+   全管线零诊断。 */
 TEST(SemaTest, RaiiRejectsCunionDisposableField) {
   const char *src = "struct Res {\n"
                     "  v: i32;\n"
-                    "  func __dispose__(self: *Res): void { return; }\n"
                     "}\n"
                     "cunion U {\n"
                     "  r: Res;\n"
@@ -789,17 +789,9 @@ TEST(SemaTest, RaiiRejectsCunionDisposableField) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, src);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  EXPECT_TRUE(sema_has_error(sema));
-  EXPECT_EQ(clux_context_diag_count(ctx), 1u);
-  const clux_diag_t *cunion_diag = clux_context_get_diag(ctx, 0);
-  EXPECT_EQ(clux_diag_get_level(cunion_diag), CLUX_DIAG_ERROR);
-  string_t *text = clux_diag_to_string((clux_diag_t *)cunion_diag, a);
-  EXPECT_NE(strstr(string_get_data(text),
-                   "cunion member 'r' has a disposable type (RAII); cunion is "
-                   "never disposed"),
-            nullptr);
-  delete_string(&text);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_FALSE(sema_has_error(sema));
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
