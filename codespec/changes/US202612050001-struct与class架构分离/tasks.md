@@ -496,11 +496,32 @@
 
 ### #423 SDD 全量合并 + conformance 收口
 
-- [ ] delta-spec.md 合并回 codespec/specs/spec.md（ADDED 5.16 + MODIFIED 5.1/5.5/5.8/6.2 + REMOVED 三项 + 术语表同步）
-- [ ] delta-design.md 合并回 codespec/specs/design.md（模块清单 engine/sema 职责行 + §2/§3/§4）
-- [ ] docs/sema-design.md 受影响章节（钩子合成/构造改写/铺平收窄落点）同步
-- [ ] 里程碑收口验证：全量 gtest 绿（M4 完成标志：全量绿 + ASAN 零泄漏 + format 清洁）
-- [ ] 记忆回写：项目记忆更新（架构分离落地决议 + class 四批结构终态）
+- [x] delta-spec.md 合并回 codespec/specs/spec.md（ADDED 5.16 + MODIFIED 5.1/5.5/5.8/6.2 + REMOVED 三项 + 术语表同步）
+- [x] delta-design.md 合并回 codespec/specs/design.md（模块清单 engine/sema 职责行 + §2/§3/§4）
+- [x] docs/sema-design.md 受影响章节（钩子合成/构造改写/铺平收窄落点）同步
+- [x] 里程碑收口验证：全量 gtest 绿（M4 完成标志：全量绿 + ASAN 零泄漏 + format 清洁）
+- [x] 记忆回写：项目记忆更新（架构分离落地决议 + class 四批结构终态）
+
+> **实现注记（#423 收口）**：
+> - spec.md——§5.16 全节插入（5.16.1-5.16.8 标题降一级适配全量结构）；
+>   MODIFIED 5.1（关键字表 + struct 成员收窄）/5.5（钩子宿主 + 到位构造
+>   收窄）/5.7（装饰器宿主 class 方法 + struct·class 字段）/5.8（魔法方法
+>   class 宿主）/5.12 条款3（class 方法体闭包）；REMOVED 残留清理两处；
+>   术语表 7 行；§6.2 表 5 行。
+> - design.md——§1.1 决策表加架构分离行 + §1.2 engine 组件加 class；
+>   §2.3 struct 纯化改写 + class/平凡性/cunion 域三行；§2.5.2 源文件表
+>   phase_a/N4/N5 行更新；§3.2 type_t 补 trivial；§4.2 RAII（trivial 门禁
+>   + 构造源二分）；§4.3 装饰器宿主；新增 §4.6 架构分离章（十决策表 +
+>   两张 mermaid + 2 开放项）；基线数字 2921→3188（§2.6/§4.5）。
+> - sema-design.md——§2 架构图 Stage A/B 行更新；§3 新增 class 域变换族
+>   四步（extends ②c/钩子合成/位置构造改写/成员平铺 ②e）；§4 N4 改写
+>   （方法全局化 + 平铺趟 + N2 豁免 + 双宿主）、N5 补构造源二分 + trivial
+>   分流；§13 源文件表三行同步；"struct 方法"术语零残留。
+> - 验证：Windows 3188 绿 + WSL ASAN 3188 绿零泄漏（PASSED 末行）；改动
+>   全为 markdown 零 C 代码，format 无波及面。
+> - delta-spec/delta-design 合并检查清单全勾；delta-design §7 插件高亮项
+>   经 grep 核实已由 #415 落地（勾选 + 注记）；开放项余 2（extends 链环
+>   检测、__init_copy__ 鸭子互赋调用形态）。
 
 ---
 

@@ -50,14 +50,15 @@ per-pass 链：
   ↓
 Stage A 语义期 —— check-1 & exec-1 复合交织至不动点
   │   comptime var/if/foreach 求值与剪枝、装饰器求值应用、
-  │   泛型单态化、值/表达式合法性检查（shadow 演算）
+  │   泛型单态化、值/表达式合法性检查（shadow 演算）、
+  │   class 域变换（extends 展开/四钩子合成/位置构造改写/成员平铺）
   ↓ 语义固化树（源码形态：defer/闭包未脱糖）
 Stage B 归一期 —— N1..N5 纯形态线性 per-pass（无语义计算）
   │   N1 defer→普通 func+defer 栈 LIFO 展开；foreach→索引 for
   │   N2 闭包退化 → env+callee 平面形态
   │   N3 局部提升 + mangling
-  │   N4 struct 方法全局化
-  │   N5 匿名具名化 + RAII dispose/lift/unwind
+  │   N4 class 方法全局化 + 类型/属性平铺 + member_call 退化
+  │   N5 匿名具名化 + RAII dispose/lift/unwind（构造源二分+trivial 分流）
   ↓ 归一树
 Stage C 检查期 —— check-2 全量结构检查
   │   控制流 / DFA / TDZ / 作用域树遮蔽（含 defer 退化形态全量进检）
@@ -166,6 +167,29 @@ compile-time bool, int, or float value"。
 undeclared——「装饰器属编译期计算」裁决的推论。TDZ（= undefined）/无初值
 var：装饰器不求值不包装、节点静默消费。
 
+**class 域变换族（语义期，US202612050001）**：class 声明在语义期经历四步
+原地变换（工作树通道，与泛型实例拼接同模式），统一构造协议只存在于
+语义期、N1..N5 零感知：
+
+1. **extends 成员迁移展开（②c）**：`class B extends A` 的父类成员 AST
+   拼接进子类声明头部（字段/子类型/属性前置、方法并入同名覆盖、同名字段/
+   子类型报布局冲突）；仅 class extends class；展开后树上无继承链信息。
+2. **四钩子默认 AST 合成**：无显式 `__init__`/`__init_copy__`/`__assign__`/
+   `__dispose__` 则在固化树上合成钩子函数 AST 节点（逐字段递归体，与用户
+   定义同形态）；合成面仅 FIELD 成员；显式钩子一一覆盖。合成节点 loc 借
+   类名 loc + `location_mark_synthetic`。
+3. **位置构造改写**：class 位置式构造 `.C{1,2}` 改写为 `C.__init__(dst,
+   1, 2)` 调用形态；构造协议错误（缺参/多参/类型不符）改写时诊断；合成
+   默认构造兜底使位置构造在签名匹配时恒绑定成功。
+4. **成员平铺（②e，check-1 之前）**：class 体内内部类型（STMT_TYPE）与
+   属性（STMT_VAR）平铺展开到模块级（宿主 class 语句之后，保声明序）；
+   复用 `$` 中缀合成规范产 `C$T`/`C$x`；类内可见名 → 合成名映射驱动树上
+   就地引用改写（类型/值位置裸名叶 + 类外 `C.T`/`C.x` 限定形态）。落点在
+   check-1 之前是正确性条件：方法全局化后方法体在模块作用域解析名字，
+   类型必须先平铺且引用先改写；平铺后 check-1/mount/phase_c 全部零特判。
+   check_build_class 的属性消费面随之收口——class body 无 STMT_VAR，仅
+   FIELD 走字段表。
+
 ## 4. 归一期（Stage B）：N1..N5 纯形态线性 pass
 
 归一期五 pass 线性编排——全部无 exec 依赖、无类型演算依赖（纯形态改写），
@@ -216,11 +240,19 @@ func f(...): R          →  var f: $closure$f$N = .$closure$f$N{$callee = $call
 承载，本 pass 只定夺表内展示名。**可见性提升已随语言变更废除**（§6），
 本 pass 是纯形态变换，不影响语义期已定型的名字解析。
 
-**N4 struct 方法全局化（pass_n4_method.c）**：struct 体内的属性（静态
-变量）与方法全部提升为全局（展示名 `Type$name`），struct 仅剩字段；
-member_call 退化为函数调用——receiver 按方法 self 声明形态适配（`*AAA`
+**N4 class 方法全局化 + 成员平铺（pass_n4_method.c）**：class 方法退化为
+"struct + 方法"——方法携带内部 id（`$f$N`）与命名空间容器名（mount 帧化
+`"C.m"` 键跨类不撞 id），CLASS_MEMBER 解壳搬运到模块级（装饰器/PUB 随壳
+丢弃，唯一性由 `$f$N` 承载，display `C$m` 按键末段通用产零改）；class
+体内内部类型（STMT_TYPE）与属性（STMT_VAR）平铺趟——`C$T`/`C$x` 合成名
+（不走 `$f$N` 函数 id 域），撞模块既有名走计数 mangling（`C$T$N`）。N2
+侧配套：STMT_FUNC 豁免条件含 CLASS_MEMBER 包装（class 方法不条目化——
+合成裸名 callee 提升顶层会跨类撞名）。member_call 退化为函数调用——
+双宿主分派（STRUCT 走 `clux_struct_is_method`、CLASS 走
+`clux_class_is_method`），receiver 按方法 self 声明形态适配（`*AAA`
 传 `a.&`，值形参传 `a`，const 借用形参按借用约定传）。字段访问（`a.f`）
-不退化，仍是基础 member 运算。
+不退化，仍是基础 member 运算。含 `$` 合成名的 golden 一律
+`golden_pass(..., roundtrip=false)`（lexer 禁 `$` 首字符）。
 
 **N5 匿名具名化 + RAII（pass_n5_anon_raii.c）**：匿名构造 `.{ ... }`
 合成具名 struct（`nonamed$N`）追加到 PROGRAM，构造点 TYPE 槽回填
@@ -228,7 +260,13 @@ member_call 退化为函数调用——receiver 按方法 self 声明形态适�
 语言子集断言的唯一定稿豁免）；RAII 析构展开——#dispose 协议、容器析构
 按 kind 展开（?T/[N]T/tag union/元组）、unwind 水位管理（return 全链/
 break-continue 循环体水位/do-while continue 前插 gate/foreach 元素逐轮
-析构）、合成绑定登记进 unwind 表。
+析构）、合成绑定登记进 unwind 表。**构造源形态二分**（US202612050001）：
+匿名 `.{...}` 不再铺平到位——回归匿名具名化通道的临时三连（临时物化 →
+`__init_copy__` 复制 → `__dispose__` 临时析构）；显式类型化 `.T{...}`
+维持到位构造（仅 `__init__` 一次，无临时无 copy）；判据是语法形态
+（CONSTRUCT 节点有/无类型叶）。dispose/copy 展开按平凡性分流——平凡
+memcpy 块合并、非平凡逐成员经钩子（type_t.trivial 编译期读取）；非平凡
+struct 鸭子互赋走合成 `$copy$`/`$assign$` 递归通道。
 
 ## 5. 检查期（Stage C）：check-2 结构检查
 
@@ -490,15 +528,15 @@ sema_create(ctx)
 |------|------|
 | sema.c | 门面：sema_create/destroy 生命周期；sema_walk → pipeline_run、sema_emit → pipeline_output 重接线 |
 | pipeline.c | 四段编排：pass 链表、arena 链交替、final arena 槽、runner 循环 |
-| phase_a.c | 语义期复合体：exec-1 编译期执行环境、工作队列、不动点循环、comptime 求值/剪枝、装饰器应用、泛型物化、固化树产出 |
+| phase_a.c | 语义期复合体：exec-1 编译期执行环境、工作队列、不动点循环、comptime 求值/剪枝、装饰器应用、泛型物化、class 域变换（extends 展开/四钩子合成/位置构造改写/成员平铺）、固化树产出 |
 | check1.c | check-1：check_expr/check_call_value 家族（shadow 演算） |
 | mount.c | 不动点 id 挂载 + 显式化回填（TYPE 槽 id 叶、字面量后缀、函数 id） |
 | fixpoint.c | 不动点表（id → 对象 + 展示名；类型/函数两表分立；结构化路径键） |
 | pass_n1_desugar.c | N1：defer→普通 func + defer 栈 LIFO；foreach→索引 for |
 | pass_n2_closure.c | N2：闭包退化 env+callee 平面形态 |
 | pass_n3_lift.c | N3：局部提升 + mangling（展示名定夺，树上 id 零改写） |
-| pass_n4_method.c | N4：struct 方法全局化 + member_call 退化 |
-| pass_n5_anon_raii.c | N5：匿名具名化 + RAII dispose/lift/unwind 展开 |
+| pass_n4_method.c | N4：class 方法全局化（CLASS_MEMBER 解壳）+ 类型/属性平铺 + member_call 退化 |
+| pass_n5_anon_raii.c | N5：匿名具名化 + RAII dispose/lift/unwind 展开 + 构造源二分（匿名三连/类型化到位）+ trivial 分流 |
 | phase_c.c | 检查期 check-2：控制流/DFA/TDZ/作用域树遮蔽 |
 | pass_output.c | 输出期：id 消解 + 纯克隆 → program_t（带错守卫） |
 | verify.c | 边界校验（形态契约表 + id 残留扫描） |

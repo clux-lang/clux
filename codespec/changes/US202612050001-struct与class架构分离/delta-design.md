@@ -425,16 +425,18 @@ flowchart TD
   - validation 修订落定：struct 声明门禁（func/type 成员收窄）推迟到批 3（#420/#421 收口），
     共存窗口内 N4/check 通道按 struct 现行形态双宿主分派，存量 struct 方法用例批 1 全绿不动。
 - [ ] `__init_copy__` 合成体在鸭子互赋通道（非平凡 struct 互赋）中的调用形态：经钩子协议（三槽到位构造）还是 memcpy 优化直通——与 §5.16.5-3 分流条款的实现细节对齐。
-- [ ] 插件高亮：`class`/`extends`/`pub` pattern 顺序（修饰符关键字 pattern 放 declaration 之前）+ highlight-check 断言 expected scope。
+- [x] 插件高亮：`class`/`extends`/`pub` pattern 顺序（修饰符关键字 pattern 放 declaration 之前）+ highlight-check 断言 expected scope。
+  - #415 落地核实（2026-12-08）：clux.tmLanguage.json 已含 class-declaration
+    include、pub modifier、class/extends declaration pattern。
 
 ---
 
 ## 合并检查清单
 
-- [ ] §2/§3/§4 变更合并到全量 DESIGN.md（1.2 模块清单 engine/sema 职责行更新 struct/class 分工）
-- [ ] 三表迁移与 struct 纯化的最终态写入 DESIGN.md §2.3 engine 职责
-- [ ] mermaid 图表可正常渲染
-- [ ] 与 delta-spec.md §5.16 验收条件逐条对应（F-01~F-10 全覆盖）
+- [x] §2/§3/§4 变更合并到全量 DESIGN.md（1.2 模块清单 engine/sema 职责行更新 struct/class 分工）
+- [x] 三表迁移与 struct 纯化的最终态写入 DESIGN.md §2.3 engine 职责
+- [x] mermaid 图表可正常渲染（两张流程图随 §4.6 并入全量 DESIGN.md）
+- [x] 与 delta-spec.md §5.16 验收条件逐条对应（F-01~F-10 全覆盖）
 
 ## 约束
 

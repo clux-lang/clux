@@ -440,8 +440,8 @@ memcpy 语义不变。非平凡 struct 的互赋执行按通道分流（class �
 
 ## 合并检查清单
 
-- [ ] ADDED 5.16 并入 SPEC.md 第 5 章（5.15 之后）
-- [ ] MODIFIED 5.1/5.5/5.8/6.2 替换原有内容
-- [ ] REMOVED 三项从 SPEC.md 相关章节删除
-- [ ] 术语表（第 2 章）同步 ADDED/MODIFIED
-- [ ] mermaid 图表可正常渲染
+- [x] ADDED 5.16 并入 SPEC.md 第 5 章（5.15 之后）
+- [x] MODIFIED 5.1/5.5/5.8/6.2 替换原有内容
+- [x] REMOVED 三项从 SPEC.md 相关章节删除（§5.7 struct 方法装饰器/§5.12 struct 方法体闭包 → class 宿主）
+- [x] 术语表（第 2 章）同步 ADDED/MODIFIED
+- [x] mermaid 图表可正常渲染

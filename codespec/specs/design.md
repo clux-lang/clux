@@ -27,6 +27,7 @@ clux 是一门系统级语言（类 C 值语义 + RAII + 闭包 + 泛型 + 模�
 | 统一内存通道 | 全部堆内存经 allocator_t（arena 等新分配器块内存也须走 allocator），保证泄露检测完整性 |
 | 运行期机制降级为编译期 AST 糖 | defer 等运行期隐式控制流在 sema 改写为编译期 AST 语法糖，下游零感知 |
 | 名字合成三分法 | `__name__` 钩子 / `$` 前缀合成空间 / `$` 中缀连接消歧；check 层对 `$` 报错 |
+| struct/class 架构分离 | struct 纯数据记录（鸭子互赋 + 平凡生命周期）；class 类型身份制 + 四钩子 + extends + pub 封装；平凡性类型构造期推导分流生命周期通道（§4.6） |
 
 ### 1.2 模块清单
 
@@ -35,7 +36,7 @@ clux 是一门系统级语言（类 C 值语义 + RAII + 闭包 + 泛型 + 模�
 | core | 基础设施：分配器/容器/错误/位置/程序交接物 | ICU(第三方) | allocator, vec, rbtree, string, program_t, error, perf |
 | parser | lexer + 递归下降解析 + AST 节点 + unparse 序列化 | core | parser, lexer, node_*, unparse |
 | sema | 语义分析 + 全部脱糖 + 合法性检查 + 纯克隆输出（四段模型管线） | core, parser, engine | sema, pipeline, phase_a, check1, mount, fixpoint, pass_n1..n5, phase_c, pass_output, verify |
-| engine | 类型系统 + 值 + 作用域 + 模块（解释执行基座） | core | type, value, scope, struct, func, template, module, interface |
+| engine | 类型系统 + 值 + 作用域 + 模块（解释执行基座） | core | type, value, scope, struct, class, func, template, module, interface |
 | exec | CTFE 解释执行（walk/物化/装饰器/泛型约束求值） | core, parser, engine | exec, expr, stmt, call, generic, literal, builtin |
 | cmd | CLI 子命令 | core, parser, sema | clux build/run/test/format/install/version/perf |
 
@@ -156,8 +157,18 @@ read 函数契约：调用方备好 token，失败 push_error 后仍返回可安
 - `value` + `scope`：scope 统一所有权——vars 做名称借用映射、owned 向量管
   生命周期；value_clone 自动 track；操作数栈只放借用引用（exec 零生命周期
   代码）；符号 is_active 定义点激活（lookup 跳过未激活符号，处理 var x=x+1）。
-- `struct`：attribute/method/subtype 三张表；字段表判等（鸭子类型互赋）；
-  指针向下兼容隐式转换（字段前缀兼容）。
+- `struct`：纯数据记录——字段表 + `...` 嵌入；字段表判等（鸭子类型互赋，
+  判 kind 拒 class 含对端）；指针向下兼容隐式转换（字段前缀兼容）。
+- `class`（`src/engine/class.c`）：类型身份制——attributes/methods/subtypes
+  三表 + 四钩子显式/合成标记 + trivial=NON_TRIVIAL；vtable 复用 struct 实现
+  函数（field/deref/assign），**safe_cast 不绑**（鸭子域天然退出）。
+- 平凡性推导：type_t 正交字段 `trivial`（三态，UNKNOWN 仅推导中间态），
+  seal 布局定型后急切递归推导固化；seal 前查询一律 UNKNOWN panic
+  （fail-fast）。推导规则：class ⟹ 非平凡；`[N]T`/`?T`/tuple/tag union
+  按成员（变体）聚合；指针/标量/slice 平凡。
+- cunion：类型构造期拒绝 class 值形态成员（含容器嵌套任意深度递归检查，
+  `*A` 合法）；tag union 放开 class 值形态变体——dispose/copy 按活跃 tag
+  于 is 判定链内派发变体钩子，变体切换先析构旧活跃变体。
 - `template`/`interface_type`：模板（参数表+AST 载体）与 interface 类型
   （仅 extends 宾语——只能出现在约束位置 `T: Interface`，不可作变量/字段/
   参数类型）。
@@ -201,15 +212,15 @@ read 函数契约：调用方备好 token，失败 push_error 后仍返回可安
 |------|------|
 | sema.c | 门面：生命周期；sema_walk → pipeline_run、sema_emit → pipeline_output 重接线 |
 | pipeline.c | 四段编排：pass 链表、arena 链交替、final arena 槽、runner 循环 |
-| phase_a.c | 语义期复合体：exec-1 环境、工作队列、不动点循环、comptime 求值/剪枝、装饰器应用、泛型物化、固化树产出 |
+| phase_a.c | 语义期复合体：exec-1 环境、工作队列、不动点循环、comptime 求值/剪枝、装饰器应用、泛型物化、固化树产出；class 域变换：extends 成员迁移展开 → 四钩子 AST 合成 → 位置构造改写 `__init__` 调用 → 成员平铺（内部类型/属性全局化 ②e，`C$T`/`C$x` 合成名 + 引用改写） |
 | check1.c | check-1：check_expr/check_call_value 家族（shadow 演算） |
 | mount.c | 不动点 id 挂载 + 显式化回填（TYPE 槽 id 叶、字面量后缀、函数 id） |
 | fixpoint.c | 不动点表（id → 对象 + 展示名；类型/函数两表分立；结构化路径键） |
 | pass_n1_desugar.c | N1：defer→普通 func + defer 栈 LIFO；foreach→索引 for |
 | pass_n2_closure.c | N2：闭包退化 env+callee 平面形态 |
 | pass_n3_lift.c | N3：局部提升 + mangling（展示名定夺，树上 id 零改写） |
-| pass_n4_method.c | N4：struct 方法全局化 + member_call 退化 |
-| pass_n5_anon_raii.c | N5：匿名具名化 + RAII dispose/lift/unwind 展开 |
+| pass_n4_method.c | N4：class 方法全局化（CLASS_MEMBER 解壳，`$f$N` id + `C.m` 键） + member_call 退化（双宿主分派：STRUCT/CLASS 各自 is_method） |
+| pass_n5_anon_raii.c | N5：匿名具名化 + RAII dispose/lift/unwind 展开；构造源形态二分——匿名 `.{...}` 不铺平走临时三连（物化 → __init_copy__ → __dispose__），显式类型化 `.T{...}` 维持到位构造；dispose/copy 按 trivial 分流（平凡 memcpy 块合并、非平凡逐成员经钩子） |
 | phase_c.c | 检查期 check-2：控制流/DFA/TDZ/作用域树遮蔽 |
 | pass_output.c | 输出期：id 消解 + 纯克隆 → program_t（带错守卫） |
 | verify.c | 边界校验（形态契约表 + id 残留扫描） |
@@ -274,8 +285,8 @@ void sema_destroy(sema_t *);
 ### 2.6 cmd
 
 CLI 子命令各一文件（build/run/test/format/install/version/perf）。
-test 子命令跑仓库内 gtest 套件（tests/，当前基线 2921 绿）+ conformance/
-自声明用例集。
+test 子命令跑仓库内 gtest 套件（tests/，struct/class 架构分离收口基线
+3188 绿）+ conformance/ 自声明用例集。
 
 ## 3. 数据模型
 
@@ -300,7 +311,7 @@ graph LR
 | 结构 | 定义 | 所有权要点 |
 |------|------|-----------|
 | node_t | AST 节点（60+ kind，children 兼作数组与 map） | parent/删除手工维护 |
-| type_t | 类型对象（kind + ownership 正交字段） | engine types vec 持有 |
+| type_t | 类型对象（kind + ownership + trivial 正交字段） | engine types vec 持有；trivial 三态，seal 时急切推导固化 |
 | value_t | 值（本体归 scope，栈上只放借用引用） | scope owned 向量管生命周期 |
 | scope_t | 作用域（vars 借用映射 + owned 向量） | pop_scope 批量释放 |
 | program_t | sema→compiler 交接物（decls + strings） | allocator 来自 out_allocator |
@@ -334,16 +345,22 @@ graph LR
 ### 4.2 RAII（§4.17）
 
 - 析构糖：#dispose 装饰器协议；容器析构谓词按 kind 展开（?T/[N]T/tag union/
-  元组）；synth 合成名 mangling；FFI 边界 disposable 禁令。
+  元组——tag union 放开 class 值形态变体，按活跃 tag 于 is 判定链内派发变体
+  钩子）；synth 合成名 mangling；FFI 边界非平凡门禁（trivial 统一，disposable
+  谓词已退休；`*void` 平凡/非平凡通道——堆造三步/多线程传递）。
 - unwind 展开：return 展开到全链 unwind；break/continue 展开到循环体水位；
   do-while continue 前插 gate；foreach 元素逐轮析构。
 - $ret 引用待析构绑定形态。
+- 构造源形态二分（N5 匿名具名化通道）：匿名 `.{...}` 不铺平——临时物化 →
+  `__init_copy__` 复制 → `__dispose__` 临时析构三连；显式类型化 `.T{...}`
+  维持到位构造（仅 `__init__` 一次，无临时无 copy）。判据是语法形态
+  （CONSTRUCT 节点有/无类型叶），平凡复合实现层自由但统一按形态分流。
 
 ### 4.3 装饰器
 
-编译期计算（struct 方法装饰器 + 泛型按实例计算，exec 求值）+ check 层
-检查通道（decorator 表达式诊断）。装饰器求值随 check 扫描走——重复扫描即
-重复诊断。
+编译期计算（class 方法装饰器 + struct·class 字段/STMT_TYPE 装饰器 + 泛型按
+实例计算，exec 求值）+ check 层检查通道（decorator 表达式诊断）。装饰器求值
+随 check 扫描走——重复扫描即重复诊断。
 
 ### 4.4 模块系统（M5）
 
@@ -353,7 +370,8 @@ argument→body；exports 为 run 阶段产出；跨模块类型引用走 IMPORT
 
 ### 4.5 测试基建
 
-- gtest（tests/，当前基线 2921 用例），expect_sema_text 断言 unparse 产物文本。
+- gtest（tests/，struct/class 架构分离收口基线 3188 用例），
+  expect_sema_text 断言 unparse 产物文本。
 - golden 分层：归一期 per-pass golden（test_pass_n1..n5.cpp，EXPECT_STREC
   精确断言防 unparse fallback 掩盖漏分派）+ 语义期整体 golden/语义事实断言
   （test_phase_a.cpp）+ 检查期诊断 golden（test_phase_c.cpp）+ 输出期端到端
@@ -364,6 +382,67 @@ argument→body；exports 为 run 阶段产出；跨模块类型引用走 IMPORT
 - conformance/ 自声明用例集（.cx + test 块，规范的执行对照）；纯度回归
   （sema 输出后销毁全部 sema/engine 状态产物仍可遍历序列化）。
 - 测试临时文件统一 CLUX_TEST_TMP_DIR（build/tmp），禁系统临时目录。
+- golden roundtrip 纪律：含 `$` 合成名（`$f$N`/`C$T` 等，lexer 禁 `$` 首字符
+  不可再解析）的 golden 一律 `golden_pass(..., roundtrip=false)`。
+
+### 4.6 struct 与 class 架构分离（US202612050001）
+
+struct 兼职「记录」与「类」的双职责拆开：struct 纯化为数据记录（鸭子互赋 +
+平凡生命周期），class 承载不变式与行为（类型身份制 + 四钩子 + extends + pub
+封装），从架构上消除鸭子 safe_cast 与生命周期钩子的绕过缺口。
+
+#### 4.6.1 十条设计决策
+
+| # | 决策 | 要点 |
+|---|------|------|
+| 1 | 新增 `CLUX_TYPE_CLASS` kind | 尾部追加；独立 vtable（class.c）；**safe_cast 不绑**（鸭子域天然退出）；field/deref/assign 槽复用 struct 实现函数 |
+| 2 | 平凡性急切推导 | type_t 正交字段 `trivial` 三态，seal 布局定型后递归推导固化；class ⟹ 非平凡，复合按成员聚合 |
+| 3 | 四钩子 sema 期 AST 合成 | 无显式钩子则在固化树上合成 AST 节点（与用户定义同形态）；合成面仅 FIELD 成员；显式钩子一一覆盖 |
+| 4 | extends 语义期 AST 展开 | 父类成员拼接进子类声明头部；仅 class extends class；展开后树上无继承链信息 |
+| 5 | 位置构造改写 `__init__` 调用 | `.C{1,2}` 语义期改写 `C.__init__(dst, 1, 2)`；构造协议错误改写时诊断；具名字段构造语法层报错 |
+| 6 | 构造源形态二分（N5 收窄） | 匿名 `.{...}` 不铺平走临时三连；显式类型化 `.T{...}` 到位构造 |
+| 7 | 可见性命中后报 private | 仅诊断层——产物不过滤，固化树/program_t 保留全部成员，下游 VM 零感知 |
+| 8 | 硬切四批（加/迁/删/文） | 先加后删分批，每批全绿 + ASAN 零泄漏；双轨期仅批1-2 存在 |
+| 9 | class 方法全局化 | 退化为 struct+方法：mount 帧化（`C.m` 键 + `$f$N` id）、N2 CLASS_MEMBER 条目化豁免、N4 解壳搬运、phase_c 零特判 |
+| 10 | class 成员平铺 | 内部类型（STMT_TYPE）与属性（STMT_VAR）平铺到模块级（phase_a ②e，check-1 之前）；`C$T`/`C$x` 中缀合成名 + 树上引用改写 |
+
+#### 4.6.2 class 声明语义期处理流程
+
+```mermaid
+flowchart TD
+    A[class 声明进入语义期] --> B{extends?}
+    B -->|是| C[展开父类成员至声明头部<br/>同名方法覆盖/同名字段报错]
+    B -->|否| D[三表登记 + 字段表构造]
+    C --> D
+    D --> E[seal 布局定型]
+    E --> F[trivial=NON_TRIVIAL 固定<br/>父struct字段平凡性参与]
+    F --> G{钩子显式定义?}
+    G -->|缺 __init__| H[合成默认构造<br/>全字段参数+逐字段赋值]
+    G -->|缺 copy/assign/dispose| I[合成递归体<br/>class字段经其钩子<br/>平凡区段合并memcpy块]
+    G -->|四钩子齐全| J[跳过合成]
+    H --> K[固化树产出]
+    I --> K
+    J --> K
+    K --> L[check1 可见性/构造协议/严格相等检查]
+```
+
+#### 4.6.3 构造源形态二分执行流程（N5）
+
+```mermaid
+flowchart TD
+    A[构造源节点] --> B{语法形态}
+    B -->|匿名 .{...}| C[临时物化<br/>class字段槽经 __init__]
+    C --> D[__init_copy__ 复制到目标位<br/>非平凡递归]
+    D --> E[__dispose__ 临时析构]
+    B -->|显式类型化 .T{...}| F[目标位逐槽构造<br/>class字段槽经 __init__]
+    F --> G[无临时无copy 无dispose]
+```
+
+#### 4.6.4 开放项
+
+- extends 链深度上限与环检测（`class A extends A` 语义期报错路径）。
+- `__init_copy__` 合成体在鸭子互赋通道（非平凡 struct 互赋）中的调用形态：
+  经钩子协议还是 memcpy 优化直通——与 §5.16.5-3 分流条款的实现细节对齐。
 
 ## 5. 部署架构
 
