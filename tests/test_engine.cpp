@@ -6426,16 +6426,6 @@ TEST(EngineTest, ClassTypeMetaAndTables) {
   EXPECT_TRUE(clux_class_is_method(shell, "run"));
   EXPECT_EQ(clux_class_subtype_count(shell), 1u);
 
-  /* decls 判等（find-or-dedup 辅助）：同表 true，异名/异型 false */
-  EXPECT_TRUE(clux_class_decls_equal(type, &decl));
-  EXPECT_FALSE(clux_class_decls_equal(type, NULL));
-  clux_struct_field_t other_fields[] = {
-      {"x", i32_type},
-      {"z", i64_type},
-  };
-  clux_class_decl_t other_decl = {other_fields, 2, NULL, 0, NULL, 0, NULL, 0};
-  EXPECT_FALSE(clux_class_decls_equal(type, &other_decl));
-
   delete_clux_context(&ctx);
   delete_clux_type(&type); /* class 类型未注册进 ctx，由测试自行释放 */
   delete_clux_type(&shell);

@@ -2702,6 +2702,260 @@ TEST(PassN5GoldenTest, LifecycleNestedVarForm3Desugar) {
   golden_env_destroy(&env);
 }
 
+/* #438：非平凡 struct 的 var 槽/assign 槽退化——struct S 含 class 字段
+   c: C 且无 __init_copy__ 宿主钩子时，var x: S = a 退化为
+   var x: S = undefined + $copy$S(x.&, a.&)；顶层 x = b 整句改写为
+   $assign$S(x.&, b.&)。合成体按声明序：class 字段走全局化钩子
+   $f$N 直调，平凡字段直赋。模块尾追加 $dispose$S/$copy$S/$assign$S
+   三个合成函数（dispose 款照旧，copy/assign 款为本批新增）。 */
+TEST(PassN5GoldenTest, SynthCopyAssignNonTrivialStruct) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "class C {\n"
+                    "  v: i32;\n"
+                    "  func __init_copy__(self: *C, o: *C): void { return; }\n"
+                    "  func __assign__(self: *C, o: *C): void { return; }\n"
+                    "  func __dispose__(self: *C): void { return; }\n"
+                    "}\n"
+                    "struct S {\n"
+                    "  c: C;\n"
+                    "  n: i32;\n"
+                    "}\n"
+                    "func f(a: S, b: S): void {\n"
+                    "  var x: S = a;\n"
+                    "  x = b;\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect = "class C {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "struct S {\n"
+                       "  c: C;\n"
+                       "  n: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, S, S) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, a: S, b: S): void {\n"
+                       "  var x: S = undefined;\n"
+                       "  $copy$S(x.&, a.&);\n"
+                       "  $assign$S(x.&, b.&);\n"
+                       "  $dispose$S(x.&);\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$2(self: *C, o: *C): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *C, o: *C): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$4(self: *C): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$5(self: *C, v: i32): void {\n"
+                       "  self.v = v;\n"
+                       "}\n"
+                       "func $dispose$S(self: *S): void {\n"
+                       "  $dispose$C(self.c.&);\n"
+                       "}\n"
+                       "func $dispose$C(self: *C): void {\n"
+                       "  $f$4(self);\n"
+                       "}\n"
+                       "func $copy$S(self: *S, o: *S): void {\n"
+                       "  $f$2(self.c.&, o.c.&);\n"
+                       "  self.n = o.n;\n"
+                       "}\n"
+                       "func $assign$S(self: *S, o: *S): void {\n"
+                       "  $f$3(self.c.&, o.c.&);\n"
+                       "  self.n = o.n;\n"
+                       "}\n";
+  for (int round = 0; round < 2; round++) {
+    SCOPED_TRACE(round);
+    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  }
+  golden_env_destroy(&env);
+}
+
+/* #438 负例：平凡 struct（无 class 字段/钩子）不触发合成——var 槽
+   原样保留、assign 槽不改写、模块尾零追加。 */
+TEST(PassN5GoldenTest, SynthCopyAssignTrivialStructUntouched) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "struct T {\n"
+                    "  a: i32;\n"
+                    "  b: i32;\n"
+                    "}\n"
+                    "func f(a: T, b: T): void {\n"
+                    "  var x: T = a;\n"
+                    "  x = b;\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect = "struct T {\n"
+                       "  a: i32;\n"
+                       "  b: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, T, T) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, a: T, b: T): void {\n"
+                       "  var x: T = a;\n"
+                       "  x = b;\n"
+                       "  return;\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* #438 负例：非平凡 struct 上右值非 name-form 的赋值（含复合赋值）
+   不改写——assign 槽改写仅限「纯 = + 两侧 name-form + 同型」。 */
+TEST(PassN5GoldenTest, SynthAssignRewriteNegativeForms) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "class C {\n"
+                    "  v: i32;\n"
+                    "  func __assign__(self: *C, o: *C): void { return; }\n"
+                    "}\n"
+                    "struct S {\n"
+                    "  c: C;\n"
+                    "  n: i32;\n"
+                    "}\n"
+                    "func f(a: S, b: S): void {\n"
+                    "  var x: S = a;\n"
+                    "  x.n = x.n + 1;\n"
+                    "  x = b;\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect = "class C {\n"
+                       "  v: i32;\n"
+                       "}\n"
+                       "struct S {\n"
+                       "  c: C;\n"
+                       "  n: i32;\n"
+                       "}\n"
+                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+                       "struct $closure$1 {\n"
+                       "  $callee: func (*$closure$1, S, S) -> void;\n"
+                       "}\n"
+                       "func $f$1($env: *$closure$1, a: S, b: S): void {\n"
+                       "  var x: S = undefined;\n"
+                       "  $copy$S(x.&, a.&);\n"
+                       "  x.n = x.n + 1;\n"
+                       "  $assign$S(x.&, b.&);\n"
+                       "  $dispose$S(x.&);\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$2(self: *C, o: *C): void {\n"
+                       "  return;\n"
+                       "}\n"
+                       "func $f$3(self: *C, v: i32): void {\n"
+                       "  self.v = v;\n"
+                       "}\n"
+                       "func $f$4(self: *C, o: *C): void {\n"
+                       "  self.v = o.v;\n"
+                       "}\n"
+                       "func $f$5(self: *C): void {\n"
+                       "}\n"
+                       "func $dispose$S(self: *S): void {\n"
+                       "  $dispose$C(self.c.&);\n"
+                       "}\n"
+                       "func $dispose$C(self: *C): void {\n"
+                       "  $f$5(self);\n"
+                       "}\n"
+                       "func $copy$S(self: *S, o: *S): void {\n"
+                       "  $f$4(self.c.&, o.c.&);\n"
+                       "  self.n = o.n;\n"
+                       "}\n"
+                       "func $assign$S(self: *S, o: *S): void {\n"
+                       "  $f$2(self.c.&, o.c.&);\n"
+                       "  self.n = o.n;\n"
+                       "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
+/* #438：嵌套非平凡 struct 递归——Outer 内字段 Inner（含 class 字段），
+   $copy$Outer 体按声明序：递归 $copy$Inner(self.i.&, o.i.&) + 平凡直赋。 */
+TEST(PassN5GoldenTest, SynthCopyAssignNestedStructRecursion) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "class C {\n"
+                    "  v: i32;\n"
+                    "  func __init_copy__(self: *C, o: *C): void { return; }\n"
+                    "}\n"
+                    "struct Inner {\n"
+                    "  c: C;\n"
+                    "}\n"
+                    "struct Outer {\n"
+                    "  i: Inner;\n"
+                    "  m: i32;\n"
+                    "}\n"
+                    "func f(a: Outer, b: Outer): void {\n"
+                    "  var x: Outer = a;\n"
+                    "  x = b;\n"
+                    "  return;\n"
+                    "}\n";
+  const char *expect =
+      "class C {\n"
+      "  v: i32;\n"
+      "}\n"
+      "struct Inner {\n"
+      "  c: C;\n"
+      "}\n"
+      "struct Outer {\n"
+      "  i: Inner;\n"
+      "  m: i32;\n"
+      "}\n"
+      "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+      "struct $closure$1 {\n"
+      "  $callee: func (*$closure$1, Outer, Outer) -> void;\n"
+      "}\n"
+      "func $f$1($env: *$closure$1, a: Outer, b: Outer): void {\n"
+      "  var x: Outer = undefined;\n"
+      "  $copy$Outer(x.&, a.&);\n"
+      "  $assign$Outer(x.&, b.&);\n"
+      "  $dispose$Outer(x.&);\n"
+      "  return;\n"
+      "}\n"
+      "func $f$2(self: *C, o: *C): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $f$3(self: *C, v: i32): void {\n"
+      "  self.v = v;\n"
+      "}\n"
+      "func $f$4(self: *C, o: *C): void {\n"
+      "  self.v = o.v;\n"
+      "}\n"
+      "func $f$5(self: *C): void {\n"
+      "}\n"
+      "func $dispose$Outer(self: *Outer): void {\n"
+      "  $dispose$Inner(self.i.&);\n"
+      "}\n"
+      "func $dispose$Inner(self: *Inner): void {\n"
+      "  $dispose$C(self.c.&);\n"
+      "}\n"
+      "func $dispose$C(self: *C): void {\n"
+      "  $f$5(self);\n"
+      "}\n"
+      "func $copy$Outer(self: *Outer, o: *Outer): void {\n"
+      "  $copy$Inner(self.i.&, o.i.&);\n"
+      "  self.m = o.m;\n"
+      "}\n"
+      "func $copy$Inner(self: *Inner, o: *Inner): void {\n"
+      "  $f$2(self.c.&, o.c.&);\n"
+      "}\n"
+      "func $assign$Outer(self: *Outer, o: *Outer): void {\n"
+      "  $assign$Inner(self.i.&, o.i.&);\n"
+      "  self.m = o.m;\n"
+      "}\n"
+      "func $assign$Inner(self: *Inner, o: *Inner): void {\n"
+      "  $f$4(self.c.&, o.c.&);\n"
+      "}\n";
+  golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
 /* ret 槽嵌套退化 + $ret 物化：return g(.Res{ n }) —— 构造实参提升
    $tmp$0 到位 + __init__ 调用同 var 槽；返回值强制物化为
    $ret$N（物化条件含 has_aplan），unwind 析构 $tmp$0 后

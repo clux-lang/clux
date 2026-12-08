@@ -694,7 +694,10 @@ static pc_struct_def_t *pc_hook_frame_info(pc_env_t *env,
 /* 层1 调用点豁免：钩子调用（callee $f$N id → fixpoint key 尾段 ∈
    {__init__, __init_copy__}）首实参 .& 包裹名字叶 → 目标绑定经钩子
    完成到位构造，先置位（其自身消费与后续读取均按已赋）。仅帧表
-   条目（模块级调用 entries==module，同样覆盖）。 */
+   条目（模块级调用 entries==module，同样覆盖）。
+   #438 扩展：$copy$T/$assign$T 合成体直名形态（模块级合成函数，
+   无 $f$N id 间接层）同款首实参置位——copy 构造目标 /
+   assign 改写后的原赋值目标。 */
 static void pc_hook_call_mark_self(pc_env_t *env, node_t *call) {
   node_t *callee = call_node_get_callee(call);
   if (!pc_is_name_leaf(callee)) {
@@ -706,15 +709,18 @@ static void pc_hook_call_mark_self(pc_env_t *env, node_t *call) {
   if (!pc_name_text(loc, &text, &len) || !pc_text_has_dollar(text, len)) {
     return;
   }
-  sema_fixpoint_func_t *fn = pc_fixpoint_func_by_id(env, text, len);
-  if (!fn || !fn->key) {
-    return;
-  }
-  const char *dot = strrchr(fn->key, '.');
-  const char *tail = dot ? dot + 1 : NULL;
-  if (!tail ||
-      (strcmp(tail, "__init__") != 0 && strcmp(tail, "__init_copy__") != 0)) {
-    return;
+  if (!(len >= 6 && memcmp(text, "$copy$", 6) == 0) &&
+      !(len >= 8 && memcmp(text, "$assign$", 8) == 0)) {
+    sema_fixpoint_func_t *fn = pc_fixpoint_func_by_id(env, text, len);
+    if (!fn || !fn->key) {
+      return;
+    }
+    const char *dot = strrchr(fn->key, '.');
+    const char *tail = dot ? dot + 1 : NULL;
+    if (!tail ||
+        (strcmp(tail, "__init__") != 0 && strcmp(tail, "__init_copy__") != 0)) {
+      return;
+    }
   }
   node_t *arg0 = call_node_get_arg(call, 0);
   if (!arg0 || node_get_kind(arg0) != CLUX_NODE_EXPR_BINARY ||

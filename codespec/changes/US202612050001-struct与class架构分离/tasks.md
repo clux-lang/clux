@@ -370,8 +370,10 @@
 >   300 次循环零失败验证。
 > - **留后续批次注记**：(a) class subtype 三表非法输入暂无校验通道
 >   （`install_class_tables` 不收 subtypes，类型级 install 纯拷贝）——
->   待 #421/#424 门禁终态核查时定落点；(b) `clux_class_decls_equal`
->   疑似死代码（生产无调用方，仅测试引用）——待 #421 裁决删留。
+>   #421 门禁终态核查已过，落点随 #424 FFI 非平凡门禁批定夺
+>   （trivial 谓词统一后 subtype 表只服务 extends 链，非法输入
+>   = check1 可见性诊断域）；(b) `clux_class_decls_equal` 已裁决删除
+>   （2026-12-07 裁决②，#421 实现注记录归档）。
 > - **负面用例组**：sema 层 struct extends 拒绝已有（test_phase_a.cpp
 >   L1339）；parser 层 6 条负面用例补齐（test_expression.cpp struct 纯度
 >   门禁专区）：裸/装饰器 func、裸/装饰器 var、cfunc、`__init__` 钩子
@@ -387,11 +389,45 @@
 > check 侧 ClassMagic* 四用例（__deref__ 链/__add__/__slice__+__len__/#len）固化。
 > 本任务收窄为 **struct 拒绝半边 + 终态核查**。
 
-- [ ] method 派发/魔法方法派发宿主门禁终态：struct 声明一律报错（若 #414 已实现共存窗口报错，本任务核查终态 + 删共存分支）
-- [ ] 泛型约束 interface 满足者终态：struct 拒绝
-- [ ] 鸭子互赋域终态确认：`struct_safe_cast` 对端含 class 拒绝；鸭子域 = struct↔struct 字段表判等；非平凡（含 class 字段）struct 互赋执行走递归通道（class 字段经钩子、平凡区段 memcpy 块）
-- [ ] 验收：proposal US-01 验收全条目（含平凡/非平凡鸭子互赋分流断言）
-- 测试：test_sema_check.cpp 鸭子域收窄终态用例 + 非平凡鸭子互赋执行断言
+> **#421 实现注记（2026-12-08 收口）**：
+> - **门禁终态核查**（三项全过）：①struct 宿主拒绝——struct 纯度门禁在
+>   parser 层（#420 负面 6 例：裸/装饰器 func、var、cfunc、`__init__` 钩子
+>   一律报错）+ engine 层 struct 声明无 method/attribute/subtype 通道
+>   （三表已删，共存分支随删除消失）；②泛型约束 interface 满足者 struct
+>   拒绝——满足判定走 class 三表 extends 链，struct 无表必然不满足；
+>   ③鸭子域收窄 = struct↔struct 字段表判等（含 class 字段对端拒绝，
+>   #414 门禁 + 本批递归通道双保险）。
+> - **非平凡 struct 互赋递归通道落地**（裁决① 2026-12-07）：N5 为非平凡
+>   struct 合成 `$copy$T`/`$assign$T` 模块级函数（与 `$dispose$T` 同构，
+>   mode 参数化基建 n5_life_mode_t 三模式）。var 槽命中 N5_LC_SYNTH_COPY
+>   退化、assign 槽 STMT_EXPR(EXPR_ASSIGN) 顶层改写 `$assign$T(l.&, r.&)`。
+>   合成体内：class 字段走全局化钩子直调 `$f$N(self.f.&, o.f.&)`（与
+>   var 槽 golden 行为一致，register 递归跳过 COPY/ASSIGN 的 CLASS 字段
+>   防死代码 `$copy$C`/`$assign$C`）；非平凡嵌套 struct 递归
+>   `$<mode>$F(self.f.&, o.f.&)`；平凡字段 `self.f = o.f` 直赋（STMT_EXPR
+>   包装）。phase_c 层1 豁免：`$copy$`/`$assign$` 前缀直名识别跳过
+>   fixpoint 查找。
+> - **`clux_class_decls_equal` 删除**（裁决② 2026-12-07）：生产零调用方
+>   死代码，engine/class.h/class.c 声明+定义+test_engine.cpp 测试同步删。
+> - **测试**：golden 4 用例（主用例 var+assign 槽全链断言 + 幂等 2 轮 /
+>   平凡 struct 负例零追加 / assign 右值非 name-form 不改写 / 嵌套递归
+>   Inner→Outer 登记序）。合成体实跑暴露并修复三真 bug：钩子指针形参
+>   缺 `.&` 包裹、平凡赋值裸 node 触发 unparse loc-text 残句回退、
+>   register 递归漏跳 CLASS 字段产出死代码包装体。
+> - **exec 端到端记待办**：source→pipeline→exec 全模块运行通道不存在
+>   （`clux run` 占位未实现；模块级 var 初始化器限编译期可知=#292），
+>   且 exec_stmt_func 单遍动态注册 + N5 合成体附加 PROGRAM 尾 = 模块级
+>   调用点必然先于合成体注册（当前语言面不可达，非 bug）。手工 AST
+>   复刻合成体调用链等于重新实现 N5，测试价值低。harness 留待 `clux run`
+>   落地批次（入口 main 语义）一并建立。
+> - 终态全量 **3186/3186 PASSED**（基线 3182 + 本批 4 例）+ WSL ASAN
+>   重建后 **3186 零泄漏 PASSED**。
+
+- [x] method 派发/魔法方法派发宿主门禁终态：struct 声明一律报错（若 #414 已实现共存窗口报错，本任务核查终态 + 删共存分支）
+- [x] 泛型约束 interface 满足者终态：struct 拒绝
+- [x] 鸭子互赋域终态确认：`struct_safe_cast` 对端含 class 拒绝；鸭子域 = struct↔struct 字段表判等；非平凡（含 class 字段）struct 互赋执行走递归通道（class 字段经钩子、平凡区段 memcpy 块）
+- [x] 验收：proposal US-01 验收全条目（含平凡/非平凡鸭子互赋分流断言）
+- 测试：test_sema_check.cpp 鸭子域收窄终态用例 + 非平凡鸭子互赋执行断言（递归通道断言落 test_pass_n5.cpp golden 四用例）
 
 ### #424 FFI 声明层非平凡门禁 + `*void` 通道（2026-12-05 裁决）
 

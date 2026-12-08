@@ -100,10 +100,6 @@ const clux_class_subtype_t *clux_class_get_subtype(clux_type_t *type,
                                                    size_t idx);
 const clux_class_subtype_t *clux_class_find_subtype(clux_type_t *type,
                                                     const char *name);
-/* 结构判等（find-or-dedup 辅助）：四张表按声明序与声明体对比。注意与
-   类型判等（身份制）区分——本函数只做结构比对，供 context 创建路径
-   去重，不做运行期类型判等。 */
-bool clux_class_decls_equal(clux_type_t *self, const clux_class_decl_t *decl);
 /* 成员可见性元数据（白皮书 §5.16.2 二元制：pub 前缀公有，无前缀私有）：
    可见性是编译期诊断层概念（delta-design §2.7）——类型只携带 pub 名单，
    判定与诊断归 sema check 通道；跨模块访问经同一通道按名单判定。
