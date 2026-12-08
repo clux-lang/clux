@@ -474,10 +474,25 @@
 
 ### #422 白皮书章节回写
 
-- [ ] docs/whitepaper/03-declarations：struct 声明删 method/attribute/subtype 成员语法；新增 class/extends/pub 完整章节；`...` 嵌入规则收窄
-- [ ] 白皮书 §3.15 生命周期钩子：宿主 struct → class；鸭子互赋域收窄条款；到位构造源形态收窄（修订批F-3 铺平协议叙述）
-- [ ] 白皮书魔法方法章节：宿主归 class；interface 章节：仅约束 class
-- [ ] 验收：文档与 delta-spec 5.16 逐条对应无漂移
+- [x] docs/whitepaper/03-declarations：struct 声明删 method/attribute/subtype 成员语法；新增 class/extends/pub 完整章节；`...` 嵌入规则收窄
+- [x] 白皮书 §3.15 生命周期钩子：宿主 struct → class；鸭子互赋域收窄条款；到位构造源形态收窄（修订批F-3 铺平协议叙述）
+- [x] 白皮书魔法方法章节：宿主归 class；interface 章节：仅约束 class
+- [x] 验收：文档与 delta-spec 5.16 逐条对应无漂移
+
+> **实现注记（批4收口）**：回写覆盖 9 个白皮书文件——
+> 01-lexical §1.4 关键字表（补 class/pub，字母序重排）；02-types §2.13
+> （class 类型身份判等 + 平凡性类型构造期推导段）；03-declarations
+> §3.5/§3.5.1/§3.5.2/§3.15（struct 纯数据 + class 章节 + §3.15 钩子宿主
+> 全量 class 化 + 构造源形态二分）；04-statements §4.2/§4.17（魔法赋值
+> 宿主 class 化 + V 示例位置式构造 + disposable 谓词术语退休为非平凡）；
+> 05-expressions §5.9/§5.10/§5.11（魔法方法宿主 class + 匿名构造物化
+> 三连 + class 字段槽出生受限 + *void 通道对齐 §4.17.6）；06-generics
+> §6.5/§6.8/§6.9（约束满足域仅 class + Box/File 示例 class 化与位置式
+> 构造）；09-metadata 全节（装饰器位置 + 字段属 struct/class、方法属
+> class + get_method_metadata 示例）；11-testing（mock_method 类型级
+> 替换 class 方法）。delta-spec 5.16.1-8 + MODIFIED 5.1/5.5/5.8/6.2 +
+> REMOVED 三项逐条对照零漂移；示例自违反自查完成（class 具名字段构造
+> /前缀 & 均已修正）。
 
 ### #423 SDD 全量合并 + conformance 收口
 

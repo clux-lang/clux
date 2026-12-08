@@ -70,7 +70,7 @@ test "Order.Total" {
 | --- | --- |
 | `mock(name: str, replacement: F)` | 把自由函数的实现替换为 `replacement` |
 | `unmock(name: str)` | 恢复原实现 |
-| `mock_method(T, name: str, replacement: F)` | 类型级替换 struct 方法（实例方法与静态方法走同一张方法表） |
+| `mock_method(T, name: str, replacement: F)` | 类型级替换 class 方法（实例方法与静态方法走同一张方法表） |
 | `unmock_method(T, name: str)` | 恢复方法 |
 
 - 只在 `clux test` 构建里可用；普通 `build` / `run` 里 `mock` 等是未定义符号。

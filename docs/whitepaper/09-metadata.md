@@ -9,9 +9,9 @@
 装饰器可以出现在：
 
 - 顶层 `var` / `func`；
-- struct 方法；
-- struct 字段；
-- 类型定义（struct / enum / union / cunion / bitfield / type alias）。
+- class 方法；
+- struct / class 字段；
+- 类型定义（struct / class / enum / union / cunion / bitfield / type alias）。
 
 普通装饰器是值级包装；`metadata` 和类型装饰器是编译期标记。
 
@@ -22,9 +22,12 @@
 struct User {
     [[metadata("unit", "px")]]
     x: i32;
+}
 
+[[metadata("name", "widget")]]
+class Widget {
     [[metadata("role", "handler")]]
-    func run(self: *User): void { ... }
+    func run(self: *Widget): void { ... }
 }
 ```
 
@@ -39,7 +42,7 @@ struct User {
 - key 必须是字符串字面量。
 - value 必须是编译期已知值。
 - 同一个类型/字段/方法上 key 不得重复。
-- 字段/方法元信息只属于 struct。
+- 字段元信息属于 struct / class；方法元信息属于 class。
 - 类型别名上的 metadata 作用于别名指向的类型；透明别名没有独立身份。
 
 ## 9.3 可存储的值
@@ -56,7 +59,7 @@ struct User {
 ```clux
 var name: str = get_metadata[User]("name");
 var unit: str = get_field_metadata[User]("x", "unit");
-var role: str = get_method_metadata[User]("run", "role");
+var role: str = get_method_metadata[Widget]("run", "role");
 ```
 
 返回值类型是元信息条目自身的静态类型：

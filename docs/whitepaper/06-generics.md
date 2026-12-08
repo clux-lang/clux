@@ -56,7 +56,7 @@ func first[...Args](args: ...Args): void { }
 func write[W extends IWriter[W]](w: *W): void { ... }
 ```
 
-`extends` 后是类型模式或接口约束；约束在实例化时检查。接口约束按**结构**判定：实参类型提供接口要求的全部成员（名字 + 签名）即为满足，无需 `implements` 声明；不满足时报出第一个缺失或签名不符的成员。
+`extends` 后是类型模式或接口约束；约束在实例化时检查。接口约束按**结构**判定：实参类型提供接口要求的全部成员（名字 + 签名）即为满足，无需 `implements` 声明；不满足时报出第一个缺失或签名不符的成员。**约束满足域仅限 class**（§3.10）——行为成员（方法）只存在于 class，struct 是纯数据记录、无行为可约束，作为约束实参报约束不满足。
 
 ## 6.6 显式实例化
 
@@ -80,15 +80,15 @@ var x = pair(1, 2);
 ## 6.8 泛型方法与静态方法
 
 ```clux
-struct Box[T] {
+class Box[T] {
     value: T;
 
     func map[U](self: *Box[T], f: func(T) -> U): Box[U] {
-        return .Box[U]{ .value = f(self.value) };
+        return .Box[U]{ f(self.value) };
     }
 }
 
-var b = .Box[i32]{ .value = 1 };
+var b = .Box[i32]{ 1 };
 var s = b.map[str](func(x: i32): str { return "x"; });
 ```
 
@@ -99,7 +99,7 @@ interface IWriter[W] {
     func write(self: *W, data: []u8): void;
 }
 
-struct File implements IWriter[File] {
+class File implements IWriter[File] {
     func write(self: *File, data: []u8): void { ... }
 }
 ```

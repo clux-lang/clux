@@ -55,12 +55,12 @@
 ## 1.4 关键字
 
 ```text
-as       bitfield  break     cfunc     comptime  const
-continue cunion    default   defer     do        else      enum
-export   extends   extern    false     for
-foreach  from      func
+as       bitfield  break     cfunc     class     comptime
+const    continue  cunion    default   defer     do
+else     enum      export    extends   extern    false
+for      foreach   from      func
 if       implements import   interface is        lib
-of       return    static_assert       struct
+of       pub       return    static_assert       struct
 switch   true      type
 undefined union     var       volatile  while
 ```
