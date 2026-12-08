@@ -84,8 +84,20 @@ node_t *parser_read_expr_class_decl(allocator_t *allocator, parser_t *parser) {
     token = parser_peek_token(parser);
   }
 
-  /* 无体 class（';' 直接收尾）= 类型前向声明（与 struct 同构）。 */
+  /* 无体 class（';' 直接收尾）= 类型前向声明（与 struct 同构）。
+     声明只是占位协议，不携带继承信息：extends 只属于定义
+     （2026-12-08 裁决——壳上 extends 是环/不完整类型的静默绕过）。 */
   if (token_is(token, CLUX_TOKEN_SYMBOL, ";")) {
+    node_t *extends_base = class_decl_node_get_extends(node);
+    if (extends_base) {
+      parser_push_error(
+          parser,
+          create_error(allocator,
+                       node_get_location(extends_base),
+                       "extends clause is not allowed on a class declaration "
+                       "without a body"));
+      return node; /* 容错：返回不完整节点（槽保留），错误终止管线。 */
+    }
     end_loc = token_get_location(token);
     parser_next(parser); /* ';' */
     node_set_location_span(node, &keyword_loc, end_loc);

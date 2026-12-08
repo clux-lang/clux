@@ -2119,7 +2119,9 @@ static int pa_ext_expand(pass_ctx_t *ctx,
     goto done;
   }
   /* 无体前向声明壳：仅清槽零迁移（#409 修订）。走 done_name 释放
-     base_name（pushed 尚未置位，仅释放不弹栈）。 */
+     base_name（pushed 尚未置位，仅释放不弹栈）。壳带 extends 已由
+     parser 层拒绝（2026-12-08 裁决：class 声明只是占位协议，不携带
+     继承信息——此处仅防御非 parser 来源的手工树，静默清槽零迁移）。 */
   if (!class_decl_node_get_body(decl)) {
     goto done_name;
   }
@@ -2130,7 +2132,7 @@ static int pa_ext_expand(pass_ctx_t *ctx,
                       "extends chain too deep at class '%s'",
                       entry->name);
     result = -1;
-    goto done;
+    goto done_name; /* base_name 已分配须释放（pushed 尚未置位，不弹栈） */
   }
   stack->names[stack->depth++] = entry->name;
   pushed = 1;

@@ -420,7 +420,17 @@ flowchart TD
 - [x] 合成钩子的 loc 归属：合成节点 loc 编码方案（类推 T1 合成 loc 编码先例），诊断/黄金断言需稳定 loc。
   - #410 落地（2026-12-05）：loc 借类名 loc + `location_mark_synthetic`；符号/标识符文本投
     mount_arena（兜底 ctx->arena）+ synthetic 标记；节点本体走 channel。
-- [ ] extends 链深度上限与环检测（`class A extends A` 语义期报错路径）。
+- [x] extends 链深度上限与环检测（`class A extends A` 语义期报错路径）。
+  - #443 收口（2026-12-08）：环检测/深度上限（`PA_EXTENDS_MAX_DEPTH=64`）/基类须有体
+    定义均在 #409 已实现；真正缺口两个——①无体声明壳带 extends 走静默清槽（golden
+    固化），按裁决在 **parser 层拒绝**（`class A;` 只是占位协议不携带继承信息，
+    `class A extends B;` 非法，`src/parser/class.c` `;` 收尾分支 push_error），
+    phase_a 静默清槽仅保留为手工树防御；②"extends chain too deep" 零测试，补
+    倒序 70 类链用例（继承序与定义序相反时展开一次性下探全链才可触发；基类先
+    定义时驱动按表序渐进消化，栈深恒 2 不可达——此特性已固化在测试注释）。
+    测试翻转：`ForwardDeclShellDropsExtendsSlot`（golden 静默断言）→
+    `RejectsExtendsOnForwardDecl`（parser 错误精断言）+ `RejectsTooDeepChain`。
+    全量 3189 绿。
 - [x] 批1 中「struct 三表暂留共存」期的测试形态：存量 struct 方法用例在批1 仍须绿（批2 才改写）——确认共存窗口内 N4/check 通道双宿主分派策略。
   - validation 修订落定：struct 声明门禁（func/type 成员收窄）推迟到批 3（#420/#421 收口），
     共存窗口内 N4/check 通道按 struct 现行形态双宿主分派，存量 struct 方法用例批 1 全绿不动。

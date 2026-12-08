@@ -13,10 +13,12 @@
    $f$N（lexer 禁 $ 首字符）的用例 roundtrip=false。 */
 #include "sema_golden.h"
 
+#include "core/error.h"
 #include "core/location.h"
 #include "parser/node_program.h"
 #include "sema/verify.h"
 #include <gtest/gtest.h>
+#include <string>
 
 /* ---- 折叠 golden（comptime var 求值 + 定义摘除 + 引用折叠） ---- */
 
@@ -1256,30 +1258,56 @@ TEST(PhaseAExtendsTest, ResolvesForwardDefinedBase) {
   golden_env_destroy(&env);
 }
 
-/* 无体前向声明壳（§5.14）：仅清 extends 槽零迁移，不报错。 */
-TEST(PhaseAExtendsTest, ForwardDeclShellDropsExtendsSlot) {
+/* 无体声明壳不允许带 extends（2026-12-08 裁决）：class 声明只是占位
+   协议，继承信息只属于定义——壳上 extends 是环/不完整类型的静默
+   绕过通道，parser 在 ';' 收尾处直接拒绝。 */
+TEST(PhaseAExtendsErrorTest, RejectsExtendsOnForwardDecl) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env,
-              "class B extends A;\n"
-              "class A { x: i32; }\n",
-              "class B;\n"
-              "class A {\n"
-              "  x: i32;\n"
-              "  func $f$1(self: *A, x: i32): void {\n"
-              "    self.x = x;\n"
-              "  }\n"
-              "  func $f$2(self: *A, o: *A): void {\n"
-              "    self.x = o.x;\n"
-              "  }\n"
-              "  func $f$3(self: *A, o: *A): void {\n"
-              "    self.x = o.x;\n"
-              "  }\n"
-              "  func $f$4(self: *A): void {\n"
-              "  }\n"
-              "}\n",
-              1,
-              false);
+  allocator_t *a = env.a;
+  parser_t *p =
+      create_parser(a, "e.clux", "class B extends A;\nclass A { x: i32; }\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_GE(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "extends clause is not allowed on a class declaration "
+               "without a body");
+  delete_node(&ast);
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 深度上限（PA_EXTENDS_MAX_DEPTH=64）：子类先定义（继承序与定义序
+   相反）驱动逐类渐进消化失效，展开一次性下探全链，70 类链在栈满处
+   报错（静态栈环防御）。 */
+TEST(PhaseAExtendsErrorTest, RejectsTooDeepChain) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  std::string src;
+  for (int i = 69; i >= 0; i--) {
+    src += "class K" + std::to_string(i);
+    if (i > 0) {
+      src += " extends K" + std::to_string(i - 1);
+    }
+    src += " { }\n";
+  }
+  parser_t *p = create_parser(a, "e.clux", src.c_str());
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag), "extends chain too deep"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
   golden_env_destroy(&env);
 }
 

@@ -679,6 +679,11 @@ memcpy/无，含 class 字段的 struct 自动非平凡、生命周期走逐字�
    后的大类；class 内存模型与 struct 一致（迁移字段顺序拼接）。
    - 验收条件：`class B extends A { ... }` → B 体内可用 A 全部成员（含私有）
    - 验收条件：`struct S extends ...` 或 `class C extends 某struct` → 编译报错
+   - 验收条件：`class A extends B;`（无体声明带 extends）→ parser 报错
+     （声明只是占位协议，继承信息只属于定义——2026-12-08 裁决）
+   - 验收条件：extends 宾语是无体前向声明壳 → 语义期报错（基类必须是有体定义）
+   - 验收条件：extends 链环（`class A extends A` / 链间互指）→ 语义期报错
+   - 验收条件：extends 链深度超 64 → 语义期报错（静态栈防御）
 
 2. **方法与属性可覆盖/遮罩（2026-12-05 裁决修订）**：extends 时同名
    **方法**覆盖合法（覆盖体为扩展大类的方法）；同名**属性**（类型可
