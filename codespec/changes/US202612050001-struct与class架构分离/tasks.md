@@ -440,11 +440,31 @@
 > class 同理经 `*void`。旧条款「FFI 边界拒绝需要析构的类型」（白皮书
 > §4.17.6/P2c）被本裁决收窄为非平凡超集。
 
-- [ ] check 层 cfunc/extern 签名门禁：形参与返回类型 `!clux_type_is_trivial` → 报错（诊断提示 `*void`/`*T` 通道）；check1 与 exec 两侧消息逐字一致（沿用 #414 双侧模式）
-- [ ] disposable 谓词删除统一 trivial（2026-12-05 裁决：平凡性标志取代 disposable）：非平凡 ⊇ 需析构（class 一律非平凡），check1.c §4.17 谓词与 pass_n5_anon_raii.c 同构谓词统一改走 `!clux_type_is_trivial`，重复 disposable 分支删除
-- [ ] 白皮书 §3.13/§4.17.6/§5.11 已按裁决改版（本批已回写），实现落地后核对验收用例与文档无漂移
-- [ ] 验收：delta-spec 5.16.5-7 三条验收条件
+- [x] check 层 cfunc/extern 签名门禁：形参与返回类型 `!clux_type_is_trivial` → 报错（诊断提示 `*void`/`*T` 通道）；check1 与 exec 两侧消息逐字一致（沿用 #414 双侧模式）
+- [x] disposable 谓词删除统一 trivial（2026-12-05 裁决：平凡性标志取代 disposable）：非平凡 ⊇ 需析构（class 一律非平凡），check1.c §4.17 谓词与 pass_n5_anon_raii.c 同构谓词统一改走 `!clux_type_is_trivial`，重复 disposable 分支删除
+- [x] 白皮书 §3.13/§4.17.6/§5.11 已按裁决改版（本批已回写），实现落地后核对验收用例与文档无漂移
+- [x] 验收：delta-spec 5.16.5-7 三条验收条件
 - 测试：`extern cfunc f(g: Guard): void` 报错 / `*Guard`/`*void` 合法 / 包装函数体内操作非平凡合法
+
+> **#424 实现注记**：
+> - check1.c FFI 三处门禁（cfunc 形参/返回 rtype/extern var）统一改走
+>   `!clux_type_is_trivial`，消息统一为 "FFI boundary rejects non-trivial
+>   type '%s': C ABI cannot move clux objects; pass '*%s' or use the '*void'
+>   channel instead"；cunion 成员 disposable 分支与模块级 var 禁令同批统一
+>   trivial；`sema_type_needs_dispose` 谓词删除（零残留）。
+> - **exec 单侧归因**：exec 分派表 STMT_EXTERN_CFUNC/STMT_EXTERN_VAR 为
+>   NULL（exec 边界在函数体，#133 架构），FFI 门禁天然只在 check1 一侧；
+>   "两侧消息一致"仅在 cunion 域门禁成立（check1 vs exec/expr.c 同文案）。
+> - **N5 合成谓词保留裁决**：pass_n5_anon_raii.c 的
+>   `n5_type_needs_dispose` 不改 trivial——它与 N5 hooks 登记表配对
+>   （合成体定义与调用点必须一致），换 trivial 会给未登记钩子的非平凡
+>   类型生成悬空的 `$dispose$T` 调用。任务原文"同构谓词统一改走"的
+>   实际落点仅限 check1.c 诊断面。
+> - **void 短路修复**：`clux_type_is_trivial` 入口对 CLUX_TYPE_VOID 直接
+>   返回 true——void 永不 seal（#133 不完整类型），但 FFI 返回类型等
+>   签名位置消费此判定，须绕过 seal 前置契约。
+> - 测试面：RaiiRejectsModuleLevelNonTrivialVar / RaiiFfiBoundaryRejectsNonTrivialTypes（改写）+ RaiiFfiPointerChannelAllowsBorrowedNonTrivial /
+>   RaiiFfiWrapperBodyAllowsNonTrivialOps（新增），全量 3188 绿。
 
 **批 3 收尾**：全量绿 + ASAN + format。
 

@@ -255,60 +255,6 @@ static int check_is_opaque_value(clux_value_t *value) {
          kind == CLUX_TYPE_FUNC_TEMPLATE || kind == CLUX_TYPE_ERROR;
 }
 
-/* §4.17 disposable 谓词（T12 切换批自旧链路 dispose.c 迁入，仅存
-   check-1 诊断面消费点）：__dispose__ 钩子判定查引擎方法表（#420 三表
-   删除后仅 class 宿主——struct 是纯数据记录，无方法表，只递归字段）。
-   §4.17 三个禁位（模块级 var/cunion 成员/FFI 边界）同语义拒绝
-   class + __dispose__。递归成分（字段/?T/[N]T/tag union/元组）判定
-   照旧。指针/切片/基础类型/cunion 不析构。 */
-static int sema_type_needs_dispose(clux_sema_t *sema, clux_type_t *type) {
-  (void)sema;
-  if (!type) {
-    return 0;
-  }
-  clux_type_kind_t kind = clux_type_kind_unwrap(type);
-  if (kind == CLUX_TYPE_STRUCT || kind == CLUX_TYPE_CLASS) {
-    if (kind == CLUX_TYPE_CLASS && clux_class_is_method(type, "__dispose__")) {
-      return 1;
-    }
-    size_t count = clux_struct_field_count(type);
-    for (size_t idx = 0; idx < count; idx++) {
-      const clux_struct_field_t *field = clux_struct_get_field(type, idx);
-      if (field && sema_type_needs_dispose(sema, field->type)) {
-        return 1;
-      }
-    }
-    return 0;
-  }
-  if (kind == CLUX_TYPE_OPTIONAL) {
-    clux_type_t *base = clux_type_get_optional_base(type);
-    return base ? sema_type_needs_dispose(sema, base) : 0;
-  }
-  if (kind == CLUX_TYPE_ARRAY) {
-    clux_type_t *base = clux_array_get_base(type);
-    return base ? sema_type_needs_dispose(sema, base) : 0;
-  }
-  if (kind == CLUX_TYPE_UNION) {
-    size_t count = clux_union_member_count(type);
-    for (size_t idx = 0; idx < count; idx++) {
-      const clux_union_member_t *member = clux_union_get_member(type, idx);
-      if (member && sema_type_needs_dispose(sema, member->type)) {
-        return 1;
-      }
-    }
-    return 0;
-  }
-  if (kind == CLUX_TYPE_TUPLE) {
-    size_t count = clux_tuple_elem_count(type);
-    for (size_t idx = 0; idx < count; idx++) {
-      if (sema_type_needs_dispose(sema, clux_tuple_get_elem(type, idx))) {
-        return 1;
-      }
-    }
-  }
-  return 0;
-}
-
 /* 数字字面量定性：loc 直读文本剥后缀（白名单同 parser）；无后缀整数
    默认 i32，浮点后缀 f32/f64，exec/literal.c 同构。 */
 static clux_type_t *check_numeric_type(clux_sema_t *sema, node_t *node) {
@@ -759,7 +705,6 @@ static clux_type_t *check_build_struct(clux_sema_t *sema, node_t *stmt) {
   return result;
 }
 
-
 /* 非泛型 STMT_CLASS → class 类型（#411）：BODY 是 CLASS_MEMBERS 成员表
    （CLASS_MEMBER 包装，#406 协议），字段成员仅 FIELD——属性（STMT_VAR）
    与内部类型（STMT_TYPE）已由 phase_a ②e 平铺为模块级声明（C$x/C$T），
@@ -1083,17 +1028,6 @@ static clux_type_t *check_build_union(clux_sema_t *sema, node_t *stmt) {
     char *mname = check_name_of(allocator, field_node_get_name(member));
     clux_type_t *type = check_type_eval(sema, field_node_get_type(member), 0);
     if (mname && type) {
-      /* §4.17 P1：cunion 成员禁 disposable——cunion 无 vtable、析构协议
-         无法分派，disposable 字段一经写入即泄漏。照常构型（emit 被
-         has_error 阻断），报错不降级防级联。 */
-      if (is_cunion && sema_type_needs_dispose(sema, type)) {
-        clux_context_diag(sema->ctx,
-                          CLUX_DIAG_ERROR,
-                          node_get_location(member),
-                          "cunion member '%s' has a disposable type "
-                          "(RAII); cunion is never disposed",
-                          mname);
-      }
       /* 域门禁（§5.16.4-5，2026-12-05 裁决）：cunion 无判别信息，class
          值形态成员的钩子派发无正确解，类型构造期拒绝——[N]A/?A 等容器
          嵌套由 trivial 递归推导覆盖；`*A` 指针借用平凡放行。tag union
@@ -1416,9 +1350,11 @@ static void check_module_register(clux_sema_t *sema, node_t *stmt) {
         }
       }
     }
-    /* §4.17 P1：全局/模块级 var 禁 disposable——全局生存期无作用域出口，
-       RAII 析构无插入点（显式 #dispose 不受限，但全局本就罕见）。
-       报错后照常登记名字，防级联未定义错误（emit 被 has_error 阻断）。 */
+    /* §4.17 P1（#424 统一 trivial，2026-12-05 裁决）：全局/模块级 var 禁
+       非平凡——全局生存期无作用域出口，RAII 析构无插入点（显式 #dispose
+       不受限，但全局本就罕见）。判定走 trivial 正交字段（非平凡 ⊇ 需
+       析构，class 一律非平凡）。报错后照常登记名字，防级联未定义错误
+       （emit 被 has_error 阻断）。 */
     if (check_is_discard_name(sema, stmt_var_node_get_name(stmt))) {
       clux_context_diag(sema->ctx,
                         CLUX_DIAG_ERROR,
@@ -1426,13 +1362,13 @@ static void check_module_register(clux_sema_t *sema, node_t *stmt) {
                         "'_' is reserved for discarding values and "
                         "cannot be declared");
     }
-    if (sema_type_needs_dispose(sema, bound)) {
+    if (bound && !clux_type_is_trivial(bound)) {
       allocator_t *diag_alloc = clux_context_get_allocator(sema->ctx);
       char *diag_name = check_name_of(diag_alloc, stmt_var_node_get_name(stmt));
       clux_context_diag(sema->ctx,
                         CLUX_DIAG_ERROR,
                         node_get_location(stmt),
-                        "module-level variable '%s' has a disposable type "
+                        "module-level variable '%s' has a non-trivial type "
                         "(RAII); use a local variable or #dispose",
                         diag_name ? diag_name : "?");
       allocator_free(diag_alloc, (void **)&diag_name);
@@ -1580,8 +1516,9 @@ static void check_module_register(clux_sema_t *sema, node_t *stmt) {
     return;
   }
   case CLUX_NODE_STMT_EXTERN_CFUNC: {
-    /* §4.17.6 FFI 禁令：cfunc 形参与返回类型拒绝 disposable——
-       C ABI 无法运行 clux 析构协议，disposable 值一经跨界即泄漏。
+    /* §4.17.6 FFI 禁令（2026-12-05 裁决，#424）：cfunc 形参与返回类型
+       拒绝非平凡——判定统一走 #408 trivial 正交字段（与 cunion 域门禁
+       同一谓词，非平凡 ⊇ 需析构）。指针恒平凡（*T/*void 借用通道）。
        预扫描通道（report=0）：类型可解析才判，照常登记。 */
     node_t *params = stmt_extern_cfunc_node_get_params(stmt);
     size_t count = params ? func_params_node_get_param_count(params) : 0;
@@ -1589,40 +1526,59 @@ static void check_module_register(clux_sema_t *sema, node_t *stmt) {
       node_t *param = func_params_node_get_param(params, pidx);
       node_t *ptype = param ? func_param_node_get_type(param) : NULL;
       clux_type_t *type = ptype ? check_type_eval(sema, ptype, 0) : NULL;
-      if (type && sema_type_needs_dispose(sema, type)) {
+      if (type && !clux_type_is_trivial(type)) {
+        const char *tname = clux_type_get_name(type);
+        if (!tname) {
+          tname = "<unknown>";
+        }
         clux_context_diag(sema->ctx,
                           CLUX_DIAG_ERROR,
                           node_get_location(param),
-                          "FFI boundary rejects type '%s': C ABI cannot "
-                          "run clux dispose protocol",
-                          clux_type_get_name(type));
+                          "FFI boundary rejects non-trivial type '%s': "
+                          "C ABI cannot move clux objects; pass '*%s' "
+                          "or use the '*void' channel instead",
+                          tname,
+                          tname);
       }
     }
     node_t *rnode = stmt_extern_cfunc_node_get_return(stmt);
     clux_type_t *rtype = rnode ? check_type_eval(sema, rnode, 0) : NULL;
-    if (rtype && sema_type_needs_dispose(sema, rtype)) {
+    if (rtype && !clux_type_is_trivial(rtype)) {
+      const char *tname = clux_type_get_name(rtype);
+      if (!tname) {
+        tname = "<unknown>";
+      }
       clux_context_diag(sema->ctx,
                         CLUX_DIAG_ERROR,
                         node_get_location(rnode),
-                        "FFI boundary rejects type '%s': C ABI cannot "
-                        "run clux dispose protocol",
-                        clux_type_get_name(rtype));
+                        "FFI boundary rejects non-trivial type '%s': "
+                        "C ABI cannot move clux objects; pass '*%s' "
+                        "or use the '*void' channel instead",
+                        tname,
+                        tname);
     }
     check_define_value_name(
         sema, stmt_extern_cfunc_node_get_name(stmt), NULL, 0);
     return;
   }
   case CLUX_NODE_STMT_EXTERN_VAR: {
-    /* §4.17.6 FFI 禁令同判：extern 变量类型拒绝 disposable。 */
+    /* §4.17.6 FFI 禁令同判（#424 统一 trivial）：extern 变量类型拒绝
+       非平凡。 */
     node_t *tnode = stmt_extern_var_node_get_type(stmt);
     clux_type_t *type = tnode ? check_type_eval(sema, tnode, 0) : NULL;
-    if (type && sema_type_needs_dispose(sema, type)) {
+    if (type && !clux_type_is_trivial(type)) {
+      const char *tname = clux_type_get_name(type);
+      if (!tname) {
+        tname = "<unknown>";
+      }
       clux_context_diag(sema->ctx,
                         CLUX_DIAG_ERROR,
                         node_get_location(tnode),
-                        "FFI boundary rejects type '%s': C ABI cannot "
-                        "run clux dispose protocol",
-                        clux_type_get_name(type));
+                        "FFI boundary rejects non-trivial type '%s': "
+                        "C ABI cannot move clux objects; pass '*%s' "
+                        "or use the '*void' channel instead",
+                        tname,
+                        tname);
     }
     check_define_value_name(sema, stmt_extern_var_node_get_name(stmt), NULL, 0);
     return;
@@ -3956,8 +3912,8 @@ check_len_value(clux_sema_t *sema, node_t *node, clux_value_t *arg) {
   /* *T 指针形态不自动解引用派发（魔法方法严格适用 struct 本体）：
      落入下方与运行期逐字一致的内建错误。 */
   if (check_magic_is_host(atype) && check_magic_is_method(atype, "__len__")) {
-    clux_value_t *method = clux_context_class_attr(
-        ctx, atype, "__len__", node_get_location(node));
+    clux_value_t *method =
+        clux_context_class_attr(ctx, atype, "__len__", node_get_location(node));
     if (check_is_real_error(method)) {
       return method;
     }
@@ -4460,7 +4416,7 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     }
   call_done:
     /* 类型结果表锚点：CALL 返回类型（§4.17 P3 clone 期临时根判定按
-       此处登记类型做 sema_type_needs_dispose）。 */
+       此处登记类型做生命周期判定，N5 侧 n5_type_needs_dispose）。 */
     if (result && !check_is_real_error(result)) {
       sema_record_node_type(sema, node, check_value_bind_type(result));
     }

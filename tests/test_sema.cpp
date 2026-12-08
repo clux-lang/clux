@@ -737,15 +737,19 @@ TEST(SemaTest, InferenceExplicitizesUnsuffixedLiteralsAsNormalizedText) {
                    "var f: f64 = 1.5f64;\n");
 }
 
-/* §4.17 禁令：全局/模块级 var 禁 disposable（无作用域出口，RAII 无
-   插入点）。#417 宿主切 class——sema_type_needs_dispose 谓词补
-   CLUX_TYPE_CLASS 后禁令对 class + __dispose__ 同语义拒绝。 */
-TEST(SemaTest, RaiiRejectsModuleLevelDisposableVar) {
+/* §4.17 禁令（#424 统一 trivial，2026-12-05 裁决）：全局/模块级 var 禁
+   非平凡（无作用域出口，RAII 无插入点）。判定走 trivial 正交字段——
+   无显式 __dispose__ 的 class 一律非平凡（#410 默认合成钩子），同拒。 */
+TEST(SemaTest, RaiiRejectsModuleLevelNonTrivialVar) {
   const char *src = "class Res {\n"
                     "  v: i32;\n"
                     "  func __dispose__(self: *Res): void { return; }\n"
                     "}\n"
-                    "var g: Res = .Res{ 1 };\n";
+                    "class Plain {\n"
+                    "  v: i32;\n"
+                    "}\n"
+                    "var g: Res = .Res{ 1 };\n"
+                    "var h: Plain = .Plain{ 2 };\n";
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
@@ -754,13 +758,21 @@ TEST(SemaTest, RaiiRejectsModuleLevelDisposableVar) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
   EXPECT_TRUE(sema_has_error(sema));
-  EXPECT_EQ(clux_context_diag_count(ctx), 1u);
+  ASSERT_EQ(clux_context_diag_count(ctx), 2u);
   const clux_diag_t *global_diag = clux_context_get_diag(ctx, 0);
   EXPECT_EQ(clux_diag_get_level(global_diag), CLUX_DIAG_ERROR);
   string_t *text = clux_diag_to_string((clux_diag_t *)global_diag, a);
   EXPECT_NE(strstr(string_get_data(text),
-                   "module-level variable 'g' has a disposable type (RAII); "
-                   "use a local variable or #dispose"),
+                   "module-level variable 'g' has a non-trivial type "
+                   "(RAII); use a local variable or #dispose"),
+            nullptr);
+  delete_string(&text);
+  const clux_diag_t *plain_diag = clux_context_get_diag(ctx, 1);
+  EXPECT_EQ(clux_diag_get_level(plain_diag), CLUX_DIAG_ERROR);
+  text = clux_diag_to_string((clux_diag_t *)plain_diag, a);
+  EXPECT_NE(strstr(string_get_data(text),
+                   "module-level variable 'h' has a non-trivial type "
+                   "(RAII); use a local variable or #dispose"),
             nullptr);
   delete_string(&text);
   sema_destroy(&sema);
@@ -830,10 +842,11 @@ TEST(SemaTest, DollarReservedRejectsUserDeclaredNames) {
   delete_allocator(&a);
 }
 
-/* §4.17 FFI 边界禁令：extern cfunc 的参数/返回类型与 extern var 的
-   类型禁 disposable——C ABI 无法执行 clux dispose 协议；逐一报
-   ERROR，emit 阻断。 */
-TEST(SemaTest, RaiiFfiBoundaryRejectsDisposableTypes) {
+/* §4.17.6 FFI 边界禁令（#424 统一 trivial，2026-12-05 裁决）：extern
+   cfunc 形参/返回类型与 extern var 类型禁非平凡——C ABI 无法搬运 clux
+   对象；诊断提示 *T 借用与 *void 通道。*Res 指针恒平凡放行（内部实现
+   不禁止——包装函数体内操作非平凡走本地用例）。 */
+TEST(SemaTest, RaiiFfiBoundaryRejectsNonTrivialTypes) {
   const char *src = "class Res {\n"
                     "  v: i32;\n"
                     "  func __dispose__(self: *Res): void { return; }\n"
@@ -841,6 +854,7 @@ TEST(SemaTest, RaiiFfiBoundaryRejectsDisposableTypes) {
                     "extern cfunc m::register_c(g: Res): void;\n"
                     "extern cfunc m::make_r(): Res;\n"
                     "extern cfunc m::ok(p: *Res): void;\n"
+                    "extern cfunc m::ok_v(p: *void): void;\n"
                     "extern var m::g: Res;\n";
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -856,11 +870,71 @@ TEST(SemaTest, RaiiFfiBoundaryRejectsDisposableTypes) {
     EXPECT_EQ(clux_diag_get_level(diag), CLUX_DIAG_ERROR);
     string_t *text = clux_diag_to_string((clux_diag_t *)diag, a);
     EXPECT_NE(strstr(string_get_data(text),
-                     "FFI boundary rejects type 'Res': C ABI cannot run clux "
-                     "dispose protocol"),
+                     "FFI boundary rejects non-trivial type 'Res': "
+                     "C ABI cannot move clux objects; pass '*Res' or use "
+                     "the '*void' channel instead"),
               nullptr);
     delete_string(&text);
   }
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §4.17.6 `*void`/`*T` 指针通道（#424）：指针恒平凡——cfunc 形参/返回
+   与 extern var 用 *T 或 *void 全部合法，全管线零诊断。堆上 class 对象
+   跨 FFI 边界的显式通道即此（白皮书 §4.17.6 malloc→as *T→手工钩子）。 */
+TEST(SemaTest, RaiiFfiPointerChannelAllowsBorrowedNonTrivial) {
+  const char *src = "class Res {\n"
+                    "  v: i32;\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "extern cfunc m::register_c(g: *Res): void;\n"
+                    "extern cfunc m::make_r(): *Res;\n"
+                    "extern cfunc m::opaque(p: *void): void;\n"
+                    "extern cfunc m::back(): *void;\n"
+                    "extern var m::g: *Res;\n"
+                    "extern var m::h: *void;\n";
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a, &p, src);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_FALSE(sema_has_error(sema));
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §4.17.6 内部实现不禁止（#424 裁决）：FFI 只是公开签名门禁——clux 侧
+   包装函数体内构造/析构非平凡对象合法。包装层收发走 *Res。 */
+TEST(SemaTest, RaiiFfiWrapperBodyAllowsNonTrivialOps) {
+  const char *src = "class Res {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *Res, n: i32): void { self.v = n; "
+                    "return; }\n"
+                    "  func __dispose__(self: *Res): void { return; }\n"
+                    "}\n"
+                    "extern cfunc m::register_c(g: *Res): void;\n"
+                    "func wrap(n: i32): void {\n"
+                    "  var r: Res = .Res{ n };\n"
+                    "  register_c(r.&);\n"
+                    "  return;\n"
+                    "}\n";
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a, &p, src);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_FALSE(sema_has_error(sema));
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);

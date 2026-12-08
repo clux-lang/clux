@@ -335,6 +335,12 @@ void clux_type_seal(clux_type_t *self) {
 }
 bool clux_type_is_seal(clux_type_t *self) { return self->seal; }
 bool clux_type_is_trivial(clux_type_t *self) {
+  /* void 永不 seal（不完整类型，#133 架构），但语义恒平凡：无对象、
+     无析构，平凡性不依赖布局定局。签名位置（FFI 返回类型等，#424）
+     消费此判定，须绕过 seal 前置契约直接短路。 */
+  if (self->kind == CLUX_TYPE_VOID) {
+    return true;
+  }
   if (self->trivial == CLUX_TYPE_TRIVIAL_UNKNOWN) {
     fprintf(stderr,
             "type '%s' is not sealed: triviality is undecidable before the "
