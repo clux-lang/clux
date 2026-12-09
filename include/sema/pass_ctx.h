@@ -13,9 +13,11 @@ extern "C" {
    层只经 ctx 显式字段读写跨层状态）。批1 平移期保留 per-pass 过渡字段
    （pass_id/arena），T1.3 起由薄壳层逐层赋值（语义同旧 runner 栈上
    ctx），T1.5 随旧 runner 退役评估退场；跨层状态字段
-   （mount_arena/final_arena/type_results/fixpoint/dfa 等）现状仍由
+   （mount_arena/final_arena/type_results/dfa 等）现状仍由
    sema_t 承载（pipe_ctx_t.sema 借用通道），按 tasks.md 依赖图在
-   T2.1/T2.5 逐项迁入，不新增发明；install_cursor 已于 T2.0 迁入。 */
+   T2.5 逐项迁入，不新增发明；install_cursor 已于 T2.0 迁入，
+   fixpoint 段跨轮状态（round/pending/exec1/comptime_names/泛型
+   物化环境）已于 T2.1 迁入。 */
 
 /* pass arena：单 pass 产物树的分配通道（delta-design 2.2 per-pass
    arena 链）——pass N 读 arena_{N-1}、产树写 arena_N，pass 边界销毁
@@ -65,8 +67,23 @@ typedef struct pipe_ctx_t {
                             语义期安装段跨轮续跑的源前缀游标（原 phase_a
                             安装段局部 idx 升格）——"游标即状态"：pkg 交接
                             后由后继层续读续跑；单次管线运行一份，pipeline
-                            入口清零。T2.1 拆 install/instantiate 两层后在
-                            fixpoint 段间接力（round=1 源前缀安装进度）。 */
+                            入口清零。T2.1 起在 fixpoint 段 install 层内
+                            续跑（round=1 源前缀安装进度）。 */
+  /* —— T2.1 fixpoint 段跨轮状态（US202612090001 §2.4/§2.5/§2.7.1）—— */
+  size_t fixpoint_round; /* 段轮计数：install 层头部自增（首轮=1 即源前缀
+                            安装趟）；超限报收敛失败——与旧 while 循环顶部
+                            同点位同文案（PA_MAX_ROUNDS 见 pipeline.h）。 */
+  int fixpoint_pending; /* 收敛信号：instantiate 层唯一写者（materialize
+                            的 again 出参），收敛谓词 pass_generic_converged
+                            读；§2.4 段外其他层禁改。 */
+  clux_context_t *exec1; /* exec-1 求值环境（与语义 ctx 完全隔离）：install
+                            首轮建，残段 pass_phase_a 消费后销毁（成功路径
+                            摘空防 abort 双重释放）。 */
+  vec_t *comptime_names; /* comptime var 名表（借用顺序表）：install 首轮
+                            建，残段折叠消费后逐条释放（同上摘空）。 */
+  void *fixpoint;        /* pa_generic_env_t* 泛型物化环境（类型归
+                            phase_a.c；T2.2 拆层随层文件升型）：install
+                            首轮建，残段头部消费销毁（同上摘空）。 */
 } pipe_ctx_t;
 
 /* 合成名渲染：prefix$N（'$' 中缀连接，名字合成三分法 §1.3）。N 走

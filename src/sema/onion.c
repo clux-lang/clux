@@ -188,11 +188,13 @@ onion_boundary(layer_next_t *next, const layer_desc_t *desc, pkg_t out) {
 
 /* fixpoint 轮驱动（§2.4）：END 哨兵调收敛谓词；未收敛以截断子游标回跳
  * 重走段体 [begin+1, end)——子游标 count 截到 END 下标，段尾层 call_next
- * 即耗尽直传，不重入 END。段内失败出段中止；达轮上限销毁产物报收敛
- * 失败（诊断归装配点，引擎只中止）。
- * 注记：首轮段体经主游标嵌套下行，其层帧滞留至出段——段内层的 after
- * 段在末轮产物上会经首轮帧多执行一次（语义期段内层均为 before 型变换
- * 薄壳、after 段空，§2.9；段内层禁用 after 段是批2 拆层约束）。 */
+ * 即耗尽直传，不重入 END。收敛则续走段外下游：END 经主游标派发（index
+ * 已越至其后），onion_call_next 续上首个段外层（段外层所有权随产物交
+ * 出，T2.1 语义期装配实测钉死）。段内失败出段中止；达轮上限销毁产物报
+ * 收敛失败（诊断归装配点，引擎只中止）。
+ * 注记：首轮段体经主游标嵌套下行，其层帧滞留至整链末层返回——段内层
+ * 的 after 段在末轮产物上会经首轮帧多执行一次（语义期段内层均为 before
+ * 型变换薄壳、after 段空，§2.9；段内层禁用 after 段是批2 拆层约束）。 */
 static pkg_t
 onion_fixpoint_round(layer_next_t *next, const layer_desc_t *desc, pkg_t in) {
   pipe_ctx_t *ctx = next->ctx;
@@ -200,7 +202,7 @@ onion_fixpoint_round(layer_next_t *next, const layer_desc_t *desc, pkg_t in) {
   int round = 1;
   for (;;) {
     if (!desc->converge || desc->converge(ctx)) {
-      return cur; /* 收敛：产物出段（所有权交回段外层） */
+      return onion_call_next(next, cur); /* 收敛：产物续走段外下游层 */
     }
     if (round >= desc->max_rounds) {
       return onion_pkg_destroy(ctx, cur); /* 轮上限：收敛失败 */

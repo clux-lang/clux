@@ -1,5 +1,7 @@
 #include "sema/sema_internal.h"
 #include "sema/pass_ctx.h"
+#include "sema/onion.h"
+#include "sema/pipeline.h"
 #include "core/string.h"
 #include "engine/diag.h"
 #include "engine/error.h"
@@ -737,7 +739,6 @@ static node_t *phase_a_clone_tree(allocator_t *facade, node_t *src) {
 
 /* ---- 步骤②b：泛型单态化 + 不动点循环（T4，delta-design §2.3） ---- */
 
-#define PA_MAX_ROUNDS 64       /* 不动点迭代轮次上限（防发散） */
 #define PA_MAX_INSTANCES 1024  /* 实例总数上限（防发散） */
 #define PA_INFER_MAX_PARAMS 16 /* CALL 推导类型参数上限（静态数组定长） */
 
@@ -778,7 +779,6 @@ typedef struct pa_generic_env_s {
   vec_t *defs;
   vec_t *instances;
   vec_t *sites;
-  size_t round;
 } pa_generic_env_t;
 
 static char *pa_dup_text(allocator_t *channel, const char *text) {
@@ -3916,8 +3916,330 @@ cleanup:
   return result;
 }
 
-/* ---- pass 入口 ---- */
+/* ---- pass 入口（T2.1 拆层：fixpoint 段 install/instantiate 两层 + 残段） ----
+   旧 pass_phase_a 轮内两段自 T2.1（US202612090001 §2.4/§2.7.1）起装入
+   onion "generic" fixpoint 段（装配点在 pipeline.c，层表 id==1 特装）：
+   install 层承载旧安装段（exec-1 安装 + comptime var 求值，首轮门控，
+   游标 ctx->install_cursor 续跑，comptime if 拼接进 prog 的交织路径随
+   层迁移）；instantiate 层承载旧收集段（泛型收集→物化→拼体，again 写
+   ctx->fixpoint_pending——收敛谓词 pass_generic_converged 读，END 哨兵
+   驱动回跳）。轮上限诊断点位保持在 install 层头部（与旧 while 循环顶部
+   同点位同文案），装配点向引擎传 PA_MAX_ROUNDS + 1 使末轮可达。残段
+   pass_phase_a 承载收敛后三步与 ②b-门禁..⑥（T2.2 再拆六线性层），经
+   shell_phase_a 照常驱动（pass_id/synth_seq/arena 壳层赋值——安装段
+   /物化轮不取号，pass_synth_name 消费点仅在残段 ②e）。 */
 
+/* 段内持有包销毁：入段包为 parser 树（arena 恒 NULL——phase_a 是管线
+   首层），delete_node 整树；arena 形态防御（协议上不可达）。 */
+static pkg_t phase_a_pkg_drop(pkg_t pkg) {
+  if (pkg.arena) {
+    pass_arena_t *arena = pkg.arena;
+    pass_arena_destroy(&arena);
+  } else if (pkg.ast) {
+    delete_node(&pkg.ast);
+  }
+  return PKG_NULL;
+}
+
+/* 段内层失败兜底（对齐旧 pass_shell 失败协议）：未自报错误时补管线级
+   诊断（锚输入根 loc——面向用户源码）；已报（fail-fast 中止）不级联。 */
+static pkg_t phase_a_layer_fail(pipe_ctx_t *ctx, node_t *tree_in, pkg_t in) {
+  if (!clux_context_diag_has_error(ctx->engine)) {
+    location_t in_loc = *node_get_location(tree_in);
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, &in_loc, "pipeline pass phase_a failed");
+  }
+  return phase_a_pkg_drop(in);
+}
+
+pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  node_t *tree_in = in.ast;
+  if (!ctx || !tree_in) {
+    return phase_a_pkg_drop(in);
+  }
+  clux_context_t *engine = ctx->engine;
+  allocator_t *channel = clux_context_get_allocator(engine);
+  ctx->fixpoint_round++;
+  ctx->pass_id = 1;
+  if (ctx->fixpoint_round > (size_t)PA_MAX_ROUNDS) {
+    /* 轮上限检查点位 = 每轮首层头部（与旧 while 循环顶部同点位同
+       文案）；引擎侧 PA_MAX_ROUNDS + 1 上限使本诊断轮可达（引擎
+       上限仅作不可达 backstop）。 */
+    clux_context_diag(
+        engine,
+        CLUX_DIAG_ERROR,
+        NULL,
+        "generic materialization did not converge within %d rounds",
+        (int)PA_MAX_ROUNDS);
+    return phase_a_pkg_drop(in);
+  }
+  if (ctx->fixpoint_round != 1) {
+    /* 安装段仅第一轮跑源前缀：物化实例体是编译器合成语句，不进安装
+       段——exec-1 的实例求值走模板运行期通道（var n: Node[i32] 已在
+       源前缀经 exec 实例化登记），再 exec 单态化体会撞自引用命名
+       （struct 定义通道字段求值先于具名登记）；其内 comptime 构件/
+       装饰器/引用折叠由收敛后的 ③④⑤ 全树处理覆盖。 */
+    return onion_call_next(next, in);
+  }
+  ctx->synth_seq = 0;
+  vec_t *names = create_vec(channel); /* comptime var 名表（借用顺序表） */
+  if (!names) {
+    clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return phase_a_pkg_drop(in);
+  }
+  ctx->comptime_names = names;
+  /* ① exec-1 独立环境：与语义 ctx 完全隔离的求值上下文。 */
+  clux_context_t *exec1 = create_clux_context(channel);
+  if (!exec1) {
+    clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return phase_a_pkg_drop(in);
+  }
+  ctx->exec1 = exec1;
+  exec_call_install_executor(exec1);
+  /* ②b 泛型不动点外壳：物化环境堆迁移且随段轮存活（ctx->fixpoint，
+     残段消费后销毁）；安装段游标 ctx->install_cursor 跨轮续跑（T2.0
+     升 ctx 显式字段——持久游标，pkg 交接保留"游标即状态"语义）。 */
+  pa_generic_env_t *genv = allocator_alloc(channel, sizeof(pa_generic_env_t));
+  if (!genv || pa_generic_env_init(genv, ctx, exec1, channel) != 0) {
+    if (genv) {
+      allocator_free(channel, (void **)&genv);
+    }
+    clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return phase_a_pkg_drop(in);
+  }
+  ctx->fixpoint = genv;
+
+  /* ② 源码序工作队列：声明安装 + comptime var 求值入常量表（后定义
+     引用先定义，exec 侧作用域链天然承载顺序语义）。顶层 comptime if
+     原位解析——选中臂语句拼接升模块级后按序接续处理（交织语义）；
+     顶层 comptime foreach 校验+展开为单个 STMT_BLOCK 占位（沿旧
+     generic-clone 顶层包块形态）。 */
+  {
+    vec_t *prog = node_get_children(tree_in);
+    while (ctx->install_cursor < vec_get_size(prog)) {
+      node_t *stmt = (node_t *)vec_get(prog, ctx->install_cursor);
+      if (!stmt) {
+        ctx->install_cursor++;
+        continue;
+      }
+      node_kind_t kind = node_get_kind(stmt);
+      if (kind == CLUX_NODE_STMT_COMPTIME_IF) {
+        node_t *arm = NULL;
+        if (phase_a_resolve_if(ctx, exec1, stmt, &arm) != 0) {
+          goto fail;
+        }
+        vec_erase(prog, ctx->install_cursor); /* 先摘本节点再拼臂内容，
+            游标不动接续处理 */
+        if (arm) {
+          vec_t *arm_children = node_get_children(arm);
+          size_t arm_count = vec_get_size(arm_children);
+          for (size_t a = 0; a < arm_count; a++) {
+            vec_insert(prog, ctx->install_cursor + a, vec_get(arm_children, a));
+          }
+          node_resize_children(arm, 0); /* 借出后脱钩，壳槽位随壳释放 */
+          delete_node(&arm);
+        }
+        delete_node(&stmt);
+        continue;
+      }
+      if (kind == CLUX_NODE_STMT_COMPTIME_FOREACH) {
+        node_t *block = create_stmt_block_node(channel);
+        if (!block) {
+          clux_context_diag(
+              engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+          goto fail;
+        }
+        node_set_location(block, node_get_location(stmt));
+        if (phase_a_expand_foreach_into(
+                ctx, channel, stmt, node_get_children(block), 0) != 0) {
+          delete_node(&block);
+          goto fail;
+        }
+        vec_erase(prog, ctx->install_cursor);
+        vec_insert(prog, ctx->install_cursor, block);
+        delete_node(&stmt);
+        ctx->install_cursor++; /* 展开块为普通语句占位，队列不进入块
+                                    内部 */
+        continue;
+      }
+      int is_comptime = phase_a_is_comptime_var(stmt);
+      if (!is_comptime && !phase_a_is_decl_stmt(kind)) {
+        ctx->install_cursor++; /* 普通 var/import/extern：不安装（引用
+                                    即报错语义保持） */
+        continue;
+      }
+      /* comptime var 声明形态（comptime var a: T;，5.14 规则 5）：放行
+         经 exec_node 走 exec 声明通道（TDZ 注册进 exec-1），不报错；
+         编译期 TDZ 检查由 exec 求值通道的消费检查报错后经下方转发。 */
+      clux_value_t *value = exec_node(exec1, stmt);
+      if (phase_a_fwd_exec1_diag(ctx, exec1, stmt)) {
+        goto fail;
+      }
+      if (phase_a_is_real_error(value)) {
+        phase_a_value_diag(ctx, stmt, value);
+        goto fail;
+      }
+      /* names 表只收定义形态（有初值）：声明（TDZ）不折叠——引用在
+         定义前经消费检查报编译期 TDZ，定义后正常折叠。 */
+      if (is_comptime && stmt_var_node_get_value(stmt)) {
+        node_t *name_node = stmt_var_node_get_name(stmt);
+        char *name = location_get(node_get_location(name_node), channel);
+        if (!name || !value) {
+          if (name) {
+            allocator_free(channel, (void **)&name);
+          }
+          clux_context_diag(engine,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(stmt),
+                            "comptime variable declaration failed");
+          goto fail;
+        }
+        vec_push(names, name);
+        /* const_defs 登记（T12 修③）：comptime var 摘除后 check-1 /
+             phase_c 需要名字+类型承载可解析性（初值合法性判别 / 影子
+             安装 / 模块帧补收）；值真值走 exec-1 折叠通道，表不存数值。
+             name / type_name 均 independent 拷贝持有（names 表条目在
+             pass 收尾另有释放；exec-1 类型对象随 pass 销毁不可借用），
+             归 sema_destroy 逐条释放。 */
+        sema_const_def_t *def =
+            allocator_alloc(channel, sizeof(sema_const_def_t));
+        char *def_name = NULL;
+        char *type_copy = NULL;
+        if (def) {
+          size_t nlen = strlen(name) + 1;
+          def_name = allocator_alloc(channel, nlen);
+        }
+        clux_type_t *vtype = value ? clux_value_get_type(value) : NULL;
+        const char *type_name = vtype ? clux_type_get_name(vtype) : NULL;
+        if (def && def_name && type_name && type_name[0]) {
+          size_t tlen = strlen(type_name) + 1;
+          type_copy = allocator_alloc(channel, tlen);
+        }
+        if (!def || !def_name || (type_name && type_name[0] && !type_copy)) {
+          if (def_name) {
+            allocator_free(channel, (void **)&def_name);
+          }
+          if (type_copy) {
+            allocator_free(channel, (void **)&type_copy);
+          }
+          if (def) {
+            allocator_free(channel, (void **)&def);
+          }
+          clux_context_diag(
+              engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+          goto fail;
+        }
+        memcpy(def_name, name, strlen(name) + 1);
+        if (type_copy) {
+          memcpy(type_copy, type_name, strlen(type_name) + 1);
+        }
+        memset(def, 0, sizeof(*def));
+        def->name = def_name;
+        def->value.type_name = type_copy;
+        switch (vtype ? clux_type_get_kind(vtype) : CLUX_TYPE_ERROR) {
+        case CLUX_TYPE_BOOL:
+          def->value.kind = SEMA_CONST_BOOL;
+          break;
+        case CLUX_TYPE_F32:
+        case CLUX_TYPE_F64:
+          def->value.kind = SEMA_CONST_FLOAT;
+          break;
+        default:
+          def->value.kind = SEMA_CONST_INT;
+          break;
+        }
+        vec_push(ctx->sema->const_defs, def);
+      }
+      ctx->install_cursor++;
+    }
+  }
+  return onion_call_next(next, in);
+fail:
+  return phase_a_layer_fail(ctx, tree_in, in);
+}
+
+pkg_t pass_instantiate_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  node_t *tree_in = in.ast;
+  if (!ctx || !tree_in) {
+    return phase_a_pkg_drop(in);
+  }
+  clux_context_t *engine = ctx->engine;
+  pa_generic_env_t *genv = (pa_generic_env_t *)ctx->fixpoint;
+  ctx->pass_id = 1;
+  ctx->fixpoint_pending = 0;
+  /* ②b 收集段：定义收集（幂等）→ 使用点收集（跳过泛型定义——体内
+     自引用由物化克隆器消费，对齐旧管线规则）→ 物化（拼了体则置
+     again 写 ctx->fixpoint_pending——收敛信号唯一写者，END 哨兵经
+     收敛谓词读取驱动回跳/出段；嵌套泛型靠下一轮登记驱动收敛）。 */
+  vec_t *prog = node_get_children(tree_in);
+  size_t total = vec_get_size(prog);
+  for (size_t d = 0; d < total; d++) {
+    if (pa_def_collect(genv, (node_t *)vec_get(prog, d)) != 0) {
+      clux_context_diag(
+          engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+      return phase_a_pkg_drop(in);
+    }
+  }
+  for (size_t d = 0; d < total; d++) {
+    node_t *stmt = (node_t *)vec_get(prog, d);
+    if (!stmt || pa_stmt_is_generic_def(stmt)) {
+      continue;
+    }
+    if (pa_collect_subscript(genv, stmt) != 0) {
+      return phase_a_layer_fail(ctx, tree_in, in);
+    }
+    if (pa_collect_call(genv, stmt) != 0) {
+      return phase_a_layer_fail(ctx, tree_in, in);
+    }
+  }
+  int again = 0;
+  if (pa_materialize(genv, tree_in, &again) != 0) {
+    return phase_a_layer_fail(ctx, tree_in, in);
+  }
+  if (vec_get_size(genv->instances) > (size_t)PA_MAX_INSTANCES) {
+    clux_context_diag(engine,
+                      CLUX_DIAG_ERROR,
+                      NULL,
+                      "generic materialization exceeded %d instances",
+                      (int)PA_MAX_INSTANCES);
+    return phase_a_pkg_drop(in);
+  }
+  ctx->fixpoint_pending = again;
+  return onion_call_next(next, in);
+}
+
+/* 收敛谓词（END 哨兵回调，§2.4）：pending=0 即收敛出段。 */
+bool pass_generic_converged(pipe_ctx_t *ctx) {
+  return ctx->fixpoint_pending == 0;
+}
+
+/* 段跨轮状态统一回收（pipeline_onion_run 失败分支调用）：install/
+   instantiate 层失败时残段未及消费，genv/names/exec1 由本单点回收；
+   残段路径已自行清空并置 NULL（防双重释放）。 */
+void pass_phase_a_abort(pipe_ctx_t *ctx) {
+  if (!ctx) {
+    return;
+  }
+  allocator_t *channel = clux_context_get_allocator(ctx->engine);
+  if (ctx->fixpoint) {
+    pa_generic_env_destroy((pa_generic_env_t *)ctx->fixpoint);
+    allocator_free(channel, (void **)&ctx->fixpoint);
+  }
+  if (ctx->comptime_names) {
+    for (size_t idx = 0; idx < vec_get_size(ctx->comptime_names); idx++) {
+      char *name = (char *)vec_get(ctx->comptime_names, idx);
+      allocator_free(channel, (void **)&name);
+    }
+    delete_vec(&ctx->comptime_names);
+  }
+  if (ctx->exec1) {
+    delete_clux_context(&ctx->exec1);
+  }
+}
+
+/* 残段（旧 phase_a 收敛后三步 + ②b-门禁..⑥）：fixpoint 段收敛出段后
+   经 shell_phase_a 照常驱动（REBUILD 壳：pass_id/synth_seq/arena 逐层
+   赋值，产物止步固化树）；跨轮状态自 ctx 绑定。 */
 node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !tree_in) {
     if (tree_in) {
@@ -3927,245 +4249,24 @@ node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
   }
   clux_context_t *engine = ctx->engine;
   allocator_t *channel = clux_context_get_allocator(engine);
-  vec_t *names = create_vec(channel); /* comptime var 名表（借用顺序表） */
-  clux_context_t *exec1 = NULL;
+  clux_context_t *exec1 = ctx->exec1;
+  vec_t *names = ctx->comptime_names;
+  pa_generic_env_t *genv = (pa_generic_env_t *)ctx->fixpoint;
   node_t *out = NULL;
-  pa_generic_env_t genv;
-  int genv_active = 0;
-  if (!names) {
-    clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+  /* 段收敛即达：旧轮循环收敛后三步 + 物化环境销毁同序迁入——实例约束
+     登记在 fold 前（T12 修④，借用实参此时存活）；sites 指针即真相
+     （收集后至折叠前树无结构变动）；被消费泛型定义摘除（无实例模板
+     保留供运行期兜底）。 */
+  if (pa_instance_bodies_register(ctx, genv) != 0) {
     goto fail;
   }
-  /* ① exec-1 独立环境：与语义 ctx 完全隔离的求值上下文。 */
-  exec1 = create_clux_context(channel);
-  if (!exec1) {
-    clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+  if (pa_fold_sites(genv, tree_in) != 0) {
     goto fail;
   }
-  exec_call_install_executor(exec1);
-
-  /* ② 源码序工作队列：声明安装 + comptime var 求值入常量表（后定义
-     引用先定义，exec 侧作用域链天然承载顺序语义）。顶层 comptime if
-     原位解析——选中臂语句拼接升模块级后按序接续处理（交织语义）；
-     顶层 comptime foreach 校验+展开为单个 STMT_BLOCK 占位（沿旧
-     generic-clone 顶层包块形态）。 */
-  {
-    vec_t *prog = node_get_children(tree_in);
-    /* ②b 泛型不动点外壳：安装段游标 ctx->install_cursor 跨轮续跑
-       （T2.0 升 ctx 显式字段——持久游标，pkg 交接保留"游标即状态"
-       语义），每轮收集→物化→拼体即再循环；收敛后折叠使用点+摘除
-       被消费定义。 */
-    if (pa_generic_env_init(&genv, ctx, exec1, channel) != 0) {
-      clux_context_diag(
-          engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
-      goto fail;
-    }
-    genv_active = 1;
-    int again = 1;
-    while (again) {
-      again = 0;
-      genv.round++;
-      if (genv.round > (size_t)PA_MAX_ROUNDS) {
-        clux_context_diag(
-            engine,
-            CLUX_DIAG_ERROR,
-            NULL,
-            "generic materialization did not converge within %d rounds",
-            (int)PA_MAX_ROUNDS);
-        goto fail;
-      }
-      /* 安装段仅第一轮跑源前缀：物化实例体是编译器合成语句，不进
-       安装段——exec-1 的实例求值走模板运行期通道（var n: Node[i32]
-       已在源前缀经 exec 实例化登记），再 exec 单态化体会撞自引用
-       命名（struct 定义通道字段求值先于具名登记）；其内 comptime
-       构件/装饰器/引用折叠由收敛后的 ③④⑤ 全树处理覆盖。 */
-      while (genv.round == 1 && ctx->install_cursor < vec_get_size(prog)) {
-        node_t *stmt = (node_t *)vec_get(prog, ctx->install_cursor);
-        if (!stmt) {
-          ctx->install_cursor++;
-          continue;
-        }
-        node_kind_t kind = node_get_kind(stmt);
-        if (kind == CLUX_NODE_STMT_COMPTIME_IF) {
-          node_t *arm = NULL;
-          if (phase_a_resolve_if(ctx, exec1, stmt, &arm) != 0) {
-            goto fail;
-          }
-          vec_erase(prog, ctx->install_cursor); /* 先摘本节点再拼臂内容，
-            游标不动接续处理 */
-          if (arm) {
-            vec_t *arm_children = node_get_children(arm);
-            size_t arm_count = vec_get_size(arm_children);
-            for (size_t a = 0; a < arm_count; a++) {
-              vec_insert(
-                  prog, ctx->install_cursor + a, vec_get(arm_children, a));
-            }
-            node_resize_children(arm, 0); /* 借出后脱钩，壳槽位随壳释放 */
-            delete_node(&arm);
-          }
-          delete_node(&stmt);
-          continue;
-        }
-        if (kind == CLUX_NODE_STMT_COMPTIME_FOREACH) {
-          node_t *block = create_stmt_block_node(channel);
-          if (!block) {
-            clux_context_diag(
-                engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
-            goto fail;
-          }
-          node_set_location(block, node_get_location(stmt));
-          if (phase_a_expand_foreach_into(
-                  ctx, channel, stmt, node_get_children(block), 0) != 0) {
-            delete_node(&block);
-            goto fail;
-          }
-          vec_erase(prog, ctx->install_cursor);
-          vec_insert(prog, ctx->install_cursor, block);
-          delete_node(&stmt);
-          ctx->install_cursor++; /* 展开块为普通语句占位，队列不进入块
-                                    内部 */
-          continue;
-        }
-        int is_comptime = phase_a_is_comptime_var(stmt);
-        if (!is_comptime && !phase_a_is_decl_stmt(kind)) {
-          ctx->install_cursor++; /* 普通 var/import/extern：不安装（引用
-                                    即报错语义保持） */
-          continue;
-        }
-        /* comptime var 声明形态（comptime var a: T;，5.14 规则 5）：放行
-         经 exec_node 走 exec 声明通道（TDZ 注册进 exec-1），不报错；
-         编译期 TDZ 检查由 exec 求值通道的消费检查报错后经下方转发。 */
-        clux_value_t *value = exec_node(exec1, stmt);
-        if (phase_a_fwd_exec1_diag(ctx, exec1, stmt)) {
-          goto fail;
-        }
-        if (phase_a_is_real_error(value)) {
-          phase_a_value_diag(ctx, stmt, value);
-          goto fail;
-        }
-        /* names 表只收定义形态（有初值）：声明（TDZ）不折叠——引用在
-         定义前经消费检查报编译期 TDZ，定义后正常折叠。 */
-        if (is_comptime && stmt_var_node_get_value(stmt)) {
-          node_t *name_node = stmt_var_node_get_name(stmt);
-          char *name = location_get(node_get_location(name_node), channel);
-          if (!name || !value) {
-            if (name) {
-              allocator_free(channel, (void **)&name);
-            }
-            clux_context_diag(engine,
-                              CLUX_DIAG_ERROR,
-                              node_get_location(stmt),
-                              "comptime variable declaration failed");
-            goto fail;
-          }
-          vec_push(names, name);
-          /* const_defs 登记（T12 修③）：comptime var 摘除后 check-1 /
-             phase_c 需要名字+类型承载可解析性（初值合法性判别 / 影子
-             安装 / 模块帧补收）；值真值走 exec-1 折叠通道，表不存数值。
-             name / type_name 均 independent 拷贝持有（names 表条目在
-             pass 收尾另有释放；exec-1 类型对象随 pass 销毁不可借用），
-             归 sema_destroy 逐条释放。 */
-          sema_const_def_t *def =
-              allocator_alloc(channel, sizeof(sema_const_def_t));
-          char *def_name = NULL;
-          char *type_copy = NULL;
-          if (def) {
-            size_t nlen = strlen(name) + 1;
-            def_name = allocator_alloc(channel, nlen);
-          }
-          clux_type_t *vtype = value ? clux_value_get_type(value) : NULL;
-          const char *type_name = vtype ? clux_type_get_name(vtype) : NULL;
-          if (def && def_name && type_name && type_name[0]) {
-            size_t tlen = strlen(type_name) + 1;
-            type_copy = allocator_alloc(channel, tlen);
-          }
-          if (!def || !def_name || (type_name && type_name[0] && !type_copy)) {
-            if (def_name) {
-              allocator_free(channel, (void **)&def_name);
-            }
-            if (type_copy) {
-              allocator_free(channel, (void **)&type_copy);
-            }
-            if (def) {
-              allocator_free(channel, (void **)&def);
-            }
-            clux_context_diag(
-                engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
-            goto fail;
-          }
-          memcpy(def_name, name, strlen(name) + 1);
-          if (type_copy) {
-            memcpy(type_copy, type_name, strlen(type_name) + 1);
-          }
-          memset(def, 0, sizeof(*def));
-          def->name = def_name;
-          def->value.type_name = type_copy;
-          switch (vtype ? clux_type_get_kind(vtype) : CLUX_TYPE_ERROR) {
-          case CLUX_TYPE_BOOL:
-            def->value.kind = SEMA_CONST_BOOL;
-            break;
-          case CLUX_TYPE_F32:
-          case CLUX_TYPE_F64:
-            def->value.kind = SEMA_CONST_FLOAT;
-            break;
-          default:
-            def->value.kind = SEMA_CONST_INT;
-            break;
-          }
-          vec_push(ctx->sema->const_defs, def);
-        }
-        ctx->install_cursor++;
-      }
-      /* ②b 收集段：定义收集（幂等）→ 使用点收集（跳过泛型定义——
-         体内自引用由物化克隆器消费，对齐旧管线规则）→ 物化（拼了体
-         则置 again 再循环，嵌套泛型靠下一轮登记驱动收敛）。 */
-      {
-        size_t total = vec_get_size(prog);
-        for (size_t d = 0; d < total; d++) {
-          if (pa_def_collect(&genv, (node_t *)vec_get(prog, d)) != 0) {
-            clux_context_diag(
-                engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
-            goto fail;
-          }
-        }
-        for (size_t d = 0; d < total; d++) {
-          node_t *stmt = (node_t *)vec_get(prog, d);
-          if (!stmt || pa_stmt_is_generic_def(stmt)) {
-            continue;
-          }
-          if (pa_collect_subscript(&genv, stmt) != 0) {
-            goto fail;
-          }
-          if (pa_collect_call(&genv, stmt) != 0) {
-            goto fail;
-          }
-        }
-        if (pa_materialize(&genv, tree_in, &again) != 0) {
-          goto fail;
-        }
-        if (vec_get_size(genv.instances) > (size_t)PA_MAX_INSTANCES) {
-          clux_context_diag(engine,
-                            CLUX_DIAG_ERROR,
-                            NULL,
-                            "generic materialization exceeded %d instances",
-                            (int)PA_MAX_INSTANCES);
-          goto fail;
-        }
-      }
-    }
-    /* 收敛后：实例约束检查条目登记（T12 修④，须在 fold 前——借用实参
-       此时存活）→ 使用点折叠（sites 指针即真相——收集后至折叠前树无
-       结构变动）+ 被消费泛型定义摘除（无实例模板保留供运行期兜底）。 */
-    if (pa_instance_bodies_register(ctx, &genv) != 0) {
-      goto fail;
-    }
-    if (pa_fold_sites(&genv, tree_in) != 0) {
-      goto fail;
-    }
-    pa_remove_consumed_defs(&genv, tree_in);
-    pa_generic_env_destroy(&genv);
-    genv_active = 0;
-  }
+  pa_remove_consumed_defs(genv, tree_in);
+  pa_generic_env_destroy(genv);
+  allocator_free(channel, (void **)&genv);
+  ctx->fixpoint = NULL;
 
   /* ②b-门禁 构造钩子 self 强制 out *T（批D 裁决 2026-12-09)：先于
      ②c 迁移——extends 克隆副本带原 loc，事后扫描会双报。 */
@@ -4265,19 +4366,25 @@ node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
      以固化树产物（⑥）收尾。 */
 
   /* 收尾：工作树销毁 + 名表/exec-1 释放。arena 替换节点（字面量）
-     free 走门面 no-op 无泄漏，其内存归 arena destroy。 */
+     free 走门面 no-op 无泄漏，其内存归 arena destroy。T2.1 起三项
+     跨轮状态由 install 层经 ctx 交付，此处消费后摘空（abort 单点
+     幂等，防管线失败分支双重释放）。 */
   delete_node(&tree_in);
   for (size_t idx = 0; idx < vec_get_size(names); idx++) {
     char *name = (char *)vec_get(names, idx);
     allocator_free(channel, (void **)&name);
   }
   delete_vec(&names);
+  ctx->comptime_names = NULL;
   delete_clux_context(&exec1);
+  ctx->exec1 = NULL;
   return out;
 
 fail:
-  if (genv_active) {
-    pa_generic_env_destroy(&genv);
+  if (genv) {
+    pa_generic_env_destroy(genv);
+    allocator_free(channel, (void **)&genv);
+    ctx->fixpoint = NULL;
   }
   if (tree_in) {
     delete_node(&tree_in);
@@ -4288,7 +4395,9 @@ fail:
       allocator_free(channel, (void **)&name);
     }
     delete_vec(&names);
+    ctx->comptime_names = NULL;
   }
   delete_clux_context(&exec1);
+  ctx->exec1 = NULL;
   return NULL;
 }

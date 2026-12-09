@@ -50,7 +50,8 @@ typedef enum {
   LAYER_SIMPLE,         /* onion_install 尾装的普通层 */
   LAYER_WRAP,           /* onion_wrap 套皮生成的合成层（继承内层契约） */
   LAYER_FIXPOINT_BEGIN, /* fixpoint 段开始哨兵 */
-  LAYER_FIXPOINT_END,   /* fixpoint 段结束哨兵（调收敛谓词/驱动回跳） */
+  LAYER_FIXPOINT_END, /* fixpoint 段结束哨兵（调收敛谓词/驱动回跳；
+                            收敛后经主游标续走段外下游层） */
 } layer_kind_t;
 
 struct layer_next_t;

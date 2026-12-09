@@ -1,8 +1,10 @@
 #ifndef _H_SEMA_PIPELINE_
 #define _H_SEMA_PIPELINE_
 #include "core/program.h"
+#include "sema/onion.h"
 #include "sema/pass_ctx.h"
 #include "sema/sema.h"
+#include <stdbool.h>
 #include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
@@ -43,6 +45,13 @@ extern "C" {
    不得借用 sema 私有表。 */
 typedef node_t *(*pass_fn)(pipe_ctx_t *ctx, node_t *tree_in);
 
+/* 不动点迭代轮次上限（防发散，自 phase_a.c 迁出）。T2.1
+   （US202612090001 §2.4）起兼作 onion fixpoint 段引擎轮上限 - 1：
+   轮上限诊断点位保持在 install 层头部（与旧 phase_a while 循环顶部
+   同点位同文案），装配点向引擎传 PA_MAX_ROUNDS + 1 使末轮可达，
+   引擎上限仅作不可达 backstop（详见 pipeline.c 装配点）。 */
+#define PA_MAX_ROUNDS 64
+
 /* 四段固定表编排（delta-design 2.1 执行序）：语义期 → N1..N5 →
    检查期；输出期经 pipeline_output。 */
 node_t *pipeline_run(clux_sema_t *sema, node_t *program);
@@ -66,6 +75,20 @@ const char *pipeline_pass_name(int pass_id); /* 未知 id 返回 NULL */
    delta-spec 6.7 契约表），未实装段落 identity 移交（不产树、不消耗
    arena），实装后产树分配进 ctx->arena（经 pass_arena_facade）。 */
 node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in);
+/* T2.1（§2.4/§2.7.1）：semantic 组 fixpoint 段层（实现散在
+   phase_a.c，装配点在 pipeline.c）。install = 旧安装段（声明入
+   exec-1 + comptime var 求值，fixpoint_round==1 首轮门控，游标
+   ctx->install_cursor 续跑；comptime if 拼接进 prog 的交织路径随层
+   迁移）；instantiate = 旧收集段（泛型收集→物化→拼体，again 写
+   ctx->fixpoint_pending）；两层经 onion_fixpoint_begin/end 装入
+   "generic" 段，收敛谓词 pass_generic_converged 读 pending。段内
+   层为 before 型变换，尾部 onion_call_next 续链；失败自毁持有包
+   （parser 树无 arena，delete_node 整树）返回 PKG_NULL，跨轮状态
+   exec1/comptime_names/物化环境由 pass_phase_a_abort 统一回收。 */
+pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+pkg_t pass_instantiate_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+bool pass_generic_converged(pipe_ctx_t *ctx);
+void pass_phase_a_abort(pipe_ctx_t *ctx);
 /* T1.4（§2.9）：check-1 演算 + T7a 收尾挂载的 identity 复合层（实现
    在 check1.c）——phase_a 固化树产出后、归一期前，执行序与旧 phase_a
    内部直调逐字同序；mount 消费 check-1 的 type_results 故同层保序。 */

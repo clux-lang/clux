@@ -388,6 +388,25 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
   const char *upto = NULL;
   for (size_t idx = 0; idx < sizeof(g_pipeline) / sizeof(g_pipeline[0]);
        idx++) {
+    if (g_pipeline[idx].id == 1) {
+      /* T2.1（US202612090001 §2.4/§2.7.1）：semantic 组 fixpoint 段
+         ——install（源前缀安装 + comptime var 求值）与 instantiate
+         （泛型收集→物化→拼体）两层装进 "generic" 段，收敛谓词读
+         ctx->fixpoint_pending。轮上限诊断点位在 install 层头部（与旧
+         while 循环顶部同点位同文案），引擎上限传 PA_MAX_ROUNDS + 1
+         使末轮可达——第 65 轮由 install 自报诊断后失败即返，引擎上限
+         仅不可达 backstop。段内层为 before 型变换（尾 onion_call_next
+         续链），verify 挂恒真占位（失败协议内化层内，同 Option 2
+         裁决）；表位 1 的 golden 截断名仍为残段层名 "phase_a"（段层
+         先于残段安装，run_upto 计数天然包含）。 */
+      onion_fixpoint_begin(
+          onion, "generic", PA_MAX_ROUNDS + 1, pass_generic_converged);
+      onion_install(onion, "install", pass_install_layer);
+      onion_layer_set_verify(onion, "install", pass_layer_boundary_noop);
+      onion_install(onion, "instantiate", pass_instantiate_layer);
+      onion_layer_set_verify(onion, "instantiate", pass_layer_boundary_noop);
+      onion_fixpoint_end(onion);
+    }
     onion_install(onion, g_pipeline[idx].name, g_pipeline[idx].shell);
     onion_layer_set_verify(
         onion, g_pipeline[idx].name, pass_layer_boundary_noop);
@@ -409,6 +428,9 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
   pkg_t out = onion_run_upto(onion, &ctx, in, upto);
   onion_destroy(&onion);
   if (pkg_is_null(out)) {
+    /* T2.1：fixpoint 段跨轮状态（genv/comptime 名表/exec-1）失败单点
+       回收——残段与段内层的成功/失败路径已自行摘空，abort 幂等。 */
+    pass_phase_a_abort(&ctx);
     return NULL;
   }
   if (sema->final_arena) {

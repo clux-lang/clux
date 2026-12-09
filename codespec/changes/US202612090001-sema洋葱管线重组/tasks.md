@@ -162,20 +162,26 @@
 
 ### T2.0 安装游标 install_cursor ctx 化（#471，前置）
 
-- [ ] phase_a 安装段跨轮续跑游标（原 genv.idx，phase_a.c:3953/3979）升为
+- [x] phase_a 安装段跨轮续跑游标（原 genv.idx，phase_a.c:3953/3979）升为
   ctx.install_cursor 显式字段——拆层最深耦合点先行解除（§2.7.3 风险 1）
-- [ ] pkg 交接保留"游标即状态"语义；instantiate 定为唯一置
+- [x] pkg 交接保留"游标即状态"语义；instantiate 定为唯一置
   ctx.fixpoint_pending 的层，其他层禁改（§2.4）
 - **验收**：全量绿 + 黑盒较批1 零 diff
 - **依赖**：批1　**参考**：delta-design §2.5/§2.7.3
 
 ### T2.1 semantic 组：fixpoint 段 + install/instantiate 两层（#472）
 
-- [ ] phase_a 安装段拆出 install 层（声明入 exec-1 + comptime var 求值）
+- [x] phase_a 安装段拆出 install 层（声明入 exec-1 + comptime var 求值）
   与 instantiate 层（泛型收集→物化→拼体），装入 fixpoint 段
   （PA_MAX_ROUNDS 由安装点给出，收敛谓词读 ctx.fixpoint_pending）
-- [ ] comptime if 拼接进 prog 的交织路径随 install 层迁移（§2.7.1 耦合点）
+- [x] comptime if 拼接进 prog 的交织路径随 install 层迁移（§2.7.1 耦合点）
 - **验收**：全量绿 + 黑盒零 diff；层表 10 条目（含 fixpoint 哨兵）
+  ——口径偏差：实装 13 物理条目（fixpoint 哨兵 ×2 + install +
+  instantiate + 残段 phase_a + 8 平移层）/ 11 可执行层；残段保留为
+  独立层对 T2.2 拆六层最干净，以 §2.7.2 终态 19 可执行层为准
+  （沿 T2.0 先例记偏差）。附带引擎修复：onion_fixpoint_round 收敛
+  分支 `return cur` → `return onion_call_next(next, cur)` 续走段外
+  下游层——T1.1 测试拓扑 END 恒为末层未覆盖该缺陷
 - **依赖**：T2.0　**参考**：delta-design §2.4/§2.7.2 semantic 组
 
 ### T2.2 semantic 组：六线性层拆出（#473）
