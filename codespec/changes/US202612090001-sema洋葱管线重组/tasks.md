@@ -205,9 +205,11 @@
   + unwind 展开 + 循环降维）
 - [ ] n5_type_*/n5_expr_type（~750 行）类型求值服务下沉为 raii 组共享
   服务函数（非层）
-- [ ] **趟序依赖复核**（delta-design §7 待办 3 就地收口）：anon→lifecycle→hoist
+- [x] **趟序依赖复核**（delta-design §7 待办 3 就地收口）：anon→lifecycle→hoist
   正交性逐项验证——lc 计划依赖 hook 表/类型求值时序，若不满足记录归因
-  并回写 delta-design
+  并回写 delta-design ✅（2026-12-09 T2.3-a：§2.7.4 复核表 11 项收口，
+  可正交 + R1 空壳回溯删除 / R2 return 引用豁免两项归因，三表收尾
+  独占末趟 hoist）
 - **验收**：全量绿 + 黑盒零 diff；层表 17 条目；n5 源文件消解
 - **依赖**：T2.2　**参考**：delta-design §2.7.2 raii 组、§2.7.3 风险 2、§6
 

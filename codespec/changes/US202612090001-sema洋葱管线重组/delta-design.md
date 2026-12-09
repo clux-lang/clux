@@ -266,6 +266,43 @@ SPEC+DESIGN 全域 `git grep` 零残留（批3 验收）。
 | solidify 的 do_rebuild | 固化克隆销毁原树 | pkg 协议天然匹配（clone→新包→旧包销毁），作 do_rebuild 规范用例配端到端测试 |
 | 命名撞车 | n3 lift（函数级提升）与 n5 临时提升同词 | n3 保持 lift；n5 临时提升层定名 hoist |
 
+### 2.7.4 raii 三趟正交性复核（§7 待办 3 就地收口，2026-12-09）
+
+T2.3-a 逐项审读 pass_n5_anon_raii.c（5941 行）单趟交织点，
+anon→lifecycle→hoist 三趟切面的可正交化结论：**可正交，带 2 项
+归因处置**（下表 R1/R2）。各趟独立 scan、树为唯一通道、verify 按
+层挂契约。
+
+| # | 交织点 | 现实现（单趟） | 三趟处置 | 结论 |
+|---|--------|----------------|----------|------|
+| 1 | 匿名源识别 | EXPR_CONSTRUCT TYPE 槽 NULL，克隆期回填 nonamed$N | anon 趟回填后，lifecycle/hoist 全部「TYPE 槽 NULL」判定改「TYPE 槽名字 nonamed$ 前缀」 | 可正交：合成名用户不可书写（check 层 $ 报错），前缀判定不可伪造 |
+| 2 | ANON_FIELDS 整槽消费跳过空壳合成 | consumed 标记 → n5 收尾跳过 struct nonamed$N 合成 | anon 趟已合成 → lifecycle 趟消费整槽后**按名删除** PROGRAM 尾部同名空壳 struct | **R1 归因**：lifecycle 须回溯删除 anon 合成物——层职责单向依赖（lifecycle 消费 anon 输出），verify 边界记明 |
+| 3 | ANON_FIELDS 资格拒绝内嵌匿名（平凡字段不吃匿名构造源） | TYPE 槽 NULL 拒绝 | 同 #1 改 nonamed$ 前缀拒绝（不处理则 anon 回填后误放行，黑盒 diff） | 可正交 |
+| 4 | unwind 统一栈（defer 摘除重发/disposable 登记/块尾与 exit 水位展开） | 遍历期登记 + 同递归展开 | hoist 趟重扫树重建 stack/binds/marks：$defer$N var、disposable var 按 $ 前缀与类型谓词重新发现；lc 趟合成 var（$tmp$init$N/$src$init$N）按树位置自然进入登记序 | 可正交：登记序=语句树序，两趟等价 |
+| 5 | dispose/copy/assign 三表合成收尾 | n5 入口收尾追加：disposes（登记序）→ copies → assigns | hoist 趟（末趟）统一收尾：① 自身 unwind/循环降维登记类型；② 树上 callee 以 $dispose$/$copy$/$assign$ 前缀的调用点经实参类型重放（binds+n5_expr_type）重发现；追加序保持 dispose→copy→assign | 可正交：mangle 确定性+类型重放可逆；若改由 lifecycle 追加 copy/assign 会破坏输出序（copy 先于 dispose → 黑盒 diff），故收尾必须独占在末趟 |
+| 6 | lc 退化目标位 var 的 unwind 豁免（return 槽 $tmp 所有权随 return 流出不登记） | 构造期显式选择：目标位 var 不 push stack | hoist 趟形态判定：**$ 合成名 var 且名被本函数 return 值槽名字叶引用 → 跳过 unwind 登记**；用户名不豁免（return 引用的用户 var 照常登记并走 $ret 物化） | **R2 归因**：构造期显式语义改为形态重判定，依赖 $ 合成名不可伪造性与 return 值槽名字叶形态；实参中转 $tmp$init$N（不被 return 引用）不被豁免，登记保持 |
+| 7 | ret 退化与 $ret 物化顺序 | ret_degenerate 显式跳过物化（钩子调用即物化） | lc 趟先行退化，hoist 趟见 return 值=$ 合成名（经 #6 豁免不在 unwind 栈）→ unwind_return_captures 不命中 → 不物化 | 可正交（依赖 #6 同一规则） |
+| 8 | lc 退化内嵌临时提升（构造字段内临时根武装克隆） | lc emit 时 lift_active 武装克隆内联捕获，提升 var 前、析构追加调用后 | lc 趟不再捕获——嵌套临时根留在钩子实参树中，hoist 趟语句槽武装克隆捕获，插入位（var 前/析构后）位置等价 | 可正交 |
+| 9 | 循环降维（cond/update 临时根 → for(;;)+gate） | 单趟遍历内自持 | hoist 趟独立自洽（类型重放判定临时根） | 可正交 |
+| 10 | #dispose 脱糖（表达式槽替换） | 查 binds（遍历建立的名字→类型栈） | lifecycle 趟自建 binds（形参/var 遍历入栈）：各趟入口重建，binds 不跨趟 | 可正交（服务化后纯函数） |
+| 11 | hook 表/类型求值依赖 | n5_env_t 内单趟构建 | T2.3-b 服务下沉（n5_type_*/n5_expr_type/render/mangle/登记表），三趟各自入口重建 | 可正交（设计既定） |
+
+**R1/R2 为不完全正交点归因**：三趟不是独立可重排的组合——anon 的
+输出契约被 lifecycle 反向依赖（消费删除），hoist 的登记豁免规则依赖
+lifecycle 的退化产物形态。趟序 anon→lifecycle→hoist 是**语义序而
+非任意序**，verify 按层挂契约时应分别覆盖：anon 出口「TYPE 槽零 NULL
++ nonamed$ 声明存在」、lifecycle 出口「退化形态幂等 + 空壳回收」、
+hoist 出口「unwind 邻接契约 + 三表齐备」。
+
+实现分层（T2.3-b/c 对应）：
+- raii_service.c：类型求值（n5_type_eval/n5_expr_type）/文本节点
+  构造/render/mangle/hook 扫描/dispose|copy|assign 登记与合成器；
+- raii_anon.c：scan_anons + 回填 + struct 合成（自洽）；
+- raii_lifecycle.c：lc 六 kind 退化（var/arg/ret/field 四槽）+
+  assign 改写 + #dispose 脱糖 + R1 空壳回收；
+- raii_hoist.c：lift 家族 + unwind 展开 + 循环降维 + R2 豁免规则 +
+  三表收尾。
+
 ### 2.8 批0 端到端黑盒基建
 
 **决策**：新建 `tests/test_sema_e2e.cpp` + `tests/sema_e2e.h` 基建，
@@ -475,8 +512,9 @@ flowchart TD
   fixpoint_pending 无持久位（materialize 出参）/round+install_cursor
   在 phase_a 局部；类型已定稿 pass_ctx.h，数据搬家随 T1.3/T2.0/T2.1/
   T2.5 逐任务，2026-12-09）
-- [ ] raii 组三层的趟序依赖复核（anon→lifecycle→hoist 是否正交：lc
-  计划依赖 hook 表/类型求值的时序在批2 实现时逐项验证）
+- [x] ~~raii 组三层的趟序依赖复核~~ 已收口（§2.7.4 复核表 11 项：
+  可正交 + R1 空壳回溯删除/R2 return 引用豁免两项归因，趟序为语义
+  序，2026-12-09 T2.3-a）
 
 ---
 

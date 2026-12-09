@@ -299,4 +299,220 @@ void pa_remove_consumed_defs(pa_generic_env_t *env, node_t *tree_in);
 void pa_generic_env_destroy(pa_generic_env_t *env);
 node_t *pa_stmt_name_node(node_t *stmt);
 
+/* ---- raii 组共享（T2.3-b 拆自 pass_n5_anon_raii.c 单趟驱动器，实现落
+   src/sema/raii_service.c）：数据结构与跨文件服务函数原型。T2.3-c 拆层
+   后由 raii_anon/raii_lifecycle/raii_hoist 三层共用；前缀 n5_ 保留
+   （批3 命名迁移统一改）。 ---- */
+/* ---- 数据结构 ---- */
+
+/* 生命周期钩子（模块级方法，N4 全局化产物）：struct 名 + 方法名
+   （__dispose__/__init__/__init_copy__）+ 方法 id 叶文本（$f$N，
+   合成体钩子调用的 callee）+ self/第二形参形态。 */
+typedef struct {
+  char *struct_name; /* channel：fixpoint key 头段 */
+  char *method;      /* channel：fixpoint key 尾段 */
+  char *id_name;     /* channel：方法名叶 $f$N 文本 */
+  int self_ptr;      /* self 形参类型为指针形态 → self 直传 */
+  int src_ptr;       /* __init_copy__ 第二形参指针形态 → 源取 .& */
+  int init_single; /* __init__ 有非 self 形参（param1 TYPE 槽已记录，
+                        批F-3 裁决三：有钩子必须用钩子，形参个数与匹配
+                        由退化产物的调用交验报错） */
+  node_t *init_param_type; /* __init__ 首个非 self 形参 TYPE 槽（输入树借用，
+                              plan 时惰性求值——scan 期类型面未定型，任意
+                              形参个数都记录，$tmp:U 中转标注用） */
+} n5_hook_t;
+
+/* 匿名构造条目（预扫描收集，输入树借用）。 */
+typedef struct {
+  node_t *node; /* 输入树 TYPE 槽 NULL 的 EXPR_CONSTRUCT */
+  char *name;   /* channel：nonamed$N */
+  int consumed; /* #444 批次2：整槽逐字段退化消费（收尾合成跳过空壳） */
+} n5_anon_t;
+
+/* 块级名字绑定（#dispose 裸名字实参 / disposable 判定的查名面）。 */
+typedef struct {
+  char *name;        /* channel */
+  clux_type_t *type; /* 引擎类型（借用，可 NULL=未解析） */
+} n5_bind_t;
+
+/* unwind 统一栈条目：defer（重发 $defer$N.$callee 调用）或
+   dispose（$dispose$T(varname.&) 调用），登记序即执行逆序。 */
+typedef struct {
+  int is_defer;
+  const location_t *loc; /* 借用输入树（var 语句位） */
+  char *name;            /* channel：defer=$defer$N；dispose=目标变量名 */
+  const char *callee;    /* dispose：$dispose$T（mount_arena 借用） */
+  clux_type_t *type;     /* dispose：条目类型（$ret 物化 unwind 反查） */
+} n5_ref_t;
+
+/* 顶级函数表条目（树上类型重放器）：id 叶文本 → RETURN 槽类型表达式
+   借用。N2/N3/N4 后全树函数均在顶级；闭包实例 var 名与函数 id 同名
+   （$callee 协议），id 直调与闭包实例调用统一经本表重放返回类型。 */
+typedef struct {
+  char *id_text;    /* channel */
+  node_t *ret_expr; /* 借用输入树（RETURN 槽），可 NULL=void/无 */
+  node_t *params;   /* 借用输入树（PARAMS 槽），可 NULL=无（实参传递退化） */
+} n5_func_t;
+
+/* lift 临时条目（§4.17 P3 语句槽捕获，flush 在槽边界）。 */
+typedef struct {
+  char *name;            /* channel：$tmp$N */
+  node_t *type_node;     /* 预渲染类型表达式（emit 时移入提升 var） */
+  const char *callee;    /* mount_arena 借用：$dispose$T */
+  const location_t *loc; /* 借用输入树 */
+  node_t *value;         /* 临时根克隆体（emit 时移入提升 var） */
+  clux_type_t *type;     /* 引擎类型（借用；#444 批次2提升 var 到位构造用） */
+} n5_lift_temp_t;
+
+/* $dispose$T 合成登记（类型指针去重 + 成分递归登记）。copy/assign 表
+   复用同构（callee 前缀分 $copy$/$assign$）。assign 款跨型（鸭子互赋）
+   条目 src_type != NULL：callee 为 $assign$<dst>$<src>，合成体参数
+   self: *dst / o: *src、跳过宿主 __assign__ 钩子纯按字段转交。 */
+typedef struct {
+  clux_type_t *type;     /* 引擎类型（借用）= 目标侧 dst */
+  clux_type_t *src_type; /* ASSIGN 跨型：源侧 src（借用，NULL=同型） */
+  location_t loc;        /* 首登记使用点（拷贝，offset 借输入树文本） */
+  const char *callee;    /* mount_arena：$dispose$<mangled> */
+} n5_dispose_entry_t;
+
+/* 生命周期合成函数族模式：dispose（析构）/copy（拷贝构造）/
+   assign（赋值）。mangle/register/谓词按 mode 参数化，容器款
+   copy/assign 延后（.#take 破坏性取载荷无借用读取面）。 */
+typedef enum n5_life_mode {
+  N5_LIFE_DISPOSE,
+  N5_LIFE_COPY,
+  N5_LIFE_ASSIGN,
+} n5_life_mode_t;
+
+typedef struct {
+  pipe_ctx_t *ctx;
+  allocator_t *facade;  /* pass arena 门面：产物树分配通道 */
+  allocator_t *channel; /* engine 主 allocator：瞬态 scratch */
+  clux_sema_t *sema;
+  sema_fixpoint_t *fp;
+  vec_t *hooks;        /* n5_hook_t*（驱动器收尾释放） */
+  vec_t *anons;        /* n5_anon_t*（收集序） */
+  vec_t *stack;        /* n5_ref_t*（unwind 统一栈） */
+  vec_t *binds;        /* n5_bind_t*（块级名字栈） */
+  vec_t *disposes;     /* n5_dispose_entry_t*（登记序） */
+  vec_t *copies;       /* n5_dispose_entry_t*：$copy$T 合成登记 */
+  vec_t *assigns;      /* n5_dispose_entry_t*：$assign$T 合成登记 */
+  vec_t *known;        /* char*：既有 $dispose$ 顶级函数名（幂等去重） */
+  vec_t *funcs;        /* n5_func_t*（重放器顶级函数表） */
+  vec_t *lift_temps;   /* n5_lift_temp_t*（语句槽捕获 pending） */
+  size_t lift_counter; /* $tmp$N/$ret$N 取号（同空间） */
+  size_t init_counter; /* $tmp$init$N 取号（实参传递物化，独立空间） */
+  int lift_active;     /* 语句槽武装标志（guard 捕获门） */
+  int lift_skip_top;   /* var/return VALUE 槽顶层直通 */
+  size_t func_mark;    /* 函数边界水位（return unwind 底） */
+  size_t loop_mark;    /* 循环边界水位（break/continue unwind 底） */
+  node_t *cur_ret_expr; /* 当前函数体 RETURN 槽类型表达式（借用输入树，
+                           块通道 return 退化判定；函数边界进出配对） */
+} n5_env_t;
+
+/* raii_service.c：文本/节点合成基础、类型求值（n5_type_eval/
+   n5_expr_type）、hook/known/funcs 预扫描、life（dispose|copy|assign）
+   登记与 mangle、binds 名字栈、$dispose$/$copy$/$assign$ 合成器与
+   n5_render_type/n5_set_text_loc 渲染。实现原样自单趟平移。 */
+node_t *n5_text_node(n5_env_t *env,
+                     node_kind_t kind,
+                     const char *text,
+                     const location_t *ref);
+node_t *n5_ident(n5_env_t *env, const char *name, const location_t *ref);
+node_t *n5_symbol(n5_env_t *env, const char *text, const location_t *ref);
+void n5_synth_loc(node_t *node, const location_t *ref);
+int n5_is_name_form(node_t *node);
+char *n5_leaf_text(n5_env_t *env, node_t *leaf);
+int n5_leaf_prefix(node_t *leaf, const char *prefix);
+int n5_leaf_u64(n5_env_t *env, node_t *node, uint64_t *out);
+node_t *n5_numeric(n5_env_t *env, size_t value, const location_t *ref);
+node_t *n5_binary(n5_env_t *env,
+                  const char *op,
+                  node_t *left,
+                  node_t *right,
+                  const location_t *ref);
+node_t *n5_prefix_expr(n5_env_t *env,
+                       const char *op,
+                       node_t *operand,
+                       const location_t *ref);
+node_t *n5_wrap_postfix(n5_env_t *env, node_t *operand, const char *op);
+node_t *n5_member_access(n5_env_t *env,
+                         const char *base,
+                         const char *name,
+                         const location_t *ref);
+node_t *n5_builtin_node(n5_env_t *env,
+                        const char *name,
+                        node_t *arg,
+                        const location_t *ref);
+node_t *n5_call_stmt_of(n5_env_t *env,
+                        node_t *callee,
+                        node_t *target,
+                        int take_addr,
+                        const location_t *ref);
+node_t *
+n5_wrap_if(n5_env_t *env, node_t *cond, node_t *stmt, const location_t *ref);
+clux_type_t *n5_type_find(n5_env_t *env, const char *name);
+clux_type_t *n5_type_eval(n5_env_t *env, node_t *node);
+n5_hook_t *
+n5_find_hook(n5_env_t *env, const char *struct_name, const char *method);
+n5_hook_t *
+n5_implicit_init_hook(n5_env_t *env, const char *struct_name, clux_type_t *src);
+const char *n5_life_prefix(n5_life_mode_t mode);
+const char *n5_life_hook_method(n5_life_mode_t mode);
+vec_t **n5_life_table(n5_env_t *env, n5_life_mode_t mode);
+int n5_type_needs_life(n5_env_t *env, clux_type_t *type, n5_life_mode_t mode);
+int n5_type_needs_dispose(n5_env_t *env, clux_type_t *type);
+const char *n5_mangle_type_name(n5_env_t *env, clux_type_t *type);
+const char *
+n5_text_join(n5_env_t *env, const char *a, const char *sep, const char *b);
+const char *
+n5_life_mangle(n5_env_t *env, clux_type_t *type, n5_life_mode_t mode);
+const char *n5_life_mangle2(n5_env_t *env,
+                            clux_type_t *dst,
+                            clux_type_t *src,
+                            n5_life_mode_t mode);
+int n5_life_known(n5_env_t *env, const char *callee, n5_life_mode_t mode);
+const char *
+n5_life_callee_of(n5_env_t *env, clux_type_t *type, n5_life_mode_t mode);
+const char *n5_callee_of(n5_env_t *env, clux_type_t *type);
+const char *n5_life_register_impl(n5_env_t *env,
+                                  clux_type_t *dst,
+                                  clux_type_t *src,
+                                  const location_t *loc,
+                                  n5_life_mode_t mode);
+const char *n5_life_register(n5_env_t *env,
+                             clux_type_t *type,
+                             const location_t *loc,
+                             n5_life_mode_t mode);
+const char *
+n5_dispose_register(n5_env_t *env, clux_type_t *type, const location_t *loc);
+const char *n5_life_register2(n5_env_t *env,
+                              clux_type_t *dst,
+                              clux_type_t *src,
+                              const location_t *loc,
+                              n5_life_mode_t mode);
+int n5_bind_push(n5_env_t *env, const char *name, clux_type_t *type);
+clux_type_t *n5_bind_find(n5_env_t *env, const char *name);
+void n5_binds_truncate(n5_env_t *env, size_t base);
+int n5_scan_funcs(n5_env_t *env, node_t *program);
+n5_func_t *n5_func_find(n5_env_t *env, const char *text);
+clux_type_t *n5_expr_type(n5_env_t *env, node_t *node);
+int n5_param_is_ptr(n5_env_t *env, node_t *decl, size_t param_idx);
+int n5_is_lifecycle_method(const char *tail);
+int n5_scan_hooks(n5_env_t *env, node_t *program);
+int n5_scan_known(n5_env_t *env, node_t *program);
+int n5_set_text_loc(n5_env_t *env,
+                    node_t *node,
+                    const char *text,
+                    const location_t *ref);
+node_t *n5_render_type(n5_env_t *env, clux_type_t *type, const location_t *loc);
+node_t *n5_dispose_call_of(n5_env_t *env,
+                           clux_type_t *target_type,
+                           node_t *target,
+                           const location_t *loc);
+node_t *n5_synth_dispose(n5_env_t *env, const n5_dispose_entry_t *entry);
+node_t *n5_synth_copy_assign(n5_env_t *env,
+                             const n5_dispose_entry_t *entry,
+                             n5_life_mode_t mode);
+
 #endif
