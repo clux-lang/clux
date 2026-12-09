@@ -13,9 +13,9 @@ extern "C" {
    层只经 ctx 显式字段读写跨层状态）。批1 平移期保留 per-pass 过渡字段
    （pass_id/arena），T1.3 起由薄壳层逐层赋值（语义同旧 runner 栈上
    ctx），T1.5 随旧 runner 退役评估退场；跨层状态字段
-   （mount_arena/final_arena/type_results/fixpoint/dfa/install_cursor
-   等）现状仍由 sema_t 承载（pipe_ctx_t.sema 借用通道），按 tasks.md
-   依赖图在 T1.5/T2.0/T2.1/T2.5 逐项迁入，不新增发明。 */
+   （mount_arena/final_arena/type_results/fixpoint/dfa 等）现状仍由
+   sema_t 承载（pipe_ctx_t.sema 借用通道），按 tasks.md 依赖图在
+   T2.1/T2.5 逐项迁入，不新增发明；install_cursor 已于 T2.0 迁入。 */
 
 /* pass arena：单 pass 产物树的分配通道（delta-design 2.2 per-pass
    arena 链）——pass N 读 arena_{N-1}、产树写 arena_N，pass 边界销毁
@@ -60,6 +60,13 @@ typedef struct pipe_ctx_t {
   struct _clux_sema_t *sema; /* 主 sema 借用（T5）：check-1 演算载体——
                                 type_results/dfa 栈/return_type 字段
                                 与 ctx=engine 同旧管线环境。 */
+  /* —— 跨层显式字段（批2 起自 sema/局部隐式通道收拢，§2.5）—— */
+  size_t install_cursor; /* T2.0（US202612090001 §2.5/§2.7.3 风险 1）：
+                            语义期安装段跨轮续跑的源前缀游标（原 phase_a
+                            安装段局部 idx 升格）——"游标即状态"：pkg 交接
+                            后由后继层续读续跑；单次管线运行一份，pipeline
+                            入口清零。T2.1 拆 install/instantiate 两层后在
+                            fixpoint 段间接力（round=1 源前缀安装进度）。 */
 } pipe_ctx_t;
 
 /* 合成名渲染：prefix$N（'$' 中缀连接，名字合成三分法 §1.3）。N 走

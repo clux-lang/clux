@@ -3951,9 +3951,10 @@ node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
      generic-clone 顶层包块形态）。 */
   {
     vec_t *prog = node_get_children(tree_in);
-    size_t idx = 0;
-    /* ②b 泛型不动点外壳：安装段游标 idx 跨轮续跑（持久游标），每轮
-       收集→物化→拼体即再循环；收敛后折叠使用点+摘除被消费定义。 */
+    /* ②b 泛型不动点外壳：安装段游标 ctx->install_cursor 跨轮续跑
+       （T2.0 升 ctx 显式字段——持久游标，pkg 交接保留"游标即状态"
+       语义），每轮收集→物化→拼体即再循环；收敛后折叠使用点+摘除
+       被消费定义。 */
     if (pa_generic_env_init(&genv, ctx, exec1, channel) != 0) {
       clux_context_diag(
           engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
@@ -3978,10 +3979,10 @@ node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
        已在源前缀经 exec 实例化登记），再 exec 单态化体会撞自引用
        命名（struct 定义通道字段求值先于具名登记）；其内 comptime
        构件/装饰器/引用折叠由收敛后的 ③④⑤ 全树处理覆盖。 */
-      while (genv.round == 1 && idx < vec_get_size(prog)) {
-        node_t *stmt = (node_t *)vec_get(prog, idx);
+      while (genv.round == 1 && ctx->install_cursor < vec_get_size(prog)) {
+        node_t *stmt = (node_t *)vec_get(prog, ctx->install_cursor);
         if (!stmt) {
-          idx++;
+          ctx->install_cursor++;
           continue;
         }
         node_kind_t kind = node_get_kind(stmt);
@@ -3990,12 +3991,14 @@ node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
           if (phase_a_resolve_if(ctx, exec1, stmt, &arm) != 0) {
             goto fail;
           }
-          vec_erase(prog, idx); /* 先摘本节点再拼臂内容，idx 不动接续处理 */
+          vec_erase(prog, ctx->install_cursor); /* 先摘本节点再拼臂内容，
+            游标不动接续处理 */
           if (arm) {
             vec_t *arm_children = node_get_children(arm);
             size_t arm_count = vec_get_size(arm_children);
             for (size_t a = 0; a < arm_count; a++) {
-              vec_insert(prog, idx + a, vec_get(arm_children, a));
+              vec_insert(
+                  prog, ctx->install_cursor + a, vec_get(arm_children, a));
             }
             node_resize_children(arm, 0); /* 借出后脱钩，壳槽位随壳释放 */
             delete_node(&arm);
@@ -4016,15 +4019,17 @@ node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
             delete_node(&block);
             goto fail;
           }
-          vec_erase(prog, idx);
-          vec_insert(prog, idx, block);
+          vec_erase(prog, ctx->install_cursor);
+          vec_insert(prog, ctx->install_cursor, block);
           delete_node(&stmt);
-          idx++; /* 展开块为普通语句占位，队列不进入块内部 */
+          ctx->install_cursor++; /* 展开块为普通语句占位，队列不进入块
+                                    内部 */
           continue;
         }
         int is_comptime = phase_a_is_comptime_var(stmt);
         if (!is_comptime && !phase_a_is_decl_stmt(kind)) {
-          idx++; /* 普通 var/import/extern：不安装（引用即报错语义保持） */
+          ctx->install_cursor++; /* 普通 var/import/extern：不安装（引用
+                                    即报错语义保持） */
           continue;
         }
         /* comptime var 声明形态（comptime var a: T;，5.14 规则 5）：放行
@@ -4109,7 +4114,7 @@ node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
           }
           vec_push(ctx->sema->const_defs, def);
         }
-        idx++;
+        ctx->install_cursor++;
       }
       /* ②b 收集段：定义收集（幂等）→ 使用点收集（跳过泛型定义——
          体内自引用由物化克隆器消费，对齐旧管线规则）→ 物化（拼了体
