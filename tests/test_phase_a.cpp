@@ -6,14 +6,14 @@
    摘除/条件不可判真）/ comptime foreach 展开（顶层单块/嵌套兄弟
    块/元素引用折叠/tuple 校验）/ 普通 var 装饰器材质化（func 包装/
    标记透传/链式/局部/TDZ 静默消费/求值失败报错）/ verify 出口
-   契约（pass_verify(1) 无 comptime 构造残留——T1.4 起表位 1 出口
-   止步固化树，显式化契约在表位 2 typecheck 出口）。
+   契约（pass_verify 无 comptime 构造残留——T2.2 起语义期出口细则
+   挂 solidify（表位 6）出口，显式化契约在 typecheck（表位 7）出口）。
    文本→文本 golden 走 sema_golden.h（roundtrip 幂等内建）。
    T7a 起 golden 取挂载后形态（§2.8/2.11）：var TYPE 槽回填 + 无后缀
    整数补 i32 后缀 + 具名函数定义名 $f$N + callee 命中改写；期望含
    $f$N（lexer 禁 $ 首字符）的用例 roundtrip=false。T1.4 起 check-1
-   演算与挂载出列为表位 2 typecheck 层（旧 run_upto(1) 行为 = 新
-   run_upto(2)），本文件 golden/错误通道一律截断位 2。 */
+   演算与挂载出列为 typecheck 层（T2.2 起表位 7；旧 run_upto(1) 行为
+   = T2.2 起 run_upto(7)），本文件 golden/错误通道一律截断位 7。 */
 #include "sema_golden.h"
 
 #include "core/error.h"
@@ -29,7 +29,7 @@ TEST(PhaseAGoldenTest, FoldsNumericComptimeVar) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(
-      &env, "comptime var x = 1 + 2;\nvar y = x;\n", "var y: i32 = 3i32;\n", 2);
+      &env, "comptime var x = 1 + 2;\nvar y = x;\n", "var y: i32 = 3i32;\n", 7);
   golden_env_destroy(&env);
 }
 
@@ -39,7 +39,7 @@ TEST(PhaseAGoldenTest, FoldsBooleanComptimeVar) {
   golden_pass(&env,
               "comptime var b = true;\nvar z = b;\nvar w = false;\n",
               "var z: bool = true;\nvar w: bool = false;\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -49,7 +49,7 @@ TEST(PhaseAGoldenTest, FoldsStringComptimeVar) {
   golden_pass(&env,
               "comptime var s = \"hi\";\nvar t = s;\n",
               "var t: str = \"hi\";\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -60,7 +60,7 @@ TEST(PhaseAGoldenTest, FoldsFuncCallComptimeVar) {
               "func two(): i32 { return 2; }\ncomptime var v = two();\n"
               "var w = v;\n",
               "func $f$1(): i32 {\n  return 2;\n}\nvar w: i32 = 2i32;\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -72,7 +72,7 @@ TEST(PhaseAGoldenTest, FoldsChainedComptimeVars) {
   golden_pass(&env,
               "comptime var a = 2;\ncomptime var b = a * 3;\nvar c = b;\n",
               "var c: i32 = 6i32;\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -84,7 +84,7 @@ TEST(PhaseAGoldenTest, KeepsNonComptimeNames) {
               "var keep = 1;\nfunc f(p: i32): i32 { return p; }\n",
               "var keep: i32 = 1i32;\nfunc $f$1(p: i32): i32 {\n"
               "  return p;\n}\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -99,7 +99,7 @@ TEST(PhaseAErrorTest, RejectsNormalVarReference) {
   parser_t *p = create_parser(a, "e.clux", "var q = 1;\ncomptime var r = q;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   EXPECT_GE(clux_context_diag_count(env.ctx), 1u);
   string_t *diag =
@@ -124,7 +124,7 @@ TEST(PhaseAErrorTest, RejectsNonLiteralComptimeValue) {
       "struct P { x: i32 }\ncomptime var p = P { x: 1 };\nvar u = p;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -147,7 +147,7 @@ TEST(PhaseAErrorTest, RejectsAnnotationlessComptimeVarDeclaration) {
   parser_t *p = create_parser(a, "e.clux", "comptime var n;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -172,7 +172,7 @@ TEST(PhaseAErrorTest, RejectsComptimeUseBeforeDefinition) {
       "comptime var a: i32;\ncomptime var b = a;\ncomptime var a = 1;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -201,7 +201,7 @@ TEST(PhaseAErrorTest, RejectsStarSelfInitHook) {
                     "}\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -235,7 +235,7 @@ TEST(PhaseAErrorTest, RejectsValueSelfInitHook) {
                     "}\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -266,7 +266,7 @@ TEST(PhaseAErrorTest, RejectsStarSelfInitCopyHook) {
                     "}\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -303,7 +303,7 @@ TEST(PhaseAErrorTest, AllowsStarSelfAssignDisposeHooks) {
       "}\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_NE(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_NE(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
   delete_parser(&p);
   golden_env_destroy(&env);
@@ -318,7 +318,7 @@ TEST(PhaseAGoldenTest, FoldsComptimeVarDeclDefPair) {
   golden_pass(&env,
               "comptime var a: i32;\ncomptime var a = 41 + 1;\nvar u = a;\n",
               "var u: i32 = 42i32;\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -335,7 +335,7 @@ TEST(PhaseAGoldenTest, KeepsFuncAndTypeDeclDefPairs) {
               "func f(x: i32): i32;\nfunc $f$1(x: i32): i32 {\n"
               "  return x;\n}\n"
               "type T;\ntype T = i32;\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -356,7 +356,7 @@ TEST(PhaseAErrorTest, GenericForwardDeclWithoutBodyReports) {
     parser_t *p = create_parser(a, "g.clux", sources[idx]);
     node_t *ast = parser_read_program(a, p);
     ASSERT_NE(ast, nullptr);
-    EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr) << sources[idx];
+    EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr) << sources[idx];
     EXPECT_TRUE(clux_context_diag_has_error(env.ctx)) << sources[idx];
     clux_diag_t *diag = (clux_diag_t *)clux_context_get_diag(env.ctx, 0);
     ASSERT_NE(diag, nullptr);
@@ -381,7 +381,7 @@ TEST(PhaseAErrorTest, ComptimeIfConditionCannotUseArmVar) {
       a, "r1.clux", "comptime if (a > 0) {\n  comptime var a = 1;\n}\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   clux_diag_t *diag = (clux_diag_t *)clux_context_get_diag(env.ctx, 0);
   ASSERT_NE(diag, nullptr);
@@ -427,9 +427,9 @@ TEST(PhaseAProductTest, FoldedLiteralIsSyntheticAndContractClean) {
   parser_t *p = create_parser(a, "p.clux", "comptime var x = 1;\nvar y = x;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  node_t *out = pipeline_run_upto(env.sema, ast, 2);
+  node_t *out = pipeline_run_upto(env.sema, ast, 7);
   ASSERT_NE(out, nullptr);
-  EXPECT_EQ(pass_verify(2, out), PASS_VERIFY_OK);  /* 无 comptime 残留 */
+  EXPECT_EQ(pass_verify(7, out), PASS_VERIFY_OK);  /* 无 comptime 残留 */
   EXPECT_EQ(program_node_get_stmt_count(out), 1u); /* 定义已摘除 */
   node_t *lit = find_first_synthetic_literal(out);
   ASSERT_NE(lit, nullptr) << "x 折叠点应为带 synthetic 标记的字面量";
@@ -447,7 +447,7 @@ TEST(PhaseAProductTest, FoldedNumericHasTypeSuffix) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(
-      &env, "comptime var x = 1;\nvar y = x;\n", "var y: i32 = 1i32;\n", 2);
+      &env, "comptime var x = 1;\nvar y = x;\n", "var y: i32 = 1i32;\n", 7);
   golden_env_destroy(&env);
 }
 
@@ -460,7 +460,7 @@ TEST(PhaseAComptimeIfTest, SplicesTrueArmAtTopLevel) {
   golden_pass(&env,
               "comptime if (true) {\n  var a = 1;\n}\nvar b = 2;\n",
               "var a: i32 = 1i32;\nvar b: i32 = 2i32;\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -471,7 +471,7 @@ TEST(PhaseAComptimeIfTest, RemovesFalseArmWithoutElse) {
   golden_pass(&env,
               "comptime if (false) {\n  var a = 1;\n}\nvar b = 2;\n",
               "var b: i32 = 2i32;\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -483,7 +483,7 @@ TEST(PhaseAComptimeIfTest, SplicesElseArmAtTopLevel) {
       &env,
       "comptime if (false) {\n  var a = 1;\n} else {\n  var b = 2;\n}\n",
       "var b: i32 = 2i32;\n",
-      2);
+      7);
   golden_env_destroy(&env);
 }
 
@@ -495,7 +495,7 @@ TEST(PhaseAComptimeIfTest, ResolvesElseIfChain) {
               "comptime if (false) {\n  var a = 1;\n} else if (true) {\n"
               "  var b = 2;\n} else {\n  var c = 3;\n}\n",
               "var b: i32 = 2i32;\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -507,7 +507,7 @@ TEST(PhaseAComptimeIfTest, InterleavesArmDeclsAndComptimeVars) {
               "comptime if (true) {\n  func f(): i32 { return 1; }\n"
               "  comptime var v = f();\n}\nvar w = v;\n",
               "func $f$1(): i32 {\n  return 1;\n}\nvar w: i32 = 1i32;\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -520,7 +520,7 @@ TEST(PhaseAComptimeIfTest, ResolvesConditionFromComptimeVar) {
               "comptime var enable = false;\ncomptime if (enable) {\n"
               "  var a = 1;\n}\nvar b = 2;\n",
               "var b: i32 = 2i32;\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -532,7 +532,7 @@ TEST(PhaseAComptimeIfTest, KeepsArmBlockInFunctionBody) {
               "func g(): i32 {\n  comptime if (true) {\n    return 1;\n  }\n"
               "  return 2;\n}\n",
               "func $f$1(): i32 {\n  {\n    return 1;\n  }\n  return 2;\n}\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -545,7 +545,7 @@ TEST(PhaseAComptimeIfTest, RemovesNestedFalseArm) {
               "func g(): i32 {\n  comptime if (false) {\n    return 1;\n  }\n"
               "  return 2;\n}\n",
               "func $f$1(): i32 {\n  return 2;\n}\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -559,7 +559,7 @@ TEST(PhaseAComptimeIfTest, ResolvesNestedElseIfChain) {
               "  } else if (2 > 1) {\n    return 2;\n  } else {\n"
               "    return 3;\n  }\n}\n",
               "func $f$1(): i32 {\n  {\n    return 2;\n  }\n}\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -575,7 +575,7 @@ TEST(PhaseAComptimeForeachTest, WrapsTopLevelExpansionInBlock) {
               "comptime foreach (var x of <1, 2>) {\n  var y = x;\n}\n",
               "{\n  {\n    var y: i32 = 1i32;\n  }\n  {\n"
               "    var y: i32 = 2i32;\n  }\n}\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -588,7 +588,7 @@ TEST(PhaseAComptimeForeachTest, ExpandsNestedIntoSiblingBlocks) {
               "    var y = x;\n  }\n  return 3;\n}\n",
               "func $f$1(): i32 {\n  {\n    var y: i32 = 1i32;\n  }\n  {\n"
               "    var y: i32 = 2i32;\n  }\n  return 3;\n}\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -602,7 +602,7 @@ TEST(PhaseAComptimeForeachTest, FoldsComptimeVarElement) {
               "  var y = x;\n}\n",
               "{\n  {\n    var y: i32 = 1i32;\n  }\n  {\n"
               "    var y: i32 = 2i32;\n  }\n}\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -615,7 +615,7 @@ TEST(PhaseAComptimeForeachTest, RejectsNonTupleIterable) {
       a, "e.clux", "comptime foreach (var x of 1) {\n  var y = x;\n}\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -639,7 +639,7 @@ TEST(PhaseAComptimeIfTest, RejectsNonTruthyCondition) {
       create_parser(a, "e.clux", "comptime if (\"str\") {\n  var a = 1;\n}\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -669,9 +669,9 @@ TEST(PhaseAProductTest, ContractCleanAfterSweep) {
       "  }\n  comptime if (false) {\n    return 9;\n  }\n  return 3;\n}\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  node_t *out = pipeline_run_upto(env.sema, ast, 2);
+  node_t *out = pipeline_run_upto(env.sema, ast, 7);
   ASSERT_NE(out, nullptr);
-  EXPECT_EQ(pass_verify(2, out), PASS_VERIFY_OK); /* 无 comptime 残留 */
+  EXPECT_EQ(pass_verify(7, out), PASS_VERIFY_OK); /* 无 comptime 残留 */
   delete_parser(&p); /* ast 已消耗、out 归 final arena */
   golden_env_destroy(&env);
 }
@@ -687,7 +687,7 @@ TEST(PhaseADecoratorTest, RewritesValueWithFuncDecorator) {
       "func twice(n: i32): i32 { return n * 2; }\n[[twice]] var x = 21;\n",
       "func $f$1(n: i32): i32 {\n  return n * 2;\n}\n"
       "var x: i32 = $f$1(21);\n",
-      2,
+      7,
       /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -696,7 +696,7 @@ TEST(PhaseADecoratorTest, RewritesValueWithFuncDecorator) {
 TEST(PhaseADecoratorTest, PassesThroughMarkerValue) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env, "[[7]] var x = 1;\n", "var x: i32 = 1i32;\n", 2);
+  golden_pass(&env, "[[7]] var x = 1;\n", "var x: i32 = 1i32;\n", 7);
   golden_env_destroy(&env);
 }
 
@@ -711,7 +711,7 @@ TEST(PhaseADecoratorTest, ChainsDecoratorsInSourceOrder) {
               "func $f$1(n: i32): i32 {\n  return n + 1;\n}\n"
               "func $f$2(n: i32): i32 {\n  return n * 2;\n}\n"
               "var x: i32 = $f$2($f$1(1));\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -725,7 +725,7 @@ TEST(PhaseADecoratorTest, DecoratesLocalVar) {
               "func g(): i32 {\n  [[twice]] var x = 5;\n  return x;\n}\n",
               "func $f$1(n: i32): i32 {\n  return n * 2;\n}\n"
               "func $f$2(): i32 {\n  var x: i32 = $f$1(5);\n  return x;\n}\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -737,7 +737,7 @@ TEST(PhaseADecoratorTest, SkipsDecoratorOnTdzValue) {
   golden_pass(&env,
               "[[missing]] var t: i32 = undefined;\n",
               "var t: i32 = undefined;\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -749,7 +749,7 @@ TEST(PhaseADecoratorTest, RejectsUndeclaredDecorator) {
   parser_t *p = create_parser(a, "e.clux", "[[missing]] var x = 21;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -773,7 +773,7 @@ TEST(PhaseAGenericTest, MaterializesSubscriptUse) {
   golden_pass(&env,
               "struct Box[T] { value: T; }\nvar b: Box[i32];\n",
               "var b: Box$i32;\nstruct Box$i32 {\n  value: i32;\n}\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -785,7 +785,7 @@ TEST(PhaseAGenericTest, MaterializesSelfRecursiveTemplate) {
   golden_pass(&env,
               "struct Node[T] { next: *Node[T]; }\nvar n: Node[i32];\n",
               "var n: Node$i32;\nstruct Node$i32 {\n  next: *Node$i32;\n}\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -802,7 +802,7 @@ TEST(PhaseAGenericTest, InfersAndMaterializesCall) {
               "func main(): i32 { var r = id(1); return r; }\n",
               "func $f$1(): i32 {\n  var r: i32 = id$i32(1);\n  return r;\n}\n"
               "func id$i32(x: i32): i32 {\n  return x;\n}\n",
-              2,
+              7,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -817,7 +817,7 @@ TEST(PhaseAGenericTest, FoldsDefaultArgIntoSameInstance) {
               "var d: E[bool];\nvar e: E[bool, i32];\n",
               "var d: E$bool$i32;\nvar e: E$bool$i32;\n"
               "struct E$bool$i32 {\n  a: bool;\n  b: i32;\n}\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -830,7 +830,7 @@ TEST(PhaseAGenericTest, MaterializesParameterPackArgs) {
               "struct P[T, ...Ts] { v: T; }\nvar p: P[i32, bool, f64];\n",
               "var p: P$i32$bool$f64;\n"
               "struct P$i32$bool$f64 {\n  v: i32;\n}\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -844,7 +844,7 @@ TEST(PhaseAGenericTest, ConvergesNestedGenericInSecondRound) {
               "var w: Wrap[i32];\n",
               "var w: Wrap$i32;\nstruct Wrap$i32 {\n  p: Pair$i32;\n}\n"
               "struct Pair$i32 {\n  a: i32;\n}\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -855,7 +855,7 @@ TEST(PhaseAGenericTest, KeepsUnusedTemplate) {
   golden_pass(&env,
               "struct Unused[T] { v: T; }\nvar keep = 1;\n",
               "struct Unused[T] {\n  v: T;\n}\nvar keep: i32 = 1i32;\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -867,7 +867,7 @@ TEST(PhaseAGenericTest, SkipsCompositeArgUse) {
   golden_pass(&env,
               "struct Box[T] { value: T; }\nvar b: Box[*i32];\n",
               "struct Box[T] {\n  value: T;\n}\nvar b: Box[*i32];\n",
-              2);
+              7);
   golden_env_destroy(&env);
 }
 
@@ -881,9 +881,9 @@ TEST(PhaseAGenericTest, VerifyContractAfterMaterialization) {
       a, "g.clux", "struct Box[T] { value: T; }\nvar b: Box[i32];\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  node_t *out = pipeline_run_upto(env.sema, ast, 2);
+  node_t *out = pipeline_run_upto(env.sema, ast, 7);
   ASSERT_NE(out, nullptr);
-  EXPECT_EQ(pass_verify(2, out), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(7, out), PASS_VERIFY_OK);
   EXPECT_EQ(program_node_get_stmt_count(out), 2u); /* var b + 实例 */
   delete_parser(&p);
   golden_env_destroy(&env);
@@ -898,7 +898,7 @@ TEST(PhaseAGenericErrorTest, RejectsTooManyTypeArgs) {
       a, "e.clux", "struct B[T] { v: T; }\nvar q: B[i32, bool];\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -921,7 +921,7 @@ TEST(PhaseAGenericErrorTest, RejectsMissingGenericArg) {
       create_parser(a, "e.clux", "struct C[T, U] { v: T; }\nvar q: C[i32];\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -946,7 +946,7 @@ TEST(PhaseAGenericErrorTest, RejectsConflictingInference) {
                               "var r = pick(1, true);\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -971,7 +971,7 @@ TEST(PhaseACheck1Test, RejectsUndefinedNameInFuncBody) {
       create_parser(a, "e.clux", "func main(): void { var a = nope; }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -995,7 +995,7 @@ TEST(PhaseACheck1Test, RejectsCallArgumentTypeMismatch) {
       "func f(n: i32): void { }\nfunc main(): void { f(true); }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1019,7 +1019,7 @@ TEST(PhaseACheck1Test, RejectsCallArityMismatch) {
       "func f(a: i32): void { }\nfunc main(): void { f(1, 2); }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1042,7 +1042,7 @@ TEST(PhaseACheck1Test, RejectsUserCallAsModuleVarInit) {
       create_parser(a, "e.clux", "func f(): i32 { return 1; }\nvar x = f();\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1064,7 +1064,7 @@ TEST(PhaseACheck1Test, RejectsUserDollarDeclarationName) {
   parser_t *p = create_parser(a, "e.clux", "var id$x = 1;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1135,7 +1135,7 @@ TEST(PhaseAExtendsTest, MigratesFieldsInDeclarationOrder) {
               "  func $f$8(self: *B): void {\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1183,7 +1183,7 @@ TEST(PhaseAExtendsTest, MigratesMethodsIntoSubclass) {
               "  func $f$11(self: *B): void {\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1226,7 +1226,7 @@ TEST(PhaseAExtendsTest, OverridesSameNameMethod) {
               "  func $f$10(self: *B): void {\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1267,7 +1267,7 @@ TEST(PhaseAExtendsTest, ShadowsSameNameAttributeWithDifferentType) {
               "  func $f$8(self: *B): void {\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1335,7 +1335,7 @@ TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
               "  func $f$12(self: *C): void {\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1380,7 +1380,7 @@ TEST(PhaseAExtendsTest, ResolvesForwardDefinedBase) {
               "  func $f$8(self: *A): void {\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1425,7 +1425,7 @@ TEST(PhaseAExtendsErrorTest, RejectsTooDeepChain) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1449,7 +1449,7 @@ TEST(PhaseAExtendsErrorTest, RejectsDuplicateFieldName) {
       a, "e.clux", "class A { x: i32; }\nclass B extends A { x: str; }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1476,7 +1476,7 @@ TEST(PhaseAExtendsErrorTest, RejectsFieldNameClashWithAttribute) {
                               "class B extends A { var x: str = \"s\"; }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1500,7 +1500,7 @@ TEST(PhaseAExtendsErrorTest, RejectsExtendsStruct) {
       a, "e.clux", "struct S { x: i32; }\nclass B extends S { }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1522,7 +1522,7 @@ TEST(PhaseAExtendsErrorTest, RejectsUnknownBase) {
   parser_t *p = create_parser(a, "e.clux", "class B extends Missing { }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1543,7 +1543,7 @@ TEST(PhaseAExtendsErrorTest, RejectsSelfExtendCycle) {
   parser_t *p = create_parser(a, "e.clux", "class A extends A { }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1565,7 +1565,7 @@ TEST(PhaseAExtendsErrorTest, RejectsMutualExtendCycle) {
       a, "e.clux", "class A extends B { }\nclass B extends A { }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1587,7 +1587,7 @@ TEST(PhaseAExtendsErrorTest, RejectsGenericDerivedClass) {
       create_parser(a, "e.clux", "class A { }\nclass B[T] extends A { }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1610,7 +1610,7 @@ TEST(PhaseAExtendsErrorTest, RejectsGenericBaseClass) {
       create_parser(a, "e.clux", "class A[T] { }\nclass B extends A { }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1632,7 +1632,7 @@ TEST(PhaseAExtendsErrorTest, RejectsBaseWithoutBody) {
   parser_t *p = create_parser(a, "e.clux", "class B extends A { }\nclass A;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1654,7 +1654,7 @@ TEST(PhaseAExtendsErrorTest, RejectsNonSimpleNameBase) {
       a, "e.clux", "class A[T] { }\nclass B extends A[i32] { }\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 2), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 7), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -1698,7 +1698,7 @@ TEST(PhaseAHookSynthTest, SynthesizesDefaultCtorAndCopyAssign) {
               "  func $f$4(self: *C): void {\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1749,7 +1749,7 @@ TEST(PhaseAHookSynthTest, DisposesClassValueFieldsRecursively) {
               "    #dispose(self.inner);\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1778,7 +1778,7 @@ TEST(PhaseAHookSynthTest, ExplicitHookOverridesSynthesis) {
               "  func $f$4(self: *C): void {\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1811,7 +1811,7 @@ TEST(PhaseALiftTest, LiftsInnerTypeAndAttrBeforeHostClass) {
               "  func $f$4(self: *C): void {\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1849,7 +1849,7 @@ TEST(PhaseALiftTest, RewritesQualifiedReferencesInPlace) {
               "  var b: i32 = C$x;\n"
               "  var c: i32 = C$x;\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }
@@ -1876,7 +1876,7 @@ TEST(PhaseALiftTest, ManglesSecondSameNameAttrOnCollision) {
               "  func $f$4(self: *C): void {\n"
               "  }\n"
               "}\n",
-              2,
+              7,
               false);
   golden_env_destroy(&env);
 }

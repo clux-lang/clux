@@ -52,7 +52,14 @@
 #include <stdio.h>
 #include <string.h>
 
-/* 语义期 phase_a（delta-design 2.1/2.2，T2+T3 实装）：
+/* 语义期共享助手宿主（T2.2 拆层后定位）：本文件承载六线性层
+   （comptime/decorate/classext/classhook/classflat/solidify.c，按
+   delta-design §2.7 层序编排）与 install/instantiate 段层共同引用的
+   变换函数实现（phase_a_ 与 pa_ 前缀，批3 命名迁移批统一改），外加
+   fixpoint 段层本体与跨轮状态回收（pass_phase_a_abort）。层契约与
+   类型/声明见 sema_internal.h；层编排见 pipeline.c g_pipeline 表。
+   以下步骤①-⑥ 全景注释保留原 phase_a 算法语义描述（各层实现的
+   共同语义基准）。
    ① 建 exec-1 独立环境（create_clux_context + 调用执行器安装）；
    ② 按源码序遍历 PROGRAM 顶层（工作队列式）——类型/函数级声明
    （func/type/enum/union/struct/bitfield/interface）经 exec_node 安装
@@ -102,7 +109,7 @@
    与真 error 值搬运转发，参照 check_error_diag/pipeline_diag_first）。 */
 
 /* STMT_VAR 的 COMPTIME 槽非 NULL 即 comptime var（旧 sema 同判据）。 */
-static int phase_a_is_comptime_var(node_t *stmt) {
+int phase_a_is_comptime_var(node_t *stmt) {
   return stmt && node_get_kind(stmt) == CLUX_NODE_STMT_VAR &&
          stmt_var_node_get_comptime(stmt) != NULL;
 }
@@ -218,10 +225,10 @@ static int phase_a_value_truthy(clux_value_t *value) {
    （槽置 NULL，所有权移交调用方），假臂无 else 返回 *out_arm=NULL=
    整条摘除。条件求值 error / 值不可判真 → ERROR diag 中止。
    返回 0 成功 / -1 失败（diag 已报）。 */
-static int phase_a_resolve_if(pipe_ctx_t *ctx,
-                              clux_context_t *exec1,
-                              node_t *stmt,
-                              node_t **out_arm) {
+int phase_a_resolve_if(pipe_ctx_t *ctx,
+                       clux_context_t *exec1,
+                       node_t *stmt,
+                       node_t **out_arm) {
   node_t *cur = stmt;
   *out_arm = NULL;
   while (node_get_kind(cur) == CLUX_NODE_STMT_COMPTIME_IF) {
@@ -284,11 +291,11 @@ static int phase_a_is_name_form(node_t *node) {
    同旧 subst 协议），克隆体插入 siblings 的 at 起始位置（原位顶替
    foreach 语句；调用方须先摘下 foreach 本体）。
    返回 0 成功 / -1 失败（diag 已报）。 */
-static int phase_a_expand_foreach_into(pipe_ctx_t *ctx,
-                                       allocator_t *channel,
-                                       node_t *stmt,
-                                       vec_t *siblings,
-                                       size_t at) {
+int phase_a_expand_foreach_into(pipe_ctx_t *ctx,
+                                allocator_t *channel,
+                                node_t *stmt,
+                                vec_t *siblings,
+                                size_t at) {
   node_t *iterable = stmt_foreach_node_get_iterable(stmt);
   if (!iterable || node_get_kind(iterable) != CLUX_NODE_EXPR_TUPLE) {
     clux_context_diag(ctx->engine,
@@ -346,10 +353,10 @@ static int phase_a_expand_foreach_into(pipe_ctx_t *ctx,
    求值 error → ERROR diag 中止。func/type 级声明装饰器不在本通道
    （运行期 exec 安装天然应用，切换批评估收编——delta-design 2.9）。
    返回 0 成功 / -1 失败（diag 已报）。 */
-static int phase_a_decorate_var(pipe_ctx_t *ctx,
-                                clux_context_t *exec1,
-                                allocator_t *channel,
-                                node_t *var) {
+int phase_a_decorate_var(pipe_ctx_t *ctx,
+                         clux_context_t *exec1,
+                         allocator_t *channel,
+                         node_t *var) {
   size_t count = stmt_var_node_get_decorator_count(var);
   if (count == 0) {
     return 0;
@@ -417,24 +424,20 @@ static int phase_a_decorate_var(pipe_ctx_t *ctx,
   return 0;
 }
 
-/* 全树清扫（步骤④）：函数体内等嵌套位的 comptime if/foreach 处理 +
-   任意位置普通 var 装饰器材质化。顶层 comptime 已在主循环解析，本
-   通道只走嵌套位（exec-1 环境完整后统一求值，匹配旧 walk 全量收集
-   时序）。语句位 comptime if 换选中臂块/整条摘除；comptime foreach
-   逐元素 body 块原位展开（兄弟语句位逐份拼接，不包块——旧
-   sema_expand_comptime_foreach_into 同形态）。
+/* comptime 通道全树清扫（步骤④ comptime 半部，T2.2 拆自单趟 sweep）：
+   函数体内等嵌套位的 comptime if 剪枝 / comptime foreach 逐元素展开。
+   顶层 comptime 已在段层安装循环解析，本通道只走嵌套位（exec-1 环境
+   完整后统一求值，匹配旧 walk 全量收集时序）。语句位 comptime if 换
+   选中臂块/整条摘除；comptime foreach 逐元素 body 块原位展开（兄弟
+   语句位逐份拼接，不包块——旧 sema_expand_comptime_foreach_into 同
+   形态）；展开体各份占语句位，idx 不动逐份复扫。
    返回 0 成功 / -1 失败（diag 已报）。 */
-static int phase_a_sweep(pipe_ctx_t *ctx,
-                         clux_context_t *exec1,
-                         allocator_t *channel,
-                         node_t *node) {
+int phase_a_sweep_comptime(pipe_ctx_t *ctx,
+                           clux_context_t *exec1,
+                           allocator_t *channel,
+                           node_t *node) {
   if (!node) {
     return 0;
-  }
-  if (node_get_kind(node) == CLUX_NODE_STMT_VAR &&
-      !phase_a_is_comptime_var(node) &&
-      phase_a_decorate_var(ctx, exec1, channel, node) != 0) {
-    return -1;
   }
   vec_t *children = node_get_children(node);
   size_t idx = 0;
@@ -453,7 +456,7 @@ static int phase_a_sweep(pipe_ctx_t *ctx,
       if (arm) {
         node_set_child(node, idx, arm); /* 换槽建父子关系，臂块占语句位 */
         delete_node(&child);            /* 未选臂随外壳销毁 */
-        if (phase_a_sweep(ctx, exec1, channel, arm) != 0) {
+        if (phase_a_sweep_comptime(ctx, exec1, channel, arm) != 0) {
           return -1;
         }
       } else {
@@ -473,10 +476,39 @@ static int phase_a_sweep(pipe_ctx_t *ctx,
       }
       continue; /* 展开体各份占语句位，idx 不动逐份处理 */
     }
-    if (phase_a_sweep(ctx, exec1, channel, child) != 0) {
+    if (phase_a_sweep_comptime(ctx, exec1, channel, child) != 0) {
       return -1;
     }
     idx++;
+  }
+  return 0;
+}
+
+/* decorate 通道全树清扫（步骤④ 装饰器半部，T2.2 拆自单趟 sweep）：
+   任意位置普通 var 装饰器材质化（func 值→value 槽改写调用链、标记
+   值→透传、TDZ 无初值→静默消费；func/type 级声明装饰器本批不动树，
+   切换批收编）。comptime var 跳过（恒顶层，comptime 层摘除步骤已消
+   化）。与 comptime 通道作用对象不重叠：本通道只改 STMT_VAR 的
+   VALUE 槽，树结构不动。
+   返回 0 成功 / -1 失败（diag 已报）。 */
+int phase_a_sweep_decorate(pipe_ctx_t *ctx,
+                           clux_context_t *exec1,
+                           allocator_t *channel,
+                           node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_STMT_VAR &&
+      !phase_a_is_comptime_var(node) &&
+      phase_a_decorate_var(ctx, exec1, channel, node) != 0) {
+    return -1;
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    node_t *child = (node_t *)vec_get(children, idx);
+    if (phase_a_sweep_decorate(ctx, exec1, channel, child) != 0) {
+      return -1;
+    }
   }
   return 0;
 }
@@ -733,53 +765,14 @@ static node_t *phase_a_clone_pending(allocator_t *allocator,
   return out;
 }
 
-static node_t *phase_a_clone_tree(allocator_t *facade, node_t *src) {
+node_t *phase_a_clone_tree(allocator_t *facade, node_t *src) {
   return phase_a_clone_pending(facade, src, NULL, NULL);
 }
 
-/* ---- 步骤②b：泛型单态化 + 不动点循环（T4，delta-design §2.3） ---- */
-
-#define PA_MAX_INSTANCES 1024  /* 实例总数上限（防发散） */
-#define PA_INFER_MAX_PARAMS 16 /* CALL 推导类型参数上限（静态数组定长） */
-
-/* 顶层泛型定义条目：name = 声明名（比较用文本，channel 分配）。 */
-typedef struct pa_generic_def_s {
-  char *name;
-  node_t *stmt; /* 工作树借用（物化源，不持有） */
-  int consumed; /* 有实例消费（收敛后摘除）；无实例模板保留 */
-} pa_generic_def_t;
-
-/* 实例条目：name = 合成实例名（进树文本，pass arena——fold 出口借它
-   建 identifier，永不单独释放）。args 元素混合借用（树上实参 / DEFAULT
-   借用）与 owned（包 TUPLE、推导绑定叶）——owned_args 置位区分，
-   destroy 时逐个 delete。去重键 = 合成名字符串（替代旧
-   module_declare 通道）。 */
-typedef struct pa_instance_s {
-  char *name;
-  pa_generic_def_t *def;
-  vec_t *param_names; /* char*：泛型形参名（channel，无名条目 NULL） */
-  vec_t *args;        /* node_t*：对位实参（借用/owned 混合） */
-  int owned_args;     /* args 全 owned（推导首登形态），destroy 递删 */
-  node_t *owned_pack; /* 下标形态包段 TUPLE（复制新叶，destroy 时单独删） */
-  int materialized;   /* 物化体已拼接 prog 尾 */
-} pa_instance_t;
-
-/* 使用点条目（fold 按节点指针匹配）：SUBSCRIPT=整棵折叠；CALL=只换
-   callee 叶。base loc fold 时从树上现取（指针即真相）。 */
-typedef struct pa_site_s {
-  node_t *node;
-  pa_instance_t *inst;
-  int is_call;
-} pa_site_t;
-
-typedef struct pa_generic_env_s {
-  pipe_ctx_t *ctx;
-  clux_context_t *exec1;
-  allocator_t *channel; /* 比较文本/表容器通道（env 销毁统一释放） */
-  vec_t *defs;
-  vec_t *instances;
-  vec_t *sites;
-} pa_generic_env_t;
+/* ---- 步骤②b：泛型单态化 + 不动点循环（T4，delta-design §2.3） ----
+   共享类型/宏（pa_generic_def_t/pa_instance_t/pa_site_t/pa_generic_env_t、
+   PA_MAX_INSTANCES/PA_INFER_MAX_PARAMS）已升格 sema_internal.h（T2.2
+   拆层：install/instantiate 段层与 comptime 层 prologue 交叉消费）。 ---- */
 
 static char *pa_dup_text(allocator_t *channel, const char *text) {
   size_t len = strlen(text);
@@ -850,7 +843,7 @@ static node_t *pa_stmt_generics_node(node_t *stmt) {
 }
 
 /* 语句 → 声明名节点（同上五 kind）。 */
-static node_t *pa_stmt_name_node(node_t *stmt) {
+node_t *pa_stmt_name_node(node_t *stmt) {
   switch (node_get_kind(stmt)) {
   case CLUX_NODE_STMT_TYPE:
     return stmt_type_node_get_name(stmt);
@@ -1003,7 +996,7 @@ static void pa_instance_destroy(pa_generic_env_t *env, pa_instance_t *inst) {
   allocator_free(env->channel, (void **)&inst);
 }
 
-static void pa_generic_env_destroy(pa_generic_env_t *env) {
+void pa_generic_env_destroy(pa_generic_env_t *env) {
   if (!env) {
     return;
   }
@@ -1687,7 +1680,7 @@ static int pa_materialize(pa_generic_env_t *env, node_t *tree_in, int *again) {
    （loc 借 base 叶）；CALL site 只换 callee 叶（实参继续下钻）。
    收集后树无结构变动（安装游标已越过前缀、物化只尾插），节点指针
    即真相。返回 0 成功 / -1 失败（OOM diag 已报）。 */
-static int pa_fold_sites(pa_generic_env_t *env, node_t *node) {
+int pa_fold_sites(pa_generic_env_t *env, node_t *node) {
   if (!node) {
     return 0;
   }
@@ -1744,7 +1737,7 @@ static int pa_fold_sites(pa_generic_env_t *env, node_t *node) {
 /* 被消费泛型定义摘除（收敛后、克隆输出前）：有实例的消费体从 prog
    倒序摘除即删（对齐旧 emit sema_emit_generic_replaced 语义）；无
    实例模板保留（复合实参 W[*i32] 运行期实例化兜底）。 */
-static void pa_remove_consumed_defs(pa_generic_env_t *env, node_t *tree_in) {
+void pa_remove_consumed_defs(pa_generic_env_t *env, node_t *tree_in) {
   vec_t *children = node_get_children(tree_in);
   for (size_t idx = vec_get_size(children); idx-- > 0;) {
     node_t *stmt = (node_t *)vec_get(children, idx);
@@ -1800,8 +1793,7 @@ static void pa_instance_bodies_clear(clux_sema_t *sema) {
    独立持有（channel）；param_names/base/name 亦独立拷贝。inst_stmt
    留空：固化树克隆后节点指针全变，由 pass_phase_a 按声明名回填。
    必须在 fold 之前调用（借用实参此时存活）。返回 0 成功 / -1 失败。 */
-static int pa_instance_bodies_register(pipe_ctx_t *ctx,
-                                       pa_generic_env_t *genv) {
+int pa_instance_bodies_register(pipe_ctx_t *ctx, pa_generic_env_t *genv) {
   clux_sema_t *sema = ctx->sema;
   allocator_t *channel = clux_context_get_allocator(ctx->engine);
   pa_instance_bodies_clear(sema);
@@ -1882,11 +1874,11 @@ static int pa_instance_bodies_register(pipe_ctx_t *ctx,
 /* names 命中判定 + 折叠替换：identifier 命中常量表 → lookup 取值
    渲染 → node_set_child 原位替换（自动设 parent）→ 旧节点即删。
    返回 0 成功 / -1 失败（diag 已报）。 */
-static int phase_a_fold_children(pipe_ctx_t *ctx,
-                                 clux_context_t *exec1,
-                                 allocator_t *facade,
-                                 vec_t *names,
-                                 node_t *node) {
+int phase_a_fold_children(pipe_ctx_t *ctx,
+                          clux_context_t *exec1,
+                          allocator_t *facade,
+                          vec_t *names,
+                          node_t *node) {
   if (!node) {
     return 0;
   }
@@ -2251,8 +2243,9 @@ done:
 /* 步骤②c 驱动：顶层声明名表一次预收集（后定义基类天然支持；
    comptime if 拼接后的 prog 即语义顶层——嵌套 class 不在批 1
    处理面，#409 修订注记）→ 按表序逐类递归展开。 */
-static int
-phase_a_expand_extends(pipe_ctx_t *ctx, allocator_t *channel, node_t *tree_in) {
+int phase_a_expand_extends(pipe_ctx_t *ctx,
+                           allocator_t *channel,
+                           node_t *tree_in) {
   vec_t *table = create_vec(channel);
   if (!table) {
     clux_context_diag(
@@ -2577,9 +2570,9 @@ static int pa_type_is_out_ptr(node_t *ptype) {
    *T 不在本列。在 ②c extends 迁移之前的原始声明体上扫描（迁移是深
    克隆带原 loc，事后扫描继承副本会双报）。违例即报错并中断（快速
    失败，一次一条）。 */
-static int phase_a_gate_ctor_hooks(pipe_ctx_t *ctx,
-                                   allocator_t *channel,
-                                   node_t *tree_in) {
+int phase_a_gate_ctor_hooks(pipe_ctx_t *ctx,
+                            allocator_t *channel,
+                            node_t *tree_in) {
   static const char *const k_ctors[2] = {"__init__", "__init_copy__"};
   vec_t *top = node_get_children(tree_in);
   for (size_t idx = 0; idx < vec_get_size(top); idx++) {
@@ -2787,9 +2780,9 @@ static node_t *pa_hook_synth_method(pipe_ctx_t *ctx,
    class 补缺失钩子（显式覆盖，含 ②c 迁入的继承方法），合成成员追加
    BODY 尾（声明序即合成序：__init__ → __init_copy__ → __assign__ →
    __dispose__）。 */
-static int phase_a_synth_class_hooks(pipe_ctx_t *ctx,
-                                     allocator_t *channel,
-                                     node_t *tree_in) {
+int phase_a_synth_class_hooks(pipe_ctx_t *ctx,
+                              allocator_t *channel,
+                              node_t *tree_in) {
   vec_t *table = create_vec(channel);
   if (!table) {
     clux_context_diag(
@@ -3601,9 +3594,9 @@ static int pa_lift_stmt(pa_lift_env_t *env, vec_t *members, node_t *stmt) {
    平铺（类表倒 top_idx 序：成员倒 idx 摘壳不 delete（arena 通道同
    N4 协议），正序前插宿主 class 语句位之前——check-1 模块级 declare-
    before-use 要求产品在类字段引用前就位）。 */
-static int phase_a_lift_class_members(pipe_ctx_t *ctx,
-                                      allocator_t *channel,
-                                      node_t *tree_in) {
+int phase_a_lift_class_members(pipe_ctx_t *ctx,
+                               allocator_t *channel,
+                               node_t *tree_in) {
   pa_lift_env_t env;
   env.ctx = ctx;
   env.channel = channel;
@@ -4237,167 +4230,9 @@ void pass_phase_a_abort(pipe_ctx_t *ctx) {
   }
 }
 
-/* 残段（旧 phase_a 收敛后三步 + ②b-门禁..⑥）：fixpoint 段收敛出段后
-   经 shell_phase_a 照常驱动（REBUILD 壳：pass_id/synth_seq/arena 逐层
-   赋值，产物止步固化树）；跨轮状态自 ctx 绑定。 */
-node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
-  if (!ctx || !tree_in) {
-    if (tree_in) {
-      delete_node(&tree_in); /* 消耗输入树契约：失败路径同样销毁 */
-    }
-    return NULL;
-  }
-  clux_context_t *engine = ctx->engine;
-  allocator_t *channel = clux_context_get_allocator(engine);
-  clux_context_t *exec1 = ctx->exec1;
-  vec_t *names = ctx->comptime_names;
-  pa_generic_env_t *genv = (pa_generic_env_t *)ctx->fixpoint;
-  node_t *out = NULL;
-  /* 段收敛即达：旧轮循环收敛后三步 + 物化环境销毁同序迁入——实例约束
-     登记在 fold 前（T12 修④，借用实参此时存活）；sites 指针即真相
-     （收集后至折叠前树无结构变动）；被消费泛型定义摘除（无实例模板
-     保留供运行期兜底）。 */
-  if (pa_instance_bodies_register(ctx, genv) != 0) {
-    goto fail;
-  }
-  if (pa_fold_sites(genv, tree_in) != 0) {
-    goto fail;
-  }
-  pa_remove_consumed_defs(genv, tree_in);
-  pa_generic_env_destroy(genv);
-  allocator_free(channel, (void **)&genv);
-  ctx->fixpoint = NULL;
-
-  /* ②b-门禁 构造钩子 self 强制 out *T（批D 裁决 2026-12-09)：先于
-     ②c 迁移——extends 克隆副本带原 loc，事后扫描会双报。 */
-  if (phase_a_gate_ctor_hooks(ctx, channel, tree_in) != 0) {
-    goto fail;
-  }
-  /* ②c extends 成员迁移展开（#409）：语义期工作树原地改写——
-     泛型收敛后（实例体不参与继承），克隆/清扫/检查全在其后。
-     ②d class 四钩子默认合成（#410）：紧随其后——迁入的继承方法
-     按显式覆盖合成，固化树克隆（⑥）自动带入。 */
-  if (phase_a_expand_extends(ctx, channel, tree_in) != 0) {
-    goto fail;
-  }
-  if (phase_a_synth_class_hooks(ctx, channel, tree_in) != 0) {
-    goto fail;
-  }
-
-  /* ②e class 内部类型/属性平铺（#421q 退化第一步）：STMT_TYPE/STMT_VAR
-     解壳平铺为模块级声明（合成名 C$T/C$x，前插宿主 class 语句保
-     declare-before-use），引用改写（类型位置裸名 + C.T/C::T/C.x/C::x
-     限定形态）树上就地。泛型类留后续批次（对齐 ②d）。 */
-  if (phase_a_lift_class_members(ctx, channel, tree_in) != 0) {
-    goto fail;
-  }
-
-  /* ③ comptime var 定义摘除：倒序 vec_erase（迭代器安全），语句
-     整树即删。 */
-  {
-    vec_t *children = node_get_children(tree_in);
-    for (size_t idx = vec_get_size(children); idx-- > 0;) {
-      node_t *stmt = (node_t *)vec_get(children, idx);
-      if (phase_a_is_comptime_var(stmt)) {
-        node_t *removed = (node_t *)vec_erase(children, idx);
-        delete_node(&removed);
-      }
-    }
-  }
-
-  /* ④ 全树清扫（exec-1 环境已完整）：嵌套位 comptime if 统一剪枝
-     （匹配旧 walk 全量收集时序）/ 嵌套 comptime foreach 逐元素 body
-     块兄弟位展开（不包块，沿旧 expand_into 形态）/ 任意位置普通 var
-     装饰器材质化（func 值改写调用链，标记值透传，TDZ 静默消费）。 */
-  if (phase_a_sweep(ctx, exec1, channel, tree_in) != 0) {
-    goto fail;
-  }
-
-  /* ⑤ 全树按名折叠：命中常量表的引用点替换为字面量（arena 终态
-     节点，delete 工作树时 free 为 no-op，归 arena destroy 批量释放）。 */
-  {
-    allocator_t *facade = pass_arena_facade(ctx->arena);
-    if (!facade) {
-      clux_context_diag(
-          engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
-      goto fail;
-    }
-    if (phase_a_fold_children(ctx, exec1, facade, names, tree_in) != 0) {
-      goto fail;
-    }
-    /* ⑥ 纯深克隆产固化树（零变换，经门面全部落进本 pass arena）。 */
-    out = phase_a_clone_tree(facade, tree_in);
-    if (!out) {
-      clux_context_diag(
-          engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
-      goto fail;
-    }
-    /* 实例体固化树指针回填（T12 修④）：克隆改变节点指针，物化体在固化
-       树中的新指针按声明名匹配（拼名含 '$'，用户声明不可能撞名）；
-       匹配失败保持 NULL（约束判定按防御态跳过）。 */
-    {
-      size_t top_count = program_node_get_stmt_count(out);
-      for (size_t b = 0; b < vec_get_size(ctx->sema->instance_bodies); b++) {
-        sema_instance_body_t *body =
-            (sema_instance_body_t *)vec_get(ctx->sema->instance_bodies, b);
-        body->inst_stmt = NULL;
-        for (size_t t = 0; t < top_count && !body->inst_stmt; t++) {
-          node_t *stmt = program_node_get_stmt(out, t);
-          node_t *name_node = stmt ? pa_stmt_name_node(stmt) : NULL;
-          if (!name_node) {
-            continue;
-          }
-          char *text = location_get(node_get_location(name_node), channel);
-          if (text && body->name && strcmp(text, body->name) == 0) {
-            body->inst_stmt = stmt;
-          }
-          if (text) {
-            allocator_free(channel, (void **)&text);
-          }
-        }
-      }
-    }
-  }
-
-  /* T1.4（US202612090001 §2.9）：⑦ check-1 演算与 ⑧ T7a 收尾挂载从
-     本 pass 出列为管线第 2 表位 typecheck 层（pass_typecheck，
-     check1.c）——调用点位等价平移（固化树产出之后、mount 挂载之前，
-     下游 N1 仍见 mount 后树），执行序与旧直调逐字同序。本 pass 至此
-     以固化树产物（⑥）收尾。 */
-
-  /* 收尾：工作树销毁 + 名表/exec-1 释放。arena 替换节点（字面量）
-     free 走门面 no-op 无泄漏，其内存归 arena destroy。T2.1 起三项
-     跨轮状态由 install 层经 ctx 交付，此处消费后摘空（abort 单点
-     幂等，防管线失败分支双重释放）。 */
-  delete_node(&tree_in);
-  for (size_t idx = 0; idx < vec_get_size(names); idx++) {
-    char *name = (char *)vec_get(names, idx);
-    allocator_free(channel, (void **)&name);
-  }
-  delete_vec(&names);
-  ctx->comptime_names = NULL;
-  delete_clux_context(&exec1);
-  ctx->exec1 = NULL;
-  return out;
-
-fail:
-  if (genv) {
-    pa_generic_env_destroy(genv);
-    allocator_free(channel, (void **)&genv);
-    ctx->fixpoint = NULL;
-  }
-  if (tree_in) {
-    delete_node(&tree_in);
-  }
-  if (names) {
-    for (size_t idx = 0; idx < vec_get_size(names); idx++) {
-      char *name = (char *)vec_get(names, idx);
-      allocator_free(channel, (void **)&name);
-    }
-    delete_vec(&names);
-    ctx->comptime_names = NULL;
-  }
-  delete_clux_context(&exec1);
-  ctx->exec1 = NULL;
-  return NULL;
-}
+/* 残段 pass_phase_a 已按 T2.2 拆为六个线性层文件（comptime/decorate/
+   classext/classhook/classflat/solidify.c），本文件降格为语义期共享
+   助手宿主：上述各层引用的变换函数实现留此，段层（install/
+   instantiate）与跨轮状态回收（pass_phase_a_abort）同驻。旧单趟
+   sweep 已拆为 comptime/decorate 两通道 walk（phase_a_sweep_comptime/
+   phase_a_sweep_decorate，声明见 sema_internal.h）。 */

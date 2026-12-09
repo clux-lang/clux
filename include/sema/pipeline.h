@@ -16,11 +16,13 @@ extern "C" {
    走 pipeline_output 独立入口。检查期后接 OUT/#out 标注擦除趟
    （US202612080001 E-0）：out 修饰与 #out 仅检查期存活，擦除后产物
    与无标注版本同构。
-   T1.4（US202612090001 §2.9）起表位 9 条目：1 phase_a（语义期，
-   产物止步固化树）、2 typecheck（check-1 演算 + T7a 挂载，
-   pass_typecheck）、3..7 N1..N5、8 phase_c、9 erase_out；层名暂用
-   旧名（批3 命名迁移）。verify 契约表（pass_verify）随表位平移为
-   10 行（含输出期）。
+   T2.2（US202612090001 delta-design §2.7.1 层表）起表位 14 条目：
+   1..5 comptime/decorate/classext/classhook/classflat（语义期五
+   原位层——旧残段 phase_a 按设计层序拆出，实现散在 semantic.c）
+   6 solidify（语义期收尾重建层，产物止步 ⑥ 固化树）、7 typecheck
+   （check-1 演算 + T7a 挂载，pass_typecheck，T1.4 出列）、8..12
+   N1..N5、13 phase_c、14 erase_out（批3 命名迁移）。verify 契约表
+   （pass_verify）随表位平移为 15 行（含输出期）。
 
    T1.3 起内部重接线为洋葱管线（US202612090001 delta-design §2.9）：
    诸 pass 经薄壳层装进 onion（安装序 = 表序，onion_install/
@@ -74,7 +76,19 @@ const char *pipeline_pass_name(int pass_id); /* 未知 id 返回 NULL */
 /* 各段入口：逐批实装（各段语义锚见 delta-design 2.2-2.10 与
    delta-spec 6.7 契约表），未实装段落 identity 移交（不产树、不消耗
    arena），实装后产树分配进 ctx->arena（经 pass_arena_facade）。 */
-node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in);
+/* T2.2（US202612090001 delta-design §2.7.1 层表位 1..6）：旧残段
+   phase_a 按设计层序拆出的语义期六线性层（实现散在 semantic.c 共享
+   助手 + 六层文件薄编排）。1..5 原位层 PASS_IN_PLACE（out ==
+   tree_in，新分配走 engine channel）；6 solidify 重建层 PASS_REBUILD
+   （fold/clone 经 work arena 门面产固化树，输入树层内自毁）。三层重
+   排点的等价性论证见各层文件头注记；消耗输入树契约同上（失败路径
+   同样销毁）。 */
+node_t *pass_comptime(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_decorate(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_classext(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_classhook(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_classflat(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_solidify(pipe_ctx_t *ctx, node_t *tree_in);
 /* T2.1（§2.4/§2.7.1）：semantic 组 fixpoint 段层（实现散在
    phase_a.c，装配点在 pipeline.c）。install = 旧安装段（声明入
    exec-1 + comptime var 求值，fixpoint_round==1 首轮门控，游标

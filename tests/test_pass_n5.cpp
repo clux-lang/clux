@@ -13,9 +13,10 @@
      ?→$x3f）+ 追加序；
    - 幂等复跑回归（匿名构造零收集 + 合成 struct 顶级去重）；
    - verify 出口契约：EXPR_CONSTRUCT TYPE 槽 NULL 即违约。
-   文本→文本 golden 走 sema_golden.h（last_pass_id=7：phase_a + N1 +
-   N2 + N3 + N4 + N5）。roundtrip=false：$ 合成名 lexer 禁首字符
-   （§1.3 三分法）。dispose/lift/unwind 展开收口归 T10b。 */
+   文本→文本 golden 走 sema_golden.h（last_pass_id=12：语义期 +
+   typecheck + N1 + N2 + N3 + N4 + N5）。roundtrip=false：$ 合成名
+   lexer 禁首字符（§1.3 三分法）。dispose/lift/unwind 展开收口归
+   T10b。 */
 #include "sema_golden.h"
 
 #include "core/location.h"
@@ -45,7 +46,7 @@ TEST(PassN5GoldenTest, AnonymousConstructNamedAndStructAppended) {
               "  a: i32;\n"
               "  b: bool;\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -106,7 +107,7 @@ TEST(PassN5GoldenTest, DisposeDesugarThreeForms) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$3(self);\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -162,7 +163,7 @@ TEST(PassN5GoldenTest, DeferDisposeLifoInterleave) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$2(self);\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -241,7 +242,7 @@ TEST(PassN5GoldenTest, ContainerDisposeRecursiveExpansion) {
               "    $dispose$Res(self.*[i - 1].&);\n"
               "  }\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -267,7 +268,7 @@ TEST(PassN5IdempotentTest, RerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -280,7 +281,7 @@ TEST(PassN5VerifyTest, RejectsAnonymousConstructResidue) {
   node_t *root = create_node(a, CLUX_NODE_PROGRAM);
   node_t *anon = create_node(a, CLUX_NODE_EXPR_CONSTRUCT);
   node_add_child(root, anon);
-  EXPECT_EQ(pass_verify(7, root), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(12, root), PASS_VERIFY_CONTRACT);
   delete_node(&root);
   /* 干净构造（TYPE 槽已具名）与空树通过。 */
   node_t *clean = create_node(a, CLUX_NODE_PROGRAM);
@@ -288,10 +289,10 @@ TEST(PassN5VerifyTest, RejectsAnonymousConstructResidue) {
   node_t *type = create_node(a, CLUX_NODE_SYMBOL);
   node_add_child(constr, type); /* TYPE 槽（下标 0）非 NULL */
   node_add_child(clean, constr);
-  EXPECT_EQ(pass_verify(7, clean), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(12, clean), PASS_VERIFY_OK);
   delete_node(&clean);
   node_t *empty = create_node(a, CLUX_NODE_PROGRAM);
-  EXPECT_EQ(pass_verify(7, empty), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(12, empty), PASS_VERIFY_OK);
   delete_node(&empty);
   delete_allocator(&a);
 }
@@ -322,18 +323,18 @@ TEST(PassN5VerifyTest, RejectsDisposeBuiltinResidue) {
   /* #dispose(x) 残留（名字区间 "dispose" + 恰 1 实参）→ 违约。 */
   node_t *root = create_node(a, CLUX_NODE_PROGRAM);
   node_add_child(root, n5v_builtin(a, "dispose", 7, 1));
-  EXPECT_EQ(pass_verify(7, root), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(12, root), PASS_VERIFY_CONTRACT);
   delete_node(&root);
   /* 负例：名字非 dispose（长度不符）→ 放行。 */
   node_t *other = create_node(a, CLUX_NODE_PROGRAM);
   node_add_child(other, n5v_builtin(a, "take", 4, 1));
-  EXPECT_EQ(pass_verify(7, other), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(12, other), PASS_VERIFY_OK);
   delete_node(&other);
   /* 负例：dispose 名字但 2 实参（谓词镜像 n5_is_dispose_builtin）
    * → 放行。 */
   node_t *two = create_node(a, CLUX_NODE_PROGRAM);
   node_add_child(two, n5v_builtin(a, "#dispose", 7, 2));
-  EXPECT_EQ(pass_verify(7, two), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(12, two), PASS_VERIFY_OK);
   delete_node(&two);
   delete_allocator(&a);
 }
@@ -355,9 +356,9 @@ TEST(PassN5VerifyTest, DisposeSourceVerifiesClean) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
-  node_t *out = pipeline_run_upto(env.sema, ast, 7);
+  node_t *out = pipeline_run_upto(env.sema, ast, 12);
   ASSERT_NE(out, nullptr) << "pipeline must succeed on #dispose source";
-  EXPECT_EQ(pass_verify(7, out), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(12, out), PASS_VERIFY_OK);
   delete_parser(&p); /* ast 已被链消耗、out 归 final arena，均不释放 */
   golden_env_destroy(&env);
 }
@@ -417,7 +418,7 @@ TEST(PassN5GoldenTest, LiftStatementSlotCaptureAndSkipTop) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$3(self);\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -485,7 +486,7 @@ TEST(PassN5GoldenTest, ReturnRetMaterialization) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$3(self);\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -565,7 +566,7 @@ TEST(PassN5GoldenTest, WhileCondLowering) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$4(self);\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -654,7 +655,7 @@ TEST(PassN5GoldenTest, DoWhileContinueGate) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$4(self);\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -734,7 +735,7 @@ TEST(PassN5GoldenTest, ForCondLowering) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$4(self);\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -796,7 +797,7 @@ TEST(PassN5GoldenTest, LazyParentNoCapture) {
               "func $f$7(self: *Res, o: *Res): void {\n"
               "  self.v = o.v;\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -851,7 +852,7 @@ TEST(PassN5GoldenTest, DisposeNonLeafCallArg) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$3(self);\n"
               "}\n",
-              7,
+              12,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -951,7 +952,7 @@ TEST(PassN5IdempotentTest, RerunLiftStable) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -1005,7 +1006,7 @@ TEST(PassN5GoldenTest, LifecycleInitAndCopyDesugar) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1058,7 +1059,7 @@ TEST(PassN5GoldenTest, LifecyclePassthroughWithoutHook) {
                        "func $dispose$Plain(self: *Plain): void {\n"
                        "  $f$5(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1104,7 +1105,7 @@ TEST(PassN5IdempotentTest, LifecycleDesugarRerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -1168,7 +1169,7 @@ TEST(PassN5GoldenTest, LifecycleArgPassingDesugar) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$5(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1222,7 +1223,7 @@ TEST(PassN5GoldenTest, LifecycleReturnDesugar) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1242,7 +1243,7 @@ TEST(PassN5GoldenTest, LifecycleReturnPassthrough) {
                        "  var m: i32 = n;\n"
                        "  return m;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1294,7 +1295,7 @@ TEST(PassN5IdempotentTest, LifecycleReturnRerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -1364,7 +1365,7 @@ TEST(PassN5GoldenTest, LifecycleFieldDesugar) {
                        "func $dispose$Outer(self: *Outer): void {\n"
                        "  $dispose$Res(self.r.&);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1426,7 +1427,7 @@ TEST(PassN5GoldenTest, LifecycleFieldPassthrough) {
       "func $dispose$Plain(self: *Plain): void {\n"
       "  $f$5(self);\n"
       "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1491,7 +1492,7 @@ TEST(PassN5IdempotentTest, LifecycleFieldRerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -1553,7 +1554,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitVarDesugar) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1610,7 +1611,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitArgDesugar) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$5(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1654,7 +1655,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitReturnDesugar) {
                        "func $f$5(self: *Res, o: *Res): void {\n"
                        "  self.v = o.v;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1687,7 +1688,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitFieldRejected) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  node_t *out = pipeline_run_upto(env.sema, ast, 7);
+  node_t *out = pipeline_run_upto(env.sema, ast, 12);
   EXPECT_EQ(out, nullptr) << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
   string_t *diag =
@@ -1749,7 +1750,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitCopyPriority) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1785,7 +1786,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitConservativeHookShapes) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  node_t *out = pipeline_run_upto(env.sema, ast, 7);
+  node_t *out = pipeline_run_upto(env.sema, ast, 12);
   EXPECT_EQ(out, nullptr) << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
   string_t *diag =
@@ -1824,7 +1825,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitConservativeSourceForms) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  node_t *out = pipeline_run_upto(env.sema, ast, 7);
+  node_t *out = pipeline_run_upto(env.sema, ast, 12);
   EXPECT_EQ(out, nullptr) << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
   string_t *diag =
@@ -1882,7 +1883,7 @@ TEST(PassN5IdempotentTest, LifecycleImplicitInitRerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -1910,7 +1911,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitLiteralSourceNotNameLeaf) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  node_t *out = pipeline_run_upto(env.sema, ast, 7);
+  node_t *out = pipeline_run_upto(env.sema, ast, 12);
   EXPECT_EQ(out, nullptr)
       << "literal source must not silently pass check-1 (check subset of N5)";
   ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
@@ -1981,7 +1982,7 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm3Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2027,7 +2028,7 @@ TEST(PassN5GoldenTest, LifecycleConstructRetForm3Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2090,7 +2091,7 @@ TEST(PassN5GoldenTest, LifecycleConstructFieldForm3Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2124,7 +2125,7 @@ TEST(PassN5GoldenTest, LifecycleConstructForm4VarRejected) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  node_t *out = pipeline_run_upto(env.sema, ast, 7);
+  node_t *out = pipeline_run_upto(env.sema, ast, 12);
   EXPECT_EQ(out, nullptr) << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
   string_t *diag =
@@ -2201,7 +2202,7 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm4Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2257,7 +2258,7 @@ TEST(PassN5GoldenTest, LifecycleConstructRetForm4Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2327,7 +2328,7 @@ TEST(PassN5GoldenTest, LifecycleConstructFieldForm4Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2387,7 +2388,7 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm3SingleDesugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2466,7 +2467,7 @@ TEST(PassN5GoldenTest, LifecycleNestedArgForm3Desugar) {
       "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2549,7 +2550,7 @@ TEST(PassN5GoldenTest, LifecycleNestedArgThreeLevelsForm3Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2621,7 +2622,7 @@ TEST(PassN5GoldenTest, LifecycleNestedArgMixedDirectForm3Desugar) {
       "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2688,7 +2689,7 @@ TEST(PassN5GoldenTest, LifecycleNestedVarForm3Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2764,7 +2765,7 @@ TEST(PassN5GoldenTest, SynthCopyAssignNonTrivialStruct) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2796,7 +2797,7 @@ TEST(PassN5GoldenTest, SynthCopyAssignTrivialStructUntouched) {
                        "  x = b;\n"
                        "  return;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -2863,7 +2864,7 @@ TEST(PassN5GoldenTest, SynthAssignRewriteNegativeForms) {
                        "  $f$2(self.c.&, o.c.&);\n"
                        "  self.n = o.n;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -2942,7 +2943,7 @@ TEST(PassN5GoldenTest, SynthAssignCrossTypeDuckNonTrivial) {
                        "  $f$3(self.c.&, o.c.&);\n"
                        "  self.n = o.n;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -2982,7 +2983,7 @@ TEST(PassN5GoldenTest, SynthAssignCrossTypeDuckTrivialUntouched) {
                        "  x = b;\n"
                        "  return;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -3046,7 +3047,7 @@ TEST(PassN5GoldenTest, ConstructAnonNonTrivialPerFieldSmoke) {
                        "func $dispose$C(self: *C): void {\n"
                        "  $f$5(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -3074,7 +3075,7 @@ TEST(PassN5GoldenTest, ConstructNamedNonTrivialPerFieldRejected) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  node_t *out = pipeline_run_upto(env.sema, ast, 7);
+  node_t *out = pipeline_run_upto(env.sema, ast, 12);
   EXPECT_EQ(out, nullptr) << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
   string_t *diag =
@@ -3117,7 +3118,7 @@ TEST(PassN5GoldenTest, ConstructAnonTrivialPositionalSmoke) {
                        "  y.q = 2;\n"
                        "  return;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -3180,7 +3181,7 @@ TEST(PassN5IdempotentTest, ConstructAnonPerFieldRerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -3213,7 +3214,7 @@ TEST(PassN5GoldenTest, ConstructAnonFieldCountMismatch) {
                        "}\n"
                        "struct nonamed$1 {\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -3247,7 +3248,7 @@ TEST(PassN5GoldenTest, ConstructAnonNestedAnonFieldNotDegraded) {
                        "}\n"
                        "struct nonamed$2 {\n"
                        "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -3329,7 +3330,7 @@ TEST(PassN5GoldenTest, SynthCopyAssignNestedStructRecursion) {
       "func $assign$Inner(self: *Inner, o: *Inner): void {\n"
       "  $f$4(self.c.&, o.c.&);\n"
       "}\n";
-  golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -3390,7 +3391,7 @@ TEST(PassN5GoldenTest, LifecycleNestedRetForm3Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 7, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }

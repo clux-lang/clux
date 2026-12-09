@@ -14,9 +14,9 @@
      T11 输出期；
    - 幂等回归：同 env 两次 run 同 expect；
    - verify 出口契约：STRUCT_MEMBERS 直接子级残留 STMT_FUNC 即违约。
-   文本→文本 golden 走 sema_golden.h（last_pass_id=6：phase_a + N1 +
-   N2 + N3 + N4）。roundtrip=false：$ 合成名 lexer 禁首字符（§1.3 三分
-   法），$f$N/$closure$N 产物永不再解析。 */
+   文本→文本 golden 走 sema_golden.h（last_pass_id=11：语义期 +
+   typecheck + N1 + N2 + N3 + N4）。roundtrip=false：$ 合成名 lexer
+   禁首字符（§1.3 三分法），$f$N/$closure$N 产物永不再解析。 */
 #include "sema_golden.h"
 
 #include "core/location.h"
@@ -100,7 +100,7 @@ TEST(PassN4GoldenTest, ValueReceiverCallFixedAndMethodsLifted) {
               "}\n"
               "func $f$11(self: *T): void {\n"
               "}\n",
-              6,
+              11,
               /*roundtrip=*/false);
   /* 固化+定夺证据：跨 struct 同名方法 m 经结构化键 "S.m"/"T.m" 各自
      独立取号；树上 id 叶零改写，消歧证据在不动点条目 key/display。
@@ -161,7 +161,7 @@ TEST(PassN4GoldenTest, PointerReceiverPassesRaw) {
               "}\n"
               "func $f$6(self: *S): void {\n"
               "}\n",
-              6,
+              11,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -207,7 +207,7 @@ TEST(PassN4GoldenTest, MethodWithExtraArgsKeepsArgOrder) {
               "}\n"
               "func $f$6(self: *S): void {\n"
               "}\n",
-              6,
+              11,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -239,7 +239,7 @@ TEST(PassN4GoldenTest, BodylessMethodShellLifts) {
               "}\n"
               "func $f$4(self: *S): void {\n"
               "}\n",
-              6,
+              11,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -288,7 +288,7 @@ TEST(PassN4IdempotentTest, RerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 6, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 11, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -309,7 +309,7 @@ TEST(PassN4VerifyTest, RejectsStructMethodResidue) {
   struct_decl_node_set_body(decl, members);
   stmt_struct_node_set_struct_decl(stmt, decl);
   node_add_child(root, stmt);
-  EXPECT_EQ(pass_verify(6, root), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(11, root), PASS_VERIFY_CONTRACT);
   delete_node(&root);
   /* 干净 struct（无方法）与空树通过。 */
   node_t *clean = create_node(a, CLUX_NODE_PROGRAM);
@@ -319,10 +319,10 @@ TEST(PassN4VerifyTest, RejectsStructMethodResidue) {
   struct_decl_node_set_body(clean_decl, clean_members);
   stmt_struct_node_set_struct_decl(clean_stmt, clean_decl);
   node_add_child(clean, clean_stmt);
-  EXPECT_EQ(pass_verify(6, clean), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(11, clean), PASS_VERIFY_OK);
   delete_node(&clean);
   node_t *empty = create_node(a, CLUX_NODE_PROGRAM);
-  EXPECT_EQ(pass_verify(6, empty), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(11, empty), PASS_VERIFY_OK);
   delete_node(&empty);
   delete_allocator(&a);
 }

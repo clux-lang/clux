@@ -1,6 +1,7 @@
 /* 检查期 phase_c 专属单测（US202611280001 T11，delta-design 2.1/2.10 +
    delta-spec 5.10/5.13/6.7 表行 7）。覆盖：
-   - 零变换契约：pass 7 输出与 pass 6 逐字一致（检查期只检不改），
+   - 零变换契约：phase_c（T2.2 起表位 13）输出与 N5 出口逐字一致
+     （检查期只检不改），
      含 defer 脱糖形态进检零特判（树上无 STMT_DEFER 残留）；
    - break/continue 位置检查（帧内 loop_depth 深度）；
    - DFA：直线 use before assignment、if 两臂合流（两臂都赋才算赋，
@@ -44,7 +45,7 @@ pc_run_unparse(golden_env_t *env, const char *src, int last_pass_id) {
 
 /* 干净路径：管线跑通、零诊断、产物文本可产出。 */
 static void pc_expect_clean(golden_env_t *env, const char *src) {
-  string_t *text = pc_run_unparse(env, src, 8);
+  string_t *text = pc_run_unparse(env, src, 13);
   EXPECT_NE(text, nullptr) << "src=" << src;
   EXPECT_FALSE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
   if (text) {
@@ -64,7 +65,7 @@ static void pc_expect_diag(golden_env_t *env,
   node_t *ast = parser_read_program(env->a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  EXPECT_EQ(pipeline_run_upto(env->sema, ast, 8), nullptr) << "src=" << src;
+  EXPECT_EQ(pipeline_run_upto(env->sema, ast, 13), nullptr) << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
   EXPECT_EQ(clux_context_diag_count(env->ctx), phase_c_count) << "src=" << src;
   for (size_t s = 0; s < sub_count; s++) {
@@ -84,18 +85,18 @@ static void pc_expect_diag(golden_env_t *env,
 
 /* ---- 零变换契约 ---- */
 
-/* pass 7 输出与 pass 6 逐字一致：检查期只检不改（identity 移交，
-   verify 树契约同 N5 出口）。 */
+/* phase_c（表位 13）输出与 N5 出口（表位 12）逐字一致：检查期只检
+   不改（identity 移交，verify 树契约同 N5 出口）。 */
 TEST(PhaseCGoldenTest, CheckPassLeavesTreeUnchanged) {
   const char *src = "var x = 1;\nfunc f(): void { return; }\n";
   golden_env_t n5_env;
   golden_env_create(&n5_env);
-  string_t *n5_text = pc_run_unparse(&n5_env, src, 7);
+  string_t *n5_text = pc_run_unparse(&n5_env, src, 12);
   ASSERT_NE(n5_text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(n5_env.ctx));
   golden_env_t c_env;
   golden_env_create(&c_env);
-  string_t *c_text = pc_run_unparse(&c_env, src, 8);
+  string_t *c_text = pc_run_unparse(&c_env, src, 13);
   ASSERT_NE(c_text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(c_env.ctx));
   if (n5_text && c_text) {
@@ -108,12 +109,12 @@ TEST(PhaseCGoldenTest, CheckPassLeavesTreeUnchanged) {
   golden_env_destroy(&n5_env);
 }
 
-/* 全链 golden（pass 1..7）：最简模块 var 经显式化 + 检查期放行，
+/* 全链 golden（pass 1..12）：最简模块 var 经显式化 + 检查期放行，
    精确文本 + roundtrip（无 $ 合成名，可再解析）。 */
 TEST(PhaseCGoldenTest, ModuleVarExplicitFormSurvivesCheck) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", 7);
+  golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", 12);
   golden_env_destroy(&env);
 }
 
@@ -128,7 +129,7 @@ TEST(PhaseCGoldenTest, DeferredSugarCheckedWithoutSpecialCase) {
                                   "  var x = 2;\n"
                                   "  return;\n"
                                   "}\n",
-                                  8);
+                                  13);
   ASSERT_NE(text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
   if (text) {
@@ -237,7 +238,7 @@ TEST(PhaseCDiagTest, IfBothArmsAssignedMergesClean) {
 /* 匿名构造源 var 定义后消费为干净路径（#444 批次0）：DFA 已赋登记是
    形态级（有初值且非 undefined 即已赋）——匿名构造源 check 演算按设计
    降级返回 NULL（TYPE 槽 NULL），以演算值判已赋会让消费误报 use
-   before assignment。pass 7 端到端钉死 check-1（pass 1）半边。 */
+   before assignment。pass 13 端到端钉死 check-1（T2.2 起表位 7）半边。 */
 TEST(PhaseCDiagTest, AnonConstructSourceVarConsumeIsClean) {
   golden_env_t env;
   golden_env_create(&env);
@@ -323,7 +324,7 @@ TEST(PhaseCClassMethodTest, TwoClassesSameNameMethodsAndHooksAreClean) {
                                   "class B {\n"
                                   "  func m(self: *B): i32 { return 2; }\n"
                                   "}\n",
-                                  8);
+                                  13);
   EXPECT_NE(text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
   if (text) {

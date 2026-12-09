@@ -514,11 +514,11 @@ static int verify_n5_exit(node_t *tree) {
 }
 
 /* T1.4（US202612090001 §2.9）：check-1 演算与 T7a 挂载从 phase_a 内部
-   出列为管线第 2 表位 typecheck 层后，phase_a 出口止步 ⑥ 固化树——
+   出列为 typecheck 层（T2.2 起表位 7）后，solidify 出口止步 ⑥ 固化树——
    var 显式化（TYPE 槽回填）经 mount 读 check-1 的 type_results 完成，
    故在 ⑥ 固化树产物上 scan_var_unexplicit 必违约。本谓词即固化树出
    口版（原 verify_phase_a_exit 去掉显式化子谓词），显式化检查随
-   check-1 后移至表位 2。 */
+   check-1 后移至 typecheck 行（表位 7）。 */
 static int verify_solidify_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
@@ -597,16 +597,25 @@ static int verify_erase_out_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* 契约表（delta-spec 6.7，四段模型 10 行）：行 = pipeline 表位
-   （1=语义期 phase_a（⑥ 固化树出口）、2=typecheck（check-1 演算 +
-   T7a 挂载，出口=旧 phase_a 完整出口）、3..7=归一期 N1..N5、8=检查期、
-   9=标注擦除趟）+ 输出期（作用于 pipeline_output 前的 final 树）。
-   T1.4（US202612090001 §2.9）表位 1 拆出 verify_solidify_exit：显式
-   化子谓词随 check-1 出列后移表位 2；批3 命名迁移时谓词名对齐层名。 */
+/* 契约表（delta-spec 6.7，T2.2 起四段模型 15 行）：行 = pipeline 表位
+   （1..5=语义期五原位层 comptime/decorate/classext/classhook/
+   classflat（轻契约：根形态——原位变换的中间态无逐层出口谓词，语义
+   期出口细则统一挂 solidify 出口）、6=solidify（⑥ 固化树出口）、
+   7=typecheck（check-1 演算 + T7a 挂载，出口=旧 phase_a 完整出口）、
+   8..12=归一期 N1..N5、13=检查期、14=标注擦除趟）+ 输出期（作用于
+   pipeline_output 前的 final 树）。T1.4（US202612090001 §2.9）拆出
+   verify_solidify_exit：显式化子谓词随 check-1 出列后移 typecheck
+   行；批3 命名迁移时谓词名对齐层名。 */
 typedef int (*pass_verify_fn)(node_t *tree);
 static const pass_verify_fn g_pass_verify[] = {
-    verify_solidify_exit, /* 语义期 phase_a: 无 comptime var/if/foreach
-                            残留（T2/T3）+ 无未物化泛型使用点（T4）；
+    verify_root_form, /* comptime: 段收敛 prologue + ③④ comptime 摘除/
+                         剪枝/展开（T2.2 轻契约，中间态无出口谓词） */
+    verify_root_form, /* decorate: ④ 装饰器材质化（T2.2 轻契约） */
+    verify_root_form, /* classext: ②c extends 成员迁移展开（T2.2 轻契约）*/
+    verify_root_form, /* classhook: ②b 门禁 + ②d 四钩子合成（T2.2 轻契约）*/
+    verify_root_form, /* classflat: ②e 成员平铺（T2.2 轻契约） */
+    verify_solidify_exit, /* solidify: 无 comptime var/if/foreach 残留
+                            （T2/T3）+ 无未物化泛型使用点（T4）；
                             产物止步 ⑥ 固化树（T1.4） */
     verify_phase_a_exit, /* typecheck: +字面量初值 var 全显式化（T7a，
                             mount 读 check-1 type_results 原位回填）——

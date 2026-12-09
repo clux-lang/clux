@@ -1,10 +1,10 @@
 /* E-0 擦除趟端到端单测（US202612080001 批E-0，delta-design §2.6）。
    验收形式化为"擦除同构"：带 OUT/#out 标注的源码与剥掉标注的对应
-   plain 源码跑同一截断位（表位 9，擦除趟出口），unparse 文本必须
+   plain 源码跑同一截断位（表位 14，擦除趟出口），unparse 文本必须
    逐字节相同——标注只在检查期存活，产物与无标注版本同构（双通道
    合法性的形式化根基）。另覆盖：
    - 残留断言：擦除后产物不含 "#out"/"out " 前缀文本；
-   - 契约谓词负例：含 out 前缀的树过 pass_verify(9) 报 CONTRACT；
+   - 契约谓词负例：含 out 前缀的树过 pass_verify(14) 报 CONTRACT；
    - roundtrip：擦除后文本可再解析且幂等。
    所有权与 golden_pass 同协议：输入树被链消耗、产物归 final arena，
    本文件只持有 unparse 文本。 */
@@ -14,7 +14,7 @@
 #include <string.h>
 #include <gtest/gtest.h>
 
-/* src → parse（零错误门禁）→ 管线截断至表位 9（含擦除趟）→
+/* src → parse（零错误门禁）→ 管线截断至表位 14（含擦除趟）→
    unparse 文本（失败返 NULL，调用方 delete_string）。 */
 static string_t *eo_run(golden_env_t *env, const char *src) {
   parser_t *p = create_parser(env->a, "erase.clux", src);
@@ -31,7 +31,7 @@ static string_t *eo_run(golden_env_t *env, const char *src) {
   if (!ast) {
     return nullptr;
   }
-  node_t *out = pipeline_run_upto(env->sema, ast, 9);
+  node_t *out = pipeline_run_upto(env->sema, ast, 14);
   if (!out) {
     EXPECT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
     string_t *diag = clux_diag_to_string(
@@ -147,7 +147,7 @@ TEST(EraseOutTest, BuiltinCallRewrittenToAddressof) {
 
 /* ---- 擦除后产物 roundtrip（经输出期，$f 消解后可再解析） ---- */
 
-/* 表位 9 截断树仍是输出前形态（$closure$ 协议名未消解），roundtrip
+/* 表位 14 截断树仍是输出前形态（$closure$ 协议名未消解），roundtrip
    须走完整链：管线全表（含擦除趟）→ pipeline_output → decls unparse
    → 再解析幂等。函数经 N2 退化后产物保留 $closure$/$callee 协议名
    （消解归后续批次），故 roundtrip 取模块级 var 源码。 */
@@ -240,7 +240,7 @@ TEST(EraseOutTest, GenericLocalOutValueMaterializesErased) {
 
 /* ---- verify 契约谓词：擦除趟出口零残留（负例） ---- */
 
-/* 含 out 前缀的解析树过 pass_verify(9) 报 CONTRACT——残留扫描是
+/* 含 out 前缀的解析树过 pass_verify(14) 报 CONTRACT——残留扫描是
    pass 边界契约（runner 快速失败），正例由管线内逐 pass 校验覆盖。 */
 TEST(EraseOutTest, VerifyRejectsOutResidue) {
   allocator_t *a = create_allocator(malloc, free);
@@ -256,8 +256,8 @@ TEST(EraseOutTest, VerifyRejectsOutResidue) {
     ASSERT_NE(plain, nullptr);
     delete_parser(&p2);
   }
-  EXPECT_EQ(pass_verify(9, plain), PASS_VERIFY_OK);
-  EXPECT_EQ(pass_verify(9, ast), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(14, plain), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(14, ast), PASS_VERIFY_CONTRACT);
   delete_node(&plain);
   delete_node(&ast);
   delete_parser(&p);

@@ -356,7 +356,7 @@ TEST(SemaCheckTest, VarTypesAreRecorded) {
      命中；断言驱动改跑语义期（run_upto 1），在固化树上收集锚点。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[3];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 3), 3u);
   clux_type_t *x_type = sema_get_node_type(sema, vars[0]);
@@ -714,7 +714,7 @@ TEST(SemaCheckTest, ModuleVarTypeIsRecorded) {
      命中；断言驱动改跑语义期（run_upto 1），在固化树上收集锚点。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[2];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
   clux_type_t *a_type = sema_get_node_type(sema, vars[0]);
@@ -747,7 +747,7 @@ TEST(SemaCheckTest, MemberCallTypeIsInferred) {
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[1];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
@@ -799,7 +799,7 @@ TEST(SemaCheckTest, ArrayParamForeachElemTypeIsRecorded) {
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[2];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
   clux_type_t *z_type = sema_get_node_type(sema, vars[1]);
@@ -836,7 +836,7 @@ TEST(SemaCheckTest, CallAndConstructRootTypesAreRecorded) {
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   /* CALL 根：make() 与方法调用糖 v.get() 各登记返回类型。 */
   node_t *calls[2];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_EXPR_CALL, calls, 2), 2u);
   clux_type_t *make_type = sema_get_node_type(sema, calls[0]);
@@ -877,7 +877,7 @@ TEST(SemaCheckTest, ModuleVarComptimeReferenceTypeIsInferred) {
   node_t *vars[1];
   /* T12 新形态：phase_a 摘除 comptime var 定义（T2 迁移），base 已折成
      字面量——固化树上仅剩 var c 一个 STMT_VAR 锚点。 */
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *c_type = sema_get_node_type(sema, vars[0]);
@@ -1076,7 +1076,7 @@ TEST(SemaCheckTest, ModuleVarAddrOfAnnotatedSelfReferenceIsAccepted) {
   /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   node_t *vars[1];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
@@ -2811,7 +2811,7 @@ TEST(SemaCheckTest, MagicDerefFallbackInfersPointeeTypes) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[2];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "fallback through '__deref__' must produce no diagnostics";
@@ -2850,7 +2850,7 @@ TEST(SemaCheckTest, MagicIndexFallbackInfersElementType) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[1];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "subscript fallback through '__index__' must produce no diagnostics";
@@ -2887,7 +2887,7 @@ TEST(SemaCheckTest, MagicIndexConstOnlyHookDegradesInShadow) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[1];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "degrading to '__const_index__' must produce no diagnostics";
@@ -3010,7 +3010,7 @@ TEST(SemaCheckTest, MagicSliceFallbackInfersSliceType) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[2];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "slice fallback through '__slice__' must produce no diagnostics";
@@ -3051,7 +3051,7 @@ TEST(SemaCheckTest, MagicSliceConstOnlyHookDegradesInShadow) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[1];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "degrading to '__const_slice__' must produce no diagnostics";
@@ -3198,7 +3198,7 @@ TEST(SemaCheckTest, MagicBinaryFallbackInfersResultType) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[1];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "'__add__' fallback in shadow layer must produce no diagnostics";
@@ -3239,7 +3239,7 @@ TEST(SemaCheckTest, MagicBinaryLtGeInferBool) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[2];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "compare hooks returning bool must produce no diagnostics";
@@ -3278,7 +3278,7 @@ TEST(SemaCheckTest, MagicBinaryRhsPointerShadowIsAccepted) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[1];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "value-form rhs must be refed and absorbed by safe_cast";
@@ -3372,7 +3372,7 @@ TEST(SemaCheckTest, MagicHookExplicitCallOnPointerReceiver) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[2];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "explicit __add__ member_call on a pointer receiver must stay"
@@ -3444,7 +3444,7 @@ TEST(SemaCheckTest, MagicPrefixFallbackInfersReturnType) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[1];
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "'__neg__' fallback in shadow layer must produce no diagnostics";
@@ -3509,7 +3509,7 @@ TEST(SemaCheckTest, MagicAssignFallbackSignatureChecksPass) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "'__assign__' shadow verification must produce no diagnostics for "
@@ -3782,7 +3782,7 @@ TEST(SemaCheckTest, MagicAssignNotUsedForInitialization) {
                            "  var b: IN = y;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "var initialization must not dispatch '__assign__'";
@@ -3816,7 +3816,7 @@ TEST(SemaCheckTest, MagicAssignNotUsedForCompoundAssign) {
                            "  x += y;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "'+=' must dispatch '__add__', not '__assign__'";
@@ -3843,7 +3843,7 @@ TEST(SemaCheckTest, MagicAssignNoHookClassPureAssignFallsBack) {
                            "  x = y;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "a hookless class assign must chain-break to safe_cast, which "
@@ -3877,7 +3877,7 @@ TEST(SemaCheckTest, MagicAssignOpaqueRhsValueShortCircuitsHook) {
                            "  x = Alias;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  node_t *final_tree = pipeline_run_upto(sema, ast, 2);
+  node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   (void)final_tree;
   EXPECT_EQ(clux_context_diag_count(ctx), 0u)
       << "the opaque/NULL-value guard must chain-break silently: no hook "

@@ -121,14 +121,17 @@ char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
 
 /* ---- pass 表（四段模型固定执行序，delta-design 2.1：语义期 →
    归一期 N1..N5 → 检查期 → 标注擦除；输出期产物形态不同，走
-   pipeline_output 独立入口不占表位。T1.4（US202612090001 §2.9）起
-   表位 9 条目：1 phase_a（产物止步 ⑥ 固化树）、2 typecheck（check-1
-   演算 + T7a 挂载，pass_typecheck）、3..7 N1..N5、8 phase_c、
-   9 erase_out——check-1 从 phase_a 内部直调出列为独立层（T5 编排
-   遗留形态解除），执行序与旧直调逐字同序。表位 9 擦除趟
+   pipeline_output 独立入口不占表位。T2.2（US202612090001 delta-design
+   §2.7.1 层表）起表位 14 条目：1..5 comptime/decorate/classext/
+   classhook/classflat（语义期五原位层——旧残段 phase_a 拆层）、
+   6 solidify（语义期收尾重建层，产物止步 ⑥ 固化树，T1.4 出列注记
+   见 solidify.c）、7 typecheck（check-1 演算 + T7a 挂载，
+   pass_typecheck）、8..12 N1..N5、13 phase_c、14 erase_out——check-1
+   从 phase_a 内部直调出列为独立层（T5 编排遗留形态解除），执行序
+   与旧直调逐字同序（批3 命名迁移）。表位 14 擦除趟
    （US202612080001 E-0）：out 修饰与 #out 仅 check-1/phase_c
    检查期存活，DFA 结束后整树擦除——检查后产物零 OUT/零 #out 残留
-   （运行期零变化的编译期延伸）。golden 截断位 1..9 经 onion_run_upto
+   （运行期零变化的编译期延伸）。golden 截断位 1..14 经 onion_run_upto
    点名截断落地（T1.6：层表恒全量安装，表位→层名映射后运行期截断，
    语义与旧安装期裁表逐字等价） ---- */
 
@@ -146,7 +149,12 @@ typedef struct {
   layer_fn shell;   /* T1.3 薄壳（onion 装配层，delta-design §2.9） */
 } pass_slot_t;
 
-static pkg_t shell_phase_a(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_comptime(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_decorate(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_classext(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_classhook(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_classflat(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_solidify(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_typecheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
@@ -157,15 +165,20 @@ static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 
 static const pass_slot_t g_pipeline[] = {
-    {1, "phase_a", PASS_REBUILD, pass_phase_a, shell_phase_a},
-    {2, "typecheck", PASS_IN_PLACE, pass_typecheck, shell_typecheck},
-    {3, "N1 desugar", PASS_REBUILD, pass_n1_desugar, shell_n1_desugar},
-    {4, "N2 closure", PASS_REBUILD, pass_n2_closure, shell_n2_closure},
-    {5, "N3 lift", PASS_IN_PLACE, pass_n3_lift, shell_n3_lift},
-    {6, "N4 method", PASS_IN_PLACE, pass_n4_method, shell_n4_method},
-    {7, "N5 anon_raii", PASS_REBUILD, pass_n5_anon_raii, shell_n5_anon_raii},
-    {8, "phase_c", PASS_IN_PLACE, pass_phase_c, shell_phase_c},
-    {9, "erase_out", PASS_REBUILD, pass_erase_out, shell_erase_out},
+    {1, "comptime", PASS_IN_PLACE, pass_comptime, shell_comptime},
+    {2, "decorate", PASS_IN_PLACE, pass_decorate, shell_decorate},
+    {3, "classext", PASS_IN_PLACE, pass_classext, shell_classext},
+    {4, "classhook", PASS_IN_PLACE, pass_classhook, shell_classhook},
+    {5, "classflat", PASS_IN_PLACE, pass_classflat, shell_classflat},
+    {6, "solidify", PASS_REBUILD, pass_solidify, shell_solidify},
+    {7, "typecheck", PASS_IN_PLACE, pass_typecheck, shell_typecheck},
+    {8, "N1 desugar", PASS_REBUILD, pass_n1_desugar, shell_n1_desugar},
+    {9, "N2 closure", PASS_REBUILD, pass_n2_closure, shell_n2_closure},
+    {10, "N3 lift", PASS_IN_PLACE, pass_n3_lift, shell_n3_lift},
+    {11, "N4 method", PASS_IN_PLACE, pass_n4_method, shell_n4_method},
+    {12, "N5 anon_raii", PASS_REBUILD, pass_n5_anon_raii, shell_n5_anon_raii},
+    {13, "phase_c", PASS_IN_PLACE, pass_phase_c, shell_phase_c},
+    {14, "erase_out", PASS_REBUILD, pass_erase_out, shell_erase_out},
 };
 
 int pipeline_pass_count(void) {
@@ -298,40 +311,60 @@ static pkg_t pass_shell(pipe_ctx_t *ctx,
   return onion_call_next(next, handoff);
 }
 
-static pkg_t shell_phase_a(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_comptime(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[0]);
 }
 
-static pkg_t shell_typecheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_decorate(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[1]);
 }
 
-static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_classext(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[2]);
 }
 
-static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_classhook(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[3]);
 }
 
-static pkg_t shell_n3_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_classflat(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[4]);
 }
 
-static pkg_t shell_n4_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_solidify(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[5]);
 }
 
-static pkg_t shell_n5_anon_raii(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_typecheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[6]);
 }
 
-static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[7]);
 }
 
-static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[8]);
+}
+
+static pkg_t shell_n3_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[9]);
+}
+
+static pkg_t shell_n4_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[10]);
+}
+
+static pkg_t shell_n5_anon_raii(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[11]);
+}
+
+static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[12]);
+}
+
+static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[13]);
 }
 
 /* 引擎边界恒真适配器（Option 2 配套）：旧 pass_verify 契约已内化进
@@ -350,8 +383,10 @@ pass_layer_boundary_noop(pipe_ctx_t *ctx, const char *layer_name, pkg_t out) {
 /* 洋葱入口（对旧 runner 的逐段对齐）：
    - 根校验/模块建立/type_results 清空 = 旧 runner 入口逐字同序；
    - onion 每 run 创建销毁（生命周期归单次运行，私有契约）；
-   - 入口 pkg {program, NULL}：输入 parser 树不属任何 pass arena，
-     phase_a 无论成败消耗之（同旧 runner 首轮）；
+   - 入口 pkg {program, 承载 arena}：输入 parser 树不属任何 pass
+     arena，承载 arena 仅为满足表位 1..5 语义期原位层的 IN_PLACE
+     非空 arena 检查（块表恒空，详见下方 T2.2 注记）；输入树无论
+     成败由 solidify 层消耗（同旧 runner 首轮 phase_a 契约）；
    - 失败不触 sema->final_arena（旧值保留，同旧 runner）；
    - 成功：末 arena 挂 final_arena 槽（重复 run 先释放旧槽防泄漏）。 */
 static node_t *
@@ -397,8 +432,8 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
          使末轮可达——第 65 轮由 install 自报诊断后失败即返，引擎上限
          仅不可达 backstop。段内层为 before 型变换（尾 onion_call_next
          续链），verify 挂恒真占位（失败协议内化层内，同 Option 2
-         裁决）；表位 1 的 golden 截断名仍为残段层名 "phase_a"（段层
-         先于残段安装，run_upto 计数天然包含）。 */
+         裁决）；golden 截断名自 T2.2 起为层名 "comptime"（段层先于
+         表位 1 安装，run_upto 计数天然包含段层）。 */
       onion_fixpoint_begin(
           onion, "generic", PA_MAX_ROUNDS + 1, pass_generic_converged);
       onion_install(onion, "install", pass_install_layer);
@@ -419,9 +454,21 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
   ctx.engine = engine;
   ctx.sema = sema;
   g_pass_arena_serial = 0;
+  /* T2.2 入口承载 arena：表位 1..5 语义期原位层经 pass_shell 的
+     IN_PLACE 非空 arena 检查——入口建承载 arena 塞 in.arena。其块表
+     恒空（五层新分配走 engine channel，树上零登记）：solidify
+     （REBUILD）产新树后 shell 对输入包 onion_pkg_destroy 只批释放
+     承载 arena（块表空无害），输入树本体由 solidify 层收尾自毁；
+     截断于表位 1..5 的 golden 产物树（parser 树）归调用方
+     delete_node 消耗，承载 arena 恒空释放。 */
   pkg_t in;
   in.ast = program;
-  in.arena = NULL;
+  in.arena = pass_arena_create(channel, g_pass_arena_serial++);
+  if (!in.arena) {
+    clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    onion_destroy(&onion);
+    return NULL;
+  }
   /* T1.6：截断从安装期裁表移到运行期点名（onion_run_upto）——层表恒
      全量安装，golden 截断位即表位；last_pass_id 范围在门面入口校验
      过，层名必命中。 */

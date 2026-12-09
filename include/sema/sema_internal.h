@@ -160,6 +160,53 @@ typedef struct {
    查询），非 0 = 输入坏。 */
 int check1_run(clux_sema_t *sema, node_t *tree);
 
+/* ---- 语义期共享（semantic.c 宿主，T2.2 拆层升格）：泛型物化环境
+   类型（install/instantiate 段层与 comptime 层 prologue 交叉消费）
+   与六线性层编排引用的变换函数。前缀 phase_a_/pa_ 保留（批3 命名
+   迁移统一改）。 ---- */
+
+#define PA_MAX_INSTANCES 1024  /* 实例总数上限（防发散） */
+#define PA_INFER_MAX_PARAMS 16 /* CALL 推导类型参数上限（静态数组定长） */
+
+/* 顶层泛型定义条目：name = 声明名（比较用文本，channel 分配）。 */
+typedef struct pa_generic_def_s {
+  char *name;
+  node_t *stmt; /* 工作树借用（物化源，不持有） */
+  int consumed; /* 有实例消费（收敛后摘除）；无实例模板保留 */
+} pa_generic_def_t;
+
+/* 实例条目：name = 合成实例名（进树文本，pass arena——fold 出口借它
+   建 identifier，永不单独释放）。args 元素混合借用（树上实参 / DEFAULT
+   借用）与 owned（包 TUPLE、推导绑定叶）——owned_args 置位区分，
+   destroy 时逐个 delete。去重键 = 合成名字符串（替代旧
+   module_declare 通道）。 */
+typedef struct pa_instance_s {
+  char *name;
+  pa_generic_def_t *def;
+  vec_t *param_names; /* char*：泛型形参名（channel，无名条目 NULL） */
+  vec_t *args;        /* node_t*：对位实参（借用/owned 混合） */
+  int owned_args;     /* args 全 owned（推导首登形态），destroy 递删 */
+  node_t *owned_pack; /* 下标形态包段 TUPLE（复制新叶，destroy 时单独删） */
+  int materialized;   /* 物化体已拼接 prog 尾 */
+} pa_instance_t;
+
+/* 使用点条目（fold 按节点指针匹配）：SUBSCRIPT=整棵折叠；CALL=只换
+   callee 叶。base loc fold 时从树上现取（指针即真相）。 */
+typedef struct pa_site_s {
+  node_t *node;
+  pa_instance_t *inst;
+  int is_call;
+} pa_site_t;
+
+typedef struct pa_generic_env_s {
+  pipe_ctx_t *ctx;
+  clux_context_t *exec1;
+  allocator_t *channel; /* 比较文本/表容器通道（env 销毁统一释放） */
+  vec_t *defs;
+  vec_t *instances;
+  vec_t *sites;
+} pa_generic_env_t;
+
 /* phase_a.c：id/合成名字叶（进树终态）——文本 pass_arena_alloc、节点
    经 channel、loc 借 ref 的 line/col/filename + offset 指向 arena 文本
    + synthetic 标记（unparse 按区间原文输出，check '$' 豁免）。 */
@@ -183,5 +230,73 @@ node_t *sema_stmt_generics_node(node_t *stmt);
    数字部分长度。check-1/N5 字面量类型判别与 mount 回填共用。 */
 const char *
 sema_render_strip_suffix(const char *text, size_t len, size_t *num_len);
+
+/* ---- semantic.c 内六线性层（T2.2 拆自残段 pass_phase_a）引用的
+   变换函数（实现留 semantic.c，层文件仅编排调用；批3 命名迁移批
+   统一改前缀）。返回 0 成功 / -1 失败（diag 已报）或产物指针。 ---- */
+
+/* comptime 判据与求值 */
+int phase_a_is_comptime_var(node_t *stmt);
+int phase_a_resolve_if(pipe_ctx_t *ctx,
+                       clux_context_t *exec1,
+                       node_t *stmt,
+                       node_t **selected);
+int phase_a_expand_foreach_into(pipe_ctx_t *ctx,
+                                allocator_t *channel,
+                                node_t *stmt,
+                                vec_t *siblings,
+                                size_t at);
+
+/* 旧单趟 sweep 拆二（T2.2：comptime/decorate 分层编排，walk 算法
+   零改写）：comptime 通道管嵌套位 if 剪枝/foreach 展开（idx 不动
+   复扫语义保留）；decorate 通道管普通 var 装饰器材质化（comptime
+   var 跳过）。返回 0 成功 / -1 失败（diag 已报）。 */
+int phase_a_sweep_comptime(pipe_ctx_t *ctx,
+                           clux_context_t *exec1,
+                           allocator_t *channel,
+                           node_t *node);
+int phase_a_sweep_decorate(pipe_ctx_t *ctx,
+                           clux_context_t *exec1,
+                           allocator_t *channel,
+                           node_t *node);
+
+/* decorate 通道 */
+int phase_a_decorate_var(pipe_ctx_t *ctx,
+                         clux_context_t *exec1,
+                         allocator_t *channel,
+                         node_t *var);
+
+/* classext 通道（②c extends 成员迁移展开） */
+int phase_a_expand_extends(pipe_ctx_t *ctx,
+                           allocator_t *channel,
+                           node_t *tree_in);
+
+/* classhook 通道（②b 门禁 + ②d 四钩子合成） */
+int phase_a_gate_ctor_hooks(pipe_ctx_t *ctx,
+                            allocator_t *channel,
+                            node_t *tree_in);
+int phase_a_synth_class_hooks(pipe_ctx_t *ctx,
+                              allocator_t *channel,
+                              node_t *tree_in);
+
+/* classflat 通道（②e 成员平铺） */
+int phase_a_lift_class_members(pipe_ctx_t *ctx,
+                               allocator_t *channel,
+                               node_t *tree_in);
+
+/* solidify 通道（⑤ 折叠 + ⑥ 固化克隆） */
+int phase_a_fold_children(pipe_ctx_t *ctx,
+                          clux_context_t *exec1,
+                          allocator_t *facade,
+                          vec_t *names,
+                          node_t *node);
+node_t *phase_a_clone_tree(allocator_t *facade, node_t *src);
+
+/* 段收敛三步（comptime 层 prologue：fixpoint 段收敛后、⑥ 克隆前） */
+int pa_instance_bodies_register(pipe_ctx_t *ctx, pa_generic_env_t *env);
+int pa_fold_sites(pa_generic_env_t *env, node_t *node);
+void pa_remove_consumed_defs(pa_generic_env_t *env, node_t *tree_in);
+void pa_generic_env_destroy(pa_generic_env_t *env);
+node_t *pa_stmt_name_node(node_t *stmt);
 
 #endif

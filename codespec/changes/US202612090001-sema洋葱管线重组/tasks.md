@@ -186,12 +186,16 @@
 
 ### T2.2 semantic 组：六线性层拆出（#473）
 
-- [ ] phase_a 其余职责按依赖序拆 6 层：comptime（全树剪枝）→ decorate →
+- [x] phase_a 其余职责按依赖序拆 6 层：comptime（全树剪枝）→ decorate →
   classext（extends 展开 pa_ext_*）→ classhook（四钩子合成 pa_hook_*）→
   classflat（成员平铺 pa_lift_*）→ solidify（固化克隆 clone/render，
   do_rebuild 规范用例配端到端测试）
-- [ ] 每层独立成文件 + verify 按层名挂契约（缺契约=违约快速失败）
-- **验收**：全量绿 + 黑盒零 diff；层表 15 条目；phase_a.c 消解
+- [x] 每层独立成文件 + verify 按层名挂契约（缺契约=违约快速失败）
+- **验收**：全量绿 + 黑盒零 diff；层表 15 条目；phase_a.c 消解 ✅
+  （2026-12-09，3299 绿；偏差：runner 编排数 14 物理条目——计划所记
+  "15 条目"实为含输出期表位的 verify 契约表行数 15，run_upto 映射
+  9→14 与 pass_verify id 上限 15 已按此分野对齐；src/sema/phase_a.c
+  重命名为 semantic.c 消解，六新层文件落地）
 - **依赖**：T2.1　**参考**：delta-design §2.6 映射表、§2.7.3
 
 ### T2.3 raii 组：anon/lifecycle/hoist 三趟拆层（#474）
