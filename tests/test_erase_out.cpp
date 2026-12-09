@@ -188,6 +188,56 @@ TEST(EraseOutTest, ErasedOutputRoundTrips) {
   golden_env_destroy(&env);
 }
 
+/* ---- 泛型实例化 × out：OUT 走类型重放器零改动透传（validation §9.3） ---- */
+
+/* 泛型形参 *out T 物化：显式下标实例化 fill[i32] 绑定 T=i32 后实例体
+   签名携带 *out i32（T 代换进 OUT 包装——类型重放器透传），履行后过
+   擦除趟剥前缀——与 plain *T 版实例产物同构。已初始化 x.& 传 *out T
+   走重写门（收已初始化变量）。 */
+TEST(EraseOutTest, GenericParamOutTypeMaterializesErased) {
+  eo_expect_isomorphic("func fill[T](p: *T, v: T): void {\n"
+                       "  p.* = v;\n"
+                       "  return;\n"
+                       "}\n"
+                       "func main(): void {\n"
+                       "  var x: i32 = 1;\n"
+                       "  fill[i32](x.&, x);\n"
+                       "  return;\n"
+                       "}\n",
+                       "func fill[T](p: *out T, v: T): void {\n"
+                       "  p.* = v;\n"
+                       "  return;\n"
+                       "}\n"
+                       "func main(): void {\n"
+                       "  var x: i32 = 1;\n"
+                       "  fill[i32](x.&, x);\n"
+                       "  return;\n"
+                       "}\n");
+}
+
+/* 泛型体内 out T 值局部：实例化后代换为 out i32 局部 TDZ 声明，
+   首赋值消费后擦除为 i32——与 plain T 版同构。 */
+TEST(EraseOutTest, GenericLocalOutValueMaterializesErased) {
+  eo_expect_isomorphic("func zero[T](v: T): T {\n"
+                       "  var y: T = undefined;\n"
+                       "  y = v;\n"
+                       "  return y;\n"
+                       "}\n"
+                       "func main(): void {\n"
+                       "  var r: i32 = zero(1);\n"
+                       "  return;\n"
+                       "}\n",
+                       "func zero[T](v: T): T {\n"
+                       "  var y: out T = undefined;\n"
+                       "  y = v;\n"
+                       "  return y;\n"
+                       "}\n"
+                       "func main(): void {\n"
+                       "  var r: i32 = zero(1);\n"
+                       "  return;\n"
+                       "}\n");
+}
+
 /* ---- verify 契约谓词：擦除趟出口零残留（负例） ---- */
 
 /* 含 out 前缀的解析树过 pass_verify(8) 报 CONTRACT——残留扫描是
