@@ -22,11 +22,13 @@ extern "C" {
 
    T1.3 起内部重接线为洋葱管线（US202612090001 delta-design §2.9）：
    诸 pass 经薄壳层装进 onion（安装序 = 表序，onion_install/
-   set_verify 见 pipeline.c 装配点），执行序与逐 pass 协议（per-pass
-   arena 链交替/合成名取号/契约边界/失败即返）逐字保持——快照等价由
-   黑盒 e2e 语料零 diff 验收。pipeline_run_seq 保留为测试 seam（旧
-   runner 协议驱动自定义 pass 序列，T1.5 随 absorb/arena 链删除评估
-   退役）。
+   set_verify 见 pipeline.c 装配点），执行序与逐 pass 协议（合成名
+   取号/契约边界/失败即返）逐字保持——快照等价由黑盒 e2e 语料零
+   diff 验收。T1.5 起 pkg 内存纪律内化进层（delta-design §2.2）：
+   每层按表声明形态走 REBUILD（自建新 arena 产新树、旧包随层销毁）
+   或 IN_PLACE（分配通道 = 输入包 arena，随包传出）两分协议——
+   旧 runner 的 per-pass arena 链交替与 absorb 特判（含测试 seam
+   pipeline_run_seq）随之删除。
 
    pass 统一接口：返回 NULL = 失败，runner 立即中止（失败即返）；
    诊断经 ctx->engine 上报，pass 已报错则 runner 不级联补报。
@@ -48,14 +50,6 @@ node_t *pipeline_run(clux_sema_t *sema, node_t *program);
 /* golden seam：跑到 last_pass_id 为止（1..9，表位见上方 T1.4 注）——
    per-pass golden 测试（tests/test_pass_*.cpp）经此驱动。 */
 node_t *pipeline_run_upto(clux_sema_t *sema, node_t *program, int last_pass_id);
-
-/* 测试 seam：自定义 pass 序列驱动 runner 协议（快速失败 / arena 链
-   交替销毁的骨架单测通道）。pass_ids 与 pass_fns 一一对应。 */
-node_t *pipeline_run_seq(clux_sema_t *sema,
-                         node_t *program,
-                         const int *pass_ids,
-                         const pass_fn *pass_fns,
-                         size_t count);
 
 /* 输出期入口：final 树纯克隆输出 program_t（out_allocator）；错误未清
    返回 NULL（同 sema_emit 现状）。占位（实装批随 T11 落地纯克隆并

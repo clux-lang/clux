@@ -5299,7 +5299,7 @@ int check1_run(clux_sema_t *sema, node_t *tree) {
       node_get_kind(tree) != CLUX_NODE_PROGRAM) {
     return -1;
   }
-  /* current scope 须为 module scope（pipeline_run_seq 入口已建 "main"
+  /* current scope 须为 module scope（管线入口 pipeline_onion_run 已建 "main"
      模块并 set_current_module）。检查域 = phase_a 交付的固化树顶层：
      §8.7 P11 物化语义在 T4 后换形态——物化实例体拼接 prog 尾后随树
      深克隆固化，当普通声明走同一套 register/函数体/方法体循环（已在

@@ -1,8 +1,9 @@
 /* sema 归一化管线 B0 骨架批单测（US202611280001 delta-design 2.2）。
-   覆盖：identity 链恒等移交 / run_upto 截断与越界 / run_seq 快速
-   失败（含 diag 产生）/ arena 链交替（serial 单调 + identity 空壳）/
-   synth_seq 每 pass 语义域隔离 / pass_verify 契约表框架 /
-   pipeline_output 纯克隆（T11 实装）/ location synthetic 来源标记传播。
+   覆盖：identity 链恒等移交 / run_upto 截断与越界 / pass_verify 契约
+   表框架 / pipeline_output 纯克隆（T11 实装）/ location synthetic
+   来源标记传播。T1.5 起 per-pass 编排协议（快速失败/arena 链交替/
+   synth 域隔离）内化进洋葱薄壳层 pass_shell——原 run_seq 骨架用例
+   随 seam 退役删除，行为由批0 e2e 黑盒语料 + ASAN 全量预跑验收。
    golden 文本→文本断言见 sema_golden.h（golden_pass 用例在本文件
    末段冒烟，per-pass 专属用例随 T2+ 各批落 test_pass_sN.cpp）。 */
 #include "sema_golden.h"
@@ -15,48 +16,6 @@
 static node_t *parse_clux(allocator_t *a, parser_t **p, const char *src) {
   *p = create_parser(a, "test.clux", src);
   return parser_read_program(a, *p);
-}
-
-/* ---- stub pass 工具（测试 seam 专用） ---- */
-
-static int g_seq_calls = 0;
-
-static node_t *seq_counting_pass(pipe_ctx_t *ctx, node_t *tree) {
-  (void)ctx;
-  g_seq_calls++;
-  return tree;
-}
-
-static node_t *seq_failing_pass(pipe_ctx_t *ctx, node_t *tree) {
-  (void)ctx;
-  (void)tree;
-  g_seq_calls++;
-  return NULL; /* 不自报错误：runner 须补管线级诊断 */
-}
-
-static int g_arena_probes = 0;
-static int g_arena_serials[8];
-static size_t g_arena_blocks[8];
-
-static node_t *arena_probe_pass(pipe_ctx_t *ctx, node_t *tree) {
-  g_arena_serials[g_arena_probes] = pass_arena_serial(ctx->arena);
-  g_arena_blocks[g_arena_probes] = pass_arena_block_count(ctx->arena);
-  g_arena_probes++;
-  return tree;
-}
-
-static char g_synth_names[2][2][64];
-
-static node_t *synth_probe_pass(pipe_ctx_t *ctx, node_t *tree) {
-  int slot = ctx->pass_id - 1; /* 注入 id 1/2 区分两个 pass 语义域 */
-  for (int k = 0; k < 2; k++) {
-    char *name = pass_synth_name(ctx, "$defer");
-    snprintf(g_synth_names[slot][k],
-             sizeof(g_synth_names[slot][k]),
-             "%s",
-             name ? name : "(null)");
-  }
-  return tree;
 }
 
 /* ---- runner 协议 ---- */
@@ -147,80 +106,6 @@ TEST(PipelineRunTest, RejectsNonProgramRoot) {
   delete_allocator(&a);
 }
 
-/* 快速失败：失败 pass 之后的 pass 不再执行；runner 对未自报的失败
-   补管线级诊断（不级联 pass 内错误）。 */
-TEST(PipelineRunTest, SeqFastFailStopsChain) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
-  ASSERT_NE(ast, nullptr);
-  int ids[3] = {1, 2, 3};
-  pass_fn fns[3] = {seq_counting_pass, seq_failing_pass, seq_counting_pass};
-  g_seq_calls = 0;
-  EXPECT_EQ(pipeline_run_seq(sema, ast, ids, fns, 3), nullptr);
-  EXPECT_EQ(g_seq_calls, 2); /* 第 3 个 pass 未执行 */
-  EXPECT_TRUE(clux_context_diag_has_error(ctx));
-  EXPECT_GE(clux_context_diag_count(ctx), 1u);
-  delete_node(&ast);
-  delete_parser(&p);
-  sema_destroy(&sema);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* arena 链交替：逐 pass arena serial 单调递增、每 pass 独立 arena、
-   identity 阶段空壳（零块登记）；调用返回即链清空（销毁路径交由
-   ASAN 验证）。 */
-TEST(PipelineRunTest, ArenaChainAlternation) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
-  ASSERT_NE(ast, nullptr);
-  int ids[4] = {1, 2, 3, 4};
-  pass_fn fns[4] = {
-      arena_probe_pass, arena_probe_pass, arena_probe_pass, arena_probe_pass};
-  g_arena_probes = 0;
-  node_t *out = pipeline_run_seq(sema, ast, ids, fns, 4);
-  EXPECT_EQ(out, ast);
-  ASSERT_EQ(g_arena_probes, 4);
-  for (int idx = 0; idx < 4; idx++) {
-    EXPECT_EQ(g_arena_serials[idx], idx) << "serial must be monotonic";
-    EXPECT_EQ(g_arena_blocks[idx], 0u) << "identity pass must not produce";
-  }
-  delete_node(&ast);
-  delete_parser(&p);
-  sema_destroy(&sema);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* synth_seq 语义域隔离：两个 pass 各自从 1 起号，同名前缀不跨 pass
-   撞号（合成名内容须在 arena 销毁前拷出再断言）。 */
-TEST(PipelineRunTest, SynthSeqIsolatedPerPass) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
-  ASSERT_NE(ast, nullptr);
-  int ids[2] = {1, 2};
-  pass_fn fns[2] = {synth_probe_pass, synth_probe_pass};
-  ASSERT_NE(pipeline_run_seq(sema, ast, ids, fns, 2), nullptr);
-  EXPECT_STREQ(g_synth_names[0][0], "$defer$1");
-  EXPECT_STREQ(g_synth_names[0][1], "$defer$2");
-  EXPECT_STREQ(g_synth_names[1][0], "$defer$1"); /* 第二 pass 独立重起 */
-  EXPECT_STREQ(g_synth_names[1][1], "$defer$2");
-  delete_node(&ast);
-  delete_parser(&p);
-  sema_destroy(&sema);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
 /* ---- pipeline_output（T11 实装：纯克隆 → program_t） ---- */
 
 TEST(PipelineOutputTest, ClonesPlainTree) {
@@ -230,7 +115,7 @@ TEST(PipelineOutputTest, ClonesPlainTree) {
   parser_t *p;
   /* 裸 parse 树（未经管线挂载：无 synthetic 叶）：逐节点纯克隆进
      program_t，顶层语句数一致；错误未清/形态违约返回 NULL 的守卫
-     分支见 diag 用例（test_pipeline.cpp 骨架单测已有 run_seq 覆盖）。 */
+     分支由失败路径 diag 语料覆盖（批0 e2e 黑盒双通道）。 */
   node_t *ast = parse_clux(a, &p, "var x = 1;\nfunc f(): void {}\n");
   ASSERT_NE(ast, nullptr);
   ASSERT_FALSE(sema_has_error(sema));
