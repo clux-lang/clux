@@ -408,7 +408,113 @@ typedef struct {
   size_t loop_mark;    /* 循环边界水位（break/continue unwind 底） */
   node_t *cur_ret_expr; /* 当前函数体 RETURN 槽类型表达式（借用输入树，
                            块通道 return 退化判定；函数边界进出配对） */
+  int phase; /* 三趟切面（T2.3-c）：LIFECYCLE 裸克隆 / HOIST 武装提
+                升——共享骨架 n5_clone/块通道按此分流 */
+  vec_t *ret_exempt; /* char*：本函数 return 值槽引用的 $ 合成名 var
+                        （lifecycle 趟发射 $ret 物化豁免面，借用 funcs
+                        扫描；R2：hoist 趟 unwind 登记跳过） */
 } n5_env_t;
+
+/* 三趟切面（T2.3-c，§2.7.4）：anon（原名回填+合成，IN_PLACE）→
+   lifecycle（lc 退化/实参物化/#dispose 脱糖/鸭子 assign 改写，裸克隆）
+   → hoist（lift 提升/unwind/循环降维/三表收尾，武装克隆）。lifecycle
+   趟与 hoist 趟共享克隆骨架（raii_hoist.c），phase 字段单点分流。 */
+typedef enum n5_phase {
+  N5_PHASE_LIFECYCLE,
+  N5_PHASE_HOIST,
+} n5_phase_t;
+
+/* ---- lc 家族数据结构（T2.3-c 自 pass_n5_anon_raii.c 上移，三文件
+   共用；前缀 n5_ 保留，批3 命名迁移统一改） ---- */
+
+#define N5_LC_NEST_MAX 8 /* 嵌套调用递归深度上限（#403 防御） */
+
+typedef enum {
+  N5_LC_NONE = 0,
+  N5_LC_INIT,        /* 同型构造 + __init__ → 到位构造 */
+  N5_LC_COPY,        /* 同型已有值 + __init_copy__ → 复制构造 */
+  N5_LC_INIT_SINGLE, /* 异型已有值 + __init__ → 隐式构造 */
+  N5_LC_ANON_COPY,   /* 匿名构造源（TYPE 槽 NULL）+ 指针 self
+                        __init_copy__ → 三连（#413 §5.16.5-6：临时
+                        物化 → 复制到目标位 → 临时析构——匿名对象
+                        的代价，删批F-3 铺平路径） */
+  N5_LC_SYNTH_COPY,  /* 同型已有值 + 无 __init_copy__ 钩子 + 非平凡
+                        struct（含 class 字段等）→ 合成 $copy$T 调用
+                        （#438 裁决①：与 $dispose$T 同构的模块级合成
+                        体，class 字段经其全局化钩子） */
+  N5_LC_ANON_FIELDS, /* #444 批次2：匿名位置构造源 + struct 宿主 →
+                        逐字段构造退化（用户裁决：非平凡只在具体字段
+                        上——平凡字段直赋、class 字段经 __init_copy__
+                        转交、非平凡 struct 字段经 $copy$F 合成体），
+                        VALUE → undefined */
+} n5_lc_kind_t;
+
+typedef struct {
+  n5_lc_kind_t kind;
+  n5_hook_t *hook;         /* __init__ / __init_copy__（指针 self）；
+                              SYNTH_COPY 未用（合成体无钩子） */
+  clux_type_t *param_type; /* ANON_COPY：三连目标类型（var 声明类型，
+                              引擎类型借用）；SYNTH_COPY：同型源类型
+                              （$copy$ 登记用）；ANON_FIELDS：逐字段
+                              目标类型（同 var 声明类型） */
+  n5_anon_t *anon;         /* ANON_FIELDS：整槽消费的匿名条目（收尾
+                              synth 跳过空壳 nonamed$N）；NULL = 反查
+                              未命中（防御，仍退化不跳合成） */
+} n5_lc_plan_t;
+
+/* 实参命中条目（§3.15.5 实参传递物化，#403 嵌套铺平）：CALL 实参为
+   用户名字叶/构造表达式 + 形参类型 struct T 时物化 $tmp$init$N。 */
+typedef struct {
+  size_t arg_idx;              /* CALL 实参下标（含闭包 env 偏移） */
+  size_t path[N5_LC_NEST_MAX]; /* 嵌套路径（#403 外部铺平）：外→内逐层
+                                 实参下标；depth = 0 时未用 */
+  size_t depth;                /* 嵌套深度（0 = 直接实参） */
+  clux_type_t *type;           /* 形参类型（引擎类型借用） */
+  n5_hook_t *hook; /* 命中钩子：__init_copy__（form 1）/ __init__
+                        （form 2/3/4，hooks 表借用，指针 self） */
+  int form;        /* 0 占位不用；1/2 = 名字源；3/4 = 构造源
+                        （#402，n5_lc_construct_form） */
+  int emitted;     /* 前段完整发射标记（Case I / 嵌套经提升，
+                              post 跳过；#403） */
+  clux_type_t *param_type;    /* form 4：三连目标类型（hit->type 同源） */
+  n5_lift_temp_t *lift_entry; /* Case II 消费标记（NULL = 未消费）：
+                                 构造被提升为 $tmpM 叶时指向提升条目 */
+  node_t *lift_src; /* Case II：提升条目消费前的构造克隆体（init 实参） */
+} n5_lc_arg_hit_t;
+
+typedef struct {
+  n5_lc_arg_hit_t *hits; /* channel（可 NULL=count 0） */
+  size_t count;
+} n5_lc_args_plan_t;
+
+/* return 值槽退化命中（$ret 物化）。 */
+typedef struct {
+  clux_type_t *type; /* 返回类型（引擎类型借用） */
+  n5_hook_t *hook; /* 命中钩子：__init_copy__（同型）/ __init__（隐式/
+                        构造源） */
+  int form;        /* 0 = 名字源（COPY/INIT_SINGLE）；3/4 = 构造源
+                        （#402，n5_lc_construct_form） */
+  clux_type_t *param_type; /* form 4：三连目标类型（plan->type 同源） */
+} n5_lc_ret_plan_t;
+
+/* 匿名构造字段命中（#444 批次2 逐字段退化）。 */
+typedef struct {
+  size_t elem_idx;         /* CONSTRUCT 构造元素下标 */
+  clux_type_t *type;       /* 字段类型（引擎类型借用） */
+  n5_hook_t *hook;         /* 命中钩子：__init_copy__（form 1/4，匿名
+                        构造源三连 #413）/ __init__（form 2/3） */
+  int form;                /* 0 占位不用；1/2 = 名字源；3/4 = 构造源
+                        （#402，n5_lc_construct_form） */
+  clux_type_t *param_type; /* form 4：三连目标类型（hit->type 同源） */
+  n5_lift_temp_t *lift_entry; /* Case II 消费标记（NULL = 未消费）：
+                                 字段值构造被提升为 $tmpM 叶时指向条目 */
+  node_t *lift_src; /* Case II：提升条目消费前的构造克隆体（init 实参） */
+} n5_lc_field_hit_t;
+
+typedef struct {
+  n5_lc_field_hit_t *hits; /* channel（可 NULL=count 0） */
+  size_t count;
+} n5_lc_fields_plan_t;
 
 /* raii_service.c：文本/节点合成基础、类型求值（n5_type_eval/
    n5_expr_type）、hook/known/funcs 预扫描、life（dispose|copy|assign）
@@ -514,5 +620,65 @@ node_t *n5_synth_dispose(n5_env_t *env, const n5_dispose_entry_t *entry);
 node_t *n5_synth_copy_assign(n5_env_t *env,
                              const n5_dispose_entry_t *entry,
                              n5_life_mode_t mode);
+
+/* raii_anon.c（T2.3-c，表位 12）：匿名构造具名化——scan 判 TYPE 槽
+   NULL → nonamed$N 原位回填 + 尾部全量合成（PASS_IN_PLACE）。 */
+int n5_scan_anons(n5_env_t *env, node_t *node);
+n5_anon_t *n5_anon_find(n5_env_t *env, node_t *src);
+node_t *n5_synth_anon(n5_env_t *env, const n5_anon_t *anon);
+
+/* raii_lifecycle.c（T2.3-c，表位 13）：lc 退化（var/args/ret/fields 四
+   槽）+ #dispose 脱糖 + 鸭子 assign 改写——LIFECYCLE 裸克隆单趟；由
+   raii_hoist.c 共享骨架经 phase 门调用。 */
+int n5_is_dispose_builtin(node_t *node);
+node_t *n5_desugar_dispose(n5_env_t *env, node_t *src);
+void n5_lc_args_plan_call(n5_env_t *env, node_t *call, n5_lc_args_plan_t *plan);
+void n5_lc_plan(n5_env_t *env, node_t *stmt, n5_lc_plan_t *plan);
+int n5_lift_emit_vars_lc(n5_env_t *env, node_t *block, size_t base);
+int n5_lc_emit(n5_env_t *env,
+               node_t *out,
+               node_t *clone,
+               const n5_lc_plan_t *plan,
+               vec_t *posts);
+void n5_lc_args_plan(n5_env_t *env, node_t *stmt, n5_lc_args_plan_t *plan);
+void n5_lc_args_plan_free(n5_env_t *env, n5_lc_args_plan_t *plan);
+node_t *n5_lc_args_locate_stmt_expr(n5_env_t *env,
+                                    node_t *clone,
+                                    size_t lift_base,
+                                    int *lifted_call);
+int n5_lc_args_emit_pre(n5_env_t *env,
+                        node_t *out,
+                        node_t *stmt_clone,
+                        node_t *call,
+                        int root_lifted,
+                        n5_lc_args_plan_t *plan,
+                        size_t lift_base);
+int n5_lc_args_emit_post(n5_env_t *env,
+                         node_t *out,
+                         n5_lc_args_plan_t *plan,
+                         node_t *call,
+                         size_t lift_base);
+void n5_lc_ret_plan(n5_env_t *env, node_t *stmt, n5_lc_ret_plan_t *plan);
+int n5_lc_ret_emit(n5_env_t *env,
+                   node_t *out,
+                   node_t *ret_clone,
+                   const n5_lc_ret_plan_t *plan);
+void n5_lc_fields_plan(n5_env_t *env, node_t *stmt, n5_lc_fields_plan_t *plan);
+void n5_lc_fields_plan_free(n5_env_t *env, n5_lc_fields_plan_t *plan);
+int n5_lc_fields_consume(n5_env_t *env,
+                         node_t *clone,
+                         n5_lc_fields_plan_t *plan,
+                         size_t lift_base);
+int n5_lc_fields_emit(n5_env_t *env,
+                      node_t *out,
+                      node_t *clone,
+                      n5_lc_fields_plan_t *plan);
+int n5_assign_rewrite(n5_env_t *env, node_t *out, node_t *stmt);
+
+/* raii_hoist.c（T2.3-c，表位 14）：unwind 栈/lift 提升/exit 展开/loop
+   降低——HOIST 武装单趟；n5_clone 是三趟共享的克隆骨架（按 phase 门
+   分流），n5_lift_is_root 为 lifecycle 侧 field_src_ok 借用的根判定。 */
+node_t *n5_clone(n5_env_t *env, node_t *src);
+int n5_lift_is_root(n5_env_t *env, node_t *node);
 
 #endif

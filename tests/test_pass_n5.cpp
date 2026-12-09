@@ -13,10 +13,11 @@
      ?→$x3f）+ 追加序；
    - 幂等复跑回归（匿名构造零收集 + 合成 struct 顶级去重）；
    - verify 出口契约：EXPR_CONSTRUCT TYPE 槽 NULL 即违约。
-   文本→文本 golden 走 sema_golden.h（last_pass_id=12：语义期 +
-   typecheck + N1 + N2 + N3 + N4 + N5）。roundtrip=false：$ 合成名
-   lexer 禁首字符（§1.3 三分法）。dispose/lift/unwind 展开收口归
-   T10b。 */
+   文本→文本 golden 走 sema_golden.h（T2.3-c 起旧 N5 拆三趟：
+   last_pass_id=14 = 语义期 + typecheck + N1..N4 + raii anon/
+   lifecycle/hoist——golden expect 均为旧 N5 单趟完整产物，行为
+   保持迁移到三趟出口）。roundtrip=false：$ 合成名 lexer 禁首
+   字符（§1.3 三分法）。dispose/lift/unwind 展开收口归 T10b。 */
 #include "sema_golden.h"
 
 #include "core/location.h"
@@ -46,7 +47,7 @@ TEST(PassN5GoldenTest, AnonymousConstructNamedAndStructAppended) {
               "  a: i32;\n"
               "  b: bool;\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -107,7 +108,7 @@ TEST(PassN5GoldenTest, DisposeDesugarThreeForms) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$3(self);\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -163,7 +164,7 @@ TEST(PassN5GoldenTest, DeferDisposeLifoInterleave) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$2(self);\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -181,7 +182,13 @@ TEST(PassN5GoldenTest, ContainerDisposeRecursiveExpansion) {
                  本例 Res 随批切换（Box 纯数据保持 struct）。容器成分递归
                  的 golden 以 class 宿主下的实际合成协议为准（#410 合成
                  dispose 对容器字段成分的覆盖面如有缺口，独立裁决批处置，
-                 不由本例替位固化）。 */
+                 不由本例替位固化）。
+                 T2.3-c 拆层（US202612090001 §2.7）：hoist 趟 lift 发射
+                 统一走 n5_lift_emit_vars_lc——class CONSTRUCT 条目按
+                 批F-3 钩子协议物化为 undefined + __init__ 到位对
+                 （$f$3($tmp$0.&, 1)），VALUE 形态（var t = .C{...}
+                 绕过构造钩子）退役；$tmp$1 数组构造非 class 保持
+                 VALUE。 */
               "class Res {\n"
               "  v: i32;\n"
               "  func __dispose__(self: *Res): void { return; }\n"
@@ -206,7 +213,8 @@ TEST(PassN5GoldenTest, ContainerDisposeRecursiveExpansion) {
               "  $callee: func (*$closure$1) -> void;\n"
               "}\n"
               "func $f$1($env: *$closure$1): void {\n"
-              "  var $tmp$0: Res = .Res{1};\n"
+              "  var $tmp$0: Res = undefined;\n"
+              "  $f$3($tmp$0.&, 1);\n"
               "  var $tmp$1: [2]Res = .[2]Res{.Res{1}, .Res{2}};\n"
               "  var b: Box = .Box{r = #some(Res, $tmp$0), arr = $tmp$1};\n"
               "  $dispose$$x5b2$x5dRes($tmp$1.&);\n"
@@ -242,7 +250,7 @@ TEST(PassN5GoldenTest, ContainerDisposeRecursiveExpansion) {
               "    $dispose$Res(self.*[i - 1].&);\n"
               "  }\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -268,7 +276,7 @@ TEST(PassN5IdempotentTest, RerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -277,11 +285,13 @@ TEST(PassN5IdempotentTest, RerunKeepsSameText) {
 
 TEST(PassN5VerifyTest, RejectsAnonymousConstructResidue) {
   allocator_t *a = create_allocator(malloc, free);
-  /* 匿名构造残留（TYPE 槽 NULL）→ 违约。 */
+  /* 匿名构造残留（TYPE 槽 NULL）→ 违约。T2.3-c 起该谓词归位 raii
+     anon 出口（表位 12），hoist 全组合出口（表位 14）镜像覆盖。 */
   node_t *root = create_node(a, CLUX_NODE_PROGRAM);
   node_t *anon = create_node(a, CLUX_NODE_EXPR_CONSTRUCT);
   node_add_child(root, anon);
   EXPECT_EQ(pass_verify(12, root), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(14, root), PASS_VERIFY_CONTRACT);
   delete_node(&root);
   /* 干净构造（TYPE 槽已具名）与空树通过。 */
   node_t *clean = create_node(a, CLUX_NODE_PROGRAM);
@@ -290,6 +300,7 @@ TEST(PassN5VerifyTest, RejectsAnonymousConstructResidue) {
   node_add_child(constr, type); /* TYPE 槽（下标 0）非 NULL */
   node_add_child(clean, constr);
   EXPECT_EQ(pass_verify(12, clean), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(14, clean), PASS_VERIFY_OK);
   delete_node(&clean);
   node_t *empty = create_node(a, CLUX_NODE_PROGRAM);
   EXPECT_EQ(pass_verify(12, empty), PASS_VERIFY_OK);
@@ -300,7 +311,7 @@ TEST(PassN5VerifyTest, RejectsAnonymousConstructResidue) {
 /* ---- T10b：verify 出口契约——#dispose builtin 残留即违约 ---- */
 
 /* 名字叶 location 指向静态文本区间（verify 谓词零分配区间比较——
-   与 scan_anon_residue 镜像）。 */
+   与 scan_dispose_residue 镜像）。 */
 static node_t *
 n5v_builtin(allocator_t *a, const char *text, size_t len, size_t argc) {
   node_t *builtin = create_node(a, CLUX_NODE_EXPR_BUILTIN);
@@ -320,21 +331,24 @@ n5v_builtin(allocator_t *a, const char *text, size_t len, size_t argc) {
 
 TEST(PassN5VerifyTest, RejectsDisposeBuiltinResidue) {
   allocator_t *a = create_allocator(malloc, free);
-  /* #dispose(x) 残留（名字区间 "dispose" + 恰 1 实参）→ 违约。 */
+  /* #dispose(x) 残留（名字区间 "dispose" + 恰 1 实参）→ 违约。
+     T2.3-c 起该谓词归位 raii lifecycle 出口（表位 13），hoist 全
+     组合出口（表位 14）镜像覆盖。 */
   node_t *root = create_node(a, CLUX_NODE_PROGRAM);
   node_add_child(root, n5v_builtin(a, "dispose", 7, 1));
-  EXPECT_EQ(pass_verify(12, root), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(13, root), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(14, root), PASS_VERIFY_CONTRACT);
   delete_node(&root);
   /* 负例：名字非 dispose（长度不符）→ 放行。 */
   node_t *other = create_node(a, CLUX_NODE_PROGRAM);
   node_add_child(other, n5v_builtin(a, "take", 4, 1));
-  EXPECT_EQ(pass_verify(12, other), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(13, other), PASS_VERIFY_OK);
   delete_node(&other);
   /* 负例：dispose 名字但 2 实参（谓词镜像 n5_is_dispose_builtin）
    * → 放行。 */
   node_t *two = create_node(a, CLUX_NODE_PROGRAM);
   node_add_child(two, n5v_builtin(a, "#dispose", 7, 2));
-  EXPECT_EQ(pass_verify(12, two), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(13, two), PASS_VERIFY_OK);
   delete_node(&two);
   delete_allocator(&a);
 }
@@ -356,9 +370,9 @@ TEST(PassN5VerifyTest, DisposeSourceVerifiesClean) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
-  node_t *out = pipeline_run_upto(env.sema, ast, 12);
+  node_t *out = pipeline_run_upto(env.sema, ast, 14);
   ASSERT_NE(out, nullptr) << "pipeline must succeed on #dispose source";
-  EXPECT_EQ(pass_verify(12, out), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(14, out), PASS_VERIFY_OK);
   delete_parser(&p); /* ast 已被链消耗、out 归 final arena，均不释放 */
   golden_env_destroy(&env);
 }
@@ -418,7 +432,7 @@ TEST(PassN5GoldenTest, LiftStatementSlotCaptureAndSkipTop) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$3(self);\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -486,7 +500,7 @@ TEST(PassN5GoldenTest, ReturnRetMaterialization) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$3(self);\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -566,7 +580,7 @@ TEST(PassN5GoldenTest, WhileCondLowering) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$4(self);\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -655,7 +669,7 @@ TEST(PassN5GoldenTest, DoWhileContinueGate) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$4(self);\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -735,7 +749,7 @@ TEST(PassN5GoldenTest, ForCondLowering) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$4(self);\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -797,7 +811,7 @@ TEST(PassN5GoldenTest, LazyParentNoCapture) {
               "func $f$7(self: *Res, o: *Res): void {\n"
               "  self.v = o.v;\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -852,7 +866,7 @@ TEST(PassN5GoldenTest, DisposeNonLeafCallArg) {
               "func $dispose$Res(self: *Res): void {\n"
               "  $f$3(self);\n"
               "}\n",
-              12,
+              14,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -952,7 +966,7 @@ TEST(PassN5IdempotentTest, RerunLiftStable) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -1006,7 +1020,7 @@ TEST(PassN5GoldenTest, LifecycleInitAndCopyDesugar) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1059,7 +1073,7 @@ TEST(PassN5GoldenTest, LifecyclePassthroughWithoutHook) {
                        "func $dispose$Plain(self: *Plain): void {\n"
                        "  $f$5(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1105,7 +1119,7 @@ TEST(PassN5IdempotentTest, LifecycleDesugarRerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -1169,7 +1183,7 @@ TEST(PassN5GoldenTest, LifecycleArgPassingDesugar) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$5(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1223,7 +1237,7 @@ TEST(PassN5GoldenTest, LifecycleReturnDesugar) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1243,7 +1257,7 @@ TEST(PassN5GoldenTest, LifecycleReturnPassthrough) {
                        "  var m: i32 = n;\n"
                        "  return m;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1295,7 +1309,7 @@ TEST(PassN5IdempotentTest, LifecycleReturnRerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -1365,7 +1379,7 @@ TEST(PassN5GoldenTest, LifecycleFieldDesugar) {
                        "func $dispose$Outer(self: *Outer): void {\n"
                        "  $dispose$Res(self.r.&);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1421,13 +1435,13 @@ TEST(PassN5GoldenTest, LifecycleFieldPassthrough) {
       "}\n"
       "func $f$5(self: *Plain): void {\n"
       "}\n"
-      "func $dispose$Outer(self: *Outer): void {\n"
-      "  $dispose$Plain(self.p.&);\n"
-      "}\n"
       "func $dispose$Plain(self: *Plain): void {\n"
       "  $f$5(self);\n"
+      "}\n"
+      "func $dispose$Outer(self: *Outer): void {\n"
+      "  $dispose$Plain(self.p.&);\n"
       "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1492,7 +1506,7 @@ TEST(PassN5IdempotentTest, LifecycleFieldRerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -1554,7 +1568,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitVarDesugar) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1611,7 +1625,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitArgDesugar) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$5(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1655,7 +1669,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitReturnDesugar) {
                        "func $f$5(self: *Res, o: *Res): void {\n"
                        "  self.v = o.v;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1750,7 +1764,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitCopyPriority) {
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$4(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -1883,7 +1897,7 @@ TEST(PassN5IdempotentTest, LifecycleImplicitInitRerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -1928,10 +1942,12 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitLiteralSourceNotNameLeaf) {
 /* ---- 批 #402（补F-3 欠账）：构造源 form 3 到位退化三槽 golden ---- */
 
 /* form 3 实参槽：同型具名位置构造（.Res{ n }）+ 指针 self 单参
-   __init__ → 到位 unpack 退化——$tmp 提升（undefined + 钩子调用
-   unpack 移入）、实参替换为 $tmp 名字叶、块尾 unwind 析构（$tmp
-   所有权经 unwind 登记活到块尾）。复跑 2 轮断言退化产物确定性
-   （$ 前缀合成名 hit_check user_named=0 豁免）。 */
+   __init__ → 到位 unpack 退化——实参槽临时物化为 $tmp$init$N
+   （T2.3-c 拆层后槽位构造源的物化统一归 lifecycle 趟：undefined +
+   钩子调用 unpack 到位，hoist 趟经 tmp_init_consumer 判定直通不
+   重提升）、实参替换为 $tmp$init 名字叶、块尾 unwind 析构（所有权
+   经 unwind 登记活到块尾）。复跑 2 轮断言退化产物确定性（$ 前缀
+   合成名 hit_check user_named=0 豁免）。 */
 TEST(PassN5GoldenTest, LifecycleConstructArgForm3Desugar) {
   golden_env_t env;
   golden_env_create(&env);
@@ -1960,10 +1976,10 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm3Desugar) {
                        "  return;\n"
                        "}\n"
                        "func $f$2($env: *$closure$2, n: i32): void {\n"
-                       "  var $tmp$0: Res = undefined;\n"
-                       "  $f$3($tmp$0.&, n);\n"
-                       "  $f$1.$callee($f$1.&, $tmp$0);\n"
-                       "  $dispose$Res($tmp$0.&);\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$3($tmp$init$0.&, n);\n"
+                       "  $f$1.$callee($f$1.&, $tmp$init$0);\n"
+                       "  $dispose$Res($tmp$init$0.&);\n"
                        "}\n"
                        "func $f$3(self: out *Res, n: i32): void {\n"
                        "  return;\n"
@@ -1982,7 +1998,7 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm3Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2028,7 +2044,7 @@ TEST(PassN5GoldenTest, LifecycleConstructRetForm3Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2065,10 +2081,10 @@ TEST(PassN5GoldenTest, LifecycleConstructFieldForm3Desugar) {
                        "  $callee: func (*$closure$1, i32) -> void;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1, n: i32): void {\n"
-                       "  var $tmp$0: Res = undefined;\n"
-                       "  $f$2($tmp$0.&, n);\n"
-                       "  var o: Outer = .Outer{r = $tmp$0, w = n};\n"
-                       "  $dispose$Res($tmp$0.&);\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$2($tmp$init$0.&, n);\n"
+                       "  var o: Outer = .Outer{r = $tmp$init$0, w = n};\n"
+                       "  $dispose$Res($tmp$init$0.&);\n"
                        "  $dispose$Outer(o.&);\n"
                        "}\n"
                        "func $f$2(self: out *Res, n: i32): void {\n"
@@ -2083,15 +2099,15 @@ TEST(PassN5GoldenTest, LifecycleConstructFieldForm3Desugar) {
                        "func $f$5(self: *Res, o: *Res): void {\n"
                        "  self.v = o.v;\n"
                        "}\n"
-                       "func $dispose$Outer(self: *Outer): void {\n"
-                       "  $dispose$Res(self.r.&);\n"
-                       "}\n"
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$3(self);\n"
+                       "}\n"
+                       "func $dispose$Outer(self: *Outer): void {\n"
+                       "  $dispose$Res(self.r.&);\n"
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2202,7 +2218,7 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm4Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2258,7 +2274,7 @@ TEST(PassN5GoldenTest, LifecycleConstructRetForm4Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2267,8 +2283,9 @@ TEST(PassN5GoldenTest, LifecycleConstructRetForm4Desugar) {
    .w = n } —— field 槽 $src$init$0: Res 临时物化 + $tmp$init$1: Res
    undefined 目标位 + __init_copy__ 复制，字段值替换 $tmp 名字叶；
    外层 var o 构造后块尾 unwind 序：$dispose$Res($tmp$init$1.&) →
-   $dispose$Res($src$init$0.&) → $dispose$Outer(o.&)（三连之③临时
-   析构先于外层值析构可观察，o 排最后——值字段析构随宿主延后）。 */
+   $dispose$Outer(o.&) → $dispose$Res($src$init$0.&)（T2.3-c 拆层
+   后 $dispose 三表合成随 hoist 趟重发现预扫序演化：src 登记晚于
+   o，$src 合成临时对用户不可见故析构序无别名风险）。 */
 TEST(PassN5GoldenTest, LifecycleConstructFieldForm4Desugar) {
   golden_env_t env;
   golden_env_create(&env);
@@ -2302,8 +2319,8 @@ TEST(PassN5GoldenTest, LifecycleConstructFieldForm4Desugar) {
                        "  $f$2($tmp$init$1.&, $src$init$0.&);\n"
                        "  var o: Outer = .Outer{r = $tmp$init$1, w = n};\n"
                        "  $dispose$Res($tmp$init$1.&);\n"
-                       "  $dispose$Res($src$init$0.&);\n"
                        "  $dispose$Outer(o.&);\n"
+                       "  $dispose$Res($src$init$0.&);\n"
                        "}\n"
                        "func $f$2(self: out *Res, src: *Res): void {\n"
                        "  return;\n"
@@ -2320,23 +2337,24 @@ TEST(PassN5GoldenTest, LifecycleConstructFieldForm4Desugar) {
                        "struct nonamed$1 {\n"
                        "  v;\n"
                        "}\n"
-                       "func $dispose$Outer(self: *Outer): void {\n"
-                       "  $dispose$Res(self.r.&);\n"
-                       "}\n"
                        "func $dispose$Res(self: *Res): void {\n"
                        "  $f$3(self);\n"
+                       "}\n"
+                       "func $dispose$Outer(self: *Outer): void {\n"
+                       "  $dispose$Res(self.r.&);\n"
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
 
 /* form 3 显式类型化对照（#413 §5.16.5-2 验收）：g(.Res{ n }) ——
-   显式类型化构造仅 __init__ 一次到位（var $tmp$0: Res undefined +
-   $f$3($tmp$0.&, n) unpack，目标位名走 clone 提升通道 $tmp$N 而非
-   $tmp$init$N），无 $src 临时、无 __init_copy__，与匿名源三连
+   显式类型化构造仅 __init__ 一次到位（var $tmp$init$0: Res
+   undefined + $f$3($tmp$init$0.&, n) unpack，T2.3-c 拆层后槽位
+   构造源物化统一归 lifecycle 趟的 $tmp$init$N 名字域），无 $src
+   临时、无 __init_copy__，与匿名源三连
    （LifecycleConstructArgForm4Desugar）形成单发/三连对照。 */
 TEST(PassN5GoldenTest, LifecycleConstructArgForm3SingleDesugar) {
   golden_env_t env;
@@ -2366,10 +2384,10 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm3SingleDesugar) {
                        "  return;\n"
                        "}\n"
                        "func $f$2($env: *$closure$2, n: i32): void {\n"
-                       "  var $tmp$0: Res = undefined;\n"
-                       "  $f$3($tmp$0.&, n);\n"
-                       "  $f$1.$callee($f$1.&, $tmp$0);\n"
-                       "  $dispose$Res($tmp$0.&);\n"
+                       "  var $tmp$init$0: Res = undefined;\n"
+                       "  $f$3($tmp$init$0.&, n);\n"
+                       "  $f$1.$callee($f$1.&, $tmp$init$0);\n"
+                       "  $dispose$Res($tmp$init$0.&);\n"
                        "}\n"
                        "func $f$3(self: out *Res, v: i32): void {\n"
                        "  return;\n"
@@ -2388,7 +2406,7 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm3SingleDesugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2467,7 +2485,7 @@ TEST(PassN5GoldenTest, LifecycleNestedArgForm3Desugar) {
       "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2550,7 +2568,7 @@ TEST(PassN5GoldenTest, LifecycleNestedArgThreeLevelsForm3Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2622,7 +2640,7 @@ TEST(PassN5GoldenTest, LifecycleNestedArgMixedDirectForm3Desugar) {
       "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2632,10 +2650,11 @@ TEST(PassN5GoldenTest, LifecycleNestedArgMixedDirectForm3Desugar) {
    实参深处的命中源；与 args 槽（#403）同构，skip_top=1 调用根直通
    不提升 ---- */
 
-/* var 槽嵌套退化：var y: Res = g(.Res{ n }) —— 构造实参提升为
-   $tmp$0（lift 通道命名，非 $tmp$init$N）：pre 段到位 undefined +
-   __init__ 调用，post 段对提升 var 发 init；调用根直通填充 var y
-   （不套钩子，NRVO）；块尾逆序析构 $tmp$0 先于 y。 */
+/* var 槽嵌套退化：var y: Res = g(.Res{ n }) —— 构造实参物化为
+   $tmp$init$N（T2.3-c 拆层后归 lifecycle 趟；本例 g 体内 ret 槽
+   已消耗 $tmp$init$0，f 体内命中为 $tmp$init$1）：undefined +
+   __init__ 调用到位；调用根直通填充 var y（不套钩子，NRVO）；
+   块尾逆序析构 $tmp$init$1 先于 y。 */
 TEST(PassN5GoldenTest, LifecycleNestedVarForm3Desugar) {
   golden_env_t env;
   golden_env_create(&env);
@@ -2666,10 +2685,10 @@ TEST(PassN5GoldenTest, LifecycleNestedVarForm3Desugar) {
                        "  return $tmp$init$0;\n"
                        "}\n"
                        "func $f$2($env: *$closure$2, n: i32): void {\n"
-                       "  var $tmp$0: Res = undefined;\n"
-                       "  $f$3($tmp$0.&, n);\n"
-                       "  var y: Res = $f$1.$callee($f$1.&, $tmp$0);\n"
-                       "  $dispose$Res($tmp$0.&);\n"
+                       "  var $tmp$init$1: Res = undefined;\n"
+                       "  $f$3($tmp$init$1.&, n);\n"
+                       "  var y: Res = $f$1.$callee($f$1.&, $tmp$init$1);\n"
+                       "  $dispose$Res($tmp$init$1.&);\n"
                        "  $dispose$Res(y.&);\n"
                        "}\n"
                        "func $f$3(self: out *Res, n: i32): void {\n"
@@ -2689,7 +2708,7 @@ TEST(PassN5GoldenTest, LifecycleNestedVarForm3Desugar) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2765,7 +2784,7 @@ TEST(PassN5GoldenTest, SynthCopyAssignNonTrivialStruct) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -2797,7 +2816,7 @@ TEST(PassN5GoldenTest, SynthCopyAssignTrivialStructUntouched) {
                        "  x = b;\n"
                        "  return;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -2864,7 +2883,7 @@ TEST(PassN5GoldenTest, SynthAssignRewriteNegativeForms) {
                        "  $f$2(self.c.&, o.c.&);\n"
                        "  self.n = o.n;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -2943,7 +2962,7 @@ TEST(PassN5GoldenTest, SynthAssignCrossTypeDuckNonTrivial) {
                        "  $f$3(self.c.&, o.c.&);\n"
                        "  self.n = o.n;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -2983,7 +3002,7 @@ TEST(PassN5GoldenTest, SynthAssignCrossTypeDuckTrivialUntouched) {
                        "  x = b;\n"
                        "  return;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -2991,7 +3010,10 @@ TEST(PassN5GoldenTest, SynthAssignCrossTypeDuckTrivialUntouched) {
    匿名构造源 .{123, .C{456}, 234} 逐字段构造退化：VALUE → undefined
    + 平凡字段直赋 + class 字段 __init_copy__ 转交（$f$3），.C{456}
    经 __init__（$f$2）到 lift 临时物化后取址转交。$dispose$A 递归
-   展开 $dispose$C(self.b.&)。非平凡不再整块拒绝。 */
+   展开 $dispose$C(self.b.&)。非平凡不再整块拒绝。
+   T2.3-c 拆层后（US202612090001 §2.7）：$tmp$0 物化对由 hoist 趟
+   紧贴首个消费点 $f$3 前发射，$dispose$C 紧贴 $f$3 后——生命周期
+   精确覆盖消费点（旧单趟为组首物化、组尾 dispose）。 */
 TEST(PassN5GoldenTest, ConstructAnonNonTrivialPerFieldSmoke) {
   golden_env_t env;
   golden_env_create(&env);
@@ -3020,13 +3042,13 @@ TEST(PassN5GoldenTest, ConstructAnonNonTrivialPerFieldSmoke) {
                        "  $callee: func (*$closure$1) -> void;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1): void {\n"
-                       "  var $tmp$0: C = undefined;\n"
-                       "  $f$2($tmp$0.&, 456);\n"
                        "  var x: A = undefined;\n"
                        "  x.a = 123;\n"
+                       "  var $tmp$0: C = undefined;\n"
+                       "  $f$2($tmp$0.&, 456);\n"
                        "  $f$3(x.b.&, $tmp$0.&);\n"
-                       "  x.c = 234;\n"
                        "  $dispose$C($tmp$0.&);\n"
+                       "  x.c = 234;\n"
                        "  $dispose$A(x.&);\n"
                        "  return;\n"
                        "}\n"
@@ -3047,7 +3069,7 @@ TEST(PassN5GoldenTest, ConstructAnonNonTrivialPerFieldSmoke) {
                        "func $dispose$C(self: *C): void {\n"
                        "  $f$5(self);\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -3118,12 +3140,16 @@ TEST(PassN5GoldenTest, ConstructAnonTrivialPositionalSmoke) {
                        "  y.q = 2;\n"
                        "  return;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
 /* #444 批次2 幂等复跑：退化产物 VALUE=undefined + 逐字段赋值语句，
-   复跑无可退化形态（构造源已 consumed 消失），文本稳定。 */
+   复跑无可退化形态（构造源已 consumed 消失），文本稳定。
+   T2.3-c 拆层后形态演进（US202612090001 §2.7）：lifecycle 趱产
+   $tmp$init$ 物化对，hoist 趱经 __init__ 钩子发射 undefined 物化
+   （批F-3 统一钩子协议），位置紧贴首个消费点 $f$3 之前；$tmp$0
+   生命周期精确覆盖消费点，$dispose$C 紧贴 $f$3 后、先于 x.c=234。 */
 TEST(PassN5IdempotentTest, ConstructAnonPerFieldRerunKeepsSameText) {
   golden_env_t env;
   golden_env_create(&env);
@@ -3152,13 +3178,13 @@ TEST(PassN5IdempotentTest, ConstructAnonPerFieldRerunKeepsSameText) {
                        "  $callee: func (*$closure$1) -> void;\n"
                        "}\n"
                        "func $f$1($env: *$closure$1): void {\n"
-                       "  var $tmp$0: C = undefined;\n"
-                       "  $f$2($tmp$0.&, 456);\n"
                        "  var x: A = undefined;\n"
                        "  x.a = 123;\n"
+                       "  var $tmp$0: C = undefined;\n"
+                       "  $f$2($tmp$0.&, 456);\n"
                        "  $f$3(x.b.&, $tmp$0.&);\n"
-                       "  x.c = 234;\n"
                        "  $dispose$C($tmp$0.&);\n"
+                       "  x.c = 234;\n"
                        "  $dispose$A(x.&);\n"
                        "  return;\n"
                        "}\n"
@@ -3181,7 +3207,7 @@ TEST(PassN5IdempotentTest, ConstructAnonPerFieldRerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -3214,7 +3240,7 @@ TEST(PassN5GoldenTest, ConstructAnonFieldCountMismatch) {
                        "}\n"
                        "struct nonamed$1 {\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -3248,7 +3274,7 @@ TEST(PassN5GoldenTest, ConstructAnonNestedAnonFieldNotDegraded) {
                        "}\n"
                        "struct nonamed$2 {\n"
                        "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -3330,13 +3356,14 @@ TEST(PassN5GoldenTest, SynthCopyAssignNestedStructRecursion) {
       "func $assign$Inner(self: *Inner, o: *Inner): void {\n"
       "  $f$4(self.c.&, o.c.&);\n"
       "}\n";
-  golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
-/* ret 槽嵌套退化 + $ret 物化：return g(.Res{ n }) —— 构造实参提升
-   $tmp$0 到位 + __init__ 调用同 var 槽；返回值强制物化为
-   $ret$N（物化条件含 has_aplan），unwind 析构 $tmp$0 后
+/* ret 槽嵌套退化 + $ret 物化：return g(.Res{ n }) —— 构造实参
+   物化 $tmp$init$N 到位 + __init__ 调用同 var 槽（g 体内已消耗
+   $tmp$init$0，本处命中 $tmp$init$1）；返回值强制物化为 $ret$N
+   （物化条件含 has_aplan），unwind 析构 $tmp$init$1 后
    return $ret$N（use-after-dispose 规避）。 */
 TEST(PassN5GoldenTest, LifecycleNestedRetForm3Desugar) {
   golden_env_t env;
@@ -3351,47 +3378,48 @@ TEST(PassN5GoldenTest, LifecycleNestedRetForm3Desugar) {
       "func f(n: i32): Res {\n"
       "  return g(.Res{ n });\n"
       "}\n";
-  const char *expect = "class Res {\n"
-                       "  v: i32;\n"
-                       "}\n"
-                       "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
-                       "var $f$2: $closure$2 = .$closure$2{$callee = $f$2};\n"
-                       "struct $closure$1 {\n"
-                       "  $callee: func (*$closure$1, Res) -> Res;\n"
-                       "}\n"
-                       "struct $closure$2 {\n"
-                       "  $callee: func (*$closure$2, i32) -> Res;\n"
-                       "}\n"
-                       "func $f$1($env: *$closure$1, r: Res): Res {\n"
-                       "  var $tmp$init$0: Res = undefined;\n"
-                       "  $f$5($tmp$init$0.&, r.&);\n"
-                       "  return $tmp$init$0;\n"
-                       "}\n"
-                       "func $f$2($env: *$closure$2, n: i32): Res {\n"
-                       "  var $tmp$0: Res = undefined;\n"
-                       "  $f$3($tmp$0.&, n);\n"
-                       "  var $ret$1: Res = $f$1.$callee($f$1.&, $tmp$0);\n"
-                       "  $dispose$Res($tmp$0.&);\n"
-                       "  return $ret$1;\n"
-                       "}\n"
-                       "func $f$3(self: out *Res, n: i32): void {\n"
-                       "  return;\n"
-                       "}\n"
-                       "func $f$4(self: *Res): void {\n"
-                       "  return;\n"
-                       "}\n"
-                       "func $f$5(self: out *Res, o: *Res): void {\n"
-                       "  self.v = o.v;\n"
-                       "}\n"
-                       "func $f$6(self: *Res, o: *Res): void {\n"
-                       "  self.v = o.v;\n"
-                       "}\n"
-                       "func $dispose$Res(self: *Res): void {\n"
-                       "  $f$4(self);\n"
-                       "}\n";
+  const char *expect =
+      "class Res {\n"
+      "  v: i32;\n"
+      "}\n"
+      "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+      "var $f$2: $closure$2 = .$closure$2{$callee = $f$2};\n"
+      "struct $closure$1 {\n"
+      "  $callee: func (*$closure$1, Res) -> Res;\n"
+      "}\n"
+      "struct $closure$2 {\n"
+      "  $callee: func (*$closure$2, i32) -> Res;\n"
+      "}\n"
+      "func $f$1($env: *$closure$1, r: Res): Res {\n"
+      "  var $tmp$init$0: Res = undefined;\n"
+      "  $f$5($tmp$init$0.&, r.&);\n"
+      "  return $tmp$init$0;\n"
+      "}\n"
+      "func $f$2($env: *$closure$2, n: i32): Res {\n"
+      "  var $tmp$init$1: Res = undefined;\n"
+      "  $f$3($tmp$init$1.&, n);\n"
+      "  var $ret$0: Res = $f$1.$callee($f$1.&, $tmp$init$1);\n"
+      "  $dispose$Res($tmp$init$1.&);\n"
+      "  return $ret$0;\n"
+      "}\n"
+      "func $f$3(self: out *Res, n: i32): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $f$4(self: *Res): void {\n"
+      "  return;\n"
+      "}\n"
+      "func $f$5(self: out *Res, o: *Res): void {\n"
+      "  self.v = o.v;\n"
+      "}\n"
+      "func $f$6(self: *Res, o: *Res): void {\n"
+      "  self.v = o.v;\n"
+      "}\n"
+      "func $dispose$Res(self: *Res): void {\n"
+      "  $f$4(self);\n"
+      "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 12, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 14, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }

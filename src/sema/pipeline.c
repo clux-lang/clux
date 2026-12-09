@@ -126,12 +126,14 @@ char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
    classhook/classflat（语义期五原位层——旧残段 phase_a 拆层）、
    6 solidify（语义期收尾重建层，产物止步 ⑥ 固化树，T1.4 出列注记
    见 solidify.c）、7 typecheck（check-1 演算 + T7a 挂载，
-   pass_typecheck）、8..12 N1..N5、13 phase_c、14 erase_out——check-1
+   pass_typecheck）、8..11 N1..N4、12 raii_anon、13 raii_lifecycle、
+   14 raii_hoist（T2.3-c 拆层：旧单趟 N5 anon_raii 三趟线性化）、
+   15 phase_c、16 erase_out——check-1
    从 phase_a 内部直调出列为独立层（T5 编排遗留形态解除），执行序
-   与旧直调逐字同序（批3 命名迁移）。表位 14 擦除趟
+   与旧直调逐字同序（批3 命名迁移）。表位 16 擦除趟
    （US202612080001 E-0）：out 修饰与 #out 仅 check-1/phase_c
    检查期存活，DFA 结束后整树擦除——检查后产物零 OUT/零 #out 残留
-   （运行期零变化的编译期延伸）。golden 截断位 1..14 经 onion_run_upto
+   （运行期零变化的编译期延伸）。golden 截断位 1..16 经 onion_run_upto
    点名截断落地（T1.6：层表恒全量安装，表位→层名映射后运行期截断，
    语义与旧安装期裁表逐字等价） ---- */
 
@@ -160,7 +162,10 @@ static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_n3_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_n4_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t shell_n5_anon_raii(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_raii_anon(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t
+shell_raii_lifecycle(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_raii_hoist(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 
@@ -176,9 +181,15 @@ static const pass_slot_t g_pipeline[] = {
     {9, "N2 closure", PASS_REBUILD, pass_n2_closure, shell_n2_closure},
     {10, "N3 lift", PASS_IN_PLACE, pass_n3_lift, shell_n3_lift},
     {11, "N4 method", PASS_IN_PLACE, pass_n4_method, shell_n4_method},
-    {12, "N5 anon_raii", PASS_REBUILD, pass_n5_anon_raii, shell_n5_anon_raii},
-    {13, "phase_c", PASS_IN_PLACE, pass_phase_c, shell_phase_c},
-    {14, "erase_out", PASS_REBUILD, pass_erase_out, shell_erase_out},
+    {12, "raii anon", PASS_IN_PLACE, pass_raii_anon, shell_raii_anon},
+    {13,
+     "raii lifecycle",
+     PASS_REBUILD,
+     pass_raii_lifecycle,
+     shell_raii_lifecycle},
+    {14, "raii hoist", PASS_REBUILD, pass_raii_hoist, shell_raii_hoist},
+    {15, "phase_c", PASS_IN_PLACE, pass_phase_c, shell_phase_c},
+    {16, "erase_out", PASS_REBUILD, pass_erase_out, shell_erase_out},
 };
 
 int pipeline_pass_count(void) {
@@ -355,16 +366,25 @@ static pkg_t shell_n4_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[10]);
 }
 
-static pkg_t shell_n5_anon_raii(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_raii_anon(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[11]);
 }
 
-static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t
+shell_raii_lifecycle(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[12]);
 }
 
-static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_raii_hoist(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[13]);
+}
+
+static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[14]);
+}
+
+static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[15]);
 }
 
 /* 引擎边界恒真适配器（Option 2 配套）：旧 pass_verify 契约已内化进

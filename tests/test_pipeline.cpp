@@ -61,13 +61,17 @@ TEST(PipelineRunTest, RunUptoBounds) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "var x = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_pass_count(), 14);
+  EXPECT_EQ(pipeline_pass_count(), 16);
   EXPECT_STREQ(pipeline_pass_name(1), "comptime");
-  EXPECT_STREQ(pipeline_pass_name(13), "phase_c");
+  /* T2.3-c：12..14 = raii anon/lifecycle/hoist 三趟（旧 N5 拆层）。 */
+  EXPECT_STREQ(pipeline_pass_name(12), "raii anon");
+  EXPECT_STREQ(pipeline_pass_name(13), "raii lifecycle");
+  EXPECT_STREQ(pipeline_pass_name(14), "raii hoist");
+  EXPECT_STREQ(pipeline_pass_name(15), "phase_c");
   /* E-0（US202612080001）：OUT/#out 标注擦除趟，检查期后、输出前。 */
-  EXPECT_STREQ(pipeline_pass_name(14), "erase_out");
+  EXPECT_STREQ(pipeline_pass_name(16), "erase_out");
   EXPECT_EQ(pipeline_pass_name(0), nullptr);
-  EXPECT_EQ(pipeline_pass_name(15), nullptr);
+  EXPECT_EQ(pipeline_pass_name(17), nullptr);
   node_t *out = pipeline_run_upto(sema, ast, 9);
   ASSERT_NE(out, nullptr);
   /* ast 已被链消耗释放，out != ast 指针比较无语义（同上注释）。 */
@@ -152,10 +156,10 @@ TEST(PassVerifyTest, RootFormContract) {
   }
   EXPECT_EQ(pass_verify(0, ast), PASS_VERIFY_BAD_ID);
   /* 输出期在契约表有表位（产物形态在 pipeline_output 内校验），合法
-     id 上限是表行数 15（含语义期六层细分、typecheck 与 E-0 擦除趟），
-     非 runner 编排数 14。 */
-  EXPECT_EQ(pass_verify(15, ast), PASS_VERIFY_OK);
-  EXPECT_EQ(pass_verify(16, ast), PASS_VERIFY_BAD_ID);
+     id 上限是表行数 17（含语义期六层细分、typecheck、raii 三趟细分
+     与 E-0 擦除趟），非 runner 编排数 16。 */
+  EXPECT_EQ(pass_verify(17, ast), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(18, ast), PASS_VERIFY_BAD_ID);
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_OK), "ok");
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_NULL_TREE),
                "pipeline produced an empty tree");
@@ -212,7 +216,7 @@ TEST(PipelineGoldenTest, PhaseAKeepShapeGoldenSmoke) {
               "func $f$1($env: *$closure$1): void {\n"
               "  var x: i32 = 1i32;\n"
               "}\n",
-              13,
+              15,
               /*roundtrip=*/false);
   golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", 8);
   golden_env_destroy(&env);

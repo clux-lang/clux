@@ -111,7 +111,13 @@ node_t *pass_n1_desugar(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_n2_closure(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_n3_lift(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_n4_method(pipe_ctx_t *ctx, node_t *tree_in);
-node_t *pass_n5_anon_raii(pipe_ctx_t *ctx, node_t *tree_in);
+/* T2.3-c（US202612090001 §2.7.1 层表）：raii 组三趟拆层——anon
+   （匿名具名化，IN_PLACE）→ lifecycle（lc 退化/实参物化/#dispose
+   脱糖，裸克隆）→ hoist（lift 提升/unwind/循环降维/三表收尾），
+   执行序与旧单趟 n5 内部交织点逐字同序（黑盒零 diff 验收）。 */
+node_t *pass_raii_anon(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_raii_lifecycle(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_raii_hoist(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_phase_c(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_erase_out(pipe_ctx_t *ctx, node_t *tree_in);
 program_t *pass_output(clux_sema_t *sema, node_t *final);

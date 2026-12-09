@@ -387,13 +387,12 @@ static int verify_n4_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* N5 出口细则（T10a/T10b，delta-spec 6.7 表行 6）：全树无匿名构造
-   ——EXPR_CONSTRUCT 的 TYPE 槽非 NULL（nonamed$N 已回填 + struct
-   定义已追加 PROGRAM 末尾）；且无 #dispose builtin 残留——单实参
-   的 #dispose(x) 已全部脱糖为 $dispose$T(x[.&]) 或按谓词退化为裸
-   实参（判定与 n5_is_dispose_builtin 镜像：名字区间文本 "dispose"
-   + 实参恰 1；零分配区间比较，与 verify_loc_eq 同风格）。 */
-static int scan_anon_residue(node_t *node) {
+/* raii anon 出口细则（T10a，delta-spec 6.7）：全树无匿名构造——
+   EXPR_CONSTRUCT 的 TYPE 槽非 NULL（nonamed$N 已回填 + struct
+   定义已追加 PROGRAM 末尾）。T2.3-c 拆三趟后本谓词归位表位 12
+   （lifecycle/hoist 趟克隆不产构造，出口不重复检查）。零分配
+   区间比较（与 verify_loc_eq 同风格）。 */
+static int scan_construct_type_residue(node_t *node) {
   if (!node) {
     return 0;
   }
@@ -403,6 +402,24 @@ static int scan_anon_residue(node_t *node) {
         !vec_get(children, CLUX_EXPR_CONSTRUCT_TYPE)) {
       return 1;
     }
+  }
+  size_t count = vec_get_size(node_get_children(node));
+  for (size_t idx = 0; idx < count; idx++) {
+    if (scan_construct_type_residue(node_get_child(node, idx))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* raii lifecycle 出口细则（T10b，delta-spec 6.7 表行 6）：无
+   #dispose builtin 残留——单实参的 #dispose(x) 已全部脱糖为
+   $dispose$T(x[.&]) 或按谓词退化为裸实参（判定与
+   n5_is_dispose_builtin 镜像：名字区间文本 "dispose" + 实参恰
+   1；零分配区间比较，与 verify_loc_eq 同风格）。 */
+static int scan_dispose_residue(node_t *node) {
+  if (!node) {
+    return 0;
   }
   if (node_get_kind(node) == CLUX_NODE_EXPR_BUILTIN &&
       builtin_node_get_arg_count(node) == 1) {
@@ -416,7 +433,7 @@ static int scan_anon_residue(node_t *node) {
   }
   size_t count = vec_get_size(node_get_children(node));
   for (size_t idx = 0; idx < count; idx++) {
-    if (scan_anon_residue(node_get_child(node, idx))) {
+    if (scan_dispose_residue(node_get_child(node, idx))) {
       return 1;
     }
   }
@@ -499,12 +516,48 @@ static int scan_lifecycle(node_t *node) {
   return 0;
 }
 
-static int verify_n5_exit(node_t *tree) {
+/* T2.3-c（US202612090001 §2.7）：raii 拆三趟后 N5 旧单趟出口按
+   趟位拆分——anon 出口（表位 12）查构造 TYPE 回填；lifecycle 出口
+   （表位 13）查 #dispose 脱糖 + 退化邻接（$tmp$init$N 本趟产物）；
+   hoist 出口（表位 14）= 旧 verify_n5_exit 全组合——lifecycle 趟
+   产物上的 scan_lifecycle 在 hoist 出口仍成立：多实参钩子调用的
+   其余实参可携带裸构造（按值拷入 callee 形参析构兜底），hoist 对
+   $tmp$init$ 消费语句（n5_lift_is_tmp_init_consumer）保守直通不
+   捕获发射，不插语句，邻接保持。 */
+static int verify_raii_anon_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
   }
-  if (scan_anon_residue(tree)) {
+  if (scan_construct_type_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  return PASS_VERIFY_OK;
+}
+
+static int verify_raii_lifecycle_exit(node_t *tree) {
+  int root = verify_root_form(tree);
+  if (root != PASS_VERIFY_OK) {
+    return root;
+  }
+  if (scan_dispose_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  if (scan_lifecycle(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  return PASS_VERIFY_OK;
+}
+
+static int verify_raii_hoist_exit(node_t *tree) {
+  int root = verify_root_form(tree);
+  if (root != PASS_VERIFY_OK) {
+    return root;
+  }
+  if (scan_construct_type_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  if (scan_dispose_residue(tree)) {
     return PASS_VERIFY_CONTRACT;
   }
   if (scan_lifecycle(tree)) {
@@ -597,15 +650,16 @@ static int verify_erase_out_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* 契约表（delta-spec 6.7，T2.2 起四段模型 15 行）：行 = pipeline 表位
+/* 契约表（delta-spec 6.7，T2.3-c 起四段模型 17 行）：行 = pipeline 表位
    （1..5=语义期五原位层 comptime/decorate/classext/classhook/
    classflat（轻契约：根形态——原位变换的中间态无逐层出口谓词，语义
    期出口细则统一挂 solidify 出口）、6=solidify（⑥ 固化树出口）、
    7=typecheck（check-1 演算 + T7a 挂载，出口=旧 phase_a 完整出口）、
-   8..12=归一期 N1..N5、13=检查期、14=标注擦除趟）+ 输出期（作用于
-   pipeline_output 前的 final 树）。T1.4（US202612090001 §2.9）拆出
-   verify_solidify_exit：显式化子谓词随 check-1 出列后移 typecheck
-   行；批3 命名迁移时谓词名对齐层名。 */
+   8..11=归一期 N1..N4、12..14=raii anon/lifecycle/hoist（T2.3-c 拆
+   三趟，旧 N5 单趟出口按趟位拆分）、15=检查期、16=标注擦除趟）+
+   输出期（作用于 pipeline_output 前的 final 树）。T1.4
+   （US202612090001 §2.9）拆出 verify_solidify_exit：显式化子谓词随
+   check-1 出列后移 typecheck 行；批3 命名迁移时谓词名对齐层名。 */
 typedef int (*pass_verify_fn)(node_t *tree);
 static const pass_verify_fn g_pass_verify[] = {
     verify_root_form, /* comptime: 段收敛 prologue + ③④ comptime 摘除/
@@ -624,8 +678,14 @@ static const pass_verify_fn g_pass_verify[] = {
     verify_n2_exit,      /* N2: +闭包仅存 env+callee 平面形态（T7） */
     verify_n3_exit,      /* N3: +模块作用域外无局部类型/函数声明（T8） */
     verify_n4_exit,      /* N4: +STRUCT_MEMBERS 内无 STMT_FUNC（T9） */
-    verify_n5_exit,      /* N5: +无匿名构造（T10a）+无 #dispose 残留
-                            （T10b） */
+    verify_raii_anon_exit, /* raii anon: +无匿名构造（T10a——TYPE 槽
+                             回填 + 空壳追加，IN_PLACE 原位） */
+    verify_raii_lifecycle_exit, /* raii lifecycle: +无 #dispose 残留
+                                 （T10b 脱糖/退化裸实参）+退化邻接
+                                 （$tmp$init$N，本趟产物） */
+    verify_raii_hoist_exit, /* raii hoist: =旧 N5 完整出口——构造/#
+                             dispose/退化邻接三谓词全组合（lift 提升/
+                             unwind/三表合成零破坏，§2.7.4） */
     verify_root_form, /* 检查期: phase_c 零变换（只检不改，T11 实装），
                             树契约同 N5 出口；名字/类型/DFA/$ 检查零错误
                             经 diag 通道，pipeline_output 出口守卫拒绝
