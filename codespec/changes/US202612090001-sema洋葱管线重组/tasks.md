@@ -55,33 +55,33 @@
 
 ### T0.1 e2e 双通道基建（#462）
 
-- [ ] 新建 `tests/sema_e2e.h`：
+- [x] 新建 `tests/sema_e2e.h`：
   - `void e2e_expect_src(golden_env_t *env, const char *src, const char *expect);`
     （成功路径：源码 → parser → sema walk+emit → unparse 序列化 → 逐字节断言）
   - `typedef struct { clux_diag_level_t level; const char *text; int line; int col; } e2e_diag_t;`
   - `void e2e_expect_diag(golden_env_t *env, const char *src, const e2e_diag_t *diags, int count);`
     （失败路径：diag 向量逐条 {级别, 文本, 行:列} 断言）
-- [ ] 新建 `tests/test_sema_e2e.cpp` 接入 gtest（先带 1-2 条冒烟用例走通通道）
-- [ ] 纯黑盒纪律：不 import sema 内部头、不引用 pass 名（delta-spec 5.18.4）
+- [x] 新建 `tests/test_sema_e2e.cpp` 接入 gtest（先带 1-2 条冒烟用例走通通道）
+- [x] 纯黑盒纪律：不 import sema 内部头、不引用 pass 名（delta-spec 5.18.4）
 - **验收**：通道跑通；全量绿；CMake GLOB 识别（touch CMakeLists 触发重扫）
 - **依赖**：无　**参考**：delta-design §2.8
 
 ### T0.2 成功路径语料提炼（#463）
 
-- [ ] 从 81 处既有 golden/test_error 引用提炼可端到端化语料（test_phase_a 35 /
+- [x] 从 81 处既有 golden/test_error 引用提炼可端到端化语料（test_phase_a 35 /
   test_sema_check 22 / test_pipeline 10 / test_pass_n5 7 / 其余 7）
-- [ ] 覆盖面：comptime 折叠 / if 剪枝 / foreach 展开 / 装饰器 / 泛型物化 /
+- [x] 覆盖面：comptime 折叠 / if 剪枝 / foreach 展开 / 装饰器 / 泛型物化 /
   闭包退化 / defer / RAII 展开 / class 变换 / out/TDZ
-- [ ] 每条语料经 e2e_expect_src 固化为逐字节断言
+- [x] 每条语料经 e2e_expect_src 固化为逐字节断言
 - **验收**：全部语料绿；此即后续所有批次的黑盒基线（快照登记）
 - **依赖**：T0.1　**参考**：delta-design §2.8、§5.3 批0
 
 ### T0.3 失败路径 diag 语料提炼（#464）
 
-- [ ] test_error 系用例改写为 e2e_expect_diag 亚稳定断言（diag 分级：文本
+- [x] test_error 系用例改写为 e2e_expect_diag 亚稳定断言（diag 分级：文本
   可变需登记，位置结构稳定）
-- [ ] 覆盖：类型不匹配 / TDZ / out 义务 / 可见性 / 泛型约束等诊断全景
-- [ ] 语料不足的语义角落（内部 id 协议纯中间态）不强凑黑盒——保持白盒
+- [x] 覆盖：类型不匹配 / TDZ / out 义务 / 可见性 / 泛型约束等诊断全景
+- [x] 语料不足的语义角落（内部 id 协议纯中间态）不强凑黑盒——保持白盒
   过程验证（delta-design §5.3 批0 注记）
 - **验收**：黑盒基线全绿（含 diag 通道）；**批0 收口：WSL ASAN 零泄漏**
 - **依赖**：T0.1　**参考**：delta-spec 5.18.4、delta-design §2.8
@@ -92,65 +92,67 @@
 
 ### T1.1 洋葱引擎 onion.c（#465）
 
-- [ ] 新建 `include/sema/onion.h`：pkg_t / layer_desc_t / layer_next_t /
+- [x] 新建 `include/sema/onion.h`：pkg_t / layer_desc_t / layer_next_t /
   onion_t 不透明 + PKG_NULL（delta-design §3.1/§4.1 完整签名）
-- [ ] 新建 `src/sema/onion.c`：onion_create/destroy/install/wrap/
+- [x] 新建 `src/sema/onion.c`：onion_create/destroy/install/wrap/
   fixpoint_begin/fixpoint_end/run/call_next/pkg_destroy
   - wrap 合成层继承内层 verify 契约（§2.3）
   - fixpoint 哨兵条目 + 回跳栈 + 收敛谓词（§2.4）
   - 失败 unwind：层返回 PKG_NULL → 销毁持有 pkg → 逐层出栈（§5.2）
-- [ ] 新建 `tests/test_onion.cpp` 引擎级单测：pkg 交接 / next 游标耗尽
+- [x] 新建 `tests/test_onion.cpp` 引擎级单测：pkg 交接 / next 游标耗尽
   直传 / wrap 夹心序 / fixpoint 回跳与轮上限 / unwind 自清
 - **验收**：引擎单测绿 + 全量绿（管线尚未切换，零行为影响）
 - **依赖**：批0　**参考**：delta-spec 5.18.1/5.18.2/5.18.3；delta-design §2.1-2.4
 
 ### T1.2 pipe_ctx_t 显式化（#466）
 
-- [ ] pass_ctx_t 演进为管线级 pipe_ctx_t（§2.5 字段清单：alloc/sema 借用/
+- [x] pass_ctx_t 演进为管线级 pipe_ctx_t（§2.5 字段清单：alloc/sema 借用/
   mount_arena/final_arena_slot/type_results/fixpoint/fixpoint_pending/
   fixpoint_round/install_cursor/seq/dfa）
-- [ ] 逐字段以现状实有借用通道核对迁移，不新增发明（§7 待办 2 就地收口：
+- [x] 逐字段以现状实有借用通道核对迁移，不新增发明（§7 待办 2 就地收口：
   清单若有出入以实码为准回写 delta-design）
 - **验收**：全量绿 + 黑盒较前零 diff
 - **依赖**：批0　**参考**：delta-design §2.5
 
 ### T1.3 八 pass 薄壳平移（#467）
 
-- [ ] 层体薄壳包裹现有 pass_fn：before 段调原实现，after 段空——递归下行
+- [x] 层体薄壳包裹现有 pass_fn：before 段调原实现，after 段空——递归下行
   序即现行线性序，快照逐字节等价（§2.9）
-- [ ] `pipeline.c` 装配点重写：按四段序 onion_install 八层（批1 暂用旧名）
-- [ ] per-pass arena 链交替语义内化进层：原位层新分配入本层 arena、
+- [x] `pipeline.c` 装配点重写：按四段序 onion_install 八层（批1 暂用旧名）
+- [x] per-pass arena 链交替语义内化进层：原位层新分配入本层 arena、
   重建层 clone 新包销毁旧包（pkg 协议接管，run_upto 仍走旧签名过渡）
-- [ ] sema_walk/emit 内部重接线 onion_run，对外签名不变
+- [x] sema_walk/emit 内部重接线 onion_run，对外签名不变
 - **验收**：全量绿 + 黑盒较批0 零 diff（**快照等价硬闸**，delta-design §1.2 约束 1）
 - **依赖**：T1.1/T1.2　**参考**：delta-spec 5.10 规则 2'；delta-design §2.9
 
 ### T1.4 typecheck 解放第 9 层（#468）
 
-- [ ] check1 从 phase_a 内部调用出列为管线第 9 层（T5 编排遗留形态解除）
-- [ ] 调用点位等价：固化树产出后、mount 挂载前（§2.9 平移等价保持）
+- [x] check1 从 phase_a 内部调用出列为管线第 9 层（T5 编排遗留形态解除）
+- [x] 调用点位等价：固化树产出后、mount 挂载前（§2.9 平移等价保持）
 - **验收**：全量绿 + 黑盒零 diff；层描述子表 9 条目
 - **依赖**：T1.3　**参考**：delta-design §2.7.1 结构性问题①、§2.9
 
 ### T1.5 absorb 特判与 arena 链删除（#469）
 
-- [ ] runner 侧 identity 三分支 absorb 特判删除（REMOVED 落地）
-- [ ] per-pass arena 链管理代码删除（pkg 内存纪律已内化进层）
+- [x] runner 侧 identity 三分支 absorb 特判删除（REMOVED 落地）
+- [x] per-pass arena 链管理代码删除（pkg 内存纪律已内化进层）
 - **验收**：全量绿 + 黑盒零 diff；WSL ASAN 逐任务预跑一次（absorb 语义
   重写是 §6 风险 1 悬空/泄漏高风险点，不待批尾）
 - **依赖**：T1.4　**参考**：delta-spec REMOVED；delta-design §2.2/§6 风险 1
 
 ### T1.6 run_upto 点名截断切换（#470）
 
-- [ ] pipeline_run_upto(last_pass_id) 表位语义 → onion_run_upto(layer_name)
+- [x] pipeline_run_upto(last_pass_id) 表位语义 → onion_run_upto(layer_name)
   点名调试接口（测试侧 golden seam 平移，签名语义变化逐测试归因）
 - **验收**：全量绿 + 黑盒零 diff
 - **依赖**：T1.5　**参考**：delta-design §2.9、§4.2
 
 ### T1.7 批1 收口（#470 收尾提交）
 
-- [ ] WSL ASAN 零泄漏 + conformance + 黑盒较批0 零 diff 终验
-- [ ] 层描述子：9 条目（8 平移 + typecheck）；层名暂旧名（批3 改名）
+- [x] WSL ASAN 零泄漏 + conformance + 黑盒较批0 零 diff 终验
+  （3299 绿全量含 conformance 断言；ASAN PASSED 末行；批0 语料
+  2a3a147..HEAD 零改动）
+- [x] 层描述子：9 条目（8 平移 + typecheck）；层名暂旧名（批3 改名）
 - **验收**：批1 三指标齐（delta-design §5.3 批1 行）
 - **依赖**：T1.6
 
