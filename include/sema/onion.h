@@ -146,6 +146,17 @@ void onion_layer_set_verify(onion_t *onion,
    变换体）→ 返回 PKG_NULL。成功返回末层产物（所有权交出）。 */
 pkg_t onion_run(onion_t *onion, pipe_ctx_t *ctx, pkg_t in);
 
+/* 点名截断运行（调试 golden seam，US202612090001 delta-design §2.9/
+   §4.2）：快照层表前 count 截到层名 layer_name 所在层（含该层），
+   截断位之后安装的层不执行；批1-3 过渡期供 pipeline_run_upto 按
+   表位→层名映射接入（批3 命名迁移后评估是否直暴露给测试侧）。
+   layer_name 缺失（未知名/NULL 参数）= 拒绝：返回 PKG_NULL 且
+   不消费输入包（所有权仍在调用方，须自行销毁）。 */
+pkg_t onion_run_upto(onion_t *onion,
+                     pipe_ctx_t *ctx,
+                     pkg_t in,
+                     const char *layer_name);
+
 /* 层内前进唯一原语（5.18.2 规则 4）：游标耗尽直传 in；PKG_NULL 入参
    不分派层、原样直传（失败下游不执行）。 */
 pkg_t onion_call_next(layer_next_t *next, pkg_t in);

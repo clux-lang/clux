@@ -48,7 +48,9 @@ typedef node_t *(*pass_fn)(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pipeline_run(clux_sema_t *sema, node_t *program);
 
 /* golden seam：跑到 last_pass_id 为止（1..9，表位见上方 T1.4 注）——
-   per-pass golden 测试（tests/test_pass_*.cpp）经此驱动。 */
+   per-pass golden 测试（tests/test_pass_*.cpp）经此驱动。T1.6 起内部
+   经表位→层名映射走 onion_run_upto 点名截断（层表恒全量安装，截断
+   移到运行期）；表位签名语义保留至批3（命名迁移后评估直暴露）。 */
 node_t *pipeline_run_upto(clux_sema_t *sema, node_t *program, int last_pass_id);
 
 /* 输出期入口：final 树纯克隆输出 program_t（out_allocator）；错误未清

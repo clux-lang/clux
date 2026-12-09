@@ -128,8 +128,9 @@ char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
    遗留形态解除），执行序与旧直调逐字同序。表位 9 擦除趟
    （US202612080001 E-0）：out 修饰与 #out 仅 check-1/phase_c
    检查期存活，DFA 结束后整树擦除——检查后产物零 OUT/零 #out 残留
-   （运行期零变化的编译期延伸）。golden 截断位 1..8 平移（T1.6 切
-   onion_run_upto 点名截断） ---- */
+   （运行期零变化的编译期延伸）。golden 截断位 1..9 经 onion_run_upto
+   点名截断落地（T1.6：层表恒全量安装，表位→层名映射后运行期截断，
+   语义与旧安装期裁表逐字等价） ---- */
 
 typedef enum {
   PASS_REBUILD, /* 重建层：自建新 work arena 产新树，输入包随层销毁 */
@@ -384,14 +385,15 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
     clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
     return NULL;
   }
+  const char *upto = NULL;
   for (size_t idx = 0; idx < sizeof(g_pipeline) / sizeof(g_pipeline[0]);
        idx++) {
-    if (g_pipeline[idx].id > last_pass_id) {
-      continue;
-    }
     onion_install(onion, g_pipeline[idx].name, g_pipeline[idx].shell);
     onion_layer_set_verify(
         onion, g_pipeline[idx].name, pass_layer_boundary_noop);
+    if (g_pipeline[idx].id == last_pass_id) {
+      upto = g_pipeline[idx].name; /* 表位→层名映射（批3 命名迁移随表走） */
+    }
   }
   pipe_ctx_t ctx;
   memset(&ctx, 0, sizeof(ctx));
@@ -401,7 +403,10 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
   pkg_t in;
   in.ast = program;
   in.arena = NULL;
-  pkg_t out = onion_run(onion, &ctx, in);
+  /* T1.6：截断从安装期裁表移到运行期点名（onion_run_upto）——层表恒
+     全量安装，golden 截断位即表位；last_pass_id 范围在门面入口校验
+     过，层名必命中。 */
+  pkg_t out = onion_run_upto(onion, &ctx, in, upto);
   onion_destroy(&onion);
   if (pkg_is_null(out)) {
     return NULL;

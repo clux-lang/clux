@@ -5,7 +5,8 @@
    故桩层读文件级状态、ctx 传零值实例）。经 trace 与计数分配器断言
    执行序及所有权。覆盖：pkg 按值交接与 PKG_NULL 直传 / next 游标
    耗尽直传 / 嵌套下行+逆序回栈 / wrap 夹心序与 verify 继承指名 /
-   fixpoint 回跳收敛与轮上限段内失败 / 失败 unwind 自清（层失败与
+   fixpoint 回跳收敛与轮上限段内失败 / 点名截断 run_upto（中段截断、
+   末层名全链、未知名拒绝不消费） / 失败 unwind 自清（层失败与
    verify 违约、缺契约三通道）。块数守恒（g_live_blocks 归零基线）
    即泄漏可观测面。 */
 
@@ -365,6 +366,75 @@ TEST(OnionEngineTest, MissingContractFailsFast) {
   onion_destroy(&onion);
   delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base);
+}
+
+/* ---- 点名截断运行（§4.2，T1.6 调试 golden seam） ---- */
+
+TEST(OnionEngineTest, RunUptoTruncatesAfterNamedLayer) {
+  int base = g_live_blocks;
+  allocator_t *alloc = create_allocator(counting_malloc, counting_free);
+  onion_t *onion = onion_create(alloc);
+  onion_install(onion, "a", layer_a);
+  onion_install(onion, "b", layer_b);
+  onion_install(onion, "c", layer_c);
+  onion_layer_set_verify(onion, "a", verify_probe);
+  onion_layer_set_verify(onion, "b", verify_probe);
+  onion_layer_set_verify(onion, "c", verify_probe);
+  pipe_ctx_t ctx = make_ctx();
+  pkg_t out = onion_run_upto(onion, &ctx, make_pkg(alloc, 14), "b");
+  ASSERT_FALSE(pkg_is_null(out));
+  /* 截到 b（含 b）：c 不执行，b 即末层（其 call_next 耗尽直传） */
+  EXPECT_STREQ(g_probe.trace, "A-in;B-in;B-out;A-out;");
+  EXPECT_EQ(g_probe.verify_calls, 2); /* c 的边界契约不触发 */
+  onion_pkg_destroy(&ctx, out);
+  onion_destroy(&onion);
+  delete_allocator(&alloc);
+  EXPECT_EQ(g_live_blocks, base);
+}
+
+TEST(OnionEngineTest, RunUptoLastNameRunsFullChain) {
+  int base = g_live_blocks;
+  allocator_t *alloc = create_allocator(counting_malloc, counting_free);
+  onion_t *onion = onion_create(alloc);
+  onion_install(onion, "a", layer_a);
+  onion_install(onion, "b", layer_b);
+  onion_install(onion, "c", layer_c);
+  onion_layer_set_verify(onion, "a", verify_probe);
+  onion_layer_set_verify(onion, "b", verify_probe);
+  onion_layer_set_verify(onion, "c", verify_probe);
+  pipe_ctx_t ctx = make_ctx();
+  pkg_t in = make_pkg(alloc, 15);
+  node_t *in_ast = in.ast;
+  pass_arena_t *in_arena = in.arena;
+  pkg_t out = onion_run_upto(onion, &ctx, in, "c");
+  ASSERT_FALSE(pkg_is_null(out));
+  EXPECT_STREQ(g_probe.trace, "A-in;B-in;C-in;C-out;B-out;A-out;");
+  EXPECT_EQ(out.ast, in_ast);     /* 末层名 = 全链：与 onion_run 同产物 */
+  EXPECT_EQ(out.arena, in_arena); /* 直传层包整体恒等 */
+  onion_pkg_destroy(&ctx, out);
+  onion_destroy(&onion);
+  delete_allocator(&alloc);
+  EXPECT_EQ(g_live_blocks, base);
+}
+
+TEST(OnionEngineTest, RunUptoUnknownNameRejectsWithoutConsuming) {
+  int base = g_live_blocks;
+  allocator_t *alloc = create_allocator(counting_malloc, counting_free);
+  onion_t *onion = onion_create(alloc);
+  onion_install(onion, "a", layer_invoked_identity);
+  onion_layer_set_verify(onion, "a", verify_probe);
+  pipe_ctx_t ctx = make_ctx();
+  pkg_t in = make_pkg(alloc, 16);
+  pkg_t out = onion_run_upto(onion, &ctx, in, "missing");
+  EXPECT_TRUE(pkg_is_null(out));   /* 未知名 = 拒绝 */
+  EXPECT_STREQ(g_probe.trace, ""); /* 任何层体不执行 */
+  EXPECT_FALSE(g_probe.layer_invoked);
+  onion_pkg_destroy(&ctx, in); /* 输入未被消费：调用方自毁 */
+  onion_destroy(&onion);
+  pkg_t out2 = onion_run_upto(onion, &ctx, PKG_NULL, NULL);
+  EXPECT_TRUE(pkg_is_null(out2)); /* 参数缺席同拒绝语义 */
+  delete_allocator(&alloc);
+  EXPECT_EQ(g_live_blocks, base); /* 拒绝路径零泄漏 */
 }
 
 /* ---- fixpoint 一等机制（5.18.3 规则 9 / §2.4） ---- */

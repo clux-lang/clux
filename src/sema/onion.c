@@ -254,14 +254,10 @@ pkg_t onion_call_next(layer_next_t *next, pkg_t in) {
   return PKG_NULL; /* 不可达：kind 枚举全覆盖 */
 }
 
-pkg_t onion_run(onion_t *onion, pipe_ctx_t *ctx, pkg_t in) {
-  if (!onion || pkg_is_null(in)) {
-    return PKG_NULL;
-  }
-  int count = onion_layer_count(onion);
-  if (count == 0) {
-    return in; /* 空管线直传 */
-  }
+/* 运行公共体：层表快照前 count 截断（onion_run 全量；onion_run_upto
+ * 点名截断到目标层含该层，§4.2 语义）。 */
+static pkg_t
+onion_run_count(onion_t *onion, pipe_ctx_t *ctx, pkg_t in, int count) {
   /* 层表快照：vec 中的 desc 指针拍平成连续数组——栈游标 layers 形态
    * （§3.1）同时隔离安装期改动（run 中无 install，串行保证）。 */
   layer_desc_t *snapshot =
@@ -276,4 +272,30 @@ pkg_t onion_run(onion_t *onion, pipe_ctx_t *ctx, pkg_t in) {
   pkg_t out = onion_call_next(&next, in);
   allocator_free(onion->alloc, (void **)&snapshot);
   return out;
+}
+
+pkg_t onion_run(onion_t *onion, pipe_ctx_t *ctx, pkg_t in) {
+  if (!onion || pkg_is_null(in)) {
+    return PKG_NULL;
+  }
+  int count = onion_layer_count(onion);
+  if (count == 0) {
+    return in; /* 空管线直传 */
+  }
+  return onion_run_count(onion, ctx, in, count);
+}
+
+pkg_t onion_run_upto(onion_t *onion,
+                     pipe_ctx_t *ctx,
+                     pkg_t in,
+                     const char *layer_name) {
+  if (!onion || pkg_is_null(in) || !layer_name) {
+    return PKG_NULL; /* 参数缺席 = 拒绝，不消费输入 */
+  }
+  for (int idx = 0; idx < onion_layer_count(onion); idx++) {
+    if (strcmp(onion_layer_at(onion, idx)->name, layer_name) == 0) {
+      return onion_run_count(onion, ctx, in, idx + 1); /* 含目标层 */
+    }
+  }
+  return PKG_NULL; /* 未知名 = 拒绝，输入所有权仍在调用方 */
 }
