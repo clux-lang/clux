@@ -127,8 +127,11 @@ char *pass_synth_name(pass_ctx_t *ctx, const char *prefix) {
 }
 
 /* ---- pass 表（四段模型固定执行序，delta-design 2.1：语义期 →
-   归一期 N1..N5 → 检查期；输出期产物形态不同，走 pipeline_output
-   独立入口不占表位） ---- */
+   归一期 N1..N5 → 检查期 → 标注擦除；输出期产物形态不同，走
+   pipeline_output 独立入口不占表位。表位 8 擦除趟（US202612080001
+   E-0，delta-design §2.6）：out 修饰与 #out 仅 check-1/phase_c
+   检查期存活，DFA 结束后整树擦除——检查后产物零 OUT/零 #out 残留
+   （运行期零变化的编译期延伸），golden 截断位 1..7 不受影响） ---- */
 
 typedef struct {
   int id;
@@ -144,6 +147,7 @@ static const pass_slot_t g_pipeline[] = {
     {5, "N4 method", pass_n4_method},
     {6, "N5 anon_raii", pass_n5_anon_raii},
     {7, "phase_c", pass_phase_c},
+    {8, "erase_out", pass_erase_out},
 };
 
 int pipeline_pass_count(void) {

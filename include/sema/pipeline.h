@@ -11,7 +11,9 @@ extern "C" {
    语义期（check-1 & exec-1 交织至不动点）→ 归一期 N1..N5（纯形态
    线性 per-pass）→ 检查期（check-2 结构检查）→ 输出期（纯克隆产
    program_t）。管线表承载前三段（表位 1..7）；输出期产物形态不同
-   （program_t），走 pipeline_output 独立入口。
+   （program_t），走 pipeline_output 独立入口。检查期后接 OUT/#out 标注
+   擦除趟（表位 8，US202612080001 E-0）：out 修饰与 #out 仅检查期存活，
+   擦除后产物与无标注版本同构。
    T2（A1）起语义期 phase_a 实装（comptime var 求值迁移 exec-1）；
    N1..N5/检查期/输出期仍为 identity/占位，随对应批次实装。
    T11 切换批前管线未接线进 sema_walk/emit，仅供测试驱动。
@@ -35,9 +37,7 @@ node_t *pipeline_run(clux_sema_t *sema, node_t *program);
 
 /* golden seam：跑到 last_pass_id 为止（1..7）——T11 前管线未接线，
    per-pass golden 测试（tests/test_pass_*.cpp）经此驱动。 */
-node_t *pipeline_run_upto(clux_sema_t *sema,
-                          node_t *program,
-                          int last_pass_id);
+node_t *pipeline_run_upto(clux_sema_t *sema, node_t *program, int last_pass_id);
 
 /* 测试 seam：自定义 pass 序列驱动 runner 协议（快速失败 / arena 链
    交替销毁的骨架单测通道）。pass_ids 与 pass_fns 一一对应。 */
@@ -66,6 +66,7 @@ node_t *pass_n3_lift(pass_ctx_t *ctx, node_t *tree_in);
 node_t *pass_n4_method(pass_ctx_t *ctx, node_t *tree_in);
 node_t *pass_n5_anon_raii(pass_ctx_t *ctx, node_t *tree_in);
 node_t *pass_phase_c(pass_ctx_t *ctx, node_t *tree_in);
+node_t *pass_erase_out(pass_ctx_t *ctx, node_t *tree_in);
 program_t *pass_output(clux_sema_t *sema, node_t *final);
 #ifdef __cplusplus
 }

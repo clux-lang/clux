@@ -100,11 +100,13 @@ TEST(PipelineRunTest, RunUptoBounds) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "var x = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_pass_count(), 7);
+  EXPECT_EQ(pipeline_pass_count(), 8);
   EXPECT_STREQ(pipeline_pass_name(1), "phase_a");
   EXPECT_STREQ(pipeline_pass_name(7), "phase_c");
+  /* E-0（US202612080001）：OUT/#out 标注擦除趟，检查期后、输出前。 */
+  EXPECT_STREQ(pipeline_pass_name(8), "erase_out");
   EXPECT_EQ(pipeline_pass_name(0), nullptr);
-  EXPECT_EQ(pipeline_pass_name(8), nullptr);
+  EXPECT_EQ(pipeline_pass_name(9), nullptr);
   node_t *out = pipeline_run_upto(sema, ast, 3);
   ASSERT_NE(out, nullptr);
   /* ast 已被链消耗释放，out != ast 指针比较无语义（同上注释）。 */
@@ -263,9 +265,9 @@ TEST(PassVerifyTest, RootFormContract) {
   }
   EXPECT_EQ(pass_verify(0, ast), PASS_VERIFY_BAD_ID);
   /* 输出期在契约表有表位（产物形态在 pipeline_output 内校验），
-     合法 id 上限是表行数 8，非 runner 编排数 7。 */
-  EXPECT_EQ(pass_verify(8, ast), PASS_VERIFY_OK);
-  EXPECT_EQ(pass_verify(9, ast), PASS_VERIFY_BAD_ID);
+     合法 id 上限是表行数 9（含 E-0 擦除趟），非 runner 编排数 8。 */
+  EXPECT_EQ(pass_verify(9, ast), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(10, ast), PASS_VERIFY_BAD_ID);
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_OK), "ok");
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_NULL_TREE),
                "pipeline produced an empty tree");

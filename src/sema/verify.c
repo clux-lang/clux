@@ -530,10 +530,57 @@ static int verify_phase_a_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* 契约表（delta-spec 6.7，四段模型 8 行）：行 = pipeline 表位（1=
-   语义期、2..6=归一期 N1..N5、7=检查期）+ 输出期（作用于
-   pipeline_output 前的 final 树）。未实装段为根形态框架位，随对应
-   批次叠加专属谓词（先根形态后细则，或谓词内部叠加）。 */
+/* 擦除趟出口细则（US202612080001 E-0，delta-design §2.6）：检查后
+   产物零 OUT/零 #out 残留——类型表达式 out 前缀节点（BINARY + LEFT
+   NULL + SYMBOL 'out'）与 #out 内建（EXPR_BUILTIN + NAME 'out'）
+   均不得存活（零分配区间比较，scan_lifecycle 同风格）。 */
+static int scan_out_residue(node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_BINARY &&
+      binary_node_get_left(node) == NULL) {
+    node_t *sym = binary_node_get_symbol(node);
+    const location_t *sym_loc = sym ? node_get_location(sym) : NULL;
+    if (sym_loc && sym_loc->begin.offset && sym_loc->end.offset &&
+        (size_t)(sym_loc->end.offset - sym_loc->begin.offset) == 3 &&
+        memcmp(sym_loc->begin.offset, "out", 3) == 0) {
+      return 1;
+    }
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_BUILTIN) {
+    node_t *name = builtin_node_get_name(node);
+    const location_t *name_loc = name ? node_get_location(name) : NULL;
+    if (name_loc && name_loc->begin.offset && name_loc->end.offset &&
+        (size_t)(name_loc->end.offset - name_loc->begin.offset) == 3 &&
+        memcmp(name_loc->begin.offset, "out", 3) == 0) {
+      return 1;
+    }
+  }
+  size_t count = vec_get_size(node_get_children(node));
+  for (size_t idx = 0; idx < count; idx++) {
+    if (scan_out_residue(node_get_child(node, idx))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int verify_erase_out_exit(node_t *tree) {
+  int root = verify_root_form(tree);
+  if (root != PASS_VERIFY_OK) {
+    return root;
+  }
+  if (scan_out_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  return PASS_VERIFY_OK;
+}
+
+/* 契约表（delta-spec 6.7，四段模型 9 行）：行 = pipeline 表位（1=
+   语义期、2..6=归一期 N1..N5、7=检查期、8=标注擦除趟）+ 输出期
+   （作用于 pipeline_output 前的 final 树）。未实装段为根形态框架位，
+   随对应批次叠加专属谓词（先根形态后细则，或谓词内部叠加）。 */
 typedef int (*pass_verify_fn)(node_t *tree);
 static const pass_verify_fn g_pass_verify[] = {
     verify_phase_a_exit, /* 语义期: 无 comptime var/if/foreach 残留
@@ -549,6 +596,10 @@ static const pass_verify_fn g_pass_verify[] = {
                             树契约同 N5 出口；名字/类型/DFA/$ 检查零错误
                             经 diag 通道，pipeline_output 出口守卫拒绝
                             带错树 */
+    verify_erase_out_exit, /* 擦除趟: OUT/#out 标注零残留（E-0 实装，
+                            US202612080001 delta-design §2.6）——out
+                            修饰与 #out 仅检查期存活，产物与无标注
+                            版本同构（运行期零变化的编译期延伸） */
     verify_root_form, /* 输出期: 6.5 产物契约在 pass_output 内校验
                             （T11 实装）——$f$ id 叶全消解（5.15.1.6）、
                             $t$ 逃逸/internal error 快败、synthetic 叶文本
