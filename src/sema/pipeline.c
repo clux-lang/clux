@@ -1,6 +1,7 @@
 #include "sema/pipeline.h"
 #include "engine/diag.h"
 #include "parser/node.h"
+#include "sema/onion.h"
 #include "sema/sema_internal.h"
 #include "sema/verify.h"
 #include <stdio.h>
@@ -11,6 +12,10 @@
 /* arena 分配门面的当前目标（前向声明：destroy 摘空判定先于实现使用；
    单目标全局指针，runner 串行保证同一时刻仅一个 pass 活跃）。 */
 static pass_arena_t *g_arena_facade_target;
+
+/* 洋葱薄壳层的工作 arena 取号（T1.3）：单次 onion 运行内 0.. 单调，
+   等价旧 runner 的 serial 0..N 序列；入口清零（串行假设同门面目标）。 */
+static int g_pass_arena_serial;
 
 pass_arena_t *pass_arena_create(allocator_t *channel, int serial) {
   if (!channel) {
@@ -136,18 +141,28 @@ char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
 typedef struct {
   int id;
   const char *name;
-  pass_fn fn;
+  pass_fn fn;     /* 契约本体（旧 runner 直调的 pass 实现） */
+  layer_fn shell; /* T1.3 薄壳（onion 装配层，delta-design §2.9） */
 } pass_slot_t;
 
+static pkg_t shell_phase_a(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_n3_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_n4_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_n5_anon_raii(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+
 static const pass_slot_t g_pipeline[] = {
-    {1, "phase_a", pass_phase_a},
-    {2, "N1 desugar", pass_n1_desugar},
-    {3, "N2 closure", pass_n2_closure},
-    {4, "N3 lift", pass_n3_lift},
-    {5, "N4 method", pass_n4_method},
-    {6, "N5 anon_raii", pass_n5_anon_raii},
-    {7, "phase_c", pass_phase_c},
-    {8, "erase_out", pass_erase_out},
+    {1, "phase_a", pass_phase_a, shell_phase_a},
+    {2, "N1 desugar", pass_n1_desugar, shell_n1_desugar},
+    {3, "N2 closure", pass_n2_closure, shell_n2_closure},
+    {4, "N3 lift", pass_n3_lift, shell_n3_lift},
+    {5, "N4 method", pass_n4_method, shell_n4_method},
+    {6, "N5 anon_raii", pass_n5_anon_raii, shell_n5_anon_raii},
+    {7, "phase_c", pass_phase_c, shell_phase_c},
+    {8, "erase_out", pass_erase_out, shell_erase_out},
 };
 
 int pipeline_pass_count(void) {
@@ -165,6 +180,9 @@ const char *pipeline_pass_name(int pass_id) {
 }
 
 /* ---- runner 协议核心 ----
+   T1.3 起正式执行通道重接线为洋葱管线（pipeline_onion_run），本函数
+   保留为测试 seam（test_pipeline 骨架单测经自定义 pass 序列钉死
+   serial/块数/synth 域隔离协议）；T1.5 随 absorb/arena 链删除评估退役。
    逐 pass：建本 pass arena（产树通道，serial 单调）→ 栈上 ctx →
    调 pass → pass_verify 边界契约 → 销毁前一 arena（链交替，峰值
    恒 2 arena）。任一 pass 返回 NULL 或 verify 违约即快速失败：
@@ -311,6 +329,198 @@ node_t *pipeline_run_seq(clux_sema_t *sema,
   return cur;
 }
 
+/* ---- 洋葱装配（T1.3，delta-design §2.9） ----
+   pipeline_run/run_upto 内部重接线为洋葱管线：八 pass 经薄壳层装入
+   onion（安装序 = 四段序），执行序与逐 pass 协议逐字保持旧 runner
+   （快照等价由黑盒 e2e 语料零 diff 验收）。薄壳 = before 型变换：
+   调原 pass 实现 → 旧 absorb 三分流内化 → after 空直传 next；
+   旧 pass_verify 契约内化进 pass_shell 先行校验（严格旧 runner 时
+   序），onion 边界挂恒真适配器（边界复检对平移期等价闸不适用，
+   Option 2 裁决）。run_seq 保留为测试 seam。 */
+
+/* 薄壳通用体：单层协议 = 旧 runner 单轮循环体的逐字内化。
+   - 建 work arena（serial 单调同旧 runner 0..N）；
+   - per-pass ctx 三字段逐层赋值（pass_id/synth_seq=0/arena）；
+   - 失败：未自报才补诊断（锚输入根 loc 快照，防 UAF）→ 毁 work +
+     毁输入包 → PKG_NULL（onion 引擎直传出 unwind，无双重释放）；
+   - 成功三分流（旧 absorb 协议）：重建（out != 输入树）毁输入包携
+     {out,work}；原位有新块吸收/升格（入包 arena 空时 work 升格为
+     存活载体——入口 parser 树无 arena 形态）；零块 identity 弃壳。 */
+static pkg_t pass_shell(pipe_ctx_t *ctx,
+                        layer_next_t *next,
+                        pkg_t in,
+                        const pass_slot_t *slot) {
+  allocator_t *channel = clux_context_get_allocator(ctx->engine);
+  location_t in_loc = *node_get_location(in.ast);
+  pass_arena_t *work = pass_arena_create(channel, g_pass_arena_serial++);
+  if (!work) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return onion_pkg_destroy(ctx, in);
+  }
+  ctx->pass_id = slot->id;
+  ctx->synth_seq = 0;
+  ctx->arena = work;
+  node_t *out = slot->fn(ctx, in.ast);
+  if (!out) {
+    if (!clux_context_diag_has_error(ctx->engine)) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        &in_loc,
+                        "pipeline pass %s failed",
+                        slot->name);
+    }
+    pass_arena_destroy(&work);
+    return onion_pkg_destroy(ctx, in);
+  }
+  /* 契约先行校验（Option 2，严格旧 runner 时序：pass 产物即时检查，
+     先于 absorb/销毁）：旧 pass_verify 契约是"本 pass 出口残留物清除"
+     谓词，非下游产物上的单调不变量（N5 合成节点可带 comptime 槽残影，
+     verify(1) 在下游产物上假阳性实测）。违约即失败：毁 work + 输入
+     包 → PKG_NULL。诊断文本与旧 runner 逐字同源。 */
+  int verdict = pass_verify(slot->id, out);
+  if (verdict != PASS_VERIFY_OK) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(out),
+                      "%s at pass %s boundary",
+                      pass_verify_message(verdict),
+                      slot->name);
+    pass_arena_destroy(&work);
+    return onion_pkg_destroy(ctx, in);
+  }
+  pkg_t handoff;
+  handoff.ast = out;
+  if (out != in.ast) {
+    onion_pkg_destroy(ctx, in);
+    handoff.arena = work;
+  } else if (pass_arena_block_count(work) > 0) {
+    if (in.arena) {
+      pass_arena_absorb(in.arena, work);
+      pass_arena_destroy(&work);
+      handoff.arena = in.arena;
+    } else {
+      handoff.arena = work; /* 入口 identity 且有分配：work 升格 */
+    }
+  } else {
+    pass_arena_destroy(&work);
+    handoff.arena = in.arena;
+  }
+  return onion_call_next(next, handoff);
+}
+
+static pkg_t shell_phase_a(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[0]);
+}
+
+static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[1]);
+}
+
+static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[2]);
+}
+
+static pkg_t shell_n3_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[3]);
+}
+
+static pkg_t shell_n4_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[4]);
+}
+
+static pkg_t shell_n5_anon_raii(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[5]);
+}
+
+static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[6]);
+}
+
+static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[7]);
+}
+
+/* 引擎边界恒真适配器（Option 2 配套）：旧 pass_verify 契约已内化进
+   pass_shell 先行校验（严格旧 runner 时序与诊断），onion_boundary 的
+   unwind 逆序复检（每层对下游末层产物）在平移期等价性闸下不适用
+   ——契约是本 pass 出口谓词而非末层产物上的单调不变量。引擎要求
+   每层挂 verify（缺契约 = 违约快速失败），故挂恒真占位。 */
+static bool
+pass_layer_boundary_noop(pipe_ctx_t *ctx, const char *layer_name, pkg_t out) {
+  (void)ctx;
+  (void)layer_name;
+  (void)out;
+  return true;
+}
+
+/* 洋葱入口（对旧 runner 的逐段对齐）：
+   - 根校验/模块建立/type_results 清空 = run_seq 逐字拷贝；
+   - onion 每 run 创建销毁（生命周期归单次运行，私有契约）；
+   - 入口 pkg {program, NULL}：输入 parser 树不属任何 pass arena，
+     phase_a 无论成败消耗之（同旧 runner 首轮）；
+   - 失败不触 sema->final_arena（旧值保留，同旧 runner）；
+   - 成功：末 arena 挂 final_arena 槽（重复 run 先释放旧槽防泄漏）。 */
+static node_t *
+pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
+  if (!sema || !sema->ctx) {
+    return NULL;
+  }
+  clux_context_t *engine = sema->ctx;
+  if (!program || node_get_kind(program) != CLUX_NODE_PROGRAM) {
+    clux_context_diag(engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(program),
+                      "pipeline requires a program node");
+    return NULL;
+  }
+  clux_module_t *module = sema->module;
+  if (!module) {
+    module = clux_context_create_module(engine, "main", NULL);
+    if (!module) {
+      clux_context_diag(
+          engine, CLUX_DIAG_ERROR, NULL, "failed to register the main module");
+      return NULL;
+    }
+    sema->module = module;
+  }
+  clux_context_set_current_module(engine, module);
+  sema_clear_type_results(sema);
+  allocator_t *channel = clux_context_get_allocator(engine);
+  onion_t *onion = onion_create(channel);
+  if (!onion) {
+    clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return NULL;
+  }
+  for (size_t idx = 0; idx < sizeof(g_pipeline) / sizeof(g_pipeline[0]);
+       idx++) {
+    if (g_pipeline[idx].id > last_pass_id) {
+      continue;
+    }
+    onion_install(onion, g_pipeline[idx].name, g_pipeline[idx].shell);
+    onion_layer_set_verify(
+        onion, g_pipeline[idx].name, pass_layer_boundary_noop);
+  }
+  pipe_ctx_t ctx;
+  memset(&ctx, 0, sizeof(ctx));
+  ctx.engine = engine;
+  ctx.sema = sema;
+  g_pass_arena_serial = 0;
+  pkg_t in;
+  in.ast = program;
+  in.arena = NULL;
+  pkg_t out = onion_run(onion, &ctx, in);
+  onion_destroy(&onion);
+  if (pkg_is_null(out)) {
+    return NULL;
+  }
+  if (sema->final_arena) {
+    pass_arena_destroy(&sema->final_arena);
+  }
+  sema->final_arena = out.arena;
+  return out.ast;
+}
+
 node_t *
 pipeline_run_upto(clux_sema_t *sema, node_t *program, int last_pass_id) {
   if (last_pass_id < 1 || last_pass_id > pipeline_pass_count()) {
@@ -323,21 +533,7 @@ pipeline_run_upto(clux_sema_t *sema, node_t *program, int last_pass_id) {
     }
     return NULL;
   }
-  /* identity 占位阶段 pass 不产树，逐项借固定表驱动即可；实装批起
-     pass 产树读输入，仍由统一 runner 协议承载（无特殊路径）。 */
-  int ids[16];
-  pass_fn fns[16];
-  size_t used = 0;
-  for (size_t idx = 0; idx < (size_t)pipeline_pass_count() &&
-                       used < sizeof(ids) / sizeof(ids[0]);
-       idx++) {
-    if (g_pipeline[idx].id <= last_pass_id) {
-      ids[used] = g_pipeline[idx].id;
-      fns[used] = g_pipeline[idx].fn;
-      used++;
-    }
-  }
-  return pipeline_run_seq(sema, program, ids, fns, used);
+  return pipeline_onion_run(sema, program, last_pass_id);
 }
 
 node_t *pipeline_run(clux_sema_t *sema, node_t *program) {

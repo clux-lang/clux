@@ -11,7 +11,8 @@ extern "C" {
 /* pipe ctx（T1.2 显式化，US202612090001 §2.5）：归一化管线运行上下文
    pipe_ctx_t——演进终点为管线级单份（onion 层群共享，5.18.2 规则 5：
    层只经 ctx 显式字段读写跨层状态）。批1 平移期保留 per-pass 过渡字段
-   （pass_id/arena），T1.3 pkg 协议接管后逐项退场；跨层状态字段
+   （pass_id/arena），T1.3 起由薄壳层逐层赋值（语义同旧 runner 栈上
+   ctx），T1.5 随旧 runner 退役评估退场；跨层状态字段
    （mount_arena/final_arena/type_results/fixpoint/dfa/install_cursor
    等）现状仍由 sema_t 承载（pipe_ctx_t.sema 借用通道），按 tasks.md
    依赖图在 T1.5/T2.0/T2.1/T2.5 逐项迁入，不新增发明。 */
@@ -49,8 +50,8 @@ allocator_t *pass_arena_facade(pass_arena_t *arena);
 struct _clux_sema_t;
 
 typedef struct pipe_ctx_t {
-  /* —— per-pass 过渡字段（批1 平移期保留；T1.3 pkg 协议接管 arena、
-     批2 拆层废 pass_id 表位语义） —— */
+  /* —— per-pass 过渡字段（批1 平移期保留；T1.3 起由薄壳层逐层赋值、
+     批2 拆层废 pass_id 表位语义，T1.5 随旧 runner 退役评估退场） —— */
   int pass_id; /* 1..7 四段模型表位：1=语义期 phase_a；2..6=归一期
                   N1..N5；7=检查期 phase_c。输出期独立入口 pass_output
                   不占表位（产物形态不同，走 pipeline_output）。 */

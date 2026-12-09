@@ -15,8 +15,15 @@ extern "C" {
    擦除趟（表位 8，US202612080001 E-0）：out 修饰与 #out 仅检查期存活，
    擦除后产物与无标注版本同构。
    T2（A1）起语义期 phase_a 实装（comptime var 求值迁移 exec-1）；
-   N1..N5/检查期/输出期仍为 identity/占位，随对应批次实装。
-   T11 切换批前管线未接线进 sema_walk/emit，仅供测试驱动。
+   N1..N5/检查期/输出期随对应批次实装。
+
+   T1.3 起内部重接线为洋葱管线（US202612090001 delta-design §2.9）：
+   八 pass 经薄壳层装进 onion（安装序 = 四段序，onion_install/
+   set_verify 见 pipeline.c 装配点），执行序与逐 pass 协议（per-pass
+   arena 链交替/合成名取号/契约边界/失败即返）逐字保持——快照等价由
+   黑盒 e2e 语料零 diff 验收。pipeline_run_seq 保留为测试 seam（旧
+   runner 协议驱动自定义 pass 序列，T1.5 随 absorb/arena 链删除评估
+   退役）。
 
    pass 统一接口：返回 NULL = 失败，runner 立即中止（失败即返）；
    诊断经 ctx->engine 上报，pass 已报错则 runner 不级联补报。
