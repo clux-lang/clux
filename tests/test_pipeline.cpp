@@ -91,8 +91,9 @@ TEST(PipelineRunTest, PhaseAProducesFreshEquiformTree) {
   delete_allocator(&a);
 }
 
-/* run_upto 截断：last_pass_id=3 只跑表位 1..3（phase_a 产新树消耗
-   输入，越界 id 全被拒并产生诊断——越界拒绝不消耗树）。 */
+/* run_upto 截断：T1.4 起表位 1 phase_a / 2 typecheck（check-1 出列），
+   last_pass_id=4 只跑表位 1..4（phase_a 产新树消耗输入，越界 id 全被
+   拒并产生诊断——越界拒绝不消耗树）。 */
 TEST(PipelineRunTest, RunUptoBounds) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -100,14 +101,14 @@ TEST(PipelineRunTest, RunUptoBounds) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "var x = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_pass_count(), 8);
+  EXPECT_EQ(pipeline_pass_count(), 9);
   EXPECT_STREQ(pipeline_pass_name(1), "phase_a");
-  EXPECT_STREQ(pipeline_pass_name(7), "phase_c");
+  EXPECT_STREQ(pipeline_pass_name(8), "phase_c");
   /* E-0（US202612080001）：OUT/#out 标注擦除趟，检查期后、输出前。 */
-  EXPECT_STREQ(pipeline_pass_name(8), "erase_out");
+  EXPECT_STREQ(pipeline_pass_name(9), "erase_out");
   EXPECT_EQ(pipeline_pass_name(0), nullptr);
-  EXPECT_EQ(pipeline_pass_name(9), nullptr);
-  node_t *out = pipeline_run_upto(sema, ast, 3);
+  EXPECT_EQ(pipeline_pass_name(10), nullptr);
+  node_t *out = pipeline_run_upto(sema, ast, 4);
   ASSERT_NE(out, nullptr);
   /* ast 已被链消耗释放，out != ast 指针比较无语义（同上注释）。 */
   EXPECT_FALSE(clux_context_diag_has_error(ctx));
@@ -252,8 +253,8 @@ TEST(PipelineOutputTest, ClonesPlainTree) {
 TEST(PassVerifyTest, RootFormContract) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
-  /* T7a 起 pass 1 出口契约含字面量初值 var 全显式化——fixture 取已
-     显式形态，全部 pass 边界均为 OK。 */
+  /* T1.4 起字面量初值 var 全显式化契约随 check-1 出列到表位 2 typecheck
+     出口——fixture 取已显式形态，全部 pass 边界均为 OK。 */
   node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
   ASSERT_NE(ast, nullptr);
   node_t *child = (node_t *)vec_get(node_get_children(ast), 0);
@@ -264,10 +265,11 @@ TEST(PassVerifyTest, RootFormContract) {
     EXPECT_EQ(pass_verify(pass_id, child), PASS_VERIFY_BAD_ROOT);
   }
   EXPECT_EQ(pass_verify(0, ast), PASS_VERIFY_BAD_ID);
-  /* 输出期在契约表有表位（产物形态在 pipeline_output 内校验），
-     合法 id 上限是表行数 9（含 E-0 擦除趟），非 runner 编排数 8。 */
-  EXPECT_EQ(pass_verify(9, ast), PASS_VERIFY_OK);
-  EXPECT_EQ(pass_verify(10, ast), PASS_VERIFY_BAD_ID);
+  /* 输出期在契约表有表位（产物形态在 pipeline_output 内校验），合法
+     id 上限是表行数 10（T1.4 含 typecheck 与 E-0 擦除趟），非 runner
+     编排数 9。 */
+  EXPECT_EQ(pass_verify(10, ast), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(11, ast), PASS_VERIFY_BAD_ID);
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_OK), "ok");
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_NULL_TREE),
                "pipeline produced an empty tree");
@@ -324,7 +326,7 @@ TEST(PipelineGoldenTest, PhaseAKeepShapeGoldenSmoke) {
               "func $f$1($env: *$closure$1): void {\n"
               "  var x: i32 = 1i32;\n"
               "}\n",
-              7,
+              8,
               /*roundtrip=*/false);
   golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", 3);
   golden_env_destroy(&env);

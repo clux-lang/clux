@@ -92,7 +92,9 @@
    ⑤ 全树 LITERAL_IDENTIFIER 按名命中 exec-1 常量表折叠为字面量
    （沿用旧 sema_const_use_collect 按名折叠语义，声明名槽位边缘情形
    同旧不细化）；⑥ 纯深克隆经 arena 门面产固化树（零变换，仅换
-   分配通道）。
+   分配通道）。T1.4 起 check-1 演算与 T7a 收尾挂载出列为管线第 2
+   表位 typecheck 层（pass_typecheck，check1.c），本 pass 产物止步
+   固化树。
    本 pass 无论成败消耗输入树：产物归 ctx->arena，工作树/detached
    节点/exec-1 全部就地销毁。错误经 ctx->engine 上报（exec-1 的 diag
    与真 error 值搬运转发，参照 check_error_diag/pipeline_diag_first）。 */
@@ -4251,23 +4253,11 @@ node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
     }
   }
 
-  /* ⑦ check-1 全树值/表达式检查（T5，克隆后演算——用户裁决 2026-11-30：
-     type_results 按节点指针记录，对固化树演算使 N2/N3 的
-     sema_get_node_type 查询天然命中）。算法 = check.c 值/表达式半部
-     零改写副本（check1.c），演算环境为主 engine（runner 入口已建
-     "main" 模块，名字登记进 module scope、diag 直达）；诊断已收集
-     即失败——固化树内存归本 pass arena（门面 free no-op），失败路径
-     不逐节点销毁，由 runner 销毁 arena 接管。 */
-  if (check1_run(ctx->sema, out) != 0 || clux_context_diag_has_error(engine)) {
-    goto fail;
-  }
-
-  /* ⑧ T7a 收尾挂载（2.11）：check-1 成功后对固化树先序遍历——TYPE 槽
-     回填显式化（§2.8）、函数定义名挂 $f$N、CALL callee 命中解析换 id
-     叶。失败即 fail（固化树随 arena 销毁，同上）。 */
-  if (phase_a_mount_ids(ctx, out) != 0) {
-    goto fail;
-  }
+  /* T1.4（US202612090001 §2.9）：⑦ check-1 演算与 ⑧ T7a 收尾挂载从
+     本 pass 出列为管线第 2 表位 typecheck 层（pass_typecheck，
+     check1.c）——调用点位等价平移（固化树产出之后、mount 挂载之前，
+     下游 N1 仍见 mount 后树），执行序与旧直调逐字同序。本 pass 至此
+     以固化树产物（⑥）收尾。 */
 
   /* 收尾：工作树销毁 + 名表/exec-1 释放。arena 替换节点（字面量）
      free 走门面 no-op 无泄漏，其内存归 arena destroy。 */

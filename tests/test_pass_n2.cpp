@@ -5,7 +5,7 @@
    defer func 统一退化 / 嵌套（块级函数跨 FUNC_DECL 声明本体收集 +
    跨层 via_env）/ F-12 struct 方法体内闭包 / 自递归 $env 直传 /
    裸捕获 bail / verify 出口契约。文本→文本 golden 走 sema_golden.h
-   （last_pass_id=3：phase_a + N1 + N2）。roundtrip=false：$ 合成名
+   （last_pass_id=4：phase_a + N1 + N2）。roundtrip=false：$ 合成名
    lexer 禁首字符（§1.3 三分法），N2 产物含 $f$N/$closure$N/$env/
    $callee 永不再解析。 */
 #include "sema_golden.h"
@@ -32,7 +32,7 @@ TEST(PassN2GoldenTest, ModuleZeroCaptureDegrades) {
               "func $f$1($env: *$closure$1, a: i32, b: i32): i32 {\n"
               "  return a + b;\n"
               "}\n",
-              3,
+              4,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -64,7 +64,7 @@ TEST(PassN2GoldenTest, BlockTypedCaptureDegrades) {
               "func $f$2($env: *$closure$2, a: i32): i32 {\n"
               "  return a + $env.c;\n"
               "}\n",
-              3,
+              4,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -90,7 +90,7 @@ TEST(PassN2GoldenTest, DeferFuncDegrades) {
               "func $defer$1($env: *$closure$2): void {\n"
               "  var a: i32 = 1i32;\n"
               "}\n",
-              3,
+              4,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -121,7 +121,7 @@ TEST(PassN2GoldenTest, NestedBlockFuncDegrades) {
               "func $f$2($env: *$closure$2): void {\n"
               "  var a: i32 = 1i32;\n"
               "}\n",
-              3,
+              4,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -165,7 +165,7 @@ TEST(PassN2GoldenTest, NestedCrossLevelViaEnv) {
               "func $f$3($env: *$closure$3): void {\n"
               "  var t: i32 = $env.c;\n"
               "}\n",
-              3,
+              4,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -207,7 +207,7 @@ TEST(PassN2GoldenTest, StructMethodBodyClosureDegrades) {
               "func $f$2($env: *$closure$1): i32 {\n"
               "  return $env.k;\n"
               "}\n",
-              3,
+              4,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -245,7 +245,7 @@ TEST(PassN2GoldenTest, SelfRecursiveCallPassesEnv) {
               "  }\n"
               "  return $env.$callee($env);\n"
               "}\n",
-              3,
+              4,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -265,7 +265,7 @@ TEST(PassN2IdempotentTest, RerunKeepsStableSynthSeq) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 3, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, 4, /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -284,7 +284,7 @@ TEST(PassN2ErrorTest, RejectsBareCapture) {
                               "}\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 3), nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 4), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -311,16 +311,16 @@ TEST(PassN2VerifyTest, RejectsCaptureResidue) {
   func_decl_node_set_captures(decl, captures);
   stmt_func_node_set_func_decl(stmt, decl);
   node_add_child(root, stmt);
-  EXPECT_EQ(pass_verify(3, root), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(4, root), PASS_VERIFY_CONTRACT);
   /* 空捕获表（零捕获退化后形态）与干净树均通过。 */
   node_t *clean_root = create_node(a, CLUX_NODE_PROGRAM);
   node_t *clean_stmt = create_stmt_func_node(a);
   node_t *clean_decl = create_func_decl_node(a);
   stmt_func_node_set_func_decl(clean_stmt, clean_decl);
   node_add_child(clean_root, clean_stmt);
-  EXPECT_EQ(pass_verify(3, clean_root), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(4, clean_root), PASS_VERIFY_OK);
   node_t *empty = create_node(a, CLUX_NODE_PROGRAM);
-  EXPECT_EQ(pass_verify(3, empty), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(4, empty), PASS_VERIFY_OK);
   delete_node(&root);
   delete_node(&clean_root);
   delete_node(&empty);

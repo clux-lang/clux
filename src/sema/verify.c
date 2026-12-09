@@ -513,6 +513,26 @@ static int verify_n5_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
+/* T1.4（US202612090001 §2.9）：check-1 演算与 T7a 挂载从 phase_a 内部
+   出列为管线第 2 表位 typecheck 层后，phase_a 出口止步 ⑥ 固化树——
+   var 显式化（TYPE 槽回填）经 mount 读 check-1 的 type_results 完成，
+   故在 ⑥ 固化树产物上 scan_var_unexplicit 必违约。本谓词即固化树出
+   口版（原 verify_phase_a_exit 去掉显式化子谓词），显式化检查随
+   check-1 后移至表位 2。 */
+static int verify_solidify_exit(node_t *tree) {
+  int root = verify_root_form(tree);
+  if (root != PASS_VERIFY_OK) {
+    return root;
+  }
+  if (scan_comptime_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  if (scan_generic_residue(tree)) {
+    return PASS_VERIFY_CONTRACT;
+  }
+  return PASS_VERIFY_OK;
+}
+
 static int verify_phase_a_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
@@ -577,15 +597,20 @@ static int verify_erase_out_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* 契约表（delta-spec 6.7，四段模型 9 行）：行 = pipeline 表位（1=
-   语义期、2..6=归一期 N1..N5、7=检查期、8=标注擦除趟）+ 输出期
-   （作用于 pipeline_output 前的 final 树）。未实装段为根形态框架位，
-   随对应批次叠加专属谓词（先根形态后细则，或谓词内部叠加）。 */
+/* 契约表（delta-spec 6.7，四段模型 10 行）：行 = pipeline 表位
+   （1=语义期 phase_a（⑥ 固化树出口）、2=typecheck（check-1 演算 +
+   T7a 挂载，出口=旧 phase_a 完整出口）、3..7=归一期 N1..N5、8=检查期、
+   9=标注擦除趟）+ 输出期（作用于 pipeline_output 前的 final 树）。
+   T1.4（US202612090001 §2.9）表位 1 拆出 verify_solidify_exit：显式
+   化子谓词随 check-1 出列后移表位 2；批3 命名迁移时谓词名对齐层名。 */
 typedef int (*pass_verify_fn)(node_t *tree);
 static const pass_verify_fn g_pass_verify[] = {
-    verify_phase_a_exit, /* 语义期: 无 comptime var/if/foreach 残留
-                            （T2/T3）+ 无未物化泛型使用点（T4）+
-                            字面量初值 var 全显式化（T7a）*/
+    verify_solidify_exit, /* 语义期 phase_a: 无 comptime var/if/foreach
+                            残留（T2/T3）+ 无未物化泛型使用点（T4）；
+                            产物止步 ⑥ 固化树（T1.4） */
+    verify_phase_a_exit, /* typecheck: +字面量初值 var 全显式化（T7a，
+                            mount 读 check-1 type_results 原位回填）——
+                            即旧 phase_a 完整出口契约 */
     verify_n1_exit,      /* N1: 无 DEFER/FOREACH 语法节点（T6） */
     verify_n2_exit,      /* N2: +闭包仅存 env+callee 平面形态（T7） */
     verify_n3_exit,      /* N3: +模块作用域外无局部类型/函数声明（T8） */

@@ -10,7 +10,7 @@
    - 幂等回归：同 env 两次 run 同 expect；
    - verify 出口契约：in_func 残留 STMT_FUNC/类型声明即违约；模块级
      struct 的方法（STRUCT_MEMBERS 直系）免判，方法体内 in_func=1。
-   文本→文本 golden 走 sema_golden.h（last_pass_id=4：phase_a + N1 +
+   文本→文本 golden 走 sema_golden.h（last_pass_id=5：phase_a + N1 +
    N2 + N3）。roundtrip=false：$ 合成名 lexer 禁首字符（§1.3 三分
    法），$f$N/$closure$N 产物永不再解析。 */
 #include "sema_golden.h"
@@ -42,7 +42,7 @@ TEST(PassN3GoldenTest, LocalStructLiftsToModuleEnd) {
               "struct S {\n"
               "  v: i32;\n"
               "}\n",
-              4,
+              5,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -78,7 +78,7 @@ TEST(PassN3GoldenTest, MethodBodyLocalStructLifts) {
               "struct T {\n"
               "  w: i32;\n"
               "}\n",
-              4,
+              5,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -124,7 +124,7 @@ TEST(PassN3GoldenTest, DeepBlockSameNameStructsMangleByNth) {
                        "struct S {\n"
                        "  c: bool;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 4, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 5, /*roundtrip=*/false);
   /* mangling 证据：var s2 = s1 / t2 = t1 的 TYPE 槽回填兜底把两个块
      内 S 对象登记进不动点表（登记序 = 使用序 = 块序）；两处提升项均
      撞模块级既有名 S，按出现序定夺 S$1 / S$2（5.12.1 规则 2）。 */
@@ -161,7 +161,7 @@ TEST(PassN3GoldenTest, BodylessNestedFuncLifts) {
               "func $f$1($env: *$closure$1): void {\n"
               "}\n"
               "func inner(): void;\n",
-              4,
+              5,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -185,8 +185,8 @@ TEST(PassN3IdempotentTest, RerunKeepsSameText) {
                        "struct S {\n"
                        "  v: i32;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 4, /*roundtrip=*/false);
-  golden_pass(&env, src, expect, 4, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 5, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, 5, /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 
@@ -204,7 +204,7 @@ TEST(PassN3VerifyTest, RejectsLocalDeclResidue) {
   node_add_child(decl, body);
   stmt_func_node_set_func_decl(func, decl);
   node_add_child(root, func);
-  EXPECT_EQ(pass_verify(4, root), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(5, root), PASS_VERIFY_CONTRACT);
   delete_node(&root);
   /* 函数体内残留 STMT_FUNC → 违约。 */
   node_t *r2 = create_node(a, CLUX_NODE_PROGRAM);
@@ -218,7 +218,7 @@ TEST(PassN3VerifyTest, RejectsLocalDeclResidue) {
   node_add_child(outer_decl, outer_body);
   stmt_func_node_set_func_decl(outer, outer_decl);
   node_add_child(r2, outer);
-  EXPECT_EQ(pass_verify(4, r2), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(5, r2), PASS_VERIFY_CONTRACT);
   delete_node(&r2);
   /* 模块级 struct + 方法（STRUCT_MEMBERS 直系）免判：in_func=0 传
      方法本体，干净方法体通过。 */
@@ -231,12 +231,12 @@ TEST(PassN3VerifyTest, RejectsLocalDeclResidue) {
   node_add_child(members, method);
   node_add_child(struct_stmt, members);
   node_add_child(r3, struct_stmt);
-  EXPECT_EQ(pass_verify(4, r3), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(5, r3), PASS_VERIFY_OK);
   /* 方法体内 in_func=1：局部类型声明仍违约。 */
   node_t *method_body = create_node(a, CLUX_NODE_STMT_BLOCK);
   node_add_child(method_body, create_node(a, CLUX_NODE_STMT_STRUCT));
   node_add_child(method_decl, method_body);
-  EXPECT_EQ(pass_verify(4, r3), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(5, r3), PASS_VERIFY_CONTRACT);
   delete_node(&r3);
   /* 干净模块级函数与空树通过。 */
   node_t *r4 = create_node(a, CLUX_NODE_PROGRAM);
@@ -244,10 +244,10 @@ TEST(PassN3VerifyTest, RejectsLocalDeclResidue) {
   node_t *plain_decl = create_func_decl_node(a);
   stmt_func_node_set_func_decl(plain, plain_decl);
   node_add_child(r4, plain);
-  EXPECT_EQ(pass_verify(4, r4), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(5, r4), PASS_VERIFY_OK);
   delete_node(&r4);
   node_t *empty = create_node(a, CLUX_NODE_PROGRAM);
-  EXPECT_EQ(pass_verify(4, empty), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(5, empty), PASS_VERIFY_OK);
   delete_node(&empty);
   delete_allocator(&a);
 }

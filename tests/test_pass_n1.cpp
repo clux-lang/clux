@@ -2,9 +2,9 @@
    覆盖：defer → 具名局部 func $defer$N 原位声明 + LIFO 块尾/退出点
    展开（return 函数边界 / break-continue 循环边界 / 嵌套作用域 / defer
    体内退出点不越出）/ foreach → 索引 for（var 每轮重定义、裸名每轮
-   赋值、iterable 求值一次）/ verify 出口契约（pass_verify(2) 无
+   赋值、iterable 求值一次）/ verify 出口契约（pass_verify(3) 无
    DEFER/FOREACH 残留）。文本→文本 golden 走 sema_golden.h
-   （last_pass_id=2：phase_a + N1）。roundtrip=false：$ 合成名 lexer
+   （last_pass_id=3：phase_a + N1）。roundtrip=false：$ 合成名 lexer
    禁首字符（§1.3 三分法——合成名用户不可写出），N1 产物含 $defer$N/
    $iter/$i/$f$N 永不再解析，往返校验不适用。
    T7a 起 golden 取挂载后形态：函数定义名 $f$N + 无后缀整数字面量
@@ -31,7 +31,7 @@ TEST(PassN1GoldenTest, DeferDesugarsToNamedFunc) {
               "  }\n"
               "  $defer$1();\n"
               "}\n",
-              2,
+              3,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -54,7 +54,7 @@ TEST(PassN1GoldenTest, DeferLifoAtBlockTail) {
               "  $defer$2();\n"
               "  $defer$1();\n"
               "}\n",
-              2,
+              3,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -74,7 +74,7 @@ TEST(PassN1GoldenTest, DeferUnwindsBeforeReturn) {
               "  $defer$1();\n"
               "  return;\n"
               "}\n",
-              2,
+              3,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -108,7 +108,7 @@ TEST(PassN1GoldenTest, DeferBreakContinuesAtLoopBoundary) {
               "  }\n"
               "  $defer$1();\n"
               "}\n",
-              2,
+              3,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -142,7 +142,7 @@ TEST(PassN1GoldenTest, LoopBodyDeferUnwindsBeforeBreakContinue) {
               "    continue;\n"
               "  }\n"
               "}\n",
-              2,
+              3,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -169,7 +169,7 @@ TEST(PassN1GoldenTest, NestedBlockDeferScopes) {
               "  }\n"
               "  $defer$1();\n"
               "}\n",
-              2,
+              3,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -198,7 +198,7 @@ TEST(PassN1GoldenTest, DeferBodyExitStaysInside) {
               "  $defer$1();\n"
               "  return;\n"
               "}\n",
-              2,
+              3,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -224,7 +224,7 @@ TEST(PassN1GoldenTest, ForeachVarFormDesugars) {
               "    }\n"
               "  }\n"
               "}\n",
-              2,
+              3,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -250,7 +250,7 @@ TEST(PassN1GoldenTest, ForeachBareNameFormDesugars) {
               "    }\n"
               "  }\n"
               "}\n",
-              2,
+              3,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -282,7 +282,7 @@ TEST(PassN1GoldenTest, ForeachBodyDeferUnwindsAtLoopWater) {
               "    }\n"
               "  }\n"
               "}\n",
-              2,
+              3,
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -290,18 +290,18 @@ TEST(PassN1GoldenTest, ForeachBodyDeferUnwindsAtLoopWater) {
 /* ---- verify 出口契约 ---- */
 
 TEST(PassN1VerifyTest, RejectsDeferForeachResidue) {
-  /* 手工构造含 DEFER/FOREACH 的树直接过 pass_verify(2) 契约表。 */
+  /* 手工构造含 DEFER/FOREACH 的树直接过 pass_verify(3) 契约表。 */
   allocator_t *a = create_allocator(malloc, free);
   node_t *root = create_node(a, CLUX_NODE_PROGRAM);
   node_t *defer = create_stmt_defer_node(a);
   node_add_child(root, defer);
-  EXPECT_EQ(pass_verify(2, root), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(3, root), PASS_VERIFY_CONTRACT);
   node_t *root2 = create_node(a, CLUX_NODE_PROGRAM);
   node_t *foreach = create_stmt_foreach_node(a);
   node_add_child(root2, foreach);
-  EXPECT_EQ(pass_verify(2, root2), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(3, root2), PASS_VERIFY_CONTRACT);
   node_t *clean = create_node(a, CLUX_NODE_PROGRAM);
-  EXPECT_EQ(pass_verify(2, clean), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(3, clean), PASS_VERIFY_OK);
   delete_node(&root);
   delete_node(&root2);
   delete_node(&clean);

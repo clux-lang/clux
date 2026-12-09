@@ -10,15 +10,18 @@ extern "C" {
 /* 归一化管线（codespec US202611280001 delta-design §2 四段模型）：
    语义期（check-1 & exec-1 交织至不动点）→ 归一期 N1..N5（纯形态
    线性 per-pass）→ 检查期（check-2 结构检查）→ 输出期（纯克隆产
-   program_t）。管线表承载前三段（表位 1..7）；输出期产物形态不同
-   （program_t），走 pipeline_output 独立入口。检查期后接 OUT/#out 标注
-   擦除趟（表位 8，US202612080001 E-0）：out 修饰与 #out 仅检查期存活，
-   擦除后产物与无标注版本同构。
-   T2（A1）起语义期 phase_a 实装（comptime var 求值迁移 exec-1）；
-   N1..N5/检查期/输出期随对应批次实装。
+   program_t）。管线表承载前三段；输出期产物形态不同（program_t），
+   走 pipeline_output 独立入口。检查期后接 OUT/#out 标注擦除趟
+   （US202612080001 E-0）：out 修饰与 #out 仅检查期存活，擦除后产物
+   与无标注版本同构。
+   T1.4（US202612090001 §2.9）起表位 9 条目：1 phase_a（语义期，
+   产物止步固化树）、2 typecheck（check-1 演算 + T7a 挂载，
+   pass_typecheck）、3..7 N1..N5、8 phase_c、9 erase_out；层名暂用
+   旧名（批3 命名迁移）。verify 契约表（pass_verify）随表位平移为
+   10 行（含输出期）。
 
    T1.3 起内部重接线为洋葱管线（US202612090001 delta-design §2.9）：
-   八 pass 经薄壳层装进 onion（安装序 = 四段序，onion_install/
+   诸 pass 经薄壳层装进 onion（安装序 = 表序，onion_install/
    set_verify 见 pipeline.c 装配点），执行序与逐 pass 协议（per-pass
    arena 链交替/合成名取号/契约边界/失败即返）逐字保持——快照等价由
    黑盒 e2e 语料零 diff 验收。pipeline_run_seq 保留为测试 seam（旧
@@ -42,7 +45,7 @@ typedef node_t *(*pass_fn)(pipe_ctx_t *ctx, node_t *tree_in);
    检查期；输出期经 pipeline_output。 */
 node_t *pipeline_run(clux_sema_t *sema, node_t *program);
 
-/* golden seam：跑到 last_pass_id 为止（1..7）——T11 前管线未接线，
+/* golden seam：跑到 last_pass_id 为止（1..9，表位见上方 T1.4 注）——
    per-pass golden 测试（tests/test_pass_*.cpp）经此驱动。 */
 node_t *pipeline_run_upto(clux_sema_t *sema, node_t *program, int last_pass_id);
 
@@ -67,6 +70,10 @@ const char *pipeline_pass_name(int pass_id); /* 未知 id 返回 NULL */
    delta-spec 6.7 契约表），未实装段落 identity 移交（不产树、不消耗
    arena），实装后产树分配进 ctx->arena（经 pass_arena_facade）。 */
 node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in);
+/* T1.4（§2.9）：check-1 演算 + T7a 收尾挂载的 identity 复合层（实现
+   在 check1.c）——phase_a 固化树产出后、归一期前，执行序与旧 phase_a
+   内部直调逐字同序；mount 消费 check-1 的 type_results 故同层保序。 */
+node_t *pass_typecheck(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_n1_desugar(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_n2_closure(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_n3_lift(pipe_ctx_t *ctx, node_t *tree_in);

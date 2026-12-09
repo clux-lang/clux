@@ -44,7 +44,7 @@ pc_run_unparse(golden_env_t *env, const char *src, int last_pass_id) {
 
 /* 干净路径：管线跑通、零诊断、产物文本可产出。 */
 static void pc_expect_clean(golden_env_t *env, const char *src) {
-  string_t *text = pc_run_unparse(env, src, 7);
+  string_t *text = pc_run_unparse(env, src, 8);
   EXPECT_NE(text, nullptr) << "src=" << src;
   EXPECT_FALSE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
   if (text) {
@@ -64,7 +64,7 @@ static void pc_expect_diag(golden_env_t *env,
   node_t *ast = parser_read_program(env->a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  EXPECT_EQ(pipeline_run_upto(env->sema, ast, 7), nullptr) << "src=" << src;
+  EXPECT_EQ(pipeline_run_upto(env->sema, ast, 8), nullptr) << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
   EXPECT_EQ(clux_context_diag_count(env->ctx), phase_c_count) << "src=" << src;
   for (size_t s = 0; s < sub_count; s++) {
@@ -90,12 +90,12 @@ TEST(PhaseCGoldenTest, CheckPassLeavesTreeUnchanged) {
   const char *src = "var x = 1;\nfunc f(): void { return; }\n";
   golden_env_t n5_env;
   golden_env_create(&n5_env);
-  string_t *n5_text = pc_run_unparse(&n5_env, src, 6);
+  string_t *n5_text = pc_run_unparse(&n5_env, src, 7);
   ASSERT_NE(n5_text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(n5_env.ctx));
   golden_env_t c_env;
   golden_env_create(&c_env);
-  string_t *c_text = pc_run_unparse(&c_env, src, 7);
+  string_t *c_text = pc_run_unparse(&c_env, src, 8);
   ASSERT_NE(c_text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(c_env.ctx));
   if (n5_text && c_text) {
@@ -128,7 +128,7 @@ TEST(PhaseCGoldenTest, DeferredSugarCheckedWithoutSpecialCase) {
                                   "  var x = 2;\n"
                                   "  return;\n"
                                   "}\n",
-                                  7);
+                                  8);
   ASSERT_NE(text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
   if (text) {
@@ -323,7 +323,7 @@ TEST(PhaseCClassMethodTest, TwoClassesSameNameMethodsAndHooksAreClean) {
                                   "class B {\n"
                                   "  func m(self: *B): i32 { return 2; }\n"
                                   "}\n",
-                                  7);
+                                  8);
   EXPECT_NE(text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
   if (text) {

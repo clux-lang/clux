@@ -4,10 +4,12 @@
    原样复制，static 符号 TU 内隔离），差异仅编排入口：检查域从旧
    旧 walk 期收集表检查域换为 phase_a
    交付的固化树顶层（T4 物化实例体已拼树尾，instance_bodies 恒空）。
-   编排位置：phase_a ⑥ 深克隆之后对固化树全树演算（用户裁决
+   编排位置：T1.4 起为管线第 2 表位 typecheck 层（pass_typecheck，本
+   文件尾部）——phase_a ⑥ 深克隆产固化树后对之全树演算（用户裁决
    2026-11-30：type_results 按节点指针记录，克隆后检查使 N2/N3 的
    sema_get_node_type 查询天然命中固化树节点；delta-design 2.2 的
-   「check-1 → 克隆」顺序描述随 T5 回写为「克隆 → check-1」）。演算
+   「check-1 → 克隆」顺序描述随 T5 回写为「克隆 → check-1」），其后
+   紧随 T7a 收尾挂载（mount 消费 type_results，同层保序）。演算
    环境为主 engine（与旧管线同环境：名字登记进 module scope、diag
    直达、type_results/dfa 栈/return_type 共用主 sema 字段）。旧
    check.c 编排入口已随 T12 切换批删除。
@@ -18,6 +20,7 @@
    报 diag；错误全收集不 fast-fail；值登记全部走 create_* 通道；装饰器
    检查协议与 exec_apply_decorator 对齐（标记类透传、消息逐字一致）。 */
 #include "sema/sema_internal.h"
+#include "sema/pipeline.h"
 #include "core/allocator.h"
 #include "core/error.h"
 #include "core/location.h"
@@ -1948,8 +1951,7 @@ static int check_implicit_init_hit(clux_type_t *target,
       clux_func_param_count(ftype) != 2) {
     return 0;
   }
-  clux_type_t *self_param =
-      clux_type_out_unwrap(clux_func_get_param(ftype, 0));
+  clux_type_t *self_param = clux_type_out_unwrap(clux_func_get_param(ftype, 0));
   if (!self_param || clux_type_get_kind(self_param) != CLUX_TYPE_PTR) {
     return 0;
   }
@@ -1974,8 +1976,7 @@ static int check_construct_init_hit(clux_type_t *target) {
       clux_func_param_count(ftype) < 2) {
     return 0;
   }
-  clux_type_t *self_param =
-      clux_type_out_unwrap(clux_func_get_param(ftype, 0));
+  clux_type_t *self_param = clux_type_out_unwrap(clux_func_get_param(ftype, 0));
   clux_type_t *param = clux_func_get_param(ftype, 1);
   if (!self_param || !param ||
       clux_type_get_kind(self_param) != CLUX_TYPE_PTR) {
@@ -2001,8 +2002,7 @@ static int check_init_hook_present(clux_type_t *target) {
       clux_func_param_count(ftype) < 1) {
     return 0;
   }
-  clux_type_t *self_param =
-      clux_type_out_unwrap(clux_func_get_param(ftype, 0));
+  clux_type_t *self_param = clux_type_out_unwrap(clux_func_get_param(ftype, 0));
   if (!self_param || clux_type_get_kind(self_param) != CLUX_TYPE_PTR) {
     return 0;
   }
@@ -5462,4 +5462,28 @@ int check1_run(clux_sema_t *sema, node_t *tree) {
   }
   delete_vec(&tops); /* 只借原树/物化体指针，释放外壳 */
   return 0;
+}
+
+/* T1.4（US202612090001 §2.9）：check-1 从 phase_a 内部调用出列为管线
+   第 2 表位 typecheck 层（T5 编排遗留形态解除）。调用点位等价平移：
+   固化树产出（phase_a ⑥）之后、mount 挂载之前——mount 的 var 显式
+   化/TYPE 槽回填读 check-1 的 type_results（按节点指针记录），故两者
+   必须同层保持「check-1 → mount」执行序与旧直调逐字同序（批2 拆层时
+   mount 随 solidify 归位再分离，§2.6 映射表）。identity 复合层：树
+   本体不变（mount 原位改写），mount 产块经 pass_arena_facade 落进
+   本层 work arena，由薄壳 absorb 并入前一 arena。失败路径不逐节点
+   销毁——固化树归 pass arena，由薄壳层销毁接管；诊断已收集即失败
+   （check-1 全收集不 fast-fail，此处汇总判定）。 */
+node_t *pass_typecheck(pipe_ctx_t *ctx, node_t *tree) {
+  if (!ctx || !tree) {
+    return NULL;
+  }
+  if (check1_run(ctx->sema, tree) != 0 ||
+      clux_context_diag_has_error(ctx->engine)) {
+    return NULL;
+  }
+  if (phase_a_mount_ids(ctx, tree) != 0) {
+    return NULL;
+  }
+  return tree;
 }

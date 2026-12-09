@@ -133,10 +133,15 @@ char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
 
 /* ---- pass 表（四段模型固定执行序，delta-design 2.1：语义期 →
    归一期 N1..N5 → 检查期 → 标注擦除；输出期产物形态不同，走
-   pipeline_output 独立入口不占表位。表位 8 擦除趟（US202612080001
-   E-0，delta-design §2.6）：out 修饰与 #out 仅 check-1/phase_c
+   pipeline_output 独立入口不占表位。T1.4（US202612090001 §2.9）起
+   表位 9 条目：1 phase_a（产物止步 ⑥ 固化树）、2 typecheck（check-1
+   演算 + T7a 挂载，pass_typecheck）、3..7 N1..N5、8 phase_c、
+   9 erase_out——check-1 从 phase_a 内部直调出列为独立层（T5 编排
+   遗留形态解除），执行序与旧直调逐字同序。表位 9 擦除趟
+   （US202612080001 E-0）：out 修饰与 #out 仅 check-1/phase_c
    检查期存活，DFA 结束后整树擦除——检查后产物零 OUT/零 #out 残留
-   （运行期零变化的编译期延伸），golden 截断位 1..7 不受影响） ---- */
+   （运行期零变化的编译期延伸）。golden 截断位 1..8 平移（T1.6 切
+   onion_run_upto 点名截断） ---- */
 
 typedef struct {
   int id;
@@ -146,6 +151,7 @@ typedef struct {
 } pass_slot_t;
 
 static pkg_t shell_phase_a(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_typecheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_n3_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
@@ -156,13 +162,14 @@ static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 
 static const pass_slot_t g_pipeline[] = {
     {1, "phase_a", pass_phase_a, shell_phase_a},
-    {2, "N1 desugar", pass_n1_desugar, shell_n1_desugar},
-    {3, "N2 closure", pass_n2_closure, shell_n2_closure},
-    {4, "N3 lift", pass_n3_lift, shell_n3_lift},
-    {5, "N4 method", pass_n4_method, shell_n4_method},
-    {6, "N5 anon_raii", pass_n5_anon_raii, shell_n5_anon_raii},
-    {7, "phase_c", pass_phase_c, shell_phase_c},
-    {8, "erase_out", pass_erase_out, shell_erase_out},
+    {2, "typecheck", pass_typecheck, shell_typecheck},
+    {3, "N1 desugar", pass_n1_desugar, shell_n1_desugar},
+    {4, "N2 closure", pass_n2_closure, shell_n2_closure},
+    {5, "N3 lift", pass_n3_lift, shell_n3_lift},
+    {6, "N4 method", pass_n4_method, shell_n4_method},
+    {7, "N5 anon_raii", pass_n5_anon_raii, shell_n5_anon_raii},
+    {8, "phase_c", pass_phase_c, shell_phase_c},
+    {9, "erase_out", pass_erase_out, shell_erase_out},
 };
 
 int pipeline_pass_count(void) {
@@ -413,32 +420,36 @@ static pkg_t shell_phase_a(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[0]);
 }
 
-static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_typecheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[1]);
 }
 
-static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[2]);
 }
 
-static pkg_t shell_n3_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[3]);
 }
 
-static pkg_t shell_n4_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_n3_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[4]);
 }
 
-static pkg_t shell_n5_anon_raii(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_n4_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[5]);
 }
 
-static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_n5_anon_raii(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[6]);
 }
 
-static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[7]);
+}
+
+static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[8]);
 }
 
 /* 引擎边界恒真适配器（Option 2 配套）：旧 pass_verify 契约已内化进

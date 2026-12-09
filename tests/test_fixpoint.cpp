@@ -147,7 +147,9 @@ TEST(FixpointTableTest, FuncKeyStableAndFindDisplay) {
   golden_env_destroy(&env);
 }
 
-/* ---- 挂载面 golden（golden_pass，last_pass_id=1 即 check-1 收尾） ---- */
+/* ---- 挂载面 golden（golden_pass，last_pass_id=2 即 check-1 收尾挂载：
+   T1.4 起 check-1 演算+挂载从 phase_a 出列为表位 2 typecheck 层，旧
+   last_pass_id=1 行为 = 新 last_pass_id=2） ---- */
 
 /* 基础挂载：两函数先序取号 $f$1/$f$2，callee 命中函数绑定换 id 叶。
    $ 首字符不可再解析——含 $f$N 的 golden 一律 roundtrip=false（T4
@@ -159,7 +161,7 @@ TEST(FixpointMountTest, MountsFuncIdsAndRewritesCallee) {
               "func f(): i32 { return 1; }\nfunc g(): i32 { return f(); }\n",
               "func $f$1(): i32 {\n  return 1;\n}\n"
               "func $f$2(): i32 {\n  return $f$1();\n}\n",
-              1,
+              2,
               false);
   golden_env_destroy(&env);
 }
@@ -178,7 +180,7 @@ TEST(FixpointMountTest, MountsNestedFunc) {
               "  func $f$2(): i32 {\n    return 1;\n  }\n"
               "  return $f$2();\n"
               "}\n",
-              1,
+              2,
               false);
   golden_env_destroy(&env);
 }
@@ -199,7 +201,7 @@ TEST(FixpointMountTest, ShadowedCalleeNotRewritten) {
               "  var f: i32 = 2i32;\n"
               "  return f();\n"
               "}\n",
-              1,
+              2,
               false);
   golden_env_destroy(&env);
 }
@@ -214,7 +216,7 @@ TEST(FixpointMountTest, ForwardDeclNotMounted) {
               "func run(): i32 { return cb(); }\n",
               "func cb(): i32;\n"
               "func $f$1(): i32 {\n  return cb();\n}\n",
-              1,
+              2,
               false);
   golden_env_destroy(&env);
 }
@@ -230,7 +232,7 @@ TEST(FixpointMountTest, VarExplicitFourForms) {
               "var b: bool = true;\n"
               "var c: u8 = 2u8;\n"
               "var d: i64 = 3;\n",
-              1);
+              2);
   golden_env_destroy(&env);
 }
 
@@ -255,7 +257,7 @@ TEST(FixpointMountTest, ValuePositionFuncRefRewritten) {
               "  var q: i32 = h;\n"
               "  return fp();\n"
               "}\n",
-              1,
+              2,
               false);
   golden_env_destroy(&env);
 }
@@ -269,8 +271,8 @@ TEST(FixpointMountTest, IdempotentAcrossRuns) {
                     "func g(): i32 { return f(); }\n";
   const char *expect = "func $f$1(): i32 {\n  return 1;\n}\n"
                        "func $f$2(): i32 {\n  return $f$1();\n}\n";
-  golden_pass(&env, src, expect, 1, false);
-  golden_pass(&env, src, expect, 1, false);
+  golden_pass(&env, src, expect, 2, false);
+  golden_pass(&env, src, expect, 2, false);
   golden_env_destroy(&env);
 }
 
@@ -281,7 +283,7 @@ TEST(FixpointMountTest, ModuleComptimeAddrOfIsExplicit) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(
-      &env, "comptime var K = 3;\nvar pk = K.&;\n", "var pk: *i32 = K.&;\n", 1);
+      &env, "comptime var K = 3;\nvar pk = K.&;\n", "var pk: *i32 = K.&;\n", 2);
   golden_env_destroy(&env);
 }
 
@@ -299,7 +301,7 @@ TEST(FixpointMountTest, ComptimeAddrOfInFuncBodyRejected) {
   node_t *ast = parser_read_program(env.a, p);
   ASSERT_NE(ast, nullptr);
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
-  node_t *out = pipeline_run_upto(env.sema, ast, 1);
+  node_t *out = pipeline_run_upto(env.sema, ast, 2);
   EXPECT_EQ(out, nullptr);
   EXPECT_GE(clux_context_diag_count(env.ctx), 1u);
   int hit = 0;
@@ -320,7 +322,8 @@ TEST(FixpointMountTest, ComptimeAddrOfInFuncBodyRejected) {
 
 /* ---- verify 出口契约（scan_var_unexplicit） ---- */
 
-/* 字面量初值 var 缺 TYPE 槽：裸解析树（未经挂载）在 pass 1 边界被
+/* 字面量初值 var 缺 TYPE 槽：裸解析树（未经挂载）在 pass 2 边界
+   （T1.4 起显式化谓词随 check-1 出列到表位 2 typecheck 出口）被
    契约拒收。 */
 TEST(FixpointVerifyTest, RejectsUnexplicitLiteralVar) {
   allocator_t *a = create_allocator(malloc, free);
@@ -328,7 +331,7 @@ TEST(FixpointVerifyTest, RejectsUnexplicitLiteralVar) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
-  EXPECT_EQ(pass_verify(1, ast), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(2, ast), PASS_VERIFY_CONTRACT);
   delete_node(&ast);
   delete_parser(&p);
   delete_allocator(&a);
@@ -341,7 +344,7 @@ TEST(FixpointVerifyTest, AcceptsExplicitVar) {
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
-  EXPECT_EQ(pass_verify(1, ast), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(2, ast), PASS_VERIFY_OK);
   delete_node(&ast);
   delete_parser(&p);
   delete_allocator(&a);
