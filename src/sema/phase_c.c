@@ -106,6 +106,14 @@ typedef struct _pc_bind_t {
   int chan;             /* 同名判重通道（PC_CHAN_*） */
   node_kind_t kind_tag; /* 首发语句 kind（通道内亚种区分） */
   int declared_only;    /* 1 = 声明形态（无体/无值/无初值） */
+  int out_param;        /* *out T 形参（5.17.1 规则1/4）：assigned 承载
+                           must-init 履行态（0=out_pending）；名字叶读
+                           豁免（指针值本身有效可读可传，仅解引用读受限） */
+  int out_const; /* *out const T 形参（5.17.1 规则3 时序门）：首
+                           履行即 const 锁定点，之后再赋值违约（场景4） */
+  node_t *decl;  /* 借用：FUNC 通道条目的 EXPR_FUNC_DECL 本体
+                           （调用点守卫的形参类型可达性，C-2 用例1：
+                           tdz-to-plain-ptr 签名级拦截） */
 } pc_bind_t;
 
 /* struct 字段名（Phase 0 收集，文本借用树上 loc——identity pass 树
@@ -123,17 +131,18 @@ typedef struct {
 
 typedef struct _pc_env_t {
   pass_ctx_t *ctx;
-  allocator_t *facade;        /* pass arena 门面（vec 分配；free no-op） */
-  vec_t *module;              /* 模块帧条目（Phase 1 全序收集） */
-  vec_t *entries;             /* 当前帧条目（模块 walk 期 == module） */
-  vec_t *marks;               /* 水位栈（size_t*，pass_arena_alloc） */
-  vec_t *struct_defs;         /* pc_struct_def_t*（Phase 0 收集，层2 字段表） */
-  const char *hook_self_text; /* 钩子帧 self 名（借用），NULL=非 init 帧 */
-  size_t hook_self_len;
-  int in_frame;   /* 1 = 函数/测试帧：模块表仅可见性，DFA 豁免 */
-  int loop_depth; /* while/do-while/for 深度（switch 不入栈） */
-  int failed;     /* 本 pass 已产诊断 */
-  int oom;        /* 分配失败（出口统一报 OOM） */
+  allocator_t *facade; /* pass arena 门面（vec 分配；free no-op） */
+  vec_t *module;       /* 模块帧条目（Phase 1 全序收集） */
+  vec_t *entries;      /* 当前帧条目（模块 walk 期 == module） */
+  vec_t *marks;        /* 水位栈（size_t*，pass_arena_alloc） */
+  vec_t *struct_defs;  /* pc_struct_def_t*（Phase 0 收集，层2 字段表） */
+  int in_frame;        /* 1 = 函数/测试帧：模块表仅可见性，DFA 豁免 */
+  int loop_depth;      /* while/do-while/for 深度（switch 不入栈） */
+  int locate_exempt; /* #out(x) 名字叶操作数 DFA 豁免（5.17.1 规则12）：
+                         1 = walk 中的 #out 名字叶实参不算读消费；实参
+                         walk 环置位、走完即清零（与 check-1 同构） */
+  int failed;        /* 本 pass 已产诊断 */
+  int oom;           /* 分配失败（出口统一报 OOM） */
 } pc_env_t;
 
 /* 内建类型白名单（context.c named_kinds 15 个 + error）。 */
@@ -211,20 +220,21 @@ static pc_bind_t *pc_find(vec_t *entries, const char *text, size_t len) {
   return NULL;
 }
 
-/* 注册（帧栈顶 push）。分配失败置 oom 由出口统一报告。 */
-static void pc_bind_name(pc_env_t *env,
-                         vec_t *entries,
-                         const char *text,
-                         size_t len,
-                         int is_type,
-                         int assigned,
-                         int chan,
-                         node_kind_t kind_tag,
-                         int declared_only) {
+/* 注册（帧栈顶 push）。分配失败置 oom 由出口统一报告，返回 NULL；
+   成功返回条目指针（out 形参等注册方按需回填正交位）。 */
+static pc_bind_t *pc_bind_name(pc_env_t *env,
+                               vec_t *entries,
+                               const char *text,
+                               size_t len,
+                               int is_type,
+                               int assigned,
+                               int chan,
+                               node_kind_t kind_tag,
+                               int declared_only) {
   pc_bind_t *entry = pass_arena_alloc(env->ctx->arena, sizeof(*entry));
   if (!entry) {
     env->oom = 1;
-    return;
+    return NULL;
   }
   entry->text = text;
   entry->len = len;
@@ -234,7 +244,11 @@ static void pc_bind_name(pc_env_t *env,
   entry->chan = chan;
   entry->kind_tag = kind_tag;
   entry->declared_only = declared_only;
+  entry->out_param = 0;
+  entry->out_const = 0;
+  entry->decl = NULL; /* FUNC 条目由注册方（pc_declare_module）回填 */
   vec_push(entries, entry);
+  return entry;
 }
 
 /* 模块级同通道同名判定（5.14 规则 2/3/4）：既有条目为声明形态
@@ -331,7 +345,12 @@ static void pc_reference(pc_env_t *env, node_t *node) {
     env->failed = 1;
     return;
   }
-  if (hit && !hit->is_type && !from_module && !hit->assigned) {
+  /* *out 形参豁免（5.17.1 规则7）：名字叶读的是指针值本身——有效
+     可读可传（转传/取址），仅解引用读走 pc_out_deref_read 限量通道。
+     locate_exempt：#out(x) 名字叶操作数是地址转交非读消费（规则12），
+     TDZ 变量可直接委托。 */
+  if (hit && !hit->is_type && !from_module && !hit->assigned &&
+      !hit->out_param && !env->locate_exempt) {
     clux_context_diag(env->ctx->engine,
                       CLUX_DIAG_ERROR,
                       loc,
@@ -360,7 +379,9 @@ static void pc_assign_target(pc_env_t *env, node_t *left) {
     return;
   }
   pc_bind_t *hit = pc_find(env->entries, text, len);
-  if (hit) {
+  /* *out 形参重绑定（p = q）不在履行封闭集（5.17.1 规则4）：保持
+     未履行态，return 汇合点 must-init 拦截——履行仅 p.* = v 与转传。 */
+  if (hit && !hit->out_param) {
     hit->assigned = 1;
   }
 }
@@ -545,15 +566,16 @@ static void pc_hook_bind_fields(pc_env_t *env,
   }
 }
 
-/* binary '.' 节点的 self 字段形态拆解：base 名叶 == 当前钩子帧 self
-   名 + right 名叶（字段名）。命中回传两段文本，返回 1。 */
-static int pc_hook_member_split(pc_env_t *env,
-                                node_t *node,
-                                const char **out_base,
-                                size_t *out_base_len,
-                                const char **out_field,
-                                size_t *out_field_len) {
-  if (!env->hook_self_len || node_get_kind(node) != CLUX_NODE_EXPR_BINARY) {
+/* binary '.' 节点的字段访问形态拆解：base 名叶 + right 名叶（字段名）。
+   5.17 泛化：不再限定钩子帧 self——FIELD 条目（self.<field> 钩子帧 /
+   out *T 形参 p.<field> 义务通道）统一经 pc_hook_field_find 精确匹配，
+   帧内无 FIELD 条目时天然无操作。命中回传两段文本，返回 1。 */
+static int pc_field_member_split(node_t *node,
+                                 const char **out_base,
+                                 size_t *out_base_len,
+                                 const char **out_field,
+                                 size_t *out_field_len) {
+  if (node_get_kind(node) != CLUX_NODE_EXPR_BINARY) {
     return 0;
   }
   node_t *symbol = binary_node_get_symbol(node);
@@ -566,13 +588,12 @@ static int pc_hook_member_split(pc_env_t *env,
     return 0;
   }
   /* 不拒绝合成名叶：合成钩子体（②d pa_hook_synth_method）与 ②e 平铺
-     进用户 __init__ 前部的合成字段赋值同为合法检查目标，且 self 基名
-     与字段名均有精确 memcmp 判据，synthetic 标记本身无判据价值。 */
+     进用户 __init__ 前部的合成字段赋值同为合法检查目标，且 base/字段
+     名均有精确 memcmp 判据，synthetic 标记本身无判据价值。 */
   const location_t *bloc = node_get_location(base);
   const char *btext = NULL;
   size_t blen = 0;
-  if (!pc_name_text(bloc, &btext, &blen) || blen != env->hook_self_len ||
-      memcmp(btext, env->hook_self_text, blen) != 0) {
+  if (!pc_name_text(bloc, &btext, &blen)) {
     return 0;
   }
   const location_t *floc = node_get_location(field);
@@ -588,14 +609,14 @@ static int pc_hook_member_split(pc_env_t *env,
   return 1;
 }
 
-/* 层2 读检查：钩子帧内 self.<field> 读取命中未赋字段条目即报
-   （字段名叶 loc 精确指位）。 */
+/* 层2 读检查：帧内 <base>.<field> 读取命中未赋 FIELD 条目即报
+   （字段名叶 loc 精确指位；5.17.1 规则10 义务通道同款）。 */
 static void pc_hook_field_read(pc_env_t *env, node_t *node) {
   const char *btext = NULL;
   size_t blen = 0;
   const char *ftext = NULL;
   size_t flen = 0;
-  if (!pc_hook_member_split(env, node, &btext, &blen, &ftext, &flen)) {
+  if (!pc_field_member_split(node, &btext, &blen, &ftext, &flen)) {
     return;
   }
   pc_bind_t *hit = pc_hook_field_find(env, btext, blen, ftext, flen);
@@ -621,7 +642,7 @@ static void pc_hook_field_mark(pc_env_t *env, node_t *left) {
   size_t blen = 0;
   const char *ftext = NULL;
   size_t flen = 0;
-  if (!pc_hook_member_split(env, left, &btext, &blen, &ftext, &flen)) {
+  if (!pc_field_member_split(left, &btext, &blen, &ftext, &flen)) {
     return;
   }
   pc_bind_t *hit = pc_hook_field_find(env, btext, blen, ftext, flen);
@@ -630,10 +651,175 @@ static void pc_hook_field_mark(pc_env_t *env, node_t *left) {
   }
 }
 
+/* ---- out 指针与 TDZ 类型化（5.17，US202612080001 批C-1）----
+   帧状态机：*out T 形参 assigned=0 入帧（out_pending），out_param 位
+   标记通道；履行（p.* = v）置位，转传置位由批C-3 签名清除落点承担。
+   all-paths 履行复用既有确定性赋值框架（snapshot/restore/merge 按
+   帧表下标运作，out 条目自动获得路径敏感）。义务通道 out *T：字段级
+   TDZ 复用钩子帧 FIELD 条目机制，宿主表记录帧退出终态校验依据。 */
+
+/* 类型表达式前缀修饰符叶判定（*T/out T/const T 等）：左无操作数形态，
+   symbol 叶 loc 全等匹配。 */
+static bool pc_type_prefix_is(node_t *node, const char *op) {
+  if (!node || node_get_kind(node) != CLUX_NODE_EXPR_BINARY ||
+      binary_node_get_left(node)) {
+    return false;
+  }
+  node_t *symbol = binary_node_get_symbol(node);
+  return symbol && location_is(node_get_location(symbol), op);
+}
+
+/* *out T（out 在内）：整体通道——指向整体未初始化 T，必写且写前禁读
+   （must-init 履行态由帧表 assigned 承载）。 */
+static bool pc_param_type_is_out_ptr(node_t *ptype) {
+  return pc_type_prefix_is(ptype, "*") &&
+         pc_type_prefix_is(binary_node_get_right(ptype), "out");
+}
+
+/* *out const T：整体通道 + const 时序门（5.17.1 规则3）——前缀链
+   *→out→const，首履行即 const 锁定点。 */
+static bool pc_param_type_is_out_const_ptr(node_t *ptype) {
+  if (!pc_param_type_is_out_ptr(ptype)) {
+    return false;
+  }
+  node_t *inner = binary_node_get_right(ptype);
+  return pc_type_prefix_is(binary_node_get_right(inner), "const");
+}
+
+/* out *T（out 在外）：义务通道——指向字段级 TDZ 对象；T 为 base 名叶
+   （struct/class 名，字段表查询键），命中回传文本，返回真。 */
+static bool pc_param_type_is_ptr_out(node_t *ptype,
+                                     const char **out_base,
+                                     size_t *out_base_len) {
+  if (!pc_type_prefix_is(ptype, "out")) {
+    return false;
+  }
+  node_t *inner = binary_node_get_right(ptype);
+  if (!pc_type_prefix_is(inner, "*")) {
+    return false;
+  }
+  node_t *base = binary_node_get_right(inner);
+  if (!pc_is_name_leaf(base)) {
+    return false;
+  }
+  return pc_name_text(node_get_location(base), out_base, out_base_len);
+}
+
+/* out 通道宿主（帧级）：must-init 宿主（*out T 形参，entry 非空）与
+   字段 TDZ 宿主（钩子帧 self / out *T 形参，prefix 匹配 FIELD 条目）。
+   帧退出终态校验依据（规则5 全路径合流后态 / 规则10 全字段消除）。 */
+typedef struct {
+  pc_bind_t *entry;      /* must-init 宿主条目；字段宿主为 NULL */
+  const location_t *loc; /* 形参名字 loc（must-init 诊断指位） */
+  const char *prefix;    /* 字段宿主前缀文本（FIELD 条目匹配键） */
+  size_t prefix_len;
+  const char *label; /* 字段宿主诊断 label 文本 */
+  size_t label_len;
+} pc_out_host_t;
+
+static void pc_out_host_push(pc_env_t *env,
+                             vec_t *hosts,
+                             pc_bind_t *entry,
+                             const location_t *loc,
+                             const char *prefix,
+                             size_t prefix_len,
+                             const char *label,
+                             size_t label_len) {
+  pc_out_host_t *host = pass_arena_alloc(env->ctx->arena, sizeof(*host));
+  if (!host) {
+    env->oom = 1;
+    return;
+  }
+  host->entry = entry;
+  host->loc = loc;
+  host->prefix = prefix;
+  host->prefix_len = prefix_len;
+  host->label = label;
+  host->label_len = label_len;
+  vec_push(hosts, host);
+}
+
+/* *out 履行（规则4 封闭集）：纯 '=' 且目标为 p.*（后缀一元 deref，
+   base 名叶）→ 置位。先置位再求值左侧，目标求值不再误报读检查；
+   复合赋值不置位——隐含读取走 pc_out_deref_read 报错。
+   C-4 扩展①（规则3 时序门）：*out const T 的首履行即 const 锁定点，
+   已履行再赋值违约（5.17.3 场景4）。
+   C-4 扩展②（规则11，用例7）：p.* 整体赋值 = 构造语义——目标无旧值
+   可析构，全字段一并出生，p.<field> 前缀 FIELD 条目（钩子帧 self /
+   out *T 义务通道）全量置位消除字段级 TDZ。普通局部（无 FIELD 条目）
+   前缀扫描天然 no-op，无误消除。 */
+static void pc_out_deref_fulfill(pc_env_t *env, node_t *left) {
+  if (node_get_kind(left) != CLUX_NODE_EXPR_BINARY ||
+      binary_node_get_right(left)) {
+    return;
+  }
+  node_t *symbol = binary_node_get_symbol(left);
+  if (!symbol || !location_is(node_get_location(symbol), ".*")) {
+    return;
+  }
+  node_t *base = binary_node_get_left(left);
+  if (!pc_is_name_leaf(base)) {
+    return;
+  }
+  const location_t *loc = node_get_location(base);
+  const char *text = NULL;
+  size_t len = 0;
+  if (!pc_name_text(loc, &text, &len)) {
+    return;
+  }
+  pc_bind_t *hit = pc_find(env->entries, text, len);
+  if (hit && hit->out_param) {
+    if (hit->assigned && hit->out_const) {
+      clux_context_diag(env->ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(left),
+                        "cannot assign to const target after "
+                        "initialization");
+      env->failed = 1;
+      return;
+    }
+    hit->assigned = 1;
+  }
+  /* 整体赋值消除全部字段 TDZ：复合键 <base>.<field> 前缀匹配（FIELD
+     条目一层复合键，宿主精确命中——entry[len]=='.' 排除同前缀名）。 */
+  for (size_t idx = 0; idx < vec_get_size(env->entries); idx++) {
+    pc_bind_t *entry = (pc_bind_t *)vec_get(env->entries, idx);
+    if (entry->kind_tag == CLUX_NODE_FIELD && entry->len > len + 1 &&
+        memcmp(entry->text, text, len) == 0 && entry->text[len] == '.') {
+      entry->assigned = 1;
+    }
+  }
+}
+
+/* *out 解引用读检查（规则4 写前禁读）：p.* 读时宿主条目未履行即报
+   （5.17.3 异常场景2 文案）。履行后视作 *T 可读（规则7 帧内降级，
+   类型不变，仅帧内 DFA 状态迁移）。 */
+static void pc_out_deref_read(pc_env_t *env, node_t *node) {
+  node_t *base = binary_node_get_left(node);
+  if (!pc_is_name_leaf(base)) {
+    return;
+  }
+  const location_t *loc = node_get_location(base);
+  const char *text = NULL;
+  size_t len = 0;
+  if (!pc_name_text(loc, &text, &len)) {
+    return;
+  }
+  pc_bind_t *hit = pc_find(env->entries, text, len);
+  if (hit && hit->out_param && !hit->assigned) {
+    clux_context_diag(env->ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(node),
+                      "cannot read *out target before initialization");
+    env->failed = 1;
+  }
+}
+
 /* 层2 钩子帧判定：声明名 $f$N id 经 fixpoint key 尾段 ∈
    {__init__, __init_copy__}（排除 __dispose__）+ struct 字段表命中 +
-   首参 TYPE 槽首字符 '*'（指针 self 到位构造形态，与 N5 退化通道
-   同界）。命中回传 self 名与 key 尾段（方法名，借用），返回字段表。 */
+   首参 TYPE 槽首字符 '*' 或 "out *" 前缀（指针 self 到位构造形态，
+   与 N5 退化通道同界；批D 后构造钩子源级 self 为 out *T）。
+   命中回传 self 名与 key 尾段（方法名，借用），返回字段表。 */
 static pc_struct_def_t *pc_hook_frame_info(pc_env_t *env,
                                            node_t *decl,
                                            const char **out_self,
@@ -676,7 +862,8 @@ static pc_struct_def_t *pc_hook_frame_info(pc_env_t *env,
   const char *ttext = NULL;
   size_t tlen = 0;
   if (!pname || !pc_is_name_leaf(pname) || !tloc ||
-      !pc_name_text(tloc, &ttext, &tlen) || tlen == 0 || ttext[0] != '*') {
+      !pc_name_text(tloc, &ttext, &tlen) || tlen == 0 ||
+      (ttext[0] != '*' && !(tlen >= 5 && memcmp(ttext, "out *", 5) == 0))) {
     return NULL;
   }
   const location_t *sloc = node_get_location(pname);
@@ -747,6 +934,283 @@ static void pc_hook_call_mark_self(pc_env_t *env, node_t *call) {
   }
 }
 
+/* C-2 tdz-to-plain-ptr（5.17.3 场景3）：#out(tdz) 传 plain *T 形参拦截。
+   check-1 兼容四向表按类型驱动放行 *T→*T（#out 重写门加冕后判等匹配），
+   "目标已初始化"这一状态约束由本层承载：#out 操作数名字仍 TDZ（未
+   assigned 且非 *out 形参——后者是义务通道）时，其地址进 plain 通道后
+   callee 侧无义务回写，TDZ 约束被绕过，签名级拒绝。 */
+/* 调用点 callee 定义名提取（C-2）：两形态——直接名字叶（帧内局部
+   函数等未退化路径）；闭包协议调用形态 `$f$N.$callee`（N2 退化后
+   模块级函数调用，定义名挂 fixpoint id 叶，left 即定义 id）。 */
+static bool pc_callee_def_name(node_t *callee, const char **text, size_t *len) {
+  if (pc_is_name_leaf(callee)) {
+    return pc_name_text(node_get_location(callee), text, len);
+  }
+  if (callee && node_get_kind(callee) == CLUX_NODE_EXPR_BINARY) {
+    node_t *left = binary_node_get_left(callee);
+    node_t *symbol = binary_node_get_symbol(callee);
+    node_t *right = binary_node_get_right(callee);
+    if (pc_is_name_leaf(left) && pc_is_name_leaf(symbol) &&
+        pc_is_name_leaf(right) && location_is(node_get_location(symbol), ".") &&
+        location_is(node_get_location(right), "$callee")) {
+      return pc_name_text(node_get_location(left), text, len);
+    }
+  }
+  return false;
+}
+
+/* *out 形参实参目标叶提取（C-3 签名清除/转传履行，5.17.1 规则4/9）：
+   三形态——x.&（取址轨，postfix binary）；#out(x)（委托轨，内建）；
+   裸名字叶（转传轨，实参即指针值本身）。命中回传目标叶，bare 回传
+   是否裸名形态（签名清除只认取址/委托两轨——裸名仅转传履行合法，
+   普通值裸传是类型层错误，不在此置位）。 */
+static node_t *pc_out_arg_target(node_t *arg, int *bare) {
+  *bare = 0;
+  if (!arg) {
+    return NULL;
+  }
+  if (pc_is_name_leaf(arg)) {
+    *bare = 1;
+    return arg;
+  }
+  if (node_get_kind(arg) == CLUX_NODE_EXPR_BINARY &&
+      !binary_node_get_right(arg)) {
+    node_t *symbol = binary_node_get_symbol(arg);
+    node_t *base = binary_node_get_left(arg);
+    if (symbol && location_is(node_get_location(symbol), ".&") &&
+        pc_is_name_leaf(base)) {
+      return base;
+    }
+    return NULL;
+  }
+  if (node_get_kind(arg) == CLUX_NODE_EXPR_BUILTIN &&
+      builtin_node_get_arg_count(arg) == 1) {
+    node_t *bname = builtin_node_get_name(arg);
+    node_t *operand = builtin_node_get_arg(arg, 0);
+    if (bname && location_is(node_get_location(bname), "out") &&
+        pc_is_name_leaf(operand)) {
+      return operand;
+    }
+  }
+  return NULL;
+}
+
+/* 复合字段路径文本重建（批D）：沿名字叶 + '.' 二元链自底向上拼接
+   "a.b.c"——N5 合成 $copy$ 体内的 self.f.& 等复合目标 loc 为引用拷贝
+   不可靠，必须沿 AST 结构链重建。文本经 pass_arena 分配，回传指针。 */
+static bool pc_field_path_build(pc_env_t *env,
+                                node_t *node,
+                                char **out_text,
+                                size_t *out_len) {
+  const char *text = NULL;
+  size_t len = 0;
+  *out_text = NULL;
+  *out_len = 0;
+  if (pc_is_name_leaf(node)) {
+    if (!pc_name_text(node_get_location(node), &text, &len)) {
+      return false;
+    }
+    char *buf = pass_arena_alloc(env->ctx->arena, len + 1);
+    if (!buf) {
+      env->oom = 1;
+      return false;
+    }
+    memcpy(buf, text, len);
+    buf[len] = 0;
+    *out_text = buf;
+    *out_len = len;
+    return true;
+  }
+  if (node && node_get_kind(node) == CLUX_NODE_EXPR_BINARY) {
+    node_t *left = binary_node_get_left(node);
+    node_t *symbol = binary_node_get_symbol(node);
+    node_t *right = binary_node_get_right(node);
+    char *ltext = NULL;
+    size_t llen = 0;
+    if (!left || !right || !symbol ||
+        !location_is(node_get_location(symbol), ".") || !pc_is_name_leaf(right)) {
+      return false;
+    }
+    if (!pc_field_path_build(env, left, &ltext, &llen)) {
+      return false;
+    }
+    if (!pc_name_text(node_get_location(right), &text, &len)) {
+      return false;
+    }
+    char *buf = pass_arena_alloc(env->ctx->arena, llen + 1 + len + 1);
+    if (!buf) {
+      env->oom = 1;
+      return false;
+    }
+    memcpy(buf, ltext, llen);
+    buf[llen] = '.';
+    memcpy(buf + llen + 1, text, len);
+    buf[llen + 1 + len] = 0;
+    *out_text = buf;
+    *out_len = llen + 1 + len;
+    return true;
+  }
+  return false;
+}
+
+/* out *T 实参目标 FIELD 条目消除（批D，C-3 勘误③）：构造义务转交
+   callee，调用点消除目标前缀 p.<field> FIELD 条目——帧退出终态校验
+   不误报。四轨目标：x.&（整体取址）/ #out(x)（委托）/ 裸名（转传，
+   只清 FIELD 条目——义务通道整对象入帧即 assigned）；复合字段目标
+   x.f.&（N5 $copy$ 体内递归直调）按重建文本精确/前缀消除。 */
+static void pc_out_ptr_target_clear(pc_env_t *env, node_t *arg) {
+  int bare = 0;
+  node_t *leaf = pc_out_arg_target(arg, &bare);
+  const char *text = NULL;
+  size_t len = 0;
+  if (leaf) {
+    if (!pc_name_text(node_get_location(leaf), &text, &len) ||
+        pc_text_has_dollar(text, len)) {
+      return;
+    }
+  } else {
+    /* 复合字段取址轨：x.f.&（.& 的 base 为名字叶+'.' 二元链）。 */
+    char *built = NULL;
+    node_t *symbol = NULL;
+    if (!arg || node_get_kind(arg) != CLUX_NODE_EXPR_BINARY ||
+        binary_node_get_right(arg)) {
+      return;
+    }
+    symbol = binary_node_get_symbol(arg);
+    if (!symbol || !location_is(node_get_location(symbol), ".&") ||
+        !pc_field_path_build(env, binary_node_get_left(arg), &built, &len) ||
+        pc_text_has_dollar(built, len)) {
+      return;
+    }
+    text = built;
+  }
+  for (size_t eidx = 0; eidx < vec_get_size(env->entries); eidx++) {
+    pc_bind_t *entry = (pc_bind_t *)vec_get(env->entries, eidx);
+    if (entry->kind_tag != CLUX_NODE_FIELD || entry->assigned) {
+      continue;
+    }
+    if ((entry->len == len && memcmp(entry->text, text, len) == 0) ||
+        (entry->len > len + 1 && memcmp(entry->text, text, len) == 0 &&
+         entry->text[len] == '.')) {
+      entry->assigned = 1;
+    }
+  }
+  if (!bare) {
+    /* 取址/委托轨：callee 签名承诺到位构造，整对象同 *out 签名
+       清除置位（义务通道条目本就 assigned=1，此处置位覆盖普通
+       TDZ 局部目标）。 */
+    pc_bind_t *target = pc_find(env->entries, text, len);
+    if (target && !target->is_type) {
+      target->assigned = 1;
+    }
+  }
+}
+
+static void pc_out_call_guard(pc_env_t *env, node_t *call) {
+  node_t *callee = call_node_get_callee(call);
+  const char *text = NULL;
+  size_t len = 0;
+  if (!pc_callee_def_name(callee, &text, &len)) {
+    return;
+  }
+  /* 两形态皆可达成：STMT_FUNC（chan=FUNC，decl=func_decl 本体）与 N2
+     退化后的 STMT_VAR（chan=VALUE，decl=初始化器闭包 EXPR_FUNC_DECL）。
+     判定统一收敛到 decl kind，帧内条目缺 decl 时回落模块表。 */
+  pc_bind_t *fn = pc_find(env->entries, text, len);
+  if (!fn || !fn->decl || node_get_kind(fn->decl) != CLUX_NODE_EXPR_FUNC_DECL) {
+    pc_bind_t *mod_fn = pc_find(env->module, text, len);
+    if (mod_fn && mod_fn->decl &&
+        node_get_kind(mod_fn->decl) == CLUX_NODE_EXPR_FUNC_DECL) {
+      fn = mod_fn;
+    }
+  }
+  if (!fn || !fn->decl || node_get_kind(fn->decl) != CLUX_NODE_EXPR_FUNC_DECL) {
+    return;
+  }
+  node_t *params = func_decl_node_get_params(fn->decl);
+  if (!params || node_get_kind(params) != CLUX_NODE_FUNC_PARAMS) {
+    return;
+  }
+  size_t pcount = func_params_node_get_param_count(params);
+  if (pcount != call_node_get_arg_count(call)) {
+    return; /* 签名不守恒（默认值等）非本层职责 */
+  }
+  for (size_t idx = 0; idx < pcount; idx++) {
+    node_t *param = func_params_node_get_param(params, idx);
+    if (!param || node_get_kind(param) != CLUX_NODE_FUNC_PARAM) {
+      continue;
+    }
+    node_t *ptype = func_param_node_get_type(param);
+    node_t *arg = call_node_get_arg(call, idx);
+    /* C-3 签名清除 + 转传履行（5.17.1 规则4/9，用例2）：形参 *out T 时
+       调用点无条件置位目标（实参 walk 前执行——x.& 的 left 叶消费检查
+       到时已见 assigned=1，天然无报错，无需豁免机制）。三轨分派：
+       取址/委托（x.& 与 #out(x)）对帧内普通 TDZ 条目置位（签名清除，
+       只看签名零函数体回溯）；裸名仅当 target 自身是 *out 形参（out_param）
+       时置位（转传履行）——普通值裸传 *out 是类型层错误，不在此置位。
+       模块表条目不动（帧内执行不改模块时序，同 pc_assign_target 原则）。 */
+    /* 批D（C-3 勘误③）：out *T 义务通道形参——实参目标的构造义务转交
+       callee，调用点消除其 FIELD 条目（帧退出终态校验不误报），支撑
+       $copy$T(self: out *T) 钩子帧体内转传与 self.f.& 复合字段递归
+       直调。 */
+    {
+      const char *po_base = NULL;
+      size_t po_base_len = 0;
+      if (pc_param_type_is_ptr_out(ptype, &po_base, &po_base_len)) {
+        pc_out_ptr_target_clear(env, arg);
+        continue;
+      }
+    }
+    if (pc_param_type_is_out_ptr(ptype)) {
+      int bare = 0;
+      node_t *leaf = pc_out_arg_target(arg, &bare);
+      if (leaf && pc_name_text(node_get_location(leaf), &text, &len) &&
+          !pc_text_has_dollar(text, len)) {
+        pc_bind_t *target = pc_find(env->entries, text, len);
+        if (target && !target->is_type && (target->out_param || !bare)) {
+          target->assigned = 1;
+        }
+      }
+      continue;
+    }
+    /* plain 指针形参：*T 且非 *out T（义务通道放行）。 */
+    if (!pc_type_prefix_is(ptype, "*")) {
+      continue;
+    }
+    if (!arg || node_get_kind(arg) != CLUX_NODE_EXPR_BUILTIN ||
+        builtin_node_get_arg_count(arg) != 1) {
+      continue;
+    }
+    node_t *bname = builtin_node_get_name(arg);
+    if (!bname || !location_is(node_get_location(bname), "out")) {
+      continue;
+    }
+    node_t *operand = builtin_node_get_arg(arg, 0);
+    if (!pc_is_name_leaf(operand) ||
+        !pc_name_text(node_get_location(operand), &text, &len) ||
+        pc_text_has_dollar(text, len)) {
+      continue;
+    }
+    pc_bind_t *target = pc_find(env->entries, text, len);
+    int from_module = 0;
+    if (!target && env->in_frame) {
+      target = pc_find(env->module, text, len);
+      from_module = 1;
+    }
+    if (target && !target->is_type && !from_module && !target->assigned &&
+        !target->out_param) {
+      clux_context_diag(env->ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(operand),
+                        "cannot pass address of uninitialized value '%.*s' "
+                        "to *T parameter (expected *out T)",
+                        (int)len,
+                        text);
+      env->failed = 1;
+    }
+  }
+}
+
 static void pc_walk_value(pc_env_t *env, node_t *node);
 static void pc_walk_type(pc_env_t *env, node_t *node);
 static void pc_walk_stmt(pc_env_t *env, node_t *stmt);
@@ -776,9 +1240,10 @@ static void pc_walk_value(pc_env_t *env, node_t *node) {
     node_t *left = assign_node_get_left(node);
     node_t *symbol = assign_node_get_symbol(node);
     if (symbol && location_is(node_get_location(symbol), "=")) {
-      /* 层2 写置位：纯 '=' 的 self.<field> 目标先置位；复合赋值
+      /* 层2 写置位 + *out 履行：纯 '=' 的目标先置位；复合赋值
          （+= 等隐含读取）不置位——走下方 walk 左侧读检查报错。 */
       pc_hook_field_mark(env, left);
+      pc_out_deref_fulfill(env, left);
     }
     pc_assign_target(env, left);
     pc_walk_value(env, left);
@@ -803,6 +1268,14 @@ static void pc_walk_value(pc_env_t *env, node_t *node) {
        未赋读取在 `.` 分支报错（`::`/`is` 不是字段访问）。 */
     if (symbol && location_is(node_get_location(symbol), ".")) {
       pc_hook_field_read(env, node);
+      pc_walk_value(env, binary_node_get_left(node));
+      return;
+    }
+    /* p.* 解引用读（后缀一元 right==NULL）：*out 目标写前禁读；履行
+       后视作 *T（规则7 帧内状态机），`.&` 等其余后缀一元天然不进。 */
+    if (symbol && location_is(node_get_location(symbol), ".*") &&
+        !binary_node_get_right(node)) {
+      pc_out_deref_read(env, node);
       pc_walk_value(env, binary_node_get_left(node));
       return;
     }
@@ -833,6 +1306,10 @@ static void pc_walk_value(pc_env_t *env, node_t *node) {
        left 名字叶 walk 会先经 pc_reference 报 use before
        assignment，先置位豁免才生效。 */
     pc_hook_call_mark_self(env, node);
+    /* C-2：#out(tdz) 传 plain *T 形参的 tdz-to-plain-ptr 签名级拦截
+       （5.17.3 场景3），须在实参 walk 前报（豁免位使其不触发
+       use-before-assignment，本守卫是唯一诊断来源）。 */
+    pc_out_call_guard(env, node);
     size_t count = call_node_get_arg_count(node);
     for (size_t idx = 0; idx < count; idx++) {
       pc_walk_value(env, call_node_get_arg(node, idx));
@@ -880,10 +1357,24 @@ static void pc_walk_value(pc_env_t *env, node_t *node) {
     return;
   }
   case CLUX_NODE_EXPR_BUILTIN: {
-    /* NAME 是内建指令名（#typeof 等），非引用。 */
+    /* NAME 是内建指令名（#typeof 等），非引用。#out(x)（5.17.1
+       规则12）名字叶操作数是地址转交非读消费——豁免位置位使其经
+       pc_reference 不报 use-before-assignment（TDZ 变量可直接
+       委托；成员访问形态 base 是正常消费，不豁免）。 */
+    node_t *bname = builtin_node_get_name(node);
+    int is_out = bname && location_is(node_get_location(bname), "out") &&
+                 builtin_node_get_arg_count(node) == 1 &&
+                 pc_is_name_leaf(builtin_node_get_arg(node, 0));
     size_t count = builtin_node_get_arg_count(node);
     for (size_t idx = 0; idx < count; idx++) {
-      pc_walk_value(env, builtin_node_get_arg(node, idx));
+      node_t *arg = builtin_node_get_arg(node, idx);
+      if (is_out) {
+        env->locate_exempt = 1;
+      }
+      pc_walk_value(env, arg);
+      if (is_out) {
+        env->locate_exempt = 0;
+      }
     }
     return;
   }
@@ -1060,7 +1551,8 @@ static void pc_walk_func_decl(pc_env_t *env, node_t *decl) {
   int saved_in_frame = env->in_frame;
   int saved_loop_depth = env->loop_depth;
   env->entries = create_vec(env->facade);
-  if (!env->entries) {
+  vec_t *out_hosts = create_vec(env->facade);
+  if (!env->entries || !out_hosts) {
     env->oom = 1;
     env->entries = saved_entries;
     return;
@@ -1071,6 +1563,14 @@ static void pc_walk_func_decl(pc_env_t *env, node_t *decl) {
   env->loop_depth = 0;
   node_t *params = func_decl_node_get_params(decl);
   size_t count = params ? func_params_node_get_param_count(params) : 0;
+  /* 层2 钩子帧检测提升至形参登记之前（批D）：out *T 构造钩子 self 会
+     同时命中义务通道形参路径与钩子帧路径——先检出，形参循环跳过
+     self 匹配项，防 FIELD 条目/宿主双登记（帧退出终态双报）。 */
+  const char *hook_self = NULL;
+  size_t hook_self_len = 0;
+  const char *hook_method = NULL;
+  pc_struct_def_t *hook_def =
+      pc_hook_frame_info(env, decl, &hook_self, &hook_self_len, &hook_method);
   for (size_t idx = 0; idx < count; idx++) {
     node_t *param = func_params_node_get_param(params, idx);
     if (!param) {
@@ -1081,56 +1581,114 @@ static void pc_walk_func_decl(pc_env_t *env, node_t *decl) {
     const location_t *loc = node_get_location(name_node);
     const char *text = NULL;
     size_t len = 0;
-    if (name_node && pc_name_text(loc, &text, &len)) {
-      pc_bind_name(env,
-                   env->entries,
-                   text,
-                   len,
-                   0,
-                   1,
-                   PC_CHAN_VALUE,
-                   CLUX_NODE_FUNC_PARAM,
-                   0);
+    if (!name_node || !pc_name_text(loc, &text, &len)) {
+      continue;
+    }
+    node_t *ptype = func_param_node_get_type(param);
+    /* *out T 整体通道（5.17.1 规则1/4）：assigned=0 入帧（out_pending），
+       履行经 pc_out_deref_fulfill 置位（转传置位批C-3 承担），all-paths
+       汇合由既有确定性赋值框架免费获得。out_param 位豁免名字叶读。 */
+    int is_out_ptr = pc_param_type_is_out_ptr(ptype);
+    pc_bind_t *pentry = pc_bind_name(env,
+                                     env->entries,
+                                     text,
+                                     len,
+                                     0,
+                                     is_out_ptr ? 0 : 1,
+                                     PC_CHAN_VALUE,
+                                     CLUX_NODE_FUNC_PARAM,
+                                     0);
+    if (pentry && is_out_ptr) {
+      pentry->out_param = 1;
+      /* *out const T（规则3）：const 锁定标记入帧，二次履行由
+         pc_out_deref_fulfill 时序门拒绝（场景4 文案）。 */
+      if (pc_param_type_is_out_const_ptr(ptype)) {
+        pentry->out_const = 1;
+      }
+      pc_out_host_push(env, out_hosts, pentry, loc, NULL, 0, NULL, 0);
+    }
+    /* out *T 义务通道（规则10）：指向字段级 TDZ 对象——struct/class
+       字段表命中即登记 p.<field> FIELD 条目（与钩子帧同款字段级
+       TDZ）；字段表未命中（内建类型点目标等）无字段约束。 */
+    const char *base_text = NULL;
+    size_t base_len = 0;
+    if (pentry && !is_out_ptr &&
+        !(hook_def && len == hook_self_len &&
+          memcmp(text, hook_self, len) == 0) &&
+        pc_param_type_is_ptr_out(ptype, &base_text, &base_len)) {
+      pc_struct_def_t *odef = pc_struct_find(env, base_text, base_len);
+      if (odef) {
+        pc_hook_bind_fields(env, odef, text, len);
+        pc_out_host_push(env, out_hosts, NULL, loc, text, len, text, len);
+      }
     }
   }
   pc_walk_params(env, params);
   /* 层2：__init__/__init_copy__（指针 self）帧登记 self.<field>
    * 复合条目进帧表（帧内 DFA 机制按 vec 下标运作，字段条目自动
-   * 获得路径敏感）；hook_self 记录激活 binary '.' 读/写检查。
-   * 层3：body walk 后终态检查——字段条目未全置位即报。 */
-  const char *hook_self = NULL;
-  size_t hook_self_len = 0;
-  const char *hook_method = NULL;
-  pc_struct_def_t *hook_def =
-      pc_hook_frame_info(env, decl, &hook_self, &hook_self_len, &hook_method);
-  const char *saved_self_text = env->hook_self_text;
-  size_t saved_self_len = env->hook_self_len;
+   * 获得路径敏感）。5.17 泛化：宿主表统一记录钩子帧/out 通道帧，
+   * 层3 终态检查按宿主前缀扫描 FIELD 条目（binary '.' 读/写检查
+   * 已无条件激活——FIELD 条目精确匹配即限界）。检测已提升至形参
+   * 循环之前（批D：防 out *T self 双登记），此处仅登记。 */
   if (hook_def && !env->oom) {
     pc_hook_bind_fields(env, hook_def, hook_self, hook_self_len);
-    env->hook_self_text = hook_self;
-    env->hook_self_len = hook_self_len;
+    pc_out_host_push(env,
+                     out_hosts,
+                     NULL,
+                     NULL,
+                     hook_self,
+                     hook_self_len,
+                     hook_method,
+                     strlen(hook_method));
   }
   pc_walk_type(env, func_decl_node_get_return(decl));
   pc_walk_stmt(env, func_decl_node_get_body(decl));
-  if (hook_def && !env->oom) {
-    for (size_t idx = 0; idx < vec_get_size(env->entries); idx++) {
-      pc_bind_t *entry = (pc_bind_t *)vec_get(env->entries, idx);
-      if (entry->kind_tag == CLUX_NODE_FIELD && !entry->assigned) {
-        /* 复合名条目文本非 NUL——必须 %.*s（entry->len）。提前
-           return 路径不覆盖（与既有 var DFA 同粒度）。 */
+  /* 帧退出终态校验（全控制流合流后态；提前 return 路径不覆盖，与
+     既有 var DFA 同粒度）：must-init 宿主（规则4/5——*out 形参全路径
+     未履行即报）与字段 TDZ 宿主（规则10——FIELD 条目未全消除即报）。 */
+  if (!env->oom) {
+    for (size_t hidx = 0; hidx < vec_get_size(out_hosts); hidx++) {
+      pc_out_host_t *host = (pc_out_host_t *)vec_get(out_hosts, hidx);
+      if (host->entry) {
+        if (!host->entry->assigned) {
+          clux_context_diag(env->ctx->engine,
+                            CLUX_DIAG_ERROR,
+                            host->loc,
+                            "out parameter '%.*s' must be initialized "
+                            "before return (assign %.*s.* or pass to "
+                            "another *out parameter)",
+                            (int)host->entry->len,
+                            host->entry->text,
+                            (int)host->entry->len,
+                            host->entry->text);
+          env->failed = 1;
+        }
+        continue;
+      }
+      for (size_t idx = 0; idx < vec_get_size(env->entries); idx++) {
+        pc_bind_t *entry = (pc_bind_t *)vec_get(env->entries, idx);
+        if (entry->kind_tag != CLUX_NODE_FIELD || entry->assigned) {
+          continue;
+        }
+        /* 宿主前缀精确匹配（prefix + '.'）：复合名条目文本非 NUL
+           ——必须 %.*s（entry->len）。 */
+        if (entry->len <= host->prefix_len + 1 ||
+            memcmp(entry->text, host->prefix, host->prefix_len) != 0 ||
+            entry->text[host->prefix_len] != '.') {
+          continue;
+        }
         clux_context_diag(env->ctx->engine,
                           CLUX_DIAG_ERROR,
                           node_get_location(func_decl_node_get_body(decl)),
-                          "field '%.*s' is not initialized at end of '%s'",
+                          "field '%.*s' is not initialized at end of '%.*s'",
                           (int)entry->len,
                           entry->text,
-                          hook_method);
+                          (int)host->label_len,
+                          host->label);
         env->failed = 1;
       }
     }
   }
-  env->hook_self_text = saved_self_text;
-  env->hook_self_len = saved_self_len;
   env->entries = saved_entries;
   env->in_frame = saved_in_frame;
   env->loop_depth = saved_loop_depth;
@@ -1644,6 +2202,10 @@ static void pc_declare_module(pc_env_t *env, node_t *stmt) {
     if (hit) {
       pc_dup_or_complete(
           env, hit, PC_CHAN_VALUE, CLUX_NODE_STMT_VAR, has_def, loc, text, len);
+      if (!hit->decl && value_node &&
+          node_get_kind(value_node) == CLUX_NODE_EXPR_FUNC_DECL) {
+        hit->decl = value_node; /* C-2：退化闭包形参签名可达 */
+      }
       return;
     }
     pc_bind_name(env,
@@ -1655,6 +2217,14 @@ static void pc_declare_module(pc_env_t *env, node_t *stmt) {
                  PC_CHAN_VALUE,
                  CLUX_NODE_STMT_VAR,
                  has_def ? 0 : 1);
+    /* C-2：N2 退化后模块级函数是 `var $f$N = <闭包>` 形态，形参签名
+       挂初始化器 EXPR_FUNC_DECL——回填 decl 供调用点 pc_out_call_guard
+       读取形参类型（FUNC_DECL 与函数表达式共用 kind）。 */
+    pc_bind_t *fresh = pc_find(env->module, text, len);
+    if (fresh && !fresh->decl && value_node &&
+        node_get_kind(value_node) == CLUX_NODE_EXPR_FUNC_DECL) {
+      fresh->decl = value_node;
+    }
     return;
   }
   case CLUX_NODE_STMT_FUNC: {
@@ -1675,20 +2245,26 @@ static void pc_declare_module(pc_env_t *env, node_t *stmt) {
                            loc,
                            text,
                            len);
+        if (!hit->decl) {
+          hit->decl = decl; /* C-2：调用点 pc_out_call_guard 形参类型可达 */
+        }
         return;
       }
       /* func 不参与 DFA/never-defined：assigned 恒 1（Phase 3 清扫
          豁免），无体前向声明由 declared_only 记录、Phase 2 fixpoint
          表消费。 */
-      pc_bind_name(env,
-                   env->module,
-                   text,
-                   len,
-                   0,
-                   1,
-                   PC_CHAN_FUNC,
-                   CLUX_NODE_STMT_FUNC,
-                   has_body ? 0 : 1);
+      pc_bind_t *entry = pc_bind_name(env,
+                                      env->module,
+                                      text,
+                                      len,
+                                      0,
+                                      1,
+                                      PC_CHAN_FUNC,
+                                      CLUX_NODE_STMT_FUNC,
+                                      has_body ? 0 : 1);
+      if (entry) {
+        entry->decl = decl; /* C-2：调用点 pc_out_call_guard 形参类型可达 */
+      }
     }
     return;
   }

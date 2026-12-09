@@ -1298,7 +1298,9 @@ static void n5_stack_truncate(n5_env_t *env, size_t base) {
 
 /* ---- 预扫描 ---- */
 
-/* 形参 TYPE 槽文本首字符 '*' 判指针形态（无形参/无 TYPE 返回 0）。 */
+/* 形参 TYPE 槽文本首字符 '*' 判指针形态（无形参/无 TYPE 返回 0）。
+   批D 扩展：构造钩子 self 为义务通道 out *T（前缀文本 "out *"）——
+   按指针形态同列（合成调用裸传 self 指针值，转传构造义务）。 */
 static int n5_param_is_ptr(n5_env_t *env, node_t *decl, size_t param_idx) {
   node_t *params = func_decl_node_get_params(decl);
   node_t *param = params && func_params_node_get_param_count(params) > param_idx
@@ -1309,7 +1311,7 @@ static int n5_param_is_ptr(n5_env_t *env, node_t *decl, size_t param_idx) {
     return 0;
   }
   char *text = location_get(node_get_location(type), env->channel);
-  int is_ptr = text && text[0] == '*';
+  int is_ptr = text && (text[0] == '*' || strncmp(text, "out *", 5) == 0);
   if (text) {
     allocator_free(env->channel, (void **)&text);
   }
@@ -5716,11 +5718,18 @@ static node_t *n5_synth_copy_assign(n5_env_t *env,
     return NULL;
   }
   /* 参数类型 *T：前缀一元形态（SYMBOL="*"，RIGHT=类型表达式）。跨型
-     条目 self: *dst / o: *src（字段类型鸭子相等，字段转交面同型）。 */
+     条目 self: *dst / o: *src（字段类型鸭子相等，字段转交面同型）。
+     批D 裁决（2026-12-09）：COPY 模式首参改义务通道 out *T——copy
+     构造目标未初始化，字段级 TDZ 由帧机制按签名承载；ASSIGN 保持
+     *T（读改写语义）。外层 out 前缀链与 parser 产 out *T 同构。 */
   node_t *base = n5_render_type(env, type, loc);
-  node_t *ptr = base ? n5_prefix_expr(env, "*", base, loc) : NULL;
-  node_t *src_ptr = ptr;
-  if (ptr && entry->src_type) {
+  node_t *star = base ? n5_prefix_expr(env, "*", base, loc) : NULL;
+  node_t *ptr = star;
+  if (star && mode == N5_LIFE_COPY) {
+    ptr = n5_prefix_expr(env, "out", star, loc);
+  }
+  node_t *src_ptr = star;
+  if (star && entry->src_type) {
     node_t *src_base = n5_render_type(env, entry->src_type, loc);
     src_ptr = src_base ? n5_prefix_expr(env, "*", src_base, loc) : NULL;
   }

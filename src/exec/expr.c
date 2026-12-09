@@ -6,6 +6,7 @@
 #include "engine/context.h"
 #include "engine/error.h"
 #include "engine/interface.h"
+#include "engine/out.h"
 #include "engine/qualifier.h"
 #include "engine/scope.h"
 #include "engine/struct.h"
@@ -356,6 +357,17 @@ clux_value_t *exec_expr_binary(clux_context_t *ctx, node_t *node) {
       }
       clux_type_t *composite = k_type_prefix_ops[i].build(ctx, base);
       return clux_context_create_type_value(ctx, composite, NULL, op_loc);
+    }
+    /* out 未初始化态前缀（§5.17）：构造器无 ctx 参数，单独成支。
+       位置决定通道：OUT(T) 值 TDZ / *OUT(T) 整体通道 / OUT(*T) 义务通道。 */
+    if (location_is(op_loc, "out")) {
+      clux_value_t *err = NULL;
+      clux_type_t *base = exec_operand_type(ctx, right_node, &err);
+      if (!base) {
+        return err;
+      }
+      clux_type_t *out = clux_type_get_out_type(base);
+      return clux_context_create_type_value(ctx, out, NULL, op_loc);
     }
     /* 限定类型前缀（const T / volatile T）：经 qualifier 通道叠加限定，
        支持 const volatile T 链式叠加。 */

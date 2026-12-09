@@ -10,6 +10,7 @@
 #include "engine/integer.h"
 #include "engine/interface.h"
 #include "engine/optional.h"
+#include "engine/out.h"
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/scope.h"
@@ -2725,6 +2726,135 @@ TEST(EngineTest, QualifiedTypeEqualAndExtends) {
   EXPECT_TRUE(clux_type_equal(ptr_const, ptr_const));
 
   delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 批A-1（US202612080001）：OUT 未初始化态包装——构造/interning/unwrap */
+TEST(EngineTest, OutTypeMetaAndInterning) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+  clux_type_t *out_i32 = clux_type_get_out_type(i32_type);
+  ASSERT_NE(out_i32, nullptr);
+  EXPECT_EQ(clux_type_get_kind(out_i32), CLUX_TYPE_OUT);
+  EXPECT_STREQ(clux_type_get_name(out_i32), "out i32");
+  EXPECT_EQ(clux_type_get_size(out_i32), sizeof(int32_t));
+  EXPECT_EQ(clux_type_get_align(out_i32), sizeof(int32_t));
+  EXPECT_TRUE(clux_type_is_seal(out_i32));
+
+  /* interning：同一 base 恒等返回同一实例 */
+  EXPECT_EQ(clux_type_get_out_type(i32_type), out_i32);
+
+  /* 判定/unwrap 助手 */
+  EXPECT_TRUE(clux_type_is_out(out_i32));
+  EXPECT_FALSE(clux_type_is_out(i32_type));
+  EXPECT_FALSE(clux_type_is_out(nullptr));
+  EXPECT_EQ(clux_type_get_out_base(out_i32), i32_type);
+  EXPECT_EQ(clux_type_get_out_base(i32_type), nullptr);
+  EXPECT_EQ(clux_type_out_unwrap(out_i32), i32_type);
+  EXPECT_EQ(clux_type_out_unwrap(i32_type), i32_type);
+
+  /* 类型层不设叠加门（out out T 的禁令在 parser 层），unwrap 全剥 */
+  clux_type_t *out_out_i32 = clux_type_get_out_type(out_i32);
+  ASSERT_NE(out_out_i32, nullptr);
+  EXPECT_STREQ(clux_type_get_name(out_out_i32), "out out i32");
+  EXPECT_EQ(clux_type_out_unwrap(out_out_i32), i32_type);
+
+  /* unwrap 通道隔离：qualifier 的 unwrap 不穿透 OUT，OUT 不进限定通道 */
+  clux_type_t *const_i32 =
+      clux_type_get_qualified_type(i32_type, CLUX_TYPE_CONST);
+  clux_type_t *out_const = clux_type_get_out_type(const_i32);
+  ASSERT_NE(out_const, nullptr);
+  EXPECT_STREQ(clux_type_get_name(out_const), "out const i32");
+  EXPECT_EQ(clux_type_unwrap(out_const), out_const); /* qualifier 剥不掉 OUT */
+  EXPECT_EQ(clux_type_get_out_base(out_const), const_i32);
+  EXPECT_FALSE(clux_type_is_const(out_const)); /* is_const 不穿透 OUT */
+
+  /* 三形态编码：*out T（PTR(OUT(T))）与 out *T（OUT(PTR(T))）判等不同 */
+  clux_type_t *ptr_out = clux_context_get_ptr_type(ctx, out_i32);
+  clux_type_t *out_ptr =
+      clux_type_get_out_type(clux_context_get_ptr_type(ctx, i32_type));
+  ASSERT_NE(ptr_out, nullptr);
+  ASSERT_NE(out_ptr, nullptr);
+  EXPECT_STREQ(clux_type_get_name(ptr_out), "*out i32");
+  EXPECT_STREQ(clux_type_get_name(out_ptr), "out *i32");
+  EXPECT_FALSE(clux_type_equal(ptr_out, out_ptr));
+
+  /* OUT(void) 与 void 同命运：永不 seal（天然不完整家族） */
+  clux_type_t *void_type = clux_context_builtin_type(ctx, CLUX_TYPE_VOID);
+  clux_type_t *out_void = clux_type_get_out_type(void_type);
+  ASSERT_NE(out_void, nullptr);
+  EXPECT_FALSE(clux_type_is_seal(out_void));
+
+  /* NULL 入参防御 */
+  EXPECT_EQ(clux_type_get_out_type(nullptr), nullptr);
+  EXPECT_EQ(clux_type_out_unwrap(nullptr), nullptr);
+
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 批A-1：OUT 判等严格 + extends 保守（兼容四向是 check-1 显式门） */
+TEST(EngineTest, OutTypeEqualAndExtends) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+  clux_type_t *i64_type = clux_context_builtin_type(ctx, CLUX_TYPE_I64);
+  clux_type_t *out_i32 = clux_type_get_out_type(i32_type);
+  clux_type_t *out_i64 = clux_type_get_out_type(i64_type);
+
+  /* 判等严格：OUT(T)≠T（状态标记不透明），双向 */
+  EXPECT_TRUE(clux_type_equal(out_i32, out_i32));
+  EXPECT_FALSE(clux_type_equal(out_i32, i32_type));
+  EXPECT_FALSE(clux_type_equal(i32_type, out_i32));
+  /* base 不同即不同 OUT */
+  EXPECT_FALSE(clux_type_equal(out_i32, out_i64));
+
+  /* extends 保守：OUT(T) 不 extends T（状态标记不是收紧，与 qualifier
+     相反）；同 kind 递归 base（自身含等于） */
+  EXPECT_TRUE(clux_type_extends(out_i32, out_i32));
+  EXPECT_FALSE(clux_type_extends(out_i32, i32_type));
+  EXPECT_FALSE(clux_type_extends(i32_type, out_i32));
+  EXPECT_FALSE(clux_type_extends(out_i32, out_i64));
+
+  /* 指针承载 OUT：*out i32 判等严格区分于 *i32；ptr 协变不越过 OUT
+     —— *out i32 不 extends *i32（降级门在 check-1，不走类型层偏序） */
+  clux_type_t *ptr_out = clux_context_get_ptr_type(ctx, out_i32);
+  clux_type_t *ptr_plain = clux_context_get_ptr_type(ctx, i32_type);
+  ASSERT_NE(ptr_out, nullptr);
+  ASSERT_NE(ptr_plain, nullptr);
+  EXPECT_FALSE(clux_type_equal(ptr_out, ptr_plain));
+  EXPECT_FALSE(clux_type_extends(ptr_out, ptr_plain));
+
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 批A-1：OUT 平凡性透传（trivial 聚合经 derive_trivial 的 OUT case） */
+TEST(EngineTest, OutTypeTrivialPassThrough) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+  clux_type_t *out_i32 = clux_type_get_out_type(i32_type);
+  ASSERT_NE(out_i32, nullptr);
+  EXPECT_TRUE(clux_type_is_trivial(out_i32)) << "out i32 平凡性透传标量";
+
+  /* out class：非平凡透传（class 恒非平凡） */
+  clux_struct_field_t a_fields[] = {
+      {"x", i32_type},
+  };
+  clux_class_decl_t a_decl = {a_fields, 1, NULL, 0, NULL, 0, NULL, 0};
+  clux_type_t *a_type = create_clux_class_type(a, "A", &a_decl);
+  ASSERT_NE(a_type, nullptr);
+  clux_type_t *out_a = clux_type_get_out_type(a_type);
+  ASSERT_NE(out_a, nullptr);
+  EXPECT_FALSE(clux_type_is_trivial(out_a)) << "out class 非平凡透传";
+
+  delete_clux_context(&ctx);
+  delete_clux_type(&a_type);
   delete_allocator(&a);
 }
 

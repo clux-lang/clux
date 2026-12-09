@@ -2385,6 +2385,42 @@ static node_t *pa_hook_ptr_type(pass_ctx_t *ctx,
   return binary;
 }
 
+/* out *name（义务通道前缀链：out → *name，批D 裁决 2026-12-09）：构造
+   钩子合成 self 的 TYPE 槽形态——__init__/__init_copy__ 构造目标无旧值
+   可析构，self 语义是"指向未初始化 T 的义务通道"（out *T）。外层节点
+   loc 完整跨越合成文本 "out *name"（消费面按结构+前缀 "out *" 识别：
+   n5_param_is_ptr / pc_hook_frame_info），文本投 mount_arena 同协议。 */
+static node_t *pa_hook_out_ptr_type(pass_ctx_t *ctx,
+                                    allocator_t *channel,
+                                    const char *name,
+                                    const location_t *ref) {
+  node_t *inner = pa_hook_ptr_type(ctx, channel, name, ref);
+  node_t *sym = inner ? pa_symbol_leaf(ctx, channel, "out", ref) : NULL;
+  node_t *binary = sym ? create_binary_node(channel) : NULL;
+  if (!binary) {
+    return NULL;
+  }
+  size_t len = strlen(name);
+  pass_arena_t *text_arena = (ctx->sema && ctx->sema->mount_arena)
+                                 ? ctx->sema->mount_arena
+                                 : ctx->arena;
+  char *owned = (char *)pass_arena_alloc(text_arena, len + 6);
+  if (!owned) {
+    return NULL;
+  }
+  memcpy(owned, "out *", 5);
+  memcpy(owned + 5, name, len + 1);
+  location_t loc = *ref;
+  loc.begin.offset = owned;
+  loc.end.offset = owned + len + 5;
+  location_mark_synthetic(&loc);
+  node_set_location(binary, &loc);
+  binary_node_set_left(binary, NULL);
+  binary_node_set_symbol(binary, sym);
+  binary_node_set_right(binary, inner);
+  return binary;
+}
+
 /* <base>.<field> 成员访问（EXPR_BINARY "."；base/field 每次新建叶，
    节点不可复挂）。 */
 static node_t *pa_hook_member_of(pass_ctx_t *ctx,
@@ -2513,6 +2549,102 @@ pa_hook_is_explicit(allocator_t *channel, node_t *members, const char *hook) {
   return 0;
 }
 
+/* 义务通道类型形态判定（批D 门禁）：TYPE 槽前缀链 out→*（右无操作数
+   形态，symbol 叶 loc 全等匹配，与 phase_c pc_type_prefix_is 同构）。 */
+static int pa_type_is_out_ptr(node_t *ptype) {
+  if (!ptype || node_get_kind(ptype) != CLUX_NODE_EXPR_BINARY ||
+      binary_node_get_left(ptype)) {
+    return 0;
+  }
+  node_t *osym = binary_node_get_symbol(ptype);
+  if (!osym || !location_is(node_get_location(osym), "out")) {
+    return 0;
+  }
+  node_t *inner = binary_node_get_right(ptype);
+  if (!inner || node_get_kind(inner) != CLUX_NODE_EXPR_BINARY ||
+      binary_node_get_left(inner)) {
+    return 0;
+  }
+  node_t *star = binary_node_get_symbol(inner);
+  return star && location_is(node_get_location(star), "*");
+}
+
+/* 批D 门禁（2026-12-09 裁决）：构造钩子 self 强制 out *T。__init__/
+   __init_copy__ 显式声明的首参 TYPE 槽须为义务通道形态——源级 *T
+   self 拒绝并给迁移引导（沿 #419 模式）；__assign__/__dispose__ 保持
+   *T 不在本列。在 ②c extends 迁移之前的原始声明体上扫描（迁移是深
+   克隆带原 loc，事后扫描继承副本会双报）。违例即报错并中断（快速
+   失败，一次一条）。 */
+static int phase_a_gate_ctor_hooks(pass_ctx_t *ctx,
+                                   allocator_t *channel,
+                                   node_t *tree_in) {
+  static const char *const k_ctors[2] = {"__init__", "__init_copy__"};
+  vec_t *top = node_get_children(tree_in);
+  for (size_t idx = 0; idx < vec_get_size(top); idx++) {
+    node_t *stmt = (node_t *)vec_get(top, idx);
+    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_CLASS) {
+      continue;
+    }
+    node_t *decl = stmt_class_node_get_class_decl(stmt);
+    node_t *members = decl ? class_decl_node_get_body(decl) : NULL;
+    if (!members) {
+      continue; /* 前向声明壳无体 */
+    }
+    char *class_name =
+        pa_ext_name_text(channel, class_decl_node_get_name(decl));
+    if (!class_name) {
+      continue;
+    }
+    size_t count = class_members_node_get_member_count(members);
+    for (size_t m = 0; m < count; m++) {
+      node_t *wrapper = class_members_node_get_member(members, m);
+      node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+      if (!member || node_get_kind(member) != CLUX_NODE_STMT_FUNC) {
+        continue;
+      }
+      node_t *fdecl = stmt_func_node_get_func_decl(member);
+      char *mname = pa_ext_name_text(
+          channel, fdecl ? func_decl_node_get_name(fdecl) : NULL);
+      if (!mname) {
+        continue;
+      }
+      const char *hook_hit = strcmp(mname, k_ctors[0]) == 0   ? k_ctors[0]
+                             : strcmp(mname, k_ctors[1]) == 0 ? k_ctors[1]
+                                                              : NULL;
+      allocator_free(channel, (void **)&mname);
+      if (!hook_hit) {
+        continue;
+      }
+      node_t *params = func_decl_node_get_params(fdecl);
+      node_t *param0 = params && func_params_node_get_param_count(params) > 0
+                           ? func_params_node_get_param(params, 0)
+                           : NULL;
+      node_t *ptype = param0 ? func_param_node_get_type(param0) : NULL;
+      if (pa_type_is_out_ptr(ptype)) {
+        continue;
+      }
+      const location_t *loc =
+          ptype ? node_get_location(ptype)
+                : node_get_location(param0 ? func_param_node_get_name(param0)
+                                           : func_decl_node_get_name(fdecl));
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        loc,
+                        "constructor hook '%s' of class '%s' must take an "
+                        "'out *%s' self parameter (construction target is "
+                        "uninitialized; write 'self: out *%s')",
+                        hook_hit,
+                        class_name,
+                        class_name,
+                        class_name);
+      allocator_free(channel, (void **)&class_name);
+      return -1;
+    }
+    allocator_free(channel, (void **)&class_name);
+  }
+  return 0;
+}
+
 /* 四钩子合成模式（体语句与参数表差异见 pa_hook_synth_method）。 */
 enum {
   PA_HOOK_INIT = 0,
@@ -2544,8 +2676,15 @@ static node_t *pa_hook_synth_method(pass_ctx_t *ctx,
       keyword ? pa_ident_leaf(ctx, channel, hook_name, ref) : NULL;
   node_t *decl = name_node ? create_func_decl_node(channel) : NULL;
   node_t *self_name = decl ? pa_ident_leaf(ctx, channel, "self", ref) : NULL;
+  /* 批D 裁决（2026-12-09）：构造系（INIT/COPY）self 强制义务通道
+     out *T——目标未初始化，字段级 TDZ 由帧机制按签名承载；改写系
+     （ASSIGN/DISPOSE）读改写/先读后析构语义与"写前禁读"矛盾，
+     self 保持 *T。 */
   node_t *self_ptr =
-      self_name ? pa_hook_ptr_type(ctx, channel, class_name, ref) : NULL;
+      self_name ? (mode == PA_HOOK_INIT || mode == PA_HOOK_COPY
+                       ? pa_hook_out_ptr_type(ctx, channel, class_name, ref)
+                       : pa_hook_ptr_type(ctx, channel, class_name, ref))
+                : NULL;
   node_t *self_param = self_ptr ? create_func_param_node(channel) : NULL;
   node_t *params = self_param ? create_func_params_node(channel) : NULL;
   node_t *ret = params ? pa_ident_leaf(ctx, channel, "void", ref) : NULL;
@@ -4021,6 +4160,11 @@ node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
     genv_active = 0;
   }
 
+  /* ②b-门禁 构造钩子 self 强制 out *T（批D 裁决 2026-12-09)：先于
+     ②c 迁移——extends 克隆副本带原 loc，事后扫描会双报。 */
+  if (phase_a_gate_ctor_hooks(ctx, channel, tree_in) != 0) {
+    goto fail;
+  }
   /* ②c extends 成员迁移展开（#409）：语义期工作树原地改写——
      泛型收敛后（实例体不参与继承），克隆/清扫/检查全在其后。
      ②d class 四钩子默认合成（#410）：紧随其后——迁入的继承方法

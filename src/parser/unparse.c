@@ -258,7 +258,8 @@ static void up_expr(unparse_ctx_t *ctx, node_t *node) {
       /* 前缀：一元运算符与 *T / ?T / []T / const / volatile。
            qualifier 与操作数之间需要空格，其余紧贴。 */
       up_loc_text(ctx, sym);
-      if (up_sym_is(sym, "const") || up_sym_is(sym, "volatile")) {
+      if (up_sym_is(sym, "const") || up_sym_is(sym, "volatile") ||
+          up_sym_is(sym, "out")) {
         up_char(ctx, ' ');
       }
       up_expr(ctx, right);

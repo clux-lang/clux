@@ -182,6 +182,130 @@ TEST(PhaseAErrorTest, RejectsComptimeUseBeforeDefinition) {
   golden_env_destroy(&env);
 }
 
+/* 批 D #456（2026-12-09）构造钩子 self 门禁：__init__ 源级 `*T` self
+   拒绝——构造目标未初始化，义务通道缺失即拒（裁决①），文案含迁移
+   引导（write 'self: out *C'）。 */
+TEST(PhaseAErrorTest, RejectsStarSelfInitHook) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p =
+      create_parser(a,
+                    "e.clux",
+                    "class C {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: *C, n: i32): void { return; }\n"
+                    "}\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    const char *s = string_get_data(diag);
+    EXPECT_NE(strstr(s,
+                     "constructor hook '__init__' of class 'C' must take an "
+                     "'out *C' self parameter"),
+              nullptr);
+    EXPECT_NE(strstr(s, "construction target is uninitialized"), nullptr);
+    EXPECT_NE(strstr(s, "write 'self: out *C'"), nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 批 D #456 门禁：__init__ 值形态 self 同样拒绝（义务通道两形态
+   缺失齐拒）；文案与 `*T` 形态一致（迁移引导同一落点）。 */
+TEST(PhaseAErrorTest, RejectsValueSelfInitHook) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p =
+      create_parser(a,
+                    "e.clux",
+                    "class C {\n"
+                    "  v: i32;\n"
+                    "  func __init__(self: C, n: i32): void { return; }\n"
+                    "}\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag),
+                     "constructor hook '__init__' of class 'C' must take an "
+                     "'out *C' self parameter"),
+              nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 批 D #456 门禁：__init_copy__ 覆盖面与 __init__ 同理（构造钩子
+   二员），源级 `*T` self 拒绝（裁决①）。 */
+TEST(PhaseAErrorTest, RejectsStarSelfInitCopyHook) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p =
+      create_parser(a,
+                    "e.clux",
+                    "class C {\n"
+                    "  v: i32;\n"
+                    "  func __init_copy__(self: *C, o: *C): void { return; }\n"
+                    "}\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  string_t *diag =
+      clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
+  EXPECT_NE(diag, nullptr);
+  if (diag) {
+    EXPECT_NE(strstr(string_get_data(diag),
+                     "constructor hook '__init_copy__' of class 'C' must take "
+                     "an 'out *C' self parameter"),
+              nullptr);
+    delete_string(&diag);
+  }
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 批 D #456 门禁反证：__assign__/__dispose__ self 保持 `*T` 不受门禁
+   影响（裁决①——目标已初始化/先读后析构，out 义务语义不成立），
+   管线语义期通过。 */
+TEST(PhaseAErrorTest, AllowsStarSelfAssignDisposeHooks) {
+  golden_env_t env;
+  golden_env_create(&env);
+  allocator_t *a = env.a;
+  parser_t *p = create_parser(
+      a,
+      "e.clux",
+      "class C {\n"
+      "  v: i32;\n"
+      "  func __assign__(self: *C, o: *C): void { self.v = o.v; }\n"
+      "  func __dispose__(self: *C): void { return; }\n"
+      "}\n"
+      "func f(a: C, b: C): void {\n"
+      "  var x: C = a;\n"
+      "  x = b;\n"
+      "}\n");
+  node_t *ast = parser_read_program(a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_NE(pipeline_run_upto(env.sema, ast, 1), nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
 /* comptime var 声明/定义分离（5.14 规则 5）：声明语句（无初值）登记
    类型不折叠，定义语句首赋值补完进折叠表；两条语句均摘除，引用点
    按定义值折叠。 */
@@ -971,11 +1095,11 @@ TEST(PhaseAExtendsTest, MigratesFieldsInDeclarationOrder) {
               "class A {\n"
               "  x: i32;\n"
               "  pub y: str;\n"
-              "  func $f$1(self: *A, x: i32, y: str): void {\n"
+              "  func $f$1(self: out *A, x: i32, y: str): void {\n"
               "    self.x = x;\n"
               "    self.y = y;\n"
               "  }\n"
-              "  func $f$2(self: *A, o: *A): void {\n"
+              "  func $f$2(self: out *A, o: *A): void {\n"
               "    self.x = o.x;\n"
               "    self.y = o.y;\n"
               "  }\n"
@@ -990,12 +1114,12 @@ TEST(PhaseAExtendsTest, MigratesFieldsInDeclarationOrder) {
               "  x: i32;\n"
               "  pub y: str;\n"
               "  z: i32;\n"
-              "  func $f$5(self: *B, x: i32, y: str, z: i32): void {\n"
+              "  func $f$5(self: out *B, x: i32, y: str, z: i32): void {\n"
               "    self.x = x;\n"
               "    self.y = y;\n"
               "    self.z = z;\n"
               "  }\n"
-              "  func $f$6(self: *B, o: *B): void {\n"
+              "  func $f$6(self: out *B, o: *B): void {\n"
               "    self.x = o.x;\n"
               "    self.y = o.y;\n"
               "    self.z = o.z;\n"
@@ -1031,9 +1155,9 @@ TEST(PhaseAExtendsTest, MigratesMethodsIntoSubclass) {
               "  pub func $f$1(): i32 {\n"
               "    return 1;\n"
               "  }\n"
-              "  func $f$2(self: *A): void {\n"
+              "  func $f$2(self: out *A): void {\n"
               "  }\n"
-              "  func $f$3(self: *A, o: *A): void {\n"
+              "  func $f$3(self: out *A, o: *A): void {\n"
               "  }\n"
               "  func $f$4(self: *A, o: *A): void {\n"
               "  }\n"
@@ -1047,9 +1171,9 @@ TEST(PhaseAExtendsTest, MigratesMethodsIntoSubclass) {
               "  pub func $f$7(): i32 {\n"
               "    return 2;\n"
               "  }\n"
-              "  func $f$8(self: *B): void {\n"
+              "  func $f$8(self: out *B): void {\n"
               "  }\n"
-              "  func $f$9(self: *B, o: *B): void {\n"
+              "  func $f$9(self: out *B, o: *B): void {\n"
               "  }\n"
               "  func $f$10(self: *B, o: *B): void {\n"
               "  }\n"
@@ -1077,9 +1201,9 @@ TEST(PhaseAExtendsTest, OverridesSameNameMethod) {
               "  pub func $f$1(): i32 {\n"
               "    return 1;\n"
               "  }\n"
-              "  func $f$2(self: *A): void {\n"
+              "  func $f$2(self: out *A): void {\n"
               "  }\n"
-              "  func $f$3(self: *A, o: *A): void {\n"
+              "  func $f$3(self: out *A, o: *A): void {\n"
               "  }\n"
               "  func $f$4(self: *A, o: *A): void {\n"
               "  }\n"
@@ -1090,9 +1214,9 @@ TEST(PhaseAExtendsTest, OverridesSameNameMethod) {
               "  pub func $f$6(): str {\n"
               "    return \"s\";\n"
               "  }\n"
-              "  func $f$7(self: *B): void {\n"
+              "  func $f$7(self: out *B): void {\n"
               "  }\n"
-              "  func $f$8(self: *B, o: *B): void {\n"
+              "  func $f$8(self: out *B, o: *B): void {\n"
               "  }\n"
               "  func $f$9(self: *B, o: *B): void {\n"
               "  }\n"
@@ -1120,9 +1244,9 @@ TEST(PhaseAExtendsTest, ShadowsSameNameAttributeWithDifferentType) {
               "}\n",
               "var A$x: i32 = 1;\n"
               "class A {\n"
-              "  func $f$1(self: *A): void {\n"
+              "  func $f$1(self: out *A): void {\n"
               "  }\n"
-              "  func $f$2(self: *A, o: *A): void {\n"
+              "  func $f$2(self: out *A, o: *A): void {\n"
               "  }\n"
               "  func $f$3(self: *A, o: *A): void {\n"
               "  }\n"
@@ -1131,9 +1255,9 @@ TEST(PhaseAExtendsTest, ShadowsSameNameAttributeWithDifferentType) {
               "}\n"
               "var B$x: str = \"s\";\n"
               "class B {\n"
-              "  func $f$5(self: *B): void {\n"
+              "  func $f$5(self: out *B): void {\n"
               "  }\n"
-              "  func $f$6(self: *B, o: *B): void {\n"
+              "  func $f$6(self: out *B, o: *B): void {\n"
               "  }\n"
               "  func $f$7(self: *B, o: *B): void {\n"
               "  }\n"
@@ -1156,10 +1280,10 @@ TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
               "class C extends B { c: i32; }\n",
               "class A {\n"
               "  a: i32;\n"
-              "  func $f$1(self: *A, a: i32): void {\n"
+              "  func $f$1(self: out *A, a: i32): void {\n"
               "    self.a = a;\n"
               "  }\n"
-              "  func $f$2(self: *A, o: *A): void {\n"
+              "  func $f$2(self: out *A, o: *A): void {\n"
               "    self.a = o.a;\n"
               "  }\n"
               "  func $f$3(self: *A, o: *A): void {\n"
@@ -1171,11 +1295,11 @@ TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
               "class B {\n"
               "  a: i32;\n"
               "  b: i32;\n"
-              "  func $f$5(self: *B, a: i32, b: i32): void {\n"
+              "  func $f$5(self: out *B, a: i32, b: i32): void {\n"
               "    self.a = a;\n"
               "    self.b = b;\n"
               "  }\n"
-              "  func $f$6(self: *B, o: *B): void {\n"
+              "  func $f$6(self: out *B, o: *B): void {\n"
               "    self.a = o.a;\n"
               "    self.b = o.b;\n"
               "  }\n"
@@ -1190,12 +1314,12 @@ TEST(PhaseAExtendsTest, ExpandsExtendChainInOrder) {
               "  a: i32;\n"
               "  b: i32;\n"
               "  c: i32;\n"
-              "  func $f$9(self: *C, a: i32, b: i32, c: i32): void {\n"
+              "  func $f$9(self: out *C, a: i32, b: i32, c: i32): void {\n"
               "    self.a = a;\n"
               "    self.b = b;\n"
               "    self.c = c;\n"
               "  }\n"
-              "  func $f$10(self: *C, o: *C): void {\n"
+              "  func $f$10(self: out *C, o: *C): void {\n"
               "    self.a = o.a;\n"
               "    self.b = o.b;\n"
               "    self.c = o.c;\n"
@@ -1224,11 +1348,11 @@ TEST(PhaseAExtendsTest, ResolvesForwardDefinedBase) {
               "class B {\n"
               "  x: i32;\n"
               "  z: i32;\n"
-              "  func $f$1(self: *B, x: i32, z: i32): void {\n"
+              "  func $f$1(self: out *B, x: i32, z: i32): void {\n"
               "    self.x = x;\n"
               "    self.z = z;\n"
               "  }\n"
-              "  func $f$2(self: *B, o: *B): void {\n"
+              "  func $f$2(self: out *B, o: *B): void {\n"
               "    self.x = o.x;\n"
               "    self.z = o.z;\n"
               "  }\n"
@@ -1241,10 +1365,10 @@ TEST(PhaseAExtendsTest, ResolvesForwardDefinedBase) {
               "}\n"
               "class A {\n"
               "  x: i32;\n"
-              "  func $f$5(self: *A, x: i32): void {\n"
+              "  func $f$5(self: out *A, x: i32): void {\n"
               "    self.x = x;\n"
               "  }\n"
-              "  func $f$6(self: *A, o: *A): void {\n"
+              "  func $f$6(self: out *A, o: *A): void {\n"
               "    self.x = o.x;\n"
               "  }\n"
               "  func $f$7(self: *A, o: *A): void {\n"
@@ -1556,11 +1680,11 @@ TEST(PhaseAHookSynthTest, SynthesizesDefaultCtorAndCopyAssign) {
               "class C {\n"
               "  a: i32;\n"
               "  pub b: str;\n"
-              "  func $f$1(self: *C, a: i32, b: str): void {\n"
+              "  func $f$1(self: out *C, a: i32, b: str): void {\n"
               "    self.a = a;\n"
               "    self.b = b;\n"
               "  }\n"
-              "  func $f$2(self: *C, o: *C): void {\n"
+              "  func $f$2(self: out *C, o: *C): void {\n"
               "    self.a = o.a;\n"
               "    self.b = o.b;\n"
               "  }\n"
@@ -1591,10 +1715,10 @@ TEST(PhaseAHookSynthTest, DisposesClassValueFieldsRecursively) {
               "}\n",
               "class Inner {\n"
               "  v: i32;\n"
-              "  func $f$1(self: *Inner, v: i32): void {\n"
+              "  func $f$1(self: out *Inner, v: i32): void {\n"
               "    self.v = v;\n"
               "  }\n"
-              "  func $f$2(self: *Inner, o: *Inner): void {\n"
+              "  func $f$2(self: out *Inner, o: *Inner): void {\n"
               "    self.v = o.v;\n"
               "  }\n"
               "  func $f$3(self: *Inner, o: *Inner): void {\n"
@@ -1606,11 +1730,11 @@ TEST(PhaseAHookSynthTest, DisposesClassValueFieldsRecursively) {
               "class Outer {\n"
               "  inner: Inner;\n"
               "  n: i32;\n"
-              "  func $f$5(self: *Outer, inner: Inner, n: i32): void {\n"
+              "  func $f$5(self: out *Outer, inner: Inner, n: i32): void {\n"
               "    self.inner = inner;\n"
               "    self.n = n;\n"
               "  }\n"
-              "  func $f$6(self: *Outer, o: *Outer): void {\n"
+              "  func $f$6(self: out *Outer, o: *Outer): void {\n"
               "    self.inner = o.inner;\n"
               "    self.n = o.n;\n"
               "  }\n"
@@ -1635,14 +1759,14 @@ TEST(PhaseAHookSynthTest, ExplicitHookOverridesSynthesis) {
   golden_pass(&env,
               "class C {\n"
               "  x: i32;\n"
-              "  func __init_copy__(self: *C, o: *C): void {\n"
+              "  func __init_copy__(self: out *C, o: *C): void {\n"
               "  }\n"
               "}\n",
               "class C {\n"
               "  x: i32;\n"
-              "  func $f$1(self: *C, o: *C): void {\n"
+              "  func $f$1(self: out *C, o: *C): void {\n"
               "  }\n"
-              "  func $f$2(self: *C, x: i32): void {\n"
+              "  func $f$2(self: out *C, x: i32): void {\n"
               "    self.x = x;\n"
               "  }\n"
               "  func $f$3(self: *C, o: *C): void {\n"
@@ -1675,9 +1799,9 @@ TEST(PhaseALiftTest, LiftsInnerTypeAndAttrBeforeHostClass) {
               "var C$x: i32 = 1;\n"
               "export var C$y: i32 = 2;\n"
               "class C {\n"
-              "  func $f$1(self: *C): void {\n"
+              "  func $f$1(self: out *C): void {\n"
               "  }\n"
-              "  func $f$2(self: *C, o: *C): void {\n"
+              "  func $f$2(self: out *C, o: *C): void {\n"
               "  }\n"
               "  func $f$3(self: *C, o: *C): void {\n"
               "  }\n"
@@ -1708,9 +1832,9 @@ TEST(PhaseALiftTest, RewritesQualifiedReferencesInPlace) {
               "type C$Inner = i32;\n"
               "var C$x: i32 = 1;\n"
               "class C {\n"
-              "  func $f$2(self: *C): void {\n"
+              "  func $f$2(self: out *C): void {\n"
               "  }\n"
-              "  func $f$3(self: *C, o: *C): void {\n"
+              "  func $f$3(self: out *C, o: *C): void {\n"
               "  }\n"
               "  func $f$4(self: *C, o: *C): void {\n"
               "  }\n"
@@ -1740,9 +1864,9 @@ TEST(PhaseALiftTest, ManglesSecondSameNameAttrOnCollision) {
               "var C$x: i32 = 1;\n"
               "var C$x$1: str = \"s\";\n"
               "class C {\n"
-              "  func $f$1(self: *C): void {\n"
+              "  func $f$1(self: out *C): void {\n"
               "  }\n"
-              "  func $f$2(self: *C, o: *C): void {\n"
+              "  func $f$2(self: out *C, o: *C): void {\n"
               "  }\n"
               "  func $f$3(self: *C, o: *C): void {\n"
               "  }\n"

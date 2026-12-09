@@ -5456,6 +5456,194 @@ TEST(ExpressionQualifierTest, NoLeakOnQualifier) {
   }
 }
 
+/* ================= out 类型前缀 =================
+   out <postfix>（delta-spec §5.17）：TDZ 的类型化包装。
+   与修饰前缀同构：LEFT 为 NULL，SYMBOL 存 'out'，
+   RIGHT 存操作数。三形态：out T（值 TDZ）/ *out T（整体通道）/
+   out *T（义务通道）。 */
+
+TEST(ExpressionOutTest, WrapsIdentifier) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "out T");
+  expect_qualifier(expr, "out", CLUX_NODE_LITERAL_IDENTIFIER);
+  EXPECT_EQ(parser_get_position(p), vec_get_size(parser_get_tokens(p)));
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* out 套指针：out *T => out (*T) —— 义务通道。 */
+TEST(ExpressionOutTest, OutWrapsPointer) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "out *T");
+  expect_qualifier(expr, "out", CLUX_NODE_EXPR_BINARY);
+  node_t *operand = node_get_child(expr, CLUX_EXPR_BINARY_RIGHT);
+  expect_unary(operand, "*", CLUX_NODE_LITERAL_IDENTIFIER);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 指针套 out：*out T => *(out T) —— 整体通道。 */
+TEST(ExpressionOutTest, PointerWrapsOut) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "*out T");
+  expect_unary(expr, "*", CLUX_NODE_EXPR_BINARY);
+  node_t *operand = node_get_child(expr, CLUX_EXPR_BINARY_RIGHT);
+  expect_qualifier(operand, "out", CLUX_NODE_LITERAL_IDENTIFIER);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* out 套 optional：out ?T => out (?T)。 */
+TEST(ExpressionOutTest, OutWrapsOptional) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "out ?T");
+  expect_qualifier(expr, "out", CLUX_NODE_EXPR_BINARY);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* ---- 错误路径 ---- */
+
+/* 缺操作数：单独的 out —— 返回不完整节点并上报错误。 */
+TEST(ExpressionOutTest, MissingOperandReportsError) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "out");
+  ASSERT_NE(expr, nullptr);
+  EXPECT_EQ(node_get_kind(expr), CLUX_NODE_EXPR_BINARY);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_BINARY_LEFT), nullptr);
+  EXPECT_NE(node_get_child(expr, CLUX_EXPR_BINARY_SYMBOL), nullptr);
+  EXPECT_EQ(node_get_child(expr, CLUX_EXPR_BINARY_RIGHT), nullptr);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_EQ(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "expected expression after 'out'");
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 叠加禁止（规则 8）：out out T 报位置违约诊断，节点仍完整挂接。 */
+TEST(ExpressionOutTest, StackedOutReportsError) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "out out T");
+  /* 容错：外层节点完整挂接，内层保持 out 前缀形态。 */
+  expect_qualifier(expr, "out", CLUX_NODE_EXPR_BINARY);
+  node_t *operand = node_get_child(expr, CLUX_EXPR_BINARY_RIGHT);
+  expect_qualifier(operand, "out", CLUX_NODE_LITERAL_IDENTIFIER);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_EQ(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "out is not allowed in this position");
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 容器元素位门禁（规则 8）：[N]T 元素禁止 out。 */
+TEST(ExpressionOutTest, ArrayElementRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "[2]out i32");
+  ASSERT_NE(expr, nullptr);
+  /* 容错：元素仍完整挂接。 */
+  EXPECT_NE(node_get_child(expr, CLUX_EXPR_BINARY_RIGHT), nullptr);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_EQ(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "out is not allowed in this position");
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 容器元素位门禁（规则 8）：slice 元素禁止 out。 */
+TEST(ExpressionOutTest, SliceElementRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "[]out i32");
+  ASSERT_NE(expr, nullptr);
+  EXPECT_NE(node_get_child(expr, CLUX_EXPR_BINARY_RIGHT), nullptr);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_EQ(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "out is not allowed in this position");
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 容器元素位门禁（规则 8）：tuple 元素禁止 out。 */
+TEST(ExpressionOutTest, TupleElementRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "<out i32>");
+  ASSERT_NE(expr, nullptr);
+  EXPECT_EQ(node_get_kind(expr), CLUX_NODE_EXPR_TUPLE);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_EQ(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "out is not allowed in this position");
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* 字段位门禁（规则 8）：字段类型链禁止 out。 */
+TEST(ExpressionOutTest, FieldPositionRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *expr = parse_postfix(a, &p, "struct S { f: *out i32; }");
+  ASSERT_NE(expr, nullptr);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_EQ(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "out is not allowed in this position");
+  delete_node(&expr);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* ---- 泄漏检查 ---- */
+
+TEST(ExpressionOutTest, NoLeakOnOut) {
+  const char *sources[] = {"out T",
+                           "out *T",
+                           "*out T",
+                           "out ?T",
+                           "out out T",
+                           "out",
+                           "[2]out i32",
+                           "[]out i32",
+                           "<out i32>",
+                           "struct S { f: *out i32; }",
+                           nullptr};
+  for (size_t i = 0; sources[i] != nullptr; i++) {
+    g_alloc_count = 0;
+    g_free_count = 0;
+    allocator_t *a = create_allocator(counting_alloc, counting_free);
+    parser_t *p = create_parser(a, "test.clux", sources[i]);
+    node_t *expr = parser_read_expr(a, p);
+    delete_node(&expr);
+    delete_parser(&p);
+    delete_allocator(&a);
+    EXPECT_EQ(g_alloc_count, g_free_count) << "src=" << sources[i];
+  }
+}
+
 /* ================= 切片类型前缀 =================
    []<postfix>：复用一元节点形态，LEFT 为 NULL，SYMBOL 存 '[]'，
    RIGHT 存操作数。 */

@@ -36,6 +36,7 @@
 #include "engine/union.h"
 #include "engine/array.h"
 #include "engine/optional.h"
+#include "engine/out.h"
 #include "engine/slice.h"
 #include "engine/tuple.h"
 #include "engine/value.h"
@@ -533,6 +534,12 @@ check_type_eval(clux_sema_t *sema, node_t *node, int report) {
       clux_type_t *base = check_type_eval(sema, right, report);
       result =
           base ? clux_type_get_qualified_type(base, CLUX_TYPE_VOLATILE) : NULL;
+    } else if (op && strcmp(op, "out") == 0) {
+      /* out 前缀（§5.17）：构造 OUT(T) 状态标记——位置决定通道
+         （OUT(T) 值 TDZ / *out T 整体通道 / out *T 义务通道）；
+         运行期值与 base 同构（out vtable 静态委托）。 */
+      clux_type_t *base = check_type_eval(sema, right, report);
+      result = base ? clux_type_get_out_type(base) : NULL;
     } else if (op && strcmp(op, "as") == 0) {
       result = check_type_eval(sema, right, report);
     }
@@ -1671,8 +1678,9 @@ check_dfa_define(clux_sema_t *sema, node_t *name_node, int assigned) {
    §8.6）。 */
 static void
 check_dfa_consume(clux_sema_t *sema, node_t *node, const char *name) {
-  if (!sema->dfa_frames || !name) {
-    return;
+  if (!sema->dfa_frames || !name || sema->locate_exempt) {
+    return; /* locate_exempt：#out(x) 名字叶操作数不算读消费（5.17.1
+               规则12——委托是地址转交非值读取，TDZ 变量直接委托） */
   }
   sema_dfa_entry_t *entry = check_dfa_find(sema, name);
   if (entry && !entry->assigned) {
@@ -1896,6 +1904,13 @@ static clux_value_t *check_safe_cast_gap(clux_sema_t *sema,
     return NULL;
   }
   clux_type_t *source = clux_value_get_type(value);
+  /* OUT 目标吸收 base 值（§5.17 规则1 写通道）：TDZ 首赋值/履行写
+     （p.* = v / out T 目标首写）按剥离 OUT 的 base 目标判兼容；OUT 值
+     源侧读/转传经 out vtable safe_cast 委托 base 读通道——两侧同构
+     由委托+剥离合围，类型判等不受影响（OUT(T)≠T 严格）。 */
+  if (clux_type_get_kind(target) == CLUX_TYPE_OUT) {
+    target = clux_type_out_unwrap(target);
+  }
   if (clux_type_equal(source, target)) {
     return NULL;
   }
@@ -1933,7 +1948,8 @@ static int check_implicit_init_hit(clux_type_t *target,
       clux_func_param_count(ftype) != 2) {
     return 0;
   }
-  clux_type_t *self_param = clux_func_get_param(ftype, 0);
+  clux_type_t *self_param =
+      clux_type_out_unwrap(clux_func_get_param(ftype, 0));
   if (!self_param || clux_type_get_kind(self_param) != CLUX_TYPE_PTR) {
     return 0;
   }
@@ -1958,7 +1974,8 @@ static int check_construct_init_hit(clux_type_t *target) {
       clux_func_param_count(ftype) < 2) {
     return 0;
   }
-  clux_type_t *self_param = clux_func_get_param(ftype, 0);
+  clux_type_t *self_param =
+      clux_type_out_unwrap(clux_func_get_param(ftype, 0));
   clux_type_t *param = clux_func_get_param(ftype, 1);
   if (!self_param || !param ||
       clux_type_get_kind(self_param) != CLUX_TYPE_PTR) {
@@ -1984,7 +2001,8 @@ static int check_init_hook_present(clux_type_t *target) {
       clux_func_param_count(ftype) < 1) {
     return 0;
   }
-  clux_type_t *self_param = clux_func_get_param(ftype, 0);
+  clux_type_t *self_param =
+      clux_type_out_unwrap(clux_func_get_param(ftype, 0));
   if (!self_param || clux_type_get_kind(self_param) != CLUX_TYPE_PTR) {
     return 0;
   }
@@ -3510,6 +3528,99 @@ static clux_value_t *check_cast_value(clux_sema_t *sema,
   return clux_context_cast(sema->ctx, value, target, node_get_location(node));
 }
 
+/* out 兼容四向表（5.17.1 规则6，delta-design §2.2）：判等严格
+   （OUT(T) ≠ T）之外的 PTR 转换槽单向偏序。只发生在实参交验位
+   （check_call_value），不进类型层 extends——递归点单向门：OUT 剥离
+   仅在顶层 PTR 槽内一次，不经容器递归传播（防 const 协变同款
+   复合递归泄漏，风险表 §6 第一行）。
+   降级门 *out T（已履行）→ *T / 重写门 *T → *out T（同 C# out 收
+   已初始化）/ 单向吸收 out *T → *out T（整体赋值必消全字段）；
+   out *T 值形参（OUT 包装）天然全拒。 */
+static int check_out_arg_gate(clux_type_t *ptype, clux_type_t *atype) {
+  if (!ptype || clux_type_get_kind(ptype) != CLUX_TYPE_PTR) {
+    return 0; /* 非 *形参无转换槽；out *T 值形参（OUT 包装）全拒 */
+  }
+  clux_type_t *pbase = clux_type_get_ptr_base(ptype);
+  if (!pbase || !atype) {
+    return 0;
+  }
+  int p_out = clux_type_is_out(pbase);
+  if (clux_type_get_kind(atype) == CLUX_TYPE_OUT) {
+    /* 单向吸收：out *T 实参 → *out T 形参（OUT 基须为 PTR，其余 OUT
+       值形态不进本门） */
+    clux_type_t *abase = clux_type_get_out_base(atype);
+    return p_out && abase && clux_type_get_kind(abase) == CLUX_TYPE_PTR &&
+           clux_type_equal(clux_type_get_out_base(pbase),
+                           clux_type_get_ptr_base(abase));
+  }
+  if (clux_type_get_kind(atype) != CLUX_TYPE_PTR) {
+    return 0;
+  }
+  clux_type_t *abase = clux_type_get_ptr_base(atype);
+  if (!abase || p_out == clux_type_is_out(abase)) {
+    return 0; /* 同侧（都 plain/都 *out）：判等主通道已裁决，不重复放行 */
+  }
+  if (p_out) {
+    /* 重写门：*T 实参 → *out T 形参 */
+    return clux_type_equal(clux_type_get_out_base(pbase), abase);
+  }
+  /* 降级门：*out T 实参 → *T 形参（"已履行"的状态约束由 phase_c DFA
+     承载——TDZ 名字的地址进 plain 通道走 tdz-to-plain-ptr，本层只认类型） */
+  return clux_type_equal(pbase, clux_type_get_out_base(abase));
+}
+
+/* 批C-3 签名清除（5.17.1 规则9，用例2）：*out T 形参 + TDZ 目标实参
+   （双轨——x.& 取址 / #out(x) 委托）→ 实参演算前置位本层 DFA 条目。
+   时序即解法（与 phase_c 帧表清除双层同款）：x.& 的操作数叶消费检查
+   （check_dfa_consume）发生在 check_expr 实参演算中，置位先行则
+   天然无报错，无需豁免机制。只看签名零函数体回溯；模块级 var 无
+   DFA 条目天然不适用；裸名形态不置位（普通值裸传 *out 是类型层
+   错误，转传履行的帧表侧由 phase_c guard 承载）。 */
+static void
+check_out_signature_clear(clux_sema_t *sema, clux_type_t *param, node_t *arg) {
+  if (!param || clux_type_get_kind(param) != CLUX_TYPE_PTR) {
+    return;
+  }
+  clux_type_t *base = clux_type_get_ptr_base(param);
+  if (!base || !clux_type_is_out(base)) {
+    return;
+  }
+  node_t *target = NULL;
+  if (node_get_kind(arg) == CLUX_NODE_EXPR_BINARY &&
+      !binary_node_get_right(arg)) {
+    allocator_t *allocator = clux_context_get_allocator(sema->ctx);
+    char *op = check_name_of(allocator, binary_node_get_symbol(arg));
+    int is_addr = op && strcmp(op, ".&") == 0;
+    allocator_free(allocator, (void **)&op);
+    node_t *left = binary_node_get_left(arg);
+    if (is_addr && check_is_name_form(left)) {
+      target = left;
+    }
+  } else if (node_get_kind(arg) == CLUX_NODE_EXPR_BUILTIN &&
+             builtin_node_get_arg_count(arg) == 1) {
+    allocator_t *allocator = clux_context_get_allocator(sema->ctx);
+    char *bname = check_name_of(allocator, builtin_node_get_name(arg));
+    int is_out = bname && strcmp(bname, "out") == 0;
+    allocator_free(allocator, (void **)&bname);
+    node_t *operand = builtin_node_get_arg(arg, 0);
+    if (is_out && check_is_name_form(operand)) {
+      target = operand;
+    }
+  }
+  if (!target) {
+    return;
+  }
+  allocator_t *allocator = clux_context_get_allocator(sema->ctx);
+  char *name = check_name_of(allocator, target);
+  if (name) {
+    sema_dfa_entry_t *entry = check_dfa_find(sema, name);
+    if (entry && !entry->assigned) {
+      entry->assigned = 1;
+    }
+    allocator_free(allocator, (void **)&name);
+  }
+}
+
 /* 调用点签名交验（§8.8 P8）：engine invoke 对 shadow 实参跳过 type_equal，
    类型比对由这里全量完成——个数与消息均与 func.c invoke 一致。个数错/
    类型错报 diag 后降级；校验通过产出返回类型 shadow（不执行函数体）。 */
@@ -3544,9 +3655,10 @@ static clux_value_t *check_call_value(clux_sema_t *sema,
     clux_type_t *atype = clux_value_get_type(arg);
     /* 异型实参命中单参 __init__ 隐式构造（N5 args plan 名字 callee 直调
        退化面内）免报；member call/__call__ 派发点不退不放行。 */
-    if (!ptype || (!clux_type_equal(atype, ptype) &&
-                   !check_implicit_init_hit(
-                       ptype, atype, call_node_get_arg(node, idx)))) {
+    if (!ptype ||
+        (!clux_type_equal(atype, ptype) &&
+         !check_implicit_init_hit(ptype, atype, call_node_get_arg(node, idx)) &&
+         !check_out_arg_gate(ptype, atype))) {
       const char *pname = ptype ? clux_type_get_name(ptype) : NULL;
       const char *aname = clux_type_get_name(atype);
       clux_context_diag(ctx,
@@ -4389,6 +4501,9 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
           node_get_kind(arg_node) == CLUX_NODE_EXPR_CONSTRUCT) {
         sema->construct_slot_target = param;
       }
+      /* C-3 签名清除（规则9）：*out 形参的 TDZ 目标实参在演算前清除
+         DFA 登记——取址/委托两轨，时序即解法。 */
+      check_out_signature_clear(sema, param, arg_node);
       argv[idx] = check_expr(sema, arg_node);
       sema->construct_slot_target = NULL; /* 捕获即清——逐实参独立判位 */
     }
@@ -4433,14 +4548,27 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     /* §4.17 #dispose 单实参：实参演算类型登记进类型结果表——emit
        脱糖改写 $dispose$T 时按实参节点取 T。 */
     int is_dispose = 0;
+    int is_out_builtin = 0;
     clux_value_t *first = NULL;
     if (builtin_node_get_arg_count(node) == 1) {
       char *bname = check_name_of(allocator, builtin_node_get_name(node));
       is_dispose = bname && strcmp(bname, "dispose") == 0;
+      is_out_builtin = bname && strcmp(bname, "out") == 0;
       allocator_free(allocator, (void **)&bname);
     }
     for (size_t idx = 0; idx < builtin_node_get_arg_count(node); idx++) {
-      clux_value_t *arg = check_expr(sema, builtin_node_get_arg(node, idx));
+      node_t *arg_node = builtin_node_get_arg(node, idx);
+      /* #out(x) 名字叶操作数不算 DFA 读消费（5.17.1 规则12）：委托是
+         地址转交非值读取——豁免位只在名字叶形态置位（成员访问形态
+         base 是正常消费），求值完即清零。 */
+      int exempt = is_out_builtin && check_is_name_form(arg_node);
+      if (exempt) {
+        sema->locate_exempt = 1;
+      }
+      clux_value_t *arg = check_expr(sema, arg_node);
+      if (exempt) {
+        sema->locate_exempt = 0;
+      }
       if (check_is_real_error(arg)) {
         return arg;
       }
@@ -4486,6 +4614,18 @@ static clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
          struct 带 __len__ 走钩子签名交验产 rtype 影子；不可演算降级
          NULL 不硬报（与 exec_expr_builtin 的 "len" 分支同构）。 */
       result = check_len_value(sema, node, first);
+    } else if (bname && strcmp(bname, "out") == 0 && argc == 1 && first) {
+      /* 5.17.1 规则12：#out(x) 显式委托内建——产 *out T 影子
+         （PTR(OUT(T))：x: out T 直通剥 OUT 回包 / x: T 重写门语义
+         加冕同形）；操作数 DFA 豁免在实参 walk 环（locate_exempt）。
+         运行期擦除同构于 x.&（delta-design §2.6），exec 通道同 ref。 */
+      clux_type_t *atype = clux_value_get_type(first);
+      clux_type_t *base =
+          clux_type_is_out(atype) ? clux_type_get_out_base(atype) : atype;
+      if (base) {
+        result = clux_context_create_shadow_value(
+            ctx, clux_context_get_ptr_type(ctx, clux_type_get_out_type(base)));
+      }
     }
     allocator_free(allocator, (void **)&bname);
     return result;

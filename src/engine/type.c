@@ -7,6 +7,7 @@
 #include "engine/cunion.h"
 #include "engine/interface.h"
 #include "engine/optional.h"
+#include "engine/out.h"
 #include "engine/qualifier.h"
 #include "engine/struct.h"
 #include "engine/tuple.h"
@@ -264,6 +265,9 @@ static clux_type_trivial_t derive_trivial(clux_type_t *self) {
   case CLUX_TYPE_CONST:
   case CLUX_TYPE_VOLATILE:
     return member_trivial(clux_type_get_qualified_base(self));
+  /* OUT 是纯编译期状态标记：平凡性透传被包装类型（运行期值同构） */
+  case CLUX_TYPE_OUT:
+    return member_trivial(clux_type_get_out_base(self));
   case CLUX_TYPE_TUPLE:
     for (size_t idx = 0; idx < clux_tuple_elem_count(self); idx++) {
       if (!clux_type_is_trivial(clux_tuple_get_elem(self, idx))) {

@@ -4,8 +4,10 @@
 #include "parser/expression_internal.h"
 #include "parser/lexer.h"
 #include "parser/node.h"
+#include "parser/node_binary.h"
 #include "parser/node_symbol.h"
 #include "parser/parser.h"
+#include <string.h>
 
 /* 指针类型前缀 *<postfix>。操作数只取后缀层，因此 *a.b 解析为 *(a.b)，
    而 *a * b 解析为 (*a) * b。复用一元节点形态：LEFT 为 NULL，
@@ -78,6 +80,60 @@ static node_t *read_qualifier(allocator_t *allocator, parser_t *parser) {
   return expr;
 }
 
+/* out 前缀符号判定：符号语义由 location 指向的源码文本决定
+   （节点头注释），按区间长度 + 文本比较（同 unparse 的 up_sym_is 模式）。 */
+static bool sym_is_out(node_t *symbol) {
+  if (!symbol) {
+    return false;
+  }
+  const location_t *loc = node_get_location(symbol);
+  if (!loc || !loc->begin.offset || !loc->end.offset ||
+      loc->end.offset < loc->begin.offset) {
+    return false;
+  }
+  size_t len = (size_t)(loc->end.offset - loc->begin.offset);
+  return len == 3 && memcmp(loc->begin.offset, "out", 3) == 0;
+}
+
+/* out 前缀节点判定：read_out 的产物形态——复用一元二元节点形态，
+   LEFT 为 NULL，SYMBOL 存 'out'，RIGHT 存操作数。 */
+static bool node_is_out_prefix(node_t *expr) {
+  return expr && node_get_kind(expr) == CLUX_NODE_EXPR_BINARY &&
+         binary_node_get_left(expr) == NULL &&
+         sym_is_out(binary_node_get_symbol(expr));
+}
+
+/* 类型表达式是否含 out（前缀链递归）：字段位与容器元素位的
+   位置封闭集门禁（delta-spec §5.17 规则 8）。
+   只沿前缀链走（LEFT 缺失的二元节点），不深入数组/tuple 等
+   组合节点——它们的元素位门禁在各自解析点就地执行。 */
+bool parser_type_chain_contains_out(node_t *expr) {
+  for (node_t *cur = expr; cur;) {
+    if (node_is_out_prefix(cur)) {
+      return true;
+    }
+    if (node_get_kind(cur) != CLUX_NODE_EXPR_BINARY ||
+        binary_node_get_left(cur) != NULL) {
+      return false;
+    }
+    cur = binary_node_get_right(cur);
+  }
+  return false;
+}
+
+/* 容器元素位门禁（规则 8）：slice/[N]T/tuple 元素禁止 out，
+   诊断文案见 delta-design §3.3，节点仍完整挂接（容错惯例）。 */
+static void
+check_element_out(allocator_t *allocator, parser_t *parser, node_t *element) {
+  if (!parser_type_chain_contains_out(element)) {
+    return;
+  }
+  location_t loc = *node_get_location(element);
+  parser_push_error(
+      parser,
+      create_error(allocator, &loc, "out is not allowed in this position"));
+}
+
 /* 切片类型前缀 []<postfix>（白皮书 §2.4）。
    与指针/修饰前缀同构：操作数只取后缀层，因此 []a.b 解析为 [](a.b)，
    []T * x 解析为 ([]T) * x。复用一元节点形态：LEFT 为 NULL，
@@ -116,6 +172,7 @@ static node_t *read_slice_type(allocator_t *allocator, parser_t *parser) {
         create_error(allocator, &loc, "expected expression after '[]'"));
     return expr;
   }
+  check_element_out(allocator, parser, operand);
   binary_node_set_right(expr, operand);
   node_set_location_span(expr, &bracket_loc, node_get_location(operand));
   return expr;
@@ -182,6 +239,7 @@ static node_t *read_array_type(allocator_t *allocator, parser_t *parser) {
         create_error(allocator, &loc, "expected expression after array type"));
     return expr;
   }
+  check_element_out(allocator, parser, element);
   binary_node_set_right(expr, element);
   node_set_location_span(expr, &open_loc, node_get_location(element));
   return expr;
@@ -227,6 +285,7 @@ static node_t *read_tuple_type(allocator_t *allocator, parser_t *parser) {
           create_error(allocator, &loc, "expected expression in tuple type"));
       break;
     }
+    check_element_out(allocator, parser, elem);
     tuple_node_add_elem(expr, elem);
     end_loc = node_get_location(elem);
     parser_skip_trivia(parser);
@@ -288,7 +347,51 @@ static node_t *read_optional_type(allocator_t *allocator, parser_t *parser) {
   return expr;
 }
 
-/* 类型前缀层：指针、类型修饰、切片、数组、元组、optional。
+/* out 类型前缀 out <postfix>（delta-spec §5.17）：TDZ 的类型化包装。
+   与修饰前缀同构：操作数只取后缀层，因此 out *T 解析为 out (*T)，
+   out T * x 解析为 (out T) * x；后缀层回到值层，支持 out *T、
+   out ?T 形态。*out T 由指针前缀的操作数经值层回到本函数自然形成。
+   叠加禁止（规则 8）：out out T 在此报 out-position 诊断
+   （文案见 delta-design §3.3），节点仍完整挂接（容错惯例）。 */
+static node_t *read_out(allocator_t *allocator, parser_t *parser) {
+  token_t *token = parser_peek_token(parser);
+  if (!token_is(token, CLUX_TOKEN_KEYWORD, "out")) {
+    return NULL;
+  }
+  location_t keyword_loc = *token_get_location(token);
+  node_t *symbol = create_symbol_node(allocator);
+  node_set_location(symbol, &keyword_loc);
+  parser_next(parser); /* out */
+
+  node_t *expr = create_binary_node(allocator);
+  binary_node_set_symbol(expr, symbol);
+  node_set_location_span(expr, &keyword_loc, &keyword_loc);
+
+  size_t after_keyword = parser_get_position(parser);
+  parser_skip_trivia(parser);
+  node_t *operand = parser_read_expr_postfix(allocator, parser);
+  if (!operand) {
+    /* 容错：缺操作数仍返回不完整的节点（RIGHT 为 NULL）。 */
+    location_t loc = expression_error_location(parser, &keyword_loc);
+    parser_set_position(parser, after_keyword);
+    parser_push_error(
+        parser,
+        create_error(allocator, &loc, "expected expression after 'out'"));
+    return expr;
+  }
+  if (node_is_out_prefix(operand)) {
+    /* out 不叠加：out out T —— 位置违约诊断（规则 8）。 */
+    location_t loc = expression_error_location(parser, &keyword_loc);
+    parser_push_error(
+        parser,
+        create_error(allocator, &loc, "out is not allowed in this position"));
+  }
+  binary_node_set_right(expr, operand);
+  node_set_location_span(expr, &keyword_loc, node_get_location(operand));
+  return expr;
+}
+
+/* 类型前缀层：指针、类型修饰、out、切片、数组、元组、optional。
    这些构造在语法阶段与普通表达式同级，统一由值表达式层调用。
    按固定顺序尝试，命中即返回。 */
 node_t *parser_read_expr_type(allocator_t *allocator, parser_t *parser) {
@@ -297,6 +400,10 @@ node_t *parser_read_expr_type(allocator_t *allocator, parser_t *parser) {
     return node;
   }
   node = read_qualifier(allocator, parser);
+  if (node) {
+    return node;
+  }
+  node = read_out(allocator, parser);
   if (node) {
     return node;
   }

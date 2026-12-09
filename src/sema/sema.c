@@ -43,6 +43,7 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->dfa_entries = create_vec(allocator);
   sema->dfa_marks = create_vec(allocator);
   sema->dfa_frames = 0;
+  sema->locate_exempt = 0; /* #out 名字叶实参豁免：walk 环置位/清零（5.17） */
   sema_fixpoint_init(&sema->fixpoint, allocator); /* 不动点表（2.11） */
   sema->final_arena = NULL; /* 管线首次 run 后挂最终 arena（2.5） */
   sema->mount_arena = pass_arena_create(allocator, -1); /* 挂载文本通道

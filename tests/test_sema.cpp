@@ -916,7 +916,7 @@ TEST(SemaTest, RaiiFfiPointerChannelAllowsBorrowedNonTrivial) {
 TEST(SemaTest, RaiiFfiWrapperBodyAllowsNonTrivialOps) {
   const char *src = "class Res {\n"
                     "  v: i32;\n"
-                    "  func __init__(self: *Res, n: i32): void { self.v = n; "
+                    "  func __init__(self: out *Res, n: i32): void { self.v = n; "
                     "return; }\n"
                     "  func __dispose__(self: *Res): void { return; }\n"
                     "}\n"

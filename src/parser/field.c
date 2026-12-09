@@ -71,6 +71,13 @@ node_t *parser_read_field(allocator_t *allocator,
                       create_error(allocator, &loc, "expected field type"));
     return node;
   }
+  /* 字段位禁止 out（规则 8）：out 只出现在参数/局部/返回值位。 */
+  if (parser_type_chain_contains_out(type)) {
+    location_t loc = *node_get_location(type);
+    parser_push_error(
+        parser,
+        create_error(allocator, &loc, "out is not allowed in this position"));
+  }
   field_node_set_type(node, type);
   node_set_location_span(node, &begin_loc, node_get_location(type));
   return node;

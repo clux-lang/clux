@@ -197,6 +197,20 @@ clux_value_t *exec_expr_builtin(clux_context_t *ctx, node_t *node) {
     return len;
   }
 
+  if (location_is(name_loc, "out")) {
+    /* #out(x)（5.17.1 规则12）：显式委托内建——取目标地址转交 *out
+       通道，运行期与 x.& 同构（擦除后汇合，见 delta-design §2.6）；
+       差异只在检查期（兼容四向表 + tdz-to-plain-ptr 守卫）。 */
+    if (argc != 1) {
+      return builtin_error(ctx, loc, "out", "takes exactly one argument");
+    }
+    clux_value_t *value = exec_operand(ctx, builtin_node_get_arg(node, 0));
+    if (clux_value_is_error(value)) {
+      return value;
+    }
+    return clux_context_ref(ctx, value, loc);
+  }
+
   /* 未知名（或通道未就绪的内建）：错误消息带上实际名字文本 */
   char *name = location_get(name_loc, allocator);
   clux_value_t *err =

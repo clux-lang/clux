@@ -1158,6 +1158,52 @@ TEST(StmtVarTest, DoesNotStealComptimeIf) {
   delete_allocator(&a);
 }
 
+/* ---- out 类型前缀（delta-spec §5.17）----
+   out 只在 var 声明类型位合法（值 TDZ 形态 `out T`）。 */
+
+/* var x: out i32; —— 值 TDZ 形态，类型位零错误。 */
+TEST(StmtVarTest, OutTypeAnnotationIsAllowed) {
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "var x: out i32;");
+  /* 声明形态无初值（VALUE 为 NULL，L 批），不走 expect_var_stmt。 */
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_VAR);
+  node_t *name = node_get_child(node, CLUX_STMT_VAR_NAME);
+  ASSERT_NE(name, nullptr);
+  node_t *type = node_get_child(node, CLUX_STMT_VAR_TYPE);
+  ASSERT_NE(type, nullptr);
+  /* out 前缀形态：LEFT 为 NULL，SYMBOL 存 'out'。 */
+  EXPECT_EQ(node_get_kind(type), CLUX_NODE_EXPR_BINARY);
+  EXPECT_EQ(node_get_child(type, CLUX_EXPR_BINARY_LEFT), nullptr);
+  EXPECT_NE(node_get_child(type, CLUX_EXPR_BINARY_SYMBOL), nullptr);
+  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* var x: out *i32; —— 义务通道；var x: *out i32; —— 整体通道。 */
+TEST(StmtVarTest, OutPointerFormsAreAllowed) {
+  const char *sources[] = {"var x: out *i32;", "var x: *out i32;", nullptr};
+  for (size_t i = 0; sources[i] != nullptr; i++) {
+    allocator_t *a = create_allocator(malloc, free);
+    parser_t *p;
+    node_t *node = parse_stmt(a, &p, sources[i]);
+    /* 声明形态无初值（VALUE 为 NULL，L 批），不走 expect_var_stmt。 */
+    ASSERT_NE(node, nullptr) << "src=" << sources[i];
+    EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_VAR) << "src=" << sources[i];
+    ASSERT_NE(node_get_child(node, CLUX_STMT_VAR_NAME), nullptr)
+        << "src=" << sources[i];
+    ASSERT_NE(node_get_child(node, CLUX_STMT_VAR_TYPE), nullptr)
+        << "src=" << sources[i];
+    EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << sources[i];
+    delete_node(&node);
+    delete_parser(&p);
+    delete_allocator(&a);
+  }
+}
+
 TEST(StmtVarTest, SingleDecorator) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;

@@ -26,8 +26,12 @@ token_t *peek_token_at(parser_t *parser, size_t offset);
 /* 编译器内建 #name(arg, ...)。 */
 node_t *parser_read_expr_builtin(allocator_t *allocator, parser_t *parser);
 
-/* 类型前缀层：指针、类型修饰、切片、数组、元组、optional。 */
+/* 类型前缀层：指针、类型修饰、out、切片、数组、元组、optional。 */
 node_t *parser_read_expr_type(allocator_t *allocator, parser_t *parser);
+
+/* 类型表达式前缀链是否含 out（out 字段位/容器元素位门禁，
+   delta-spec §5.17 规则 8）。 */
+bool parser_type_chain_contains_out(node_t *expr);
 
 /* 函数类型 func |captures|(params) -> ret。 */
 node_t *parser_read_expr_func_type(allocator_t *allocator, parser_t *parser);

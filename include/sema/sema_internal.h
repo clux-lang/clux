@@ -37,6 +37,10 @@ struct _clux_sema_t {
   size_t dfa_frames; /* 函数体帧嵌套层数：>0 时 DFA 消费点生效（模块级
                           语句与预扫描不启用，§8.6 只管函数体局部 var） */
   vec_t *dfa_marks; /* size_t 水位标记栈：scope 进出配对截断 entries */
+  int locate_exempt; /* #out(x) 名字叶操作数 DFA 豁免位（5.17.1 规则12）：
+                         1 = 正在检查的 #out 名字叶实参不计读消费——
+                         委托是地址转交非值读取（TDZ 变量可直接委托）；
+                         实参 walk 环置位、求值完即清零（不跨节点存活） */
   int construct_in_var_value; /* var VALUE 槽构造上下文（批F-2 字段槽放行）：
                                  STMT_VAR 检查初值前置 1、检查完清 0；
                                  CONSTRUCT 分支持第一层捕获后即清——放行面

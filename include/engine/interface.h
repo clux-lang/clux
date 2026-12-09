@@ -115,6 +115,13 @@ typedef enum _clux_type_kind_t {
      类型身份制：以声明身份参与判等/赋值/传参，vtable 不绑 safe_cast
      （天然退出鸭子判定域），字段表结构相似不产生任何隐式转换。 */
   CLUX_TYPE_CLASS,
+  /* out（枚举尾部追加，不打断既有序号）：未初始化态（TDZ）的类型化包装
+     ——位置决定通道：OUT(T)=值 TDZ（out T）、PTR(OUT(T))=整体通道
+     （*out T）、OUT(PTR(T))=义务通道（out *T）。纯编译期状态标记：
+     运行期值与 wrapped 同构，size/align/平凡性透传；vtable 仅类型判等
+     （严格递归，OUT(T)≠T）。兼容四向（降级门/重写门/单向吸收）是
+     check-1 的显式门，不进类型层 extends 偏序。 */
+  CLUX_TYPE_OUT,
 } clux_type_kind_t;
 typedef clux_value_t *(*clux_vt_binary_fn_t)(clux_context_t *,
                                              clux_value_t *,

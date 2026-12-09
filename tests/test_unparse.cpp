@@ -109,6 +109,24 @@ TEST(UnparseTest, TypePrefixes) {
   expect_unparse("var a: [4]u8 = b;", "var a: [4]u8 = b;\n");
 }
 
+/* out 类型前缀三形态（delta-spec §5.17）：
+   out T（值 TDZ）/ out *T（义务通道）/ *out T（整体通道）。
+   out 与操作数之间空格分隔（同 const/volatile）。 */
+TEST(UnparseTest, OutTypePrefix) {
+  expect_unparse("var x: out i32;", "var x: out i32;\n");
+  expect_unparse("var p: out *i32 = q;", "var p: out *i32 = q;\n");
+  expect_unparse("var r: *out i32 = s;", "var r: *out i32 = s;\n");
+  expect_unparse("var c: out const i8 = v;", "var c: out const i8 = v;\n");
+}
+
+/* *out 形参调用实参双轨（批C-3 签名清除，规则9）：x.&（取址轨）与
+   #out(x)（委托轨）——擦除同构的两形态（#out(a) 擦除后就是 a.&），
+   round-trip 各自保形。 */
+TEST(UnparseTest, OutArgDualTrackCall) {
+  expect_unparse("var r = f(x.&);", "var r = f(x.&);\n");
+  expect_unparse("var r = f(#out(x));", "var r = f(#out(x));\n");
+}
+
 TEST(UnparseTest, TupleType) {
   expect_unparse("var t: <i32, u8> = u;", "var t: <i32, u8> = u;\n");
   expect_unparse("type T = <i32, <u8, u8>>;", "type T = <i32, <u8, u8>>;\n");
