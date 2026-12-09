@@ -103,7 +103,7 @@ allocator_t *pass_arena_facade(pass_arena_t *arena) {
 
 /* ---- 合成名渲染（pass_ctx.h 声明） ---- */
 
-char *pass_synth_name(pass_ctx_t *ctx, const char *prefix) {
+char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
   if (!ctx || !prefix) {
     return NULL;
   }
@@ -232,7 +232,7 @@ node_t *pipeline_run_seq(clux_sema_t *sema,
       }
       return NULL;
     }
-    pass_ctx_t ctx;
+    pipe_ctx_t ctx;
     ctx.pass_id = pass_ids[idx];
     ctx.synth_seq = 0;
     ctx.arena = next;

@@ -97,7 +97,7 @@ typedef struct {
 } mnt_frame_t;
 
 typedef struct {
-  pass_ctx_t *ctx;
+  pipe_ctx_t *ctx;
   clux_sema_t *sema;
   sema_fixpoint_t *fp;
   allocator_t *channel; /* 本 pass arena 门面：节点/vec 分配 */
@@ -1156,7 +1156,7 @@ static int mnt_visit(mnt_env_t *m, node_t *node) {
   }
 }
 
-int phase_a_mount_ids(pass_ctx_t *ctx, node_t *tree) {
+int phase_a_mount_ids(pipe_ctx_t *ctx, node_t *tree) {
   if (!ctx || !tree) {
     return -1;
   }

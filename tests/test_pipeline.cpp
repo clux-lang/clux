@@ -21,13 +21,13 @@ static node_t *parse_clux(allocator_t *a, parser_t **p, const char *src) {
 
 static int g_seq_calls = 0;
 
-static node_t *seq_counting_pass(pass_ctx_t *ctx, node_t *tree) {
+static node_t *seq_counting_pass(pipe_ctx_t *ctx, node_t *tree) {
   (void)ctx;
   g_seq_calls++;
   return tree;
 }
 
-static node_t *seq_failing_pass(pass_ctx_t *ctx, node_t *tree) {
+static node_t *seq_failing_pass(pipe_ctx_t *ctx, node_t *tree) {
   (void)ctx;
   (void)tree;
   g_seq_calls++;
@@ -38,7 +38,7 @@ static int g_arena_probes = 0;
 static int g_arena_serials[8];
 static size_t g_arena_blocks[8];
 
-static node_t *arena_probe_pass(pass_ctx_t *ctx, node_t *tree) {
+static node_t *arena_probe_pass(pipe_ctx_t *ctx, node_t *tree) {
   g_arena_serials[g_arena_probes] = pass_arena_serial(ctx->arena);
   g_arena_blocks[g_arena_probes] = pass_arena_block_count(ctx->arena);
   g_arena_probes++;
@@ -47,7 +47,7 @@ static node_t *arena_probe_pass(pass_ctx_t *ctx, node_t *tree) {
 
 static char g_synth_names[2][2][64];
 
-static node_t *synth_probe_pass(pass_ctx_t *ctx, node_t *tree) {
+static node_t *synth_probe_pass(pipe_ctx_t *ctx, node_t *tree) {
   int slot = ctx->pass_id - 1; /* 注入 id 1/2 区分两个 pass 语义域 */
   for (int k = 0; k < 2; k++) {
     char *name = pass_synth_name(ctx, "$defer");

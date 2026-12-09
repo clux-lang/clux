@@ -131,7 +131,7 @@ static int phase_a_is_real_error(clux_value_t *value) {
 /* exec-1 错误搬运：exec 侧求值已报的 diag 取第一条转发进 ctx->
    engine（runner 已报错则不级联，故搬运后本 pass 直接失败返回）。 */
 static int
-phase_a_fwd_exec1_diag(pass_ctx_t *ctx, clux_context_t *exec1, node_t *anchor) {
+phase_a_fwd_exec1_diag(pipe_ctx_t *ctx, clux_context_t *exec1, node_t *anchor) {
   if (!clux_context_diag_has_error(exec1)) {
     return 0;
   }
@@ -152,7 +152,7 @@ phase_a_fwd_exec1_diag(pass_ctx_t *ctx, clux_context_t *exec1, node_t *anchor) {
 /* 真 error 值搬运（check_error_diag 同模式）：raw 里是 clux_error_t*，
    文案经 diag 入列 ctx->engine。 */
 static void
-phase_a_value_diag(pass_ctx_t *ctx, node_t *anchor, clux_value_t *value) {
+phase_a_value_diag(pipe_ctx_t *ctx, node_t *anchor, clux_value_t *value) {
   clux_error_t *error = *(clux_error_t **)clux_value_get_raw(value, 0);
   clux_context_diag(ctx->engine,
                     CLUX_DIAG_ERROR,
@@ -214,7 +214,7 @@ static int phase_a_value_truthy(clux_value_t *value) {
    （槽置 NULL，所有权移交调用方），假臂无 else 返回 *out_arm=NULL=
    整条摘除。条件求值 error / 值不可判真 → ERROR diag 中止。
    返回 0 成功 / -1 失败（diag 已报）。 */
-static int phase_a_resolve_if(pass_ctx_t *ctx,
+static int phase_a_resolve_if(pipe_ctx_t *ctx,
                               clux_context_t *exec1,
                               node_t *stmt,
                               node_t **out_arm) {
@@ -280,7 +280,7 @@ static int phase_a_is_name_form(node_t *node) {
    同旧 subst 协议），克隆体插入 siblings 的 at 起始位置（原位顶替
    foreach 语句；调用方须先摘下 foreach 本体）。
    返回 0 成功 / -1 失败（diag 已报）。 */
-static int phase_a_expand_foreach_into(pass_ctx_t *ctx,
+static int phase_a_expand_foreach_into(pipe_ctx_t *ctx,
                                        allocator_t *channel,
                                        node_t *stmt,
                                        vec_t *siblings,
@@ -342,7 +342,7 @@ static int phase_a_expand_foreach_into(pass_ctx_t *ctx,
    求值 error → ERROR diag 中止。func/type 级声明装饰器不在本通道
    （运行期 exec 安装天然应用，切换批评估收编——delta-design 2.9）。
    返回 0 成功 / -1 失败（diag 已报）。 */
-static int phase_a_decorate_var(pass_ctx_t *ctx,
+static int phase_a_decorate_var(pipe_ctx_t *ctx,
                                 clux_context_t *exec1,
                                 allocator_t *channel,
                                 node_t *var) {
@@ -420,7 +420,7 @@ static int phase_a_decorate_var(pass_ctx_t *ctx,
    逐元素 body 块原位展开（兄弟语句位逐份拼接，不包块——旧
    sema_expand_comptime_foreach_into 同形态）。
    返回 0 成功 / -1 失败（diag 已报）。 */
-static int phase_a_sweep(pass_ctx_t *ctx,
+static int phase_a_sweep(pipe_ctx_t *ctx,
                          clux_context_t *exec1,
                          allocator_t *channel,
                          node_t *node) {
@@ -537,7 +537,7 @@ phase_a_render_int(clux_type_t *type, void *raw, char *buf, size_t cap) {
 /* 树上 loc 借用文本的分配通道（pass_synth_name 同款协议）：文本被
    固化树 loc 跨 pass 借用，pass arena 在链交替中被销毁 → 须投
    mount_arena 存活至输出期消解；ctx->sema 缺席时兜底本 pass arena。 */
-static pass_arena_t *pa_text_arena(pass_ctx_t *ctx) {
+static pass_arena_t *pa_text_arena(pipe_ctx_t *ctx) {
   return (ctx->sema && ctx->sema->mount_arena) ? ctx->sema->mount_arena
                                                : ctx->arena;
 }
@@ -545,7 +545,7 @@ static pass_arena_t *pa_text_arena(pass_ctx_t *ctx) {
 /* 字符串渲染：带引号 + 常见转义（\" \\ \n \t \r）；其余控制字符
    渲染失败（语法层转义域保守对齐）；UTF-8 字节原样保留。先数长度
    再填充，文本投 mount_arena（进树终态，跨 pass 借用）。 */
-static char *phase_a_render_str_text(pass_ctx_t *ctx, const char *str) {
+static char *phase_a_render_str_text(pipe_ctx_t *ctx, const char *str) {
   size_t extra = 0;
   for (const char *p = str; *p; p++) {
     unsigned char c = (unsigned char)*p;
@@ -594,7 +594,7 @@ static char *phase_a_render_str_text(pass_ctx_t *ctx, const char *str) {
    方报错。loc = 引用点 loc 浅拷 + begin/end.offset 改指 arena 文本
    + synthetic 标记（unparse 按区间原文输出，roundtrip 天然成立；
    check 的 '$' 名字检查对合成标记豁免）。 */
-static node_t *phase_a_render_literal(pass_ctx_t *ctx,
+static node_t *phase_a_render_literal(pipe_ctx_t *ctx,
                                       allocator_t *facade,
                                       clux_value_t *value,
                                       const location_t *ref) {
@@ -770,7 +770,7 @@ typedef struct pa_site_s {
 } pa_site_t;
 
 typedef struct pa_generic_env_s {
-  pass_ctx_t *ctx;
+  pipe_ctx_t *ctx;
   clux_context_t *exec1;
   allocator_t *channel; /* 比较文本/表容器通道（env 销毁统一释放） */
   vec_t *defs;
@@ -794,7 +794,7 @@ static char *pa_dup_text(allocator_t *channel, const char *text) {
    借 ref 的 line/col/filename + offset 指向 arena 文本 + synthetic
    标记（unparse 按区间原文输出 roundtrip 成立，check '$' 检查豁免，
    对齐 render_literal 先例）。节点本体走调用方通道。 */
-node_t *pa_ident_leaf(pass_ctx_t *ctx,
+node_t *pa_ident_leaf(pipe_ctx_t *ctx,
                       allocator_t *channel,
                       const char *text,
                       const location_t *ref) {
@@ -1031,7 +1031,7 @@ static void pa_generic_env_destroy(pa_generic_env_t *env) {
 }
 
 static int pa_generic_env_init(pa_generic_env_t *env,
-                               pass_ctx_t *ctx,
+                               pipe_ctx_t *ctx,
                                clux_context_t *exec1,
                                allocator_t *channel) {
   memset(env, 0, sizeof(*env));
@@ -1087,7 +1087,7 @@ static int pa_def_collect(pa_generic_env_t *env, node_t *stmt) {
    返回 0 成功 / -1 失败（diag 已报）。 */
 static int
 pa_instant_register(pa_generic_env_t *env, node_t *use, const char *base_name) {
-  pass_ctx_t *ctx = env->ctx;
+  pipe_ctx_t *ctx = env->ctx;
   pa_generic_def_t *def = pa_def_find(env, base_name);
   if (!def) {
     return 0; /* 防御：收集时已验证泛型名 */
@@ -1274,7 +1274,7 @@ static int pa_collect_subscript(pa_generic_env_t *env, node_t *node) {
    返回 0 成功或跳过 / -1 失败（diag 已报）。 */
 static int
 pa_infer_call(pa_generic_env_t *env, node_t *call, pa_generic_def_t *def) {
-  pass_ctx_t *ctx = env->ctx;
+  pipe_ctx_t *ctx = env->ctx;
   node_t *decl = stmt_func_node_get_func_decl(def->stmt);
   node_t *generics = decl ? func_decl_node_get_generics(decl) : NULL;
   vec_t *gparams = generics ? node_get_children(generics) : NULL;
@@ -1798,7 +1798,7 @@ static void pa_instance_bodies_clear(clux_sema_t *sema) {
    独立持有（channel）；param_names/base/name 亦独立拷贝。inst_stmt
    留空：固化树克隆后节点指针全变，由 pass_phase_a 按声明名回填。
    必须在 fold 之前调用（借用实参此时存活）。返回 0 成功 / -1 失败。 */
-static int pa_instance_bodies_register(pass_ctx_t *ctx,
+static int pa_instance_bodies_register(pipe_ctx_t *ctx,
                                        pa_generic_env_t *genv) {
   clux_sema_t *sema = ctx->sema;
   allocator_t *channel = clux_context_get_allocator(ctx->engine);
@@ -1880,7 +1880,7 @@ static int pa_instance_bodies_register(pass_ctx_t *ctx,
 /* names 命中判定 + 折叠替换：identifier 命中常量表 → lookup 取值
    渲染 → node_set_child 原位替换（自动设 parent）→ 旧节点即删。
    返回 0 成功 / -1 失败（diag 已报）。 */
-static int phase_a_fold_children(pass_ctx_t *ctx,
+static int phase_a_fold_children(pipe_ctx_t *ctx,
                                  clux_context_t *exec1,
                                  allocator_t *facade,
                                  vec_t *names,
@@ -2084,7 +2084,7 @@ static node_t *pa_ext_find_same_name(allocator_t *channel,
    同名双方法 = 覆盖、同名双属性 = 遮罩（基类副本跳过，子类后写者
    胜，类型可不同）；其余同名组合 = 布局冲突报错。返回 0 成功 /
    -1 失败（diag 已报）。 */
-static int pa_ext_expand(pass_ctx_t *ctx,
+static int pa_ext_expand(pipe_ctx_t *ctx,
                          allocator_t *channel,
                          vec_t *table,
                          pa_ext_stack_t *stack,
@@ -2250,7 +2250,7 @@ done:
    comptime if 拼接后的 prog 即语义顶层——嵌套 class 不在批 1
    处理面，#409 修订注记）→ 按表序逐类递归展开。 */
 static int
-phase_a_expand_extends(pass_ctx_t *ctx, allocator_t *channel, node_t *tree_in) {
+phase_a_expand_extends(pipe_ctx_t *ctx, allocator_t *channel, node_t *tree_in) {
   vec_t *table = create_vec(channel);
   if (!table) {
     clux_context_diag(
@@ -2325,7 +2325,7 @@ static void pa_synth_loc(node_t *node, const location_t *ref) {
 
 /* 合成符号叶（CLUX_NODE_SYMBOL）：与 parser 产符号同构，供 keyword/
    运算符/内建名槽（unparse 按区间原文输出）。 */
-static node_t *pa_symbol_leaf(pass_ctx_t *ctx,
+static node_t *pa_symbol_leaf(pipe_ctx_t *ctx,
                               allocator_t *channel,
                               const char *text,
                               const location_t *ref) {
@@ -2354,7 +2354,7 @@ static node_t *pa_symbol_leaf(pass_ctx_t *ctx,
    完整跨越合成文本 "*name"（文本投 mount_arena，pa_symbol_leaf 同协议
    ）——TYPE 槽 loc 原文是消费面判据（n5_param_is_ptr 首字符判指针形
    态、unparse 按区间原文输出），借类名 loc 会让文本退化为裸类名。 */
-static node_t *pa_hook_ptr_type(pass_ctx_t *ctx,
+static node_t *pa_hook_ptr_type(pipe_ctx_t *ctx,
                                 allocator_t *channel,
                                 const char *name,
                                 const location_t *ref) {
@@ -2390,7 +2390,7 @@ static node_t *pa_hook_ptr_type(pass_ctx_t *ctx,
    可析构，self 语义是"指向未初始化 T 的义务通道"（out *T）。外层节点
    loc 完整跨越合成文本 "out *name"（消费面按结构+前缀 "out *" 识别：
    n5_param_is_ptr / pc_hook_frame_info），文本投 mount_arena 同协议。 */
-static node_t *pa_hook_out_ptr_type(pass_ctx_t *ctx,
+static node_t *pa_hook_out_ptr_type(pipe_ctx_t *ctx,
                                     allocator_t *channel,
                                     const char *name,
                                     const location_t *ref) {
@@ -2423,7 +2423,7 @@ static node_t *pa_hook_out_ptr_type(pass_ctx_t *ctx,
 
 /* <base>.<field> 成员访问（EXPR_BINARY "."；base/field 每次新建叶，
    节点不可复挂）。 */
-static node_t *pa_hook_member_of(pass_ctx_t *ctx,
+static node_t *pa_hook_member_of(pipe_ctx_t *ctx,
                                  allocator_t *channel,
                                  const char *base,
                                  const char *field,
@@ -2445,7 +2445,7 @@ static node_t *pa_hook_member_of(pass_ctx_t *ctx,
 
 /* STMT_EXPR(EXPR_EXPR_ASSIGN)：left = value 语句。value 借用（调用方
    新建，所有权移交 assign 节点）。 */
-static node_t *pa_hook_assign_stmt(pass_ctx_t *ctx,
+static node_t *pa_hook_assign_stmt(pipe_ctx_t *ctx,
                                    allocator_t *channel,
                                    node_t *left,
                                    node_t *value,
@@ -2467,7 +2467,7 @@ static node_t *pa_hook_assign_stmt(pass_ctx_t *ctx,
 
 /* STMT_EXPR(EXPR_BUILTIN)：#dispose(<target>) 语句（NAME 槽存去 '#'
    名，与 parser/N5 同构）。target 借用（所有权移交 builtin 节点）。 */
-static node_t *pa_hook_dispose_stmt(pass_ctx_t *ctx,
+static node_t *pa_hook_dispose_stmt(pipe_ctx_t *ctx,
                                     allocator_t *channel,
                                     node_t *target,
                                     const location_t *ref) {
@@ -2575,7 +2575,7 @@ static int pa_type_is_out_ptr(node_t *ptype) {
    *T 不在本列。在 ②c extends 迁移之前的原始声明体上扫描（迁移是深
    克隆带原 loc，事后扫描继承副本会双报）。违例即报错并中断（快速
    失败，一次一条）。 */
-static int phase_a_gate_ctor_hooks(pass_ctx_t *ctx,
+static int phase_a_gate_ctor_hooks(pipe_ctx_t *ctx,
                                    allocator_t *channel,
                                    node_t *tree_in) {
   static const char *const k_ctors[2] = {"__init__", "__init_copy__"};
@@ -2663,7 +2663,7 @@ enum {
      生命周期通道分流承接）；
    - __dispose__：仅 class 值字段 #dispose(self.f)，全非 class 字段
      退化空体。返回 STMT_FUNC（调用方包装 CLASS_MEMBER 入 BODY 尾）。 */
-static node_t *pa_hook_synth_method(pass_ctx_t *ctx,
+static node_t *pa_hook_synth_method(pipe_ctx_t *ctx,
                                     allocator_t *channel,
                                     int mode,
                                     const char *hook_name,
@@ -2785,7 +2785,7 @@ static node_t *pa_hook_synth_method(pass_ctx_t *ctx,
    class 补缺失钩子（显式覆盖，含 ②c 迁入的继承方法），合成成员追加
    BODY 尾（声明序即合成序：__init__ → __init_copy__ → __assign__ →
    __dispose__）。 */
-static int phase_a_synth_class_hooks(pass_ctx_t *ctx,
+static int phase_a_synth_class_hooks(pipe_ctx_t *ctx,
                                      allocator_t *channel,
                                      node_t *tree_in) {
   vec_t *table = create_vec(channel);
@@ -2901,7 +2901,7 @@ typedef struct pa_lift_class_s {
 } pa_lift_class_t;
 
 typedef struct pa_lift_env_s {
-  pass_ctx_t *ctx;
+  pipe_ctx_t *ctx;
   allocator_t *channel;
   vec_t *classes; /* pa_lift_class_t*（收集序 = top_idx 升序） */
   vec_t *used;    /* char* 模块名 + 已用合成名（channel 持有） */
@@ -3599,7 +3599,7 @@ static int pa_lift_stmt(pa_lift_env_t *env, vec_t *members, node_t *stmt) {
    平铺（类表倒 top_idx 序：成员倒 idx 摘壳不 delete（arena 通道同
    N4 协议），正序前插宿主 class 语句位之前——check-1 模块级 declare-
    before-use 要求产品在类字段引用前就位）。 */
-static int phase_a_lift_class_members(pass_ctx_t *ctx,
+static int phase_a_lift_class_members(pipe_ctx_t *ctx,
                                       allocator_t *channel,
                                       node_t *tree_in) {
   pa_lift_env_t env;
@@ -3916,7 +3916,7 @@ cleanup:
 
 /* ---- pass 入口 ---- */
 
-node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in) {
+node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !tree_in) {
     if (tree_in) {
       delete_node(&tree_in); /* 消耗输入树契约：失败路径同样销毁 */

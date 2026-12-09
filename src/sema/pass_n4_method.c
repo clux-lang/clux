@@ -54,7 +54,7 @@ typedef struct {
 } n4_item_t;
 
 typedef struct {
-  pass_ctx_t *ctx;
+  pipe_ctx_t *ctx;
   allocator_t *facade;  /* pass arena 门面：items vec 持有 */
   allocator_t *channel; /* engine allocator：名字叶临时文本 */
   sema_fixpoint_t *fp;
@@ -235,7 +235,7 @@ static int n4_decide_displays(n4_env_t *env, vec_t *used) {
   return 0;
 }
 
-node_t *pass_n4_method(pass_ctx_t *ctx, node_t *tree_in) {
+node_t *pass_n4_method(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine || !ctx->sema || !tree_in) {
     return NULL;
   }

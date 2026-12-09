@@ -163,7 +163,7 @@ int check1_run(clux_sema_t *sema, node_t *tree);
 /* phase_a.c：id/合成名字叶（进树终态）——文本 pass_arena_alloc、节点
    经 channel、loc 借 ref 的 line/col/filename + offset 指向 arena 文本
    + synthetic 标记（unparse 按区间原文输出，check '$' 豁免）。 */
-node_t *pa_ident_leaf(pass_ctx_t *ctx,
+node_t *pa_ident_leaf(pipe_ctx_t *ctx,
                       allocator_t *channel,
                       const char *text,
                       const location_t *ref);
@@ -172,7 +172,7 @@ node_t *pa_ident_leaf(pass_ctx_t *ctx,
    STMT_VAR TYPE 槽缺失回填（§2.8 分层 + check-1 类型结果表兜底）、
    函数定义名挂 $f$N（结构化路径键）、CALL callee 裸名按作用域栈解析
    命中函数绑定换 id 叶。0 = 完成，非 0 = 失败（diag 已报）。 */
-int phase_a_mount_ids(pass_ctx_t *ctx, node_t *tree);
+int phase_a_mount_ids(pipe_ctx_t *ctx, node_t *tree);
 
 /* sema.c：按 node kind 分派取声明的泛型参数表（GENERIC_PARAMS），非泛型
    声明返回 NULL。check-1 的 §8.9 约束检查按它对齐形参与实例实参。 */

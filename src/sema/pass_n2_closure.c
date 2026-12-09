@@ -69,7 +69,7 @@ typedef struct n2_entry_s {
 } n2_entry_t;
 
 typedef struct n2_env_s {
-  pass_ctx_t *ctx;
+  pipe_ctx_t *ctx;
   allocator_t *facade;   /* pass_arena_facade：产物树分配通道 */
   allocator_t *channel;  /* 主 allocator：loc 文本等瞬态 */
   vec_t *entries;        /* n2_entry_t*，先序登记序 = 条目序 */
@@ -1109,7 +1109,7 @@ static node_t *n2_callee_synth(n2_env_t *env, n2_entry_t *entry) {
 
 /* ---- 入口 ---- */
 
-node_t *pass_n2_closure(pass_ctx_t *ctx, node_t *tree_in) {
+node_t *pass_n2_closure(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine || !tree_in) {
     return NULL;
   }

@@ -27,7 +27,7 @@
    检查期错误免级联二次报错，输出门 sema_has_error 拦截产物）。 */
 
 typedef struct {
-  pass_ctx_t *ctx;
+  pipe_ctx_t *ctx;
   allocator_t *facade;
 } eo_env_t;
 
@@ -138,7 +138,7 @@ static node_t *eo_erase(eo_env_t *env, node_t *src) {
   return out;
 }
 
-node_t *pass_erase_out(pass_ctx_t *ctx, node_t *tree_in) {
+node_t *pass_erase_out(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine || !tree_in) {
     return NULL;
   }

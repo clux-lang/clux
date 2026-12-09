@@ -1,10 +1,13 @@
 /* sema 洋葱引擎 T1.1 引擎级单测（US202612090001 delta-design §2.1-§2.4/
    §5.1-§5.2；delta-spec 5.18.1-5.18.3）。纯引擎黑盒：不接真实管线层——
-   层体/钩刀/谓词均为本文件桩，经 trace 与计数分配器断言执行序及所有
-   权。覆盖：pkg 按值交接与 PKG_NULL 直传 / next 游标耗尽直传 / 嵌套
-   下行+逆序回栈 / wrap 夹心序与 verify 继承指名 / fixpoint 回跳收敛
-   与轮上限段内失败 / 失败 unwind 自清（层失败与 verify 违约、缺契约
-   三通道）。块数守恒（g_live_blocks 归零基线）即泄漏可观测面。 */
+   层体/钩刀/谓词均为本文件桩，观测通道走文件级 g_probe（真实
+   pipe_ctx_t 定稿于 pass_ctx.h，其字段是管线实况通道无测试观测位，
+   故桩层读文件级状态、ctx 传零值实例）。经 trace 与计数分配器断言
+   执行序及所有权。覆盖：pkg 按值交接与 PKG_NULL 直传 / next 游标
+   耗尽直传 / 嵌套下行+逆序回栈 / wrap 夹心序与 verify 继承指名 /
+   fixpoint 回跳收敛与轮上限段内失败 / 失败 unwind 自清（层失败与
+   verify 违约、缺契约三通道）。块数守恒（g_live_blocks 归零基线）
+   即泄漏可观测面。 */
 
 #include "sema/onion.h"
 
@@ -12,9 +15,9 @@
 #include <stdio.h>
 #include <string.h>
 
-/* pipe_ctx_t 局部定义：T1.2（#466）在 pass_ctx.h 定稿后改包含、此定义
-   删除。字段全部为测试观测通道（引擎只透传指针，不触碰字段）。 */
-struct pipe_ctx_t {
+/* ---- 文件级观测状态：桩层/钩刀/谓词共用的测试通道 ---- */
+
+struct probe_state_t {
   char trace[512];          /* 执行序观测：tag; 逐段追加 */
   int converge_checks;      /* 收敛谓词被调次数 */
   int converge_at;          /* 第几次检查起判收敛；-1 = 恒不收敛 */
@@ -27,16 +30,25 @@ struct pipe_ctx_t {
   bool layer_invoked;       /* 任意层体被调用过（PKG_NULL 直传不分派面） */
 };
 
-static void trace_add(pipe_ctx_t *ctx, const char *tag) {
-  size_t len = strlen(ctx->trace);
-  snprintf(ctx->trace + len, sizeof(ctx->trace) - len, "%s;", tag);
+static probe_state_t g_probe;
+
+static void probe_reset() {
+  memset(&g_probe, 0, sizeof(g_probe));
+  g_probe.verify_verdict = true;
+  g_probe.converge_at = 1;
 }
 
+static void trace_add(const char *tag) {
+  size_t len = strlen(g_probe.trace);
+  snprintf(g_probe.trace + len, sizeof(g_probe.trace) - len, "%s;", tag);
+}
+
+/* 真实 pipe_ctx_t 零值实例：引擎只透传指针、不触碰字段；观测走
+   g_probe。 */
 static pipe_ctx_t make_ctx() {
+  probe_reset();
   pipe_ctx_t ctx;
   memset(&ctx, 0, sizeof(ctx));
-  ctx.verify_verdict = true;
-  ctx.converge_at = 1;
   return ctx;
 }
 
@@ -71,15 +83,16 @@ static pkg_t make_pkg(allocator_t *alloc, int serial) {
 /* ---- 桩层 / 钩刀 / 谓词 ---- */
 
 static bool verify_probe(pipe_ctx_t *ctx, const char *name, pkg_t out) {
+  (void)ctx;
   (void)out;
-  if (ctx->verify_calls < 4) {
-    snprintf(ctx->verify_names[ctx->verify_calls],
-             sizeof(ctx->verify_names[0]),
+  if (g_probe.verify_calls < 4) {
+    snprintf(g_probe.verify_names[g_probe.verify_calls],
+             sizeof(g_probe.verify_names[0]),
              "%s",
              name);
   }
-  ctx->verify_calls++;
-  return ctx->verify_verdict;
+  g_probe.verify_calls++;
+  return g_probe.verify_verdict;
 }
 
 static pkg_t layer_identity(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
@@ -90,84 +103,92 @@ static pkg_t layer_identity(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
 
 static pkg_t
 layer_invoked_identity(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
-  ctx->layer_invoked = true;
+  g_probe.layer_invoked = true;
   return layer_identity(ctx, in, next);
 }
 
 /* 三层夹心桩：before 段 trace 下行、after 段逆序回栈（§5.1）；next
    返回 PKG_NULL 时跳过 after 变换直传失败（§5.2 层体纪律）。 */
 static pkg_t layer_a(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
-  ctx->layer_invoked = true;
-  trace_add(ctx, "A-in");
+  (void)ctx;
+  g_probe.layer_invoked = true;
+  trace_add("A-in");
   pkg_t out = onion_call_next(next, in);
   if (pkg_is_null(out)) {
     return PKG_NULL;
   }
-  trace_add(ctx, "A-out");
+  trace_add("A-out");
   return out;
 }
 
 static pkg_t layer_b(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
-  trace_add(ctx, "B-in");
+  (void)ctx;
+  trace_add("B-in");
   pkg_t out = onion_call_next(next, in);
   if (pkg_is_null(out)) {
     return PKG_NULL;
   }
-  trace_add(ctx, "B-out");
+  trace_add("B-out");
   return out;
 }
 
 /* 末层：call_next 触达游标耗尽——返回必须与入参同包直传 */
 static pkg_t layer_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
-  trace_add(ctx, "C-in");
+  (void)ctx;
+  trace_add("C-in");
   pkg_t out = onion_call_next(next, in);
-  ctx->inner_passthrough = (out.ast == in.ast && out.arena == in.arena);
+  g_probe.inner_passthrough = (out.ast == in.ast && out.arena == in.arena);
   if (pkg_is_null(out)) {
     return PKG_NULL;
   }
-  trace_add(ctx, "C-out");
+  trace_add("C-out");
   return out;
 }
 
 static pkg_t layer_fail(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   (void)next;
-  trace_add(ctx, "fail");
+  trace_add("fail");
   return onion_pkg_destroy(ctx, in); /* 层先销毁持有 pkg 后失败（§5.2） */
 }
 
 static pkg_t hook_before(pipe_ctx_t *ctx, pkg_t in) {
-  trace_add(ctx, "w-before");
+  (void)ctx;
+  trace_add("w-before");
   return in;
 }
 
 static pkg_t hook_after(pipe_ctx_t *ctx, pkg_t in) {
-  trace_add(ctx, "w-after");
+  (void)ctx;
+  trace_add("w-after");
   return in;
 }
 
 static pkg_t layer_core(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  (void)ctx;
   (void)next;
-  trace_add(ctx, "core");
-  ctx->layer_invoked = true;
+  trace_add("core");
+  g_probe.layer_invoked = true;
   return in;
 }
 
 /* fixpoint 段内层：每轮被调；须 call_next 触达 END 哨兵驱动轮循环 */
 static pkg_t layer_x(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
-  trace_add(ctx, "x");
-  ctx->layer_calls++;
-  if (ctx->fail_on_round && ctx->layer_calls >= ctx->fail_on_round) {
+  (void)ctx;
+  trace_add("x");
+  g_probe.layer_calls++;
+  if (g_probe.fail_on_round && g_probe.layer_calls >= g_probe.fail_on_round) {
     return onion_pkg_destroy(ctx, in); /* 段内失败：自毁后 PKG_NULL */
   }
   return onion_call_next(next, in);
 }
 
 static bool converge_probe(pipe_ctx_t *ctx) {
-  ctx->converge_checks++;
-  if (ctx->converge_at < 0) {
+  (void)ctx;
+  g_probe.converge_checks++;
+  if (g_probe.converge_at < 0) {
     return false; /* 恒不收敛：轮上限路径 */
   }
-  return ctx->converge_checks >= ctx->converge_at;
+  return g_probe.converge_checks >= g_probe.converge_at;
 }
 
 /* ---- pkg 按值协议（5.18.1） ---- */
@@ -184,17 +205,17 @@ TEST(OnionEngineTest, PkgHandoffValueSemantics) {
   pass_arena_t *in_arena = in.arena;
   pkg_t out = onion_run(onion, &ctx, in);
   ASSERT_FALSE(pkg_is_null(out));
-  EXPECT_EQ(out.ast, in_ast);     /* 直传层：树指针恒等 */
-  EXPECT_EQ(out.arena, in_arena); /* 包整体恒等（ast+arena 同进同出） */
-  EXPECT_EQ(ctx.verify_calls, 1); /* 层边界契约经 verify 钩刀 */
-  onion_pkg_destroy(&ctx, out);   /* 产物所有权归调用方：销毁即块数归零 */
+  EXPECT_EQ(out.ast, in_ast);         /* 直传层：树指针恒等 */
+  EXPECT_EQ(out.arena, in_arena);     /* 包整体恒等（ast+arena 同进同出） */
+  EXPECT_EQ(g_probe.verify_calls, 1); /* 层边界契约经 verify 钩刀 */
+  onion_pkg_destroy(&ctx, out);       /* 产物所有权归调用方：销毁即块数归零 */
   onion_destroy(&onion);
   delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
   EXPECT_EQ(g_live_blocks, base);
 }
 
 TEST(OnionEngineTest, NullPkgInPassthroughNoLayer) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_install(onion, "identity", layer_invoked_identity);
@@ -202,14 +223,14 @@ TEST(OnionEngineTest, NullPkgInPassthroughNoLayer) {
   pipe_ctx_t ctx = make_ctx();
   pkg_t out = onion_run(onion, &ctx, PKG_NULL);
   EXPECT_TRUE(pkg_is_null(out));
-  EXPECT_FALSE(ctx.layer_invoked); /* 失败包不分派层（下游不执行） */
+  EXPECT_FALSE(g_probe.layer_invoked); /* 失败包不分派层（下游不执行） */
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base);
 }
 
 TEST(OnionEngineTest, EmptyOnionPassthrough) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   pipe_ctx_t ctx = make_ctx();
@@ -220,7 +241,7 @@ TEST(OnionEngineTest, EmptyOnionPassthrough) {
   EXPECT_EQ(out.ast, in_ast);
   onion_pkg_destroy(&ctx, out);
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base);
 }
 
@@ -236,7 +257,7 @@ TEST(OnionEngineTest, DirectExhaustedCursorPassthrough) {
 }
 
 TEST(OnionEngineTest, NestedDescentAndReverseReturn) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_install(onion, "a", layer_a);
@@ -249,18 +270,18 @@ TEST(OnionEngineTest, NestedDescentAndReverseReturn) {
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 3));
   ASSERT_FALSE(pkg_is_null(out));
   /* before 段递归下行（安装序）→ after 段逆序回栈（§5.1）*/
-  EXPECT_STREQ(ctx.trace, "A-in;B-in;C-in;C-out;B-out;A-out;");
-  EXPECT_TRUE(ctx.inner_passthrough); /* 末层 call_next 即耗尽直传 */
+  EXPECT_STREQ(g_probe.trace, "A-in;B-in;C-in;C-out;B-out;A-out;");
+  EXPECT_TRUE(g_probe.inner_passthrough); /* 末层 call_next 即耗尽直传 */
   onion_pkg_destroy(&ctx, out);
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base);
 }
 
 /* ---- wrap 套皮（5.18.3 规则 8） ---- */
 
 TEST(OnionEngineTest, WrapSandwichOrderAndVerifyInheritance) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_install(onion, "core", layer_core);
@@ -269,18 +290,18 @@ TEST(OnionEngineTest, WrapSandwichOrderAndVerifyInheritance) {
   pipe_ctx_t ctx = make_ctx();
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 4));
   ASSERT_FALSE(pkg_is_null(out));
-  EXPECT_STREQ(ctx.trace, "w-before;core;w-after;"); /* 夹心序 */
+  EXPECT_STREQ(g_probe.trace, "w-before;core;w-after;"); /* 夹心序 */
   /* 契约继承：verify 仍触发且指名合成层名 */
-  EXPECT_EQ(ctx.verify_calls, 1);
-  EXPECT_STREQ(ctx.verify_names[0], "core.logged");
+  EXPECT_EQ(g_probe.verify_calls, 1);
+  EXPECT_STREQ(g_probe.verify_names[0], "core.logged");
   onion_pkg_destroy(&ctx, out);
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base);
 }
 
 TEST(OnionEngineTest, WrapInnerFailureSkipsAfter) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_install(onion, "f", layer_fail);
@@ -289,18 +310,18 @@ TEST(OnionEngineTest, WrapInnerFailureSkipsAfter) {
   pipe_ctx_t ctx = make_ctx();
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 5));
   EXPECT_TRUE(pkg_is_null(out));
-  EXPECT_STREQ(ctx.trace,
-               "w-before;fail;"); /* before 跑、fail 自毁、after 跳过 */
-  EXPECT_EQ(ctx.verify_calls, 0); /* 失败路径不查契约 */
+  EXPECT_STREQ(g_probe.trace,
+               "w-before;fail;");     /* before 跑、fail 自毁、after 跳过 */
+  EXPECT_EQ(g_probe.verify_calls, 0); /* 失败路径不查契约 */
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base); /* 失败层已自毁：无泄漏 */
 }
 
 /* ---- 失败 unwind（§5.2） ---- */
 
 TEST(OnionEngineTest, UnwindSkipsOuterAfterAndLeaksNothing) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_install(onion, "a", layer_a);
@@ -310,30 +331,30 @@ TEST(OnionEngineTest, UnwindSkipsOuterAfterAndLeaksNothing) {
   pipe_ctx_t ctx = make_ctx();
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 6));
   EXPECT_TRUE(pkg_is_null(out));
-  EXPECT_STREQ(ctx.trace, "A-in;fail;"); /* 外层跳过 after 直传失败 */
+  EXPECT_STREQ(g_probe.trace, "A-in;fail;"); /* 外层跳过 after 直传失败 */
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base);
 }
 
 TEST(OnionEngineTest, VerifyViolationDestroysAtBoundary) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_install(onion, "identity", layer_identity);
   onion_layer_set_verify(onion, "identity", verify_probe);
   pipe_ctx_t ctx = make_ctx();
-  ctx.verify_verdict = false; /* 违约 */
+  g_probe.verify_verdict = false; /* 违约 */
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 7));
   EXPECT_TRUE(pkg_is_null(out));
-  EXPECT_EQ(ctx.verify_calls, 1);
+  EXPECT_EQ(g_probe.verify_calls, 1);
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base); /* 违约边界销毁持有包：无泄漏 */
 }
 
 TEST(OnionEngineTest, MissingContractFailsFast) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_install(onion, "identity", layer_identity);
@@ -342,14 +363,14 @@ TEST(OnionEngineTest, MissingContractFailsFast) {
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 8));
   EXPECT_TRUE(pkg_is_null(out));
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base);
 }
 
 /* ---- fixpoint 一等机制（5.18.3 规则 9 / §2.4） ---- */
 
 TEST(OnionEngineTest, FixpointRepeatsUntilConverged) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_fixpoint_begin(onion, "generic", 5, converge_probe);
@@ -357,20 +378,20 @@ TEST(OnionEngineTest, FixpointRepeatsUntilConverged) {
   onion_fixpoint_end(onion);
   onion_layer_set_verify(onion, "x", verify_probe);
   pipe_ctx_t ctx = make_ctx();
-  ctx.converge_at = 3; /* 第 3 次检查起收敛 */
+  g_probe.converge_at = 3; /* 第 3 次检查起收敛 */
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 9));
   ASSERT_FALSE(pkg_is_null(out));
-  EXPECT_STREQ(ctx.trace, "x;x;x;"); /* 两轮回跳 + 收敛轮 */
-  EXPECT_EQ(ctx.converge_checks, 3);
-  EXPECT_EQ(ctx.layer_calls, 3);
+  EXPECT_STREQ(g_probe.trace, "x;x;x;"); /* 两轮回跳 + 收敛轮 */
+  EXPECT_EQ(g_probe.converge_checks, 3);
+  EXPECT_EQ(g_probe.layer_calls, 3);
   onion_pkg_destroy(&ctx, out);
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base);
 }
 
 TEST(OnionEngineTest, FixpointImmediateConvergeSinglePass) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_fixpoint_begin(onion, "generic", 5, converge_probe);
@@ -378,19 +399,19 @@ TEST(OnionEngineTest, FixpointImmediateConvergeSinglePass) {
   onion_fixpoint_end(onion);
   onion_layer_set_verify(onion, "x", verify_probe);
   pipe_ctx_t ctx = make_ctx();
-  ctx.converge_at = 1; /* 首查即收敛：单轮 */
+  g_probe.converge_at = 1; /* 首查即收敛：单轮 */
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 10));
   ASSERT_FALSE(pkg_is_null(out));
-  EXPECT_STREQ(ctx.trace, "x;");
-  EXPECT_EQ(ctx.converge_checks, 1);
+  EXPECT_STREQ(g_probe.trace, "x;");
+  EXPECT_EQ(g_probe.converge_checks, 1);
   onion_pkg_destroy(&ctx, out);
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base);
 }
 
 TEST(OnionEngineTest, FixpointNullConvergeMeansSinglePass) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_fixpoint_begin(onion, "generic", 5, nullptr); /* 恒收敛 */
@@ -400,15 +421,15 @@ TEST(OnionEngineTest, FixpointNullConvergeMeansSinglePass) {
   pipe_ctx_t ctx = make_ctx();
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 11));
   ASSERT_FALSE(pkg_is_null(out));
-  EXPECT_STREQ(ctx.trace, "x;");
+  EXPECT_STREQ(g_probe.trace, "x;");
   onion_pkg_destroy(&ctx, out);
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base);
 }
 
 TEST(OnionEngineTest, FixpointRoundLimitFails) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_fixpoint_begin(onion, "generic", 2, converge_probe);
@@ -416,18 +437,18 @@ TEST(OnionEngineTest, FixpointRoundLimitFails) {
   onion_fixpoint_end(onion);
   onion_layer_set_verify(onion, "x", verify_probe);
   pipe_ctx_t ctx = make_ctx();
-  ctx.converge_at = -1; /* 恒不收敛：2 轮后达上限 */
+  g_probe.converge_at = -1; /* 恒不收敛：2 轮后达上限 */
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 12));
   EXPECT_TRUE(pkg_is_null(out));
-  EXPECT_STREQ(ctx.trace, "x;x;");
-  EXPECT_EQ(ctx.converge_checks, 2);
+  EXPECT_STREQ(g_probe.trace, "x;x;");
+  EXPECT_EQ(g_probe.converge_checks, 2);
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base); /* 轮上限路径销毁段产物：无泄漏 */
 }
 
 TEST(OnionEngineTest, FixpointSegmentFailureAbortsLoop) {
-  int base = g_live_blocks; /* 基线不含 allocator 本体（见末尾 delete） */
+  int base = g_live_blocks;
   allocator_t *alloc = create_allocator(counting_malloc, counting_free);
   onion_t *onion = onion_create(alloc);
   onion_fixpoint_begin(onion, "generic", 10, converge_probe);
@@ -435,13 +456,13 @@ TEST(OnionEngineTest, FixpointSegmentFailureAbortsLoop) {
   onion_fixpoint_end(onion);
   onion_layer_set_verify(onion, "x", verify_probe);
   pipe_ctx_t ctx = make_ctx();
-  ctx.converge_at = -1;
-  ctx.fail_on_round = 2; /* 首轮过、回跳轮失败 */
+  g_probe.converge_at = -1;
+  g_probe.fail_on_round = 2; /* 首轮过、回跳轮失败 */
   pkg_t out = onion_run(onion, &ctx, make_pkg(alloc, 13));
   EXPECT_TRUE(pkg_is_null(out));
-  EXPECT_STREQ(ctx.trace, "x;x;");
-  EXPECT_EQ(ctx.converge_checks, 1); /* 失败出段：不再查收敛 */
+  EXPECT_STREQ(g_probe.trace, "x;x;");
+  EXPECT_EQ(g_probe.converge_checks, 1); /* 失败出段：不再查收敛 */
   onion_destroy(&onion);
-  delete_allocator(&alloc); /* allocator 本体也走计数通道：一并归零 */
+  delete_allocator(&alloc);
   EXPECT_EQ(g_live_blocks, base); /* 段内失败层已自毁：无泄漏 */
 }

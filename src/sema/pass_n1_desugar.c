@@ -44,7 +44,7 @@ typedef struct n1_defer_ref_s {
 } n1_defer_ref_t;
 
 typedef struct n1_env_s {
-  pass_ctx_t *ctx;
+  pipe_ctx_t *ctx;
   allocator_t *facade;  /* pass_arena_facade：产物树分配通道 */
   allocator_t *channel; /* 主 allocator：瞬态栈与登记条目 */
   vec_t *stack;         /* n1_defer_ref_t*，登记序即执行逆序 */
@@ -619,7 +619,7 @@ static node_t *n1_clone(n1_env_t *env, node_t *src) {
   return ok ? out : NULL;
 }
 
-node_t *pass_n1_desugar(pass_ctx_t *ctx, node_t *tree_in) {
+node_t *pass_n1_desugar(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine) {
     return NULL;
   }

@@ -8,9 +8,13 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* pass ctx：归一化管线单 pass 的运行上下文（delta-design 3.1）。
-   runner 在每个 pass 边界栈上构建、随 pass 生灭；实现（pipeline.c）
-   同文件承载 pass arena 的建/销与合成名渲染。 */
+/* pipe ctx（T1.2 显式化，US202612090001 §2.5）：归一化管线运行上下文
+   pipe_ctx_t——演进终点为管线级单份（onion 层群共享，5.18.2 规则 5：
+   层只经 ctx 显式字段读写跨层状态）。批1 平移期保留 per-pass 过渡字段
+   （pass_id/arena），T1.3 pkg 协议接管后逐项退场；跨层状态字段
+   （mount_arena/final_arena/type_results/fixpoint/dfa/install_cursor
+   等）现状仍由 sema_t 承载（pipe_ctx_t.sema 借用通道），按 tasks.md
+   依赖图在 T1.5/T2.0/T2.1/T2.5 逐项迁入，不新增发明。 */
 
 /* pass arena：单 pass 产物树的分配通道（delta-design 2.2 per-pass
    arena 链）——pass N 读 arena_{N-1}、产树写 arena_N，pass 边界销毁
@@ -44,7 +48,9 @@ allocator_t *pass_arena_facade(pass_arena_t *arena);
    type_results/dfa 栈/return_type 字段），定义在 sema_internal.h。 */
 struct _clux_sema_t;
 
-typedef struct _pass_ctx_t {
+typedef struct pipe_ctx_t {
+  /* —— per-pass 过渡字段（批1 平移期保留；T1.3 pkg 协议接管 arena、
+     批2 拆层废 pass_id 表位语义） —— */
   int pass_id; /* 1..7 四段模型表位：1=语义期 phase_a；2..6=归一期
                   N1..N5；7=检查期 phase_c。输出期独立入口 pass_output
                   不占表位（产物形态不同，走 pipeline_output）。 */
@@ -57,13 +63,13 @@ typedef struct _pass_ctx_t {
   struct _clux_sema_t *sema; /* 主 sema 借用（T5）：check-1 演算载体——
                                 type_results/dfa 栈/return_type 字段
                                 与 ctx=engine 同旧管线环境。 */
-} pass_ctx_t;
+} pipe_ctx_t;
 
 /* 合成名渲染：prefix$N（'$' 中缀连接，名字合成三分法 §1.3）。N 走
    本 pass 独立 synth_seq。文本分配进本 pass arena（随 arena 生灭）；
    需要跨 arena 存活的永久名由 S9 纯克隆时 intern 进产物 program 的
    strings 表。返回 NULL = arena 分配失败。 */
-char *pass_synth_name(pass_ctx_t *ctx, const char *prefix);
+char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix);
 #ifdef __cplusplus
 }
 #endif

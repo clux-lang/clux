@@ -29,7 +29,7 @@ extern "C" {
    生命周期，sema 销毁后任何残留借用都是 UAF。多模块编译形态在
    门面接线批扩展时，module 侧数据必须归 ctx 持有的 module 本体，
    不得借用 sema 私有表。 */
-typedef node_t *(*pass_fn)(pass_ctx_t *ctx, node_t *tree_in);
+typedef node_t *(*pass_fn)(pipe_ctx_t *ctx, node_t *tree_in);
 
 /* 四段固定表编排（delta-design 2.1 执行序）：语义期 → N1..N5 →
    检查期；输出期经 pipeline_output。 */
@@ -59,14 +59,14 @@ const char *pipeline_pass_name(int pass_id); /* 未知 id 返回 NULL */
 /* 各段入口：逐批实装（各段语义锚见 delta-design 2.2-2.10 与
    delta-spec 6.7 契约表），未实装段落 identity 移交（不产树、不消耗
    arena），实装后产树分配进 ctx->arena（经 pass_arena_facade）。 */
-node_t *pass_phase_a(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_n1_desugar(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_n2_closure(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_n3_lift(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_n4_method(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_n5_anon_raii(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_phase_c(pass_ctx_t *ctx, node_t *tree_in);
-node_t *pass_erase_out(pass_ctx_t *ctx, node_t *tree_in);
+node_t *pass_phase_a(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_n1_desugar(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_n2_closure(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_n3_lift(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_n4_method(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_n5_anon_raii(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_phase_c(pipe_ctx_t *ctx, node_t *tree_in);
+node_t *pass_erase_out(pipe_ctx_t *ctx, node_t *tree_in);
 program_t *pass_output(clux_sema_t *sema, node_t *final);
 #ifdef __cplusplus
 }

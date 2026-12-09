@@ -200,7 +200,7 @@ typedef enum n5_life_mode {
 } n5_life_mode_t;
 
 typedef struct {
-  pass_ctx_t *ctx;
+  pipe_ctx_t *ctx;
   allocator_t *facade;  /* pass arena 门面：产物树分配通道 */
   allocator_t *channel; /* engine 主 allocator：瞬态 scratch */
   clux_sema_t *sema;
@@ -5768,7 +5768,7 @@ static node_t *n5_synth_copy_assign(n5_env_t *env,
 
 /* ---- 驱动器 ---- */
 
-node_t *pass_n5_anon_raii(pass_ctx_t *ctx, node_t *tree_in) {
+node_t *pass_n5_anon_raii(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine || !ctx->sema || !tree_in) {
     return NULL;
   }

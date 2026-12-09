@@ -130,7 +130,7 @@ typedef struct {
 } pc_struct_def_t;
 
 typedef struct _pc_env_t {
-  pass_ctx_t *ctx;
+  pipe_ctx_t *ctx;
   allocator_t *facade; /* pass arena 门面（vec 分配；free no-op） */
   vec_t *module;       /* 模块帧条目（Phase 1 全序收集） */
   vec_t *entries;      /* 当前帧条目（模块 walk 期 == module） */
@@ -2574,7 +2574,7 @@ static void pc_collect_struct_fields(pc_env_t *env, node_t *stmt) {
   vec_push(env->struct_defs, def);
 }
 
-node_t *pass_phase_c(pass_ctx_t *ctx, node_t *tree_in) {
+node_t *pass_phase_c(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine || !ctx->sema || !tree_in) {
     return NULL;
   }
