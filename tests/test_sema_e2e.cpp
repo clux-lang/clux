@@ -36,3 +36,6 @@ TEST(SemaE2eTest, DiagChannelDuplicateDeclarations) {
                   2);
   golden_env_destroy(&env);
 }
+
+/* T0.2 语料已固化至 test_sema_e2e_src.cpp（12 例全量快照），
+   临时 E2eDump 已按计划删除。 */
