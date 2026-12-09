@@ -221,7 +221,8 @@ read 函数契约：调用方备好 token，失败 push_error 后仍返回可安
 | pass_n3_lift.c | N3：局部提升 + mangling（展示名定夺，树上 id 零改写） |
 | pass_n4_method.c | N4：class 方法全局化（CLASS_MEMBER 解壳，`$f$N` id + `C.m` 键） + member_call 退化（双宿主分派：STRUCT/CLASS 各自 is_method） |
 | pass_n5_anon_raii.c | N5：匿名具名化 + RAII dispose/lift/unwind 展开；构造源形态二分——匿名 `.{...}` 不铺平走临时三连（物化 → __init_copy__ → __dispose__），显式类型化 `.T{...}` 维持到位构造；dispose/copy 按 trivial 分流（平凡 memcpy 块合并、非平凡逐成员经钩子） |
-| phase_c.c | 检查期 check-2：控制流/DFA/TDZ/作用域树遮蔽 |
+| phase_c.c | 检查期 check-2：控制流/DFA/TDZ/作用域树遮蔽；out 义务检查（must-init/写前禁读/签名清除/out const 时序门，类型驱动——phase_c 按名豁免通道已于 US202612080001 批E-1 删除） |
+| pass_erase_out.c | 擦除趟（表位 8，检查期后/输出前）：OUT 类型前缀剥除 + `#out(a)` 改写回 `a.&`——编译期标注擦除，检查后产物零 OUT/零 #out 残留 |
 | pass_output.c | 输出期：id 消解 + 纯克隆 → program_t（带错守卫） |
 | verify.c | 边界校验（形态契约表 + id 残留扫描） |
 
@@ -311,7 +312,8 @@ graph LR
 | 结构 | 定义 | 所有权要点 |
 |------|------|-----------|
 | node_t | AST 节点（60+ kind，children 兼作数组与 map） | parent/删除手工维护 |
-| type_t | 类型对象（kind + ownership + trivial 正交字段） | engine types vec 持有；trivial 三态，seal 时急切推导固化 |
+| type_t | 类型对象（kind + ownership + trivial 正交字段） | engine types vec 持有；trivial 三态，seal 时急切推导固化；CLUX_TYPE_OUT 包装 kind（1 子类型，位置决定通道；判等严格递归，clone/size/align 透传 wrapped——运行期值与 wrapped 同构） |
+| pc_bind 帧条目 | 检查期 DFA 绑定（phase_c）：assigned 置位标志 + field_tdz 字段级 TDZ 位图 + out_const 时序锁定位 | 函数帧内生命周期，退出帧即消失；`*out` 形参入帧 assigned=0（out_pending），履行/签名清除置位 |
 | value_t | 值（本体归 scope，栈上只放借用引用） | scope owned 向量管生命周期 |
 | scope_t | 作用域（vars 借用映射 + owned 向量） | pop_scope 批量释放 |
 | program_t | sema→compiler 交接物（decls + strings） | allocator 来自 out_allocator |
@@ -443,6 +445,46 @@ flowchart TD
 - extends 链深度上限与环检测（`class A extends A` 语义期报错路径）。
 - `__init_copy__` 合成体在鸭子互赋通道（非平凡 struct 互赋）中的调用形态：
   经钩子协议还是 memcpy 优化直通——与 §5.16.5-3 分流条款的实现细节对齐。
+
+### 4.7 out 指针与 TDZ 类型化（US202612080001）
+
+初始化状态升格为类型系统属性：`CLUX_TYPE_OUT` 包装 kind 编码 out 通道
+（三形态：`out T` 值类型 / `*out T`=PTR(OUT(T)) 整体通道 / `out *T`=OUT(PTR(T))
+义务通道），check-1 契约（must-init/写前禁读/签名清除/out const 时序门）由
+类型驱动；phase_c 按名前缀豁免表与层1 调用点特判已删除（批E-1），N5 合成
+产物直接类型化（仅构造系 `$copy$` 首参带 OUT；`$assign$`/`$dispose$` 保持
+`*T`；`$tmp$` 保持 T——TDZ 由 DFA assigned 承载）。规格全文见
+codespec/specs/spec.md §5.17 + §6.8。
+
+#### 4.7.1 设计决策（六项）
+
+| # | 决策 | 要点 |
+|---|------|------|
+| 1 | 包装 kind 编码 | `CLUX_TYPE_OUT` 枚举尾部追加（同 const/volatile 先例）；**位置决定通道**——out 外=指针义务/内=目标状态；统一传播语义 `OUT(X)`=「X 的内容须经出生通道」 |
+| 2 | 判等严格 + 兼容四向表 | type_equal 对 OUT 严格（OUT(T)≠T）；safe/assign 兼容运算实现降级门（`*out T`→`*T`）/重写门（`*T`→`*out T`）/单向吸收（`out *T`→`*out T`）/拒绝（反向与 `*T`→`out *T`）；递归点单向门防复合泄漏（const 协变同款事故预防） |
+| 3 | 帧内 DFA 状态机 | `*out` 形参未履行/已履行状态进检查期帧表（`assigned=0` 同构通道），不入类型编码（签名恒定）；all-paths 履行复用现有确定性赋值汇合框架（if/else 取交、循环体不传播、do-while 首轮直落）——`out_pending` 就是 `assigned=0` 的 out 语义翻版，汇合/循环规则零新设计 |
+| 4 | 签名清除落点 | 调用点实参为 TDZ 目标且形参含 OUT 时，调用后消费序列点直接清除 TDZ 登记（帧表置位/字段 TDZ 位图清除）；只看签名零函数体回溯；实参双轨（`x.&` 取址 / `#out(x)` 显式委托）同落点——擦除像相同（决策 6）故清除落点天然唯一；清除须同时落 check-1 与 phase_c 两层（各自独立上报） |
+| 5 | N5 产物类型化与特判删除分批 | 特判删除依赖类型化先行（切换批纪律）；验收闸门=「先加类型、跑绿、再删特判、再跑绿」；`$` 前缀 DFA 通用豁免保留（`$f$N`/`$closure$N` 协议名），仅删 out 语义承载部分 |
+| 6 | `#out` 内建 + 编译期标注擦除 | 双通道：`x.&`（语义纯度）与 `#out(x)`（显式委托，操作数不算 DFA 读消费、AST 标记即清除触发点零回溯推断）；**擦除同构**是双通道合法性根基——`out *T`/`*out T` 擦除后都是 `*T`，`#out(a)` 擦除后就是 `a.&`；擦除趟独立 pass（检查期后/输出前，管线第 8 pass），检查后产物零 OUT/零 #out 残留 |
+
+#### 4.7.2 *out 形参帧内生命周期
+
+```mermaid
+stateDiagram-v2
+    [*] --> out_pending: 形参入帧（assigned=0）
+    out_pending --> fulfilled: p.* = v
+    out_pending --> fulfilled: 转传 *out 形参（调用点清除）
+    out_pending --> 错误: 解引用读（use-before-init）
+    out_pending --> 错误: return（must-init）
+    fulfilled --> fulfilled: 读合法 / 传 *T（降级门）
+    [*] --> 签名清除: 调用方视角——f(x.&) 返回即清 TDZ
+```
+
+落地批次序：批A 类型层 OUT kind+判等 → 批B lexer/parser out 关键字+两位置
+→ 批C check-1 契约（帧状态机/四向表/#out/签名清除/out const 时序门）→
+批D 切换批（构造钩子 self 门禁硬切 `out *T` + N5 产物类型化 + 测试面同批
+改写）→ 批E 擦除趟 → 特判删除 → 文档收口。每批全量绿 + WSL ASAN 零泄漏；
+收口基线 3258 绿（批A-D 3252 + 擦除趟 6 新例；特判删除零新例零回归）。
 
 ## 5. 部署架构
 

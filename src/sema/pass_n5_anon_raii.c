@@ -4407,7 +4407,8 @@ static int n5_types_duck_equal(clux_type_t *dst, clux_type_t *src) {
    嵌套 struct 递归 $assign$、平凡字段直赋）。右类型异名时经鸭子
    判等放行，改写为跨型 $assign$<dst>$<src>（合成体跳过宿主钩子纯
    按字段转交——#444 裁决：非平凡只在具体字段上要求严格相等）。
-   原赋值的 DFA 置位语义由 phase_c 层1 豁免的 $assign$ 前缀识别承接。
+   原赋值的 DFA 置位语义由 phase_c 的 pc_out_call_guard 按 callee 签名
+   类型驱动承接（US202612080001 批E-1：$assign$ 按名豁免特判已删除）。
    kind 换 EXPR_CALL 单遍封口（复跑不再命中）；不命中保守直通
    （返回 0）。返回 1 = 已改写，-1 = 分配失败。 */
 static int n5_assign_rewrite(n5_env_t *env, node_t *out, node_t *stmt) {

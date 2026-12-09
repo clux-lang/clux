@@ -62,7 +62,14 @@ Stage B 归一期 —— N1..N5 纯形态线性 per-pass（无语义计算）
   ↓ 归一树
 Stage C 检查期 —— check-2 全量结构检查
   │   控制流 / DFA / TDZ / 作用域树遮蔽（含 defer 退化形态全量进检）
+  │   out 帧内 DFA 状态机：must-init / 写前禁读 / 签名清除 /
+  │   out const 时序门 / 字段级 TDZ（US202612080001，按 callee 签名
+  │   类型驱动，无按名豁免）
   ↓ 检查通过树
+Stage C.5 擦除趟 —— pass_erase_out（US202612080001）
+  │   out 是纯编译期标注：OUT(PTR(T))/PTR(OUT(T))/OUT(T) → PTR(T)/T、
+  │   #out(a) → a.&；verify 契约：输出前零 OUT/零 #out 残留
+  ↓ 擦除树
 Stage D 输出期 —— 纯克隆 → program_t(out_allocator)
 ```
 
@@ -283,7 +290,14 @@ check-2（phase_c.c）= 旧 check.c 算法的**结构检查半部**搬运输用�
 4. **defer func 零特判**：N1 产物就是普通局部函数，check-2 只按结构规则
    检查；唯一豁免是 `$` 检查面向**用户源码 loc**（synthetic 标记不触发，
    用户源码 `$` 禁令不变）；
-5. **诊断指向用户源码**：合成节点携带原源码 loc 透传。
+5. **诊断指向用户源码**：合成节点携带原源码 loc 透传；
+6. **out 义务检查**（US202612080001）：帧内 DFA 状态机（out_pending +
+   field_tdz 位图 + out_const 时序锁定位）按 callee 签名类型驱动分派
+   ——首参带 out 编码的调用在实参 walk 前对目标置"待写"，不按被调
+   **名字**做任何豁免（旧 `pc_hook_call_mark_self` 按名特判已于批E-1
+   删除）。out 全部规则在检查期收口，检查通过后由擦除趟（Stage C.5，
+   `pass_erase_out`）整趟剥除 OUT 前缀与 `#out(a)`，下游输出期看到
+   的类型不含 out。
 
 **check-1 与 check-2 的防漏检论证**：值/表达式错误全部在语义期源码形态
 树上由 check-1 检出；归一期变换为纯形态改写（变换语义正确性由 golden

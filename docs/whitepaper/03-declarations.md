@@ -564,11 +564,11 @@ class 成员方法名可以写成 `__name__`（**魔法方法**），仅限下�
 | `a[lo:hi]` | `__slice__` / `__const_slice__`（const 矩阵成对，见 §3.15.5） | `(self: *const T, lo: usize, hi: usize) -> S`；两个边界总是有实参 |
 | `#len(a)` | `__len__` | `(self: *const T) -> usize` |
 | `a.x` / `a.m()` / `a.*` 的回退 | `__deref__` / `__const_deref__` | `(self: *T) -> *T2` / `(self: *const T) -> *const T2`；返回值必须可解引用（`*U` 或再带 `__deref__` 的 class）。双钩子按 const 矩阵选择（见 §3.15.5），语义对标 C++ `operator->`（链式递归推进） |
-| 真实析构的钩子段（自动析构 / `#dispose`） | `__dispose__` | `(self: *T) -> void`（**析构钩子**，不是完整析构：钩子先执行，编译器随后补全字段递归析构；见 §4.17） |
-| `a = b;`（赋值） | `__assign__` | `(self: *T, rhs: *const R) -> void`；**初始化**（`var` / 实参 / 返回值 / 字段）不派发，见 `__init__` |
-| `.T{args}`（位置式构造） | `__init__` | `(self: *T, ...任意参数...) -> void`；`.T{args}` = 目标位 `undefined` + init（到位构造，§3.15.5）。class 一律禁具名字段构造（`.T{ .x = 1 }` 报错），具名填充仅限 struct 目标（§5.10）。**只有恰好一个非 `self` 形参时**，所有初始化位置（`var a: T = x`、实参、返回值、字段初始化）都改写成 `T::__init__(target.&, x)`；**同类型**源走 `__init_copy__` 而非 `__init__`（见下） |
+| 真实析构的钩子段（自动析构 / `#dispose`） | `__dispose__` | `(self: *T) -> void`（**析构钩子**，不是完整析构：钩子先执行，编译器随后补全字段递归析构；见 §4.17）。self 保持 `*T`——构造系门禁只约束 `__init__` / `__init_copy__`（§3.15.5a） |
+| `a = b;`（赋值） | `__assign__` | `(self: *T, rhs: *const R) -> void`；self 保持 `*T`（赋值目标是已构造对象，构造系门禁只约束 `__init__` / `__init_copy__`，§3.15.5a）；**初始化**（`var` / 实参 / 返回值 / 字段）不派发，见 `__init__` |
+| `.T{args}`（位置式构造） | `__init__` | `(self: out *T, ...任意参数...) -> void`；`.T{args}` = 目标位 `undefined` + init（到位构造，§3.15.5）。class 一律禁具名字段构造（`.T{ .x = 1 }` 报错），具名填充仅限 struct 目标（§5.10）。**只有恰好一个非 `self` 形参时**，所有初始化位置（`var a: T = x`、实参、返回值、字段初始化）都改写成 `T::__init__(target.&, x)`；**同类型**源走 `__init_copy__` 而非 `__init__`（见下） |
 | `x(args)`（调用） | `__call__` | `(self: *T, ...任意形参...) -> R`；形参与返回类型由实现者决定。被调用者类型是带 `__call__` 的 class 时派发；函数值 / 闭包的调用路径不受影响 |
-| 同类型初始化（`var b: T = a;` / 实参 / 返回值 / 字段） | `__init_copy__` | `(self: *T, src: *T) -> void`；固定签名，形参是**指针**，所以"参数传递 = 构造"不会自递归。初始化位置把源作为**地址**传入（与 `__assign__` 的 rhs 对齐），构造里可以置空源对象 ⇒ move。没有它时同类型初始化保持 **memcpy 位拷贝**——clux 数据严格兼容 memcpy，copy 指针字段造成的 UAF / double-free 由实现者自己负责；move-only 类型只需提供 `__init_copy__` 并在实现里置空源对象 |
+| 同类型初始化（`var b: T = a;` / 实参 / 返回值 / 字段） | `__init_copy__` | `(self: out *T, src: *T) -> void`；固定签名，形参是**指针**，所以"参数传递 = 构造"不会自递归。初始化位置把源作为**地址**传入（与 `__assign__` 的 rhs 对齐），构造里可以置空源对象 ⇒ move。没有它时同类型初始化保持 **memcpy 位拷贝**——clux 数据严格兼容 memcpy，copy 指针字段造成的 UAF / double-free 由实现者自己负责；move-only 类型只需提供 `__init_copy__` 并在实现里置空源对象 |
 
 ### 3.15.3 运算符
 
@@ -739,7 +739,7 @@ var mid: []i32 = w[1:3];   // ⇒ w.__slice__(1, 3)
   不可能出现在用户源码（语义期报错），退化后实参根是合成名，"以用户名为
   实参的调用"这一可退化形态在退化后天然消失——重复扫描稳定（幂等），编译器
   不会掉进"对改写结果再次改写"的无限递归。
-- `__init__` **不允许**把类型自身当形参（`func __init__(self: *T, o: T)`）：构造
+- `__init__` **不允许**把类型自身当形参（`func __init__(self: out *T, o: T)`）：构造
   `T` 需要先有 `T`，而参数传递本身又是构造 → 编译期无限递归。编译器直接拒绝
   这种声明，并提示改用 `__init_copy__`。`__init_copy__` 形参是指针，所以
   "参数传递 = 构造"不会自递归。
@@ -751,10 +751,12 @@ var mid: []i32 = w[1:3];   // ⇒ w.__slice__(1, 3)
 
 生命周期钩子调用有三层特殊 TDZ 要求：
 
-1. **调用点豁免**：`__init__` / `__init_copy__` 的第一实参是刚声明的
-   `undefined` 目标取址。常规代码中 TDZ 绑定取址报 use before assignment；
-   钩子调用是显式豁免通道——退化形 `var a: T = undefined; T::__init__(a.&, ...)`
-   合法。
+1. **调用点类型驱动**：`__init__` / `__init_copy__` 的 `self` 形参强制
+   `out *T`（构造系门禁——赋值 / 析构钩子的 `self` 保持 `*T`）。TDZ 豁免
+   不再是"按名豁免通道"：调用点按 **callee 签名类型**驱动——被调函数首参
+   带 `out` 编码时，实参 walk 前对该目标置"待写"状态，`undefined` 目标的
+   取址（含退化形 `T::__init__(a.&, ...)`）据此合法；首参不带 `out` 的
+   调用不产生任何豁免。
 2. **钩子体内字段 TDZ**：进入 `__init__` / `__init_copy__` 体时 `self` 的
    **全部字段**处于 TDZ：
    - 读未赋值字段（含复合赋值隐含的读取）→ 编译错误；
@@ -770,7 +772,7 @@ var mid: []i32 = w[1:3];   // ⇒ w.__slice__(1, 3)
   class T {
       a: i32;
       b: i32;
-      func __init__(self: *T): void {   // 非法：self.b 未被赋值
+      func __init__(self: out *T): void {   // 非法：self.b 未被赋值
           _ = self.a;                   // 非法：self.a 尚未初始化（读 TDZ 字段）
           self.a = 123;                 // 合法：TDZ 字段只写
           _ = self.a;                   // 合法：self.a 已赋值
@@ -783,11 +785,11 @@ var mid: []i32 = w[1:3];   // ⇒ w.__slice__(1, 3)
   ```clux
   class Fatal[T] {
       ptr: ?*T;
-      func __init__(self: *Fatal[T], p: *T): void { self.ptr = p; }
-      func __init_copy__(self: *Fatal[T], other: *Fatal[T]): void {
+      func __init__(self: out *Fatal[T], p: *T): void { self.ptr = p; }
+      func __init_copy__(self: out *Fatal[T], other: *Fatal[T]): void {
           self.ptr = other.take();  // 初始化 = move
       }
-      func __assign__(self: *Fatal[T], other: *Fatal[T]): void {
+      func __assign__(self: *Fatal[T], other: *Fatal[T]): void {  // 赋值钩子 self 保持 *T（目标是已构造对象）
           self.ptr = other.ptr;
           other.ptr = #none(*T);    // 赋值 = move
       }

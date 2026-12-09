@@ -74,20 +74,23 @@
 
 ## 批E：特判删除 + 标注擦除 + 全量收口 + 文档合并
 
-- [ ] **E-0 OUT/#out 编译期标注擦除趟（delta-design §2.6 裁决）**
+- [x] **E-0 OUT/#out 编译期标注擦除趟（delta-design §2.6 裁决）**
   - 擦除落点：phase_c（DFA 检查）之后、输出之前——独立擦除 pass
   - 擦除映射：`OUT(PTR(T))`→`PTR(T)`、`PTR(OUT(T))`→`PTR(T)`、`#out(a)` AST 改写回 `a.&`、var 声明 `out T`→`T`（初始化态已由帧表承载）
   - 验收：检查完成后产物零 OUT/零 #out 残留——类型表回填/签名/unparse 输出/golden 与无标注版本一致；`f(#out(x))` 与 `f(x.&)` 擦除后 unparse 文本相同（擦除同构断言，双通道合法性验收）
-- [ ] **E-1 phase_c 特判删除**
+  - **收口记录（2026-12-09）**：擦除趟落 `pass_erase_out.c`（表位 8，phase_c 后/输出前），管线表 7→8 pass、verify 契约表 9 行（第 8 行 `verify_erase_out_exit` 扫描 BINARY-out 前缀 + EXPR_BUILTIN-#out 两形态残留，输出期占位挪第 9 行）；擦除实现＝out 前缀节点剥除＋`#out(a)` 改写回 `a.&`（合成 `.&` 符号叶，mount_arena + location_mark_synthetic）＋其余纯克隆保留下标（n2_deep 协议）；测试 `tests/test_erase_out.cpp` 6 例——擦除同构四组 pairwise（参数 *out T/out *T 双形态、局部 var out T、模块级 *out var、`#out(x)`↔`x.&` 调用改写）+ 残留断言（"#out"/" out "/"*out " 零命中）+ `pass_verify(8)` 契约负例 + 完整链 roundtrip 幂等；测试基建三协议沉淀：同源码独立 env（防 out 签名降级跨轮残留假失败）、两 env 存活到比较完成后销毁（unparse 文本归各自 allocator）、roundtrip 走 `pipeline_run`+`pipeline_output` 且取模块级 var 源码（N2 退化产物保留 `$closure$` 协议名不可再解析）；test_pipeline.cpp 断言同步（pass 数 8、表位 9/10）；全量 3258 绿（3252 基线 + 6 新例）+ WSL ASAN 零泄漏 + clang-format
+- [x] **E-1 phase_c 特判删除**
   - `src/sema/phase_c.c:455`：层1 调用点豁免（N5 退化形 `var a: T = undefined; T::__init__(a.&,...)`）删除——类型驱动继续放行
   - `src/sema/phase_c.c:694-713`：`$assign$`/`$copy$`/`$tmp$` 前缀豁免表删除；`$` 前缀 DFA 豁免保留通用合成名检查 `$f$N`/`$closure$N`，仅删 out 语义承载部分
   - 前置验收闸门：豁免放行的合法用例由类型驱动继续放行（先加类型、跑绿、再删特判、再跑绿）
   - 验收：全量绿 + ASAN 零泄漏；grep `tmp$`/`copy$`/`assign$` 豁免残留为零
-- [ ] **E-2 文档收口**
+  - **收口记录（2026-12-09）**：旧 :455/:694-713 两处经 #438 合并后已收拢为单一 `pc_hook_call_mark_self`（callee 名字匹配：$f$N id→fixpoint key 尾段 ∈ {__init__, __init_copy__} + $copy$/$assign$ 直名前缀），整函数删除 + EXPR_CALL walk 调用点删除 + 层1 注释改写为类型驱动描述；承接通道 = 既有 `pc_out_call_guard` 按 callee 签名分派（首参 `out *T` 走 is_out_ptr 置位 / `*out T` 走 ptr_out 目标消除），批D 产物类型化后 `__init__`/`__init_copy__`/`$copy$` 合成体首参均带 out 编码、`$tmp$` 由 pc_reference 通用 $ 前缀豁免承载——零新通道；删除后全量 3258 绿一次通过（无一处用例依赖按名豁免，前置闸门达成）+ WSL ASAN 零泄漏 + clang-format；grep `tmp$`/`copy$`/`assign$` 代码零豁免残留（余下命中均为注释描述）
+- [x] **E-2 文档收口**
   - `docs/` 白皮书：out 指针/访问契约三元组/时序门/#out 内建/编译期标注擦除原则章节回写
   - `codespec/specs/spec.md` + `design.md`：delta-spec/delta-design 合并全量（spec §5.17 + §6.6；design 新 §4.7 + §3 kind/帧表）
   - vscode 插件文档同步
   - 验收：SDD 五文档链 validation 通过
+  - **收口记录（2026-12-09）**：白皮书四处——02-types.md §2.3 类型修饰"const/volatile"扩为含 out 三元组（三形态文法 + 编译期标注注记）+ 文末新 §2.14 out 指针与 TDZ 类型化（三形态/访问契约三元组表/out const 时序门/兼容偏序四向/封闭位置集/编译期标注擦除）；03-declarations.md 钩子签名表 `__init__`/`__init_copy__` self 改 `out *T` + `__dispose__`/`__assign__` 行加"保持 *T"注记 + §3.15.5a 层1"调用点豁免"改写为类型驱动（callee 签名首参 out 编码置位，按名豁免已删）+ 全部示例签名同步（含 Fatal[T] 的 assign 保持 *T 注记）；05-expressions.md §5.15 内建清单加 `#out(x)`（重写 *out T、不算 DFA 读消费、擦除回 a.&）；sema-design.md 管线图 Stage C 补 out 帧内 DFA 状态机 + 新增 Stage C.5 擦除趟（pass_erase_out）+ §5 检查期编排第 6 条 out 义务检查（类型驱动承接，批E-1 特判删除注记）；spec.md 合并 7 处（术语表 6 行新增 + §5.14.1 TDZ 边界补类型表达 + §5.16.5 条款 8/9 + 新 §5.17 整节十二规则/状态机/异常场景 + §6.2 out 修饰行 + §6.7 擦除边界行 + 新 §6.8 数据约束）——delta-spec 原 §6.6 编号因全量 6.6/6.7 已占顺延为 §6.8；design.md 合并 3 处（§2.5.2 源文件表补 pass_erase_out.c 行 + phase_c.c 行更新、§3.2 补 OUT kind/pc_bind 帧条目、新 §4.7 out 指针与 TDZ 类型化六决策+状态机+批次序，基线 3258 绿）；vscode 面：clux-vscode 无 README 等文档面，`out` 关键字已在 B-2 落入 syntaxes/clux.tmLanguage.json 修饰符 pattern（:220），无残余同步项；顺手勘误 pass_n5_anon_raii.c :4410 过时注释（$assign$ 按名豁免→pc_out_call_guard 签名类型驱动承接）；validation 收口见 validation.md
 
 ---
 

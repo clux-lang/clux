@@ -284,20 +284,20 @@ flowchart TD
 
 ## 7. 待解决问题
 
-- [ ] OUT 包装与 `...` 嵌入展开字段序的位图对齐细节（批C 设计输入）
-- [ ] `as`/safe_cast 与 OUT 的交互（`*out T as *T` 是否显式降级通道）
-- [ ] TextMate/vscode 插件 out 关键字高亮同步（批B 尾，#415 模式）
-- [ ] unparse/序列化 golden 中 OUT 类型的规范化文本（批A 定 `out`/`*out` 展示序）
-- [ ] 泛型实例化体内 out 类型的物化传递（批C 冒烟确认，预期走既有类型重放器）
+- [x] OUT 包装与 `...` 嵌入展开字段序的位图对齐细节（批C 设计输入）——C-1 收口：`field_tdz` 位图承载，`.*=` 履行为唯一消除源；签名清除对复合目标的位图清除经 C-3 勘误③收缩，八用例不含该场景
+- [x] `as`/safe_cast 与 OUT 的交互（`*out T as *T` 是否显式降级通道）——实现期结论：as/safe_cast 不与 OUT 交互，显式通道由 `#out` 重写门 + 帧内降级门承担（§2.2 四向表）；as 语义不变，有需求再立项
+- [x] TextMate/vscode 插件 out 关键字高亮同步（批B 尾，#415 模式）——B-2 收口：clux.tmLanguage.json 修饰符 pattern 加 out + scripts/highlight-check 断言
+- [x] unparse/序列化 golden 中 OUT 类型的规范化文本（批A 定 `out`/`*out` 展示序）——B-1（unparse 两位置）+ C-3（OutArgDualTrackCall round-trip 保形 golden）+ E-0（擦除后零 out 文本残留断言）
+- [x] 泛型实例化体内 out 类型的物化传递（批C 冒烟确认，预期走既有类型重放器）——按既有通道零改动定夺：OUT 是普通包装 kind，物化走既有类型重放器透传；泛型×out 组合无专项用例（validation 残余建议项，后续批次补冒烟）
 
 ---
 
 ## 合并检查清单
 
-- [ ] 数据模型变更已添加到 DESIGN.md §3（kind 扩展 + 帧表字段）
-- [ ] 设计决策已添加到 DESIGN.md §4（新增 §4.7 out 指针与 TDZ 类型化）
-- [ ] 流程设计已合并（状态机 + 切换批次序）
-- [ ] mermaid 图表可正常渲染
+- [x] 数据模型变更已添加到 DESIGN.md §3（kind 扩展 + 帧表字段）——2026-12-09 合并：§3.2 补 OUT kind 行 + pc_bind 帧条目（assigned/field_tdz 位图/out_const 时序锁定位）
+- [x] 设计决策已添加到 DESIGN.md §4（新增 §4.7 out 指针与 TDZ 类型化）——2026-12-09 合并：§4.7 六决策表 + 帧内生命周期状态机 + 落地批次序
+- [x] 流程设计已合并（状态机 + 切换批次序）——含 §2.5.2 源文件表 pass_erase_out.c 行 + phase_c.c 行更新
+- [x] mermaid 图表可正常渲染——§4.7.2 stateDiagram 已并入
 
 ## 约束
 
