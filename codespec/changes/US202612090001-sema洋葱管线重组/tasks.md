@@ -200,11 +200,15 @@
 
 ### T2.3 raii 组：anon/lifecycle/hoist 三趟拆层（#474）
 
-- [ ] n5 单趟交织拆三趟线性层，每层独立 scan：anon（匿名具名化+合成）→
+- [x] n5 单趟交织拆三趟线性层，每层独立 scan：anon（匿名具名化+合成）→
   lifecycle（lc 构造源计划+assign 改写+dispose 退化）→ hoist（$tmp 提升
-  + unwind 展开 + 循环降维）
-- [ ] n5_type_*/n5_expr_type（~750 行）类型求值服务下沉为 raii 组共享
-  服务函数（非层）
+  + unwind 展开 + 循环降维）✅（2026-12-09 T2.3-c：raii_anon.c 表位12
+  IN_PLACE / raii_lifecycle.c 表位13 REBUILD / raii_hoist.c 表位14 REBUILD，
+  层表 17 条目；槽位构造源物化归 lifecycle 趟 $tmp$init$N 域，hoist 经
+  tmp_init_consumer 直通；batch F-3 class CONSTRUCT 提升统一 undefined +
+  __init__ 到位对）
+- [x] n5_type_*/n5_expr_type（~750 行）类型求值服务下沉为 raii 组共享
+  服务函数（非层）✅（2026-12-09 T2.3-b：n5_service 下沉）
 - [x] **趟序依赖复核**（delta-design §7 待办 3 就地收口）：anon→lifecycle→hoist
   正交性逐项验证——lc 计划依赖 hook 表/类型求值时序，若不满足记录归因
   并回写 delta-design ✅（2026-12-09 T2.3-a：§2.7.4 复核表 11 项收口，
@@ -215,28 +219,44 @@
 
 ### T2.4 typecheck 拆 5 实现文件（#475，不拆层）
 
-- [ ] check1.c 拆：typecheck.c（入口+check_stmt/check_expr 骨架）+
+- [x] check1.c 拆：typecheck.c（入口+check_stmt/check_expr 骨架）+
   typecheck_type.c（类型环境构建）+ typecheck_magic.c（magic 派发）+
   typecheck_call.c（call/member/out 门/构造协议）+ typecheck_modvar.c
-  （模块 var+泛型约束）
-- [ ] 单遍 shadow 演算语义不动（拆文件不拆层，用户裁决 2026-12-09）
+  （模块 var+泛型约束）✅（2026-12-09 T2.4：94 函数五文件切割，static
+  升格 + typecheck_internal.h 集中声明，pass_typecheck 归 typecheck.c 尾）
+- [x] 单遍 shadow 演算语义不动（拆文件不拆层，用户裁决 2026-12-09）
+  ✅（2026-12-09 T2.4：全量 3299 绿两连 + 黑盒零 diff）
 - **验收**：全量绿 + 黑盒零 diff；单层身份保持（层表条目数不变）
 - **依赖**：T2.3　**参考**：delta-design §2.7.2 typecheck 组
 
 ### T2.5 flowcheck 拆 4 实现文件（#476，不拆层）
 
-- [ ] phase_c.c 拆：flowcheck.c（入口）+ flowcheck_dfa.c（帧表+DFA 框架）+
+- [x] phase_c.c 拆：flowcheck.c（入口）+ flowcheck_dfa.c（帧表+DFA 框架）+
   flowcheck_out.c（out 义务）+ flowcheck_walk.c（walk 家族）
-- [ ] 单遍 DFA 语义不动
+  ✅（2026-12-10 T2.5：拆文件不拆层——49 static 升格 external 集中
+  flowcheck_internal.h，g_pc_builtin_types 留 dfa 保持 static，pc_out_host_t
+  自函数流摘出升格 internal.h；walk 前向声明块丢弃由 internal.h 承担）
+- [x] 单遍 DFA 语义不动
+  ✅（2026-12-10 T2.5：零 diff 验证——黑盒判据 test_sema_e2e_src.cpp/
+  sema_e2e.h 四文件零改动；全量 3299 绿两连 + 构建 0 warning）
 - **验收**：全量绿 + 黑盒零 diff
 - **依赖**：T2.4　**参考**：delta-design §2.7.2 flowcheck 组
 
 ### T2.6 批2 收口（#476 收尾提交）
 
-- [ ] 层表 19 条目终态核对（§2.7.2 层序图）；WSL ASAN + conformance +
+- [x] 层表 19 条目终态核对（§2.7.2 层序图）；WSL ASAN + conformance +
   黑盒较批1 零 diff 终验
-- [ ] raii 趟序复核结论回写 delta-design §7
-- **验收**：批2 三指标齐
+  （19 = fixpoint 段 2 层 + 层表 16 条目 + output 直调；3299 绿全量含
+  conformance 断言；ASAN PASSED 末行零泄漏——修复段层失败通道 parser
+  树泄漏：pkg_t 增 ext_ast 外树标志（onion.h/onion.c/pipeline.c/
+  semantic.c 四处），phase_a_pkg_drop 按旧前提「arena 恒 NULL」二分在
+  T2.2 入口承载 arena 后吞掉外树即泄漏根因；修复统一覆盖 pass_shell
+  各失败路径 + onion 引擎防御路径（fixpoint 轮上限/边界违约/快照 OOM），
+  REBUILD 层入口与 pass 失败两处摘标防悬垂。修前基线全量 SUMMARY
+  73744/1259 → 归零；黑盒 4 判据文件零 diff）
+- [x] raii 趟序复核结论回写 delta-design §7
+  （待办 3 已于 T2.3-a 就地收口：§7 条目勾选 + §2.7.4 复核表 11 项）
+- **验收**：批2 三指标齐 ✅
 - **依赖**：T2.5
 
 ---
@@ -245,33 +265,41 @@
 
 ### T3.1 十九层旧名→新名迁移（#477）
 
-- [ ] 代码/测试按 §2.6 映射表改名：install/instantiate/comptime/decorate/
+- [x] 代码/测试按 §2.6 映射表改名：install/instantiate/comptime/decorate/
   classext/classhook/classflat/solidify/typecheck（批1 已用）/desugar/
   closure/lift/method/anon/lifecycle/hoist/flowcheck/erase_out/output
-- [ ] 层名=语义短名（无 pass_/sema_ 前缀，§2.6 定稿）；verify 契约表键
+- [x] 层名=语义短名（无 pass_/sema_ 前缀，§2.6 定稿）；verify 契约表键
   同步（分派键由 pass_id 已切层名）；诊断指名同步
 - **验收**：全量绿 + 黑盒较批2 零 diff
 - **依赖**：批2　**参考**：delta-spec 5.18.5；delta-design §2.6
 
 ### T3.2 run_upto 测试侧迁移评估（#478）
 
-- [ ] onion_run_upto 测试侧 golden seam 逐条归因（delta-spec 5.13 规则 1'）
-  后迁移或收编；产品头文件零残留评估（delta-design §4.2）
+- [x] onion_run_upto 测试侧 golden seam 逐条归因（delta-spec 5.13 规则 1'）
+  后迁移或收编；产品头文件零残留评估（delta-design §4.2）——裁决收编：
+  pipeline_onion_run 升格层名签名出口（sema_internal.h），测试直调
+  onion_run_upto 不可行；209 处迁移 + 表位族产品头退役（2026-12-10）
 - **验收**：全量绿 + 黑盒零 diff；评估结论落 delta-design §7
 - **依赖**：T3.1　**参考**：delta-design §7 待办 1
 
 ### T3.3 白盒 golden 归因收口（#479）
 
-- [ ] 81 处白盒 per-pass golden 引用逐条归因：可黑盒化者迁入 e2e 语料、
-  过程验证使命完成者删除——删改逐条登记防误删（§6 风险 5）
-- **验收**：全量绿 + 黑盒零 diff；归因清单落档
+- [x] 81 处白盒 per-pass golden 引用（现存量 210 处：golden_pass 138 +
+  pipeline_onion_run 直调 72）逐条归因：可黑盒化者已在批0 #462 迁入
+  e2e 语料（12 src + 10 diag 主题，黑盒冻结不再新增）；过程验证
+  使命完成者删除——test_pipeline golden 冒烟（helper 链路冒烟，
+  路径由 136 处真实调用点覆盖，删除零覆盖损失）；其余 208 处归因
+  保留（层产品/机制测试，e2e 不承中间形态断言）。删改逐条登记
+  （§6 风险 5，清单落档 t3.3-whitebox-golden-attribution.md）
+- **验收**：全量绿（3299→3298：-1 冒烟例）+ 黑盒零 diff ✅；归因
+  清单落档 ✅（2026-12-10）
 - **依赖**：T3.2　**参考**：delta-spec 5.13 规则 1'/3'
 
 ### T3.4 全文档同步 + delta 合并（#480）
 
-- [ ] delta-spec.md 合并回全量 SPEC.md（§5.18 十二规则 + 5.10/5.13 修订
+- [x] delta-spec.md 合并回全量 SPEC.md（§5.18 十二规则 + 5.10/5.13 修订
   + REMOVED 归档）；delta-design.md 按 §合并检查清单 合并回 DESIGN.md
-- [ ] docs/sema-design.md 按洋葱模型改版；vscode 插件/周边如有 pass 名
+- [x] docs/sema-design.md 按洋葱模型改版；vscode 插件/周边如有 pass 名
   引用同步（对照 experience：字节码协议变更跨仓库同步清单模式）
 - **验收**：文档链一致；全量绿
 - **依赖**：T3.3

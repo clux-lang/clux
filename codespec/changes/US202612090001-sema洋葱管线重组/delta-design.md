@@ -505,8 +505,20 @@ flowchart TD
 - [x] ~~raii 组拆层切面~~ 已定稿（§2.7.2：anon/lifecycle/hoist 三趟
   线性层；类型求值服务下沉共享函数；n5 临时提升定名 hoist 避与 lift
   撞名，2026-12-09）
-- [ ] onion_run_upto 测试侧迁移评估（批3：产品头文件零残留，测试侧
-  golden seam 归因后迁移完）
+- [x] ~~onion_run_upto 测试侧迁移评估~~ 已收口（T3.2/#478，
+  2026-12-10）：测试**直调** onion_run_upto 不可行——19 层装配 +
+  fixpoint 段 + 入口承载 arena + final_arena 收尾是 pipeline_onion_run
+  私有状态机，测试侧双份装配会与产品入口漂移且拒绝其私有契约。裁决
+  **golden seam 收编**：pipeline_onion_run 从 static 升格导出、签名
+  表位→层名（last_layer 为 g_pipeline 层名，NULL = 全量走 onion_run、
+  点名走 onion_run_upto；未知名装配前对层表校验拒绝，诊断
+  "unknown pipeline layer %s"，不消耗树），声明落 sema_internal.h
+  （不对外安装；该声明是头内唯一被 C++ 直调的符号，符号级条件
+  extern "C"）。测试面 209 处迁移（golden_pass 136 + 直调 73：表位
+  int → 层名字符串，Python 字符串/注释感知扫描器一次落盘）；表位族
+  pipeline_run_upto/pass_count/pass_name 自产品头 pipeline.h 删除，
+  产品头零残留达成（delta-spec REMOVED #1 归档）。验收：3299 绿 +
+  黑盒 4 判据文件零 diff。
 - [x] ~~pipe_ctx_t 最终字段清单~~ 已核对（T1.2/#466 逐项以实码为准
   勘正 §2.5：type_results=vec_t*/fixpoint 值字段/dfa 三件组/
   fixpoint_pending 无持久位（materialize 出参）/round+install_cursor
@@ -520,12 +532,12 @@ flowchart TD
 
 ## 合并检查清单
 
-- [ ] 数据模型变更（pkg_t/layer_desc_t/pipe_ctx_t）合并至 DESIGN.md 第 3 节
-- [ ] 接口设计变更（onion.h API）合并至 DESIGN.md 第 4 节
-- [ ] 流程设计（洋葱执行/unwind/批次）合并至 DESIGN.md 第 5 节
-- [ ] 命名映射表（§2.6 十九层）与拆层方案（§2.7 审计+终态+风险）合并至
+- [x] 数据模型变更（pkg_t/layer_desc_t/pipe_ctx_t）合并至 DESIGN.md 第 3 节
+- [x] 接口设计变更（onion.h API）合并至 DESIGN.md 第 4 节
+- [x] 流程设计（洋葱执行/unwind/批次）合并至 DESIGN.md 第 5 节
+- [x] 命名映射表（§2.6 十九层）与拆层方案（§2.7 审计+终态+风险）合并至
       DESIGN.md §2.5 sema 模块
-- [ ] 全量合并与 SDD 收口在批3 文档同步批执行（批0-3 收尾基线 3260 绿 +
+- [x] 全量合并与 SDD 收口在批3 文档同步批执行（批0-3 收尾基线 3260 绿 +
   ASAN 零泄漏起步）
 
 ## 约束

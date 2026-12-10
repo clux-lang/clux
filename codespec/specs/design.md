@@ -1,6 +1,8 @@
 # clux 编译器全量设计文档
 
-> 对照基准快照（2026-12-01 更新，US202611280001 四段模型管线已合并）。
+> 对照基准快照（2026-12-10 更新，US202612090001 洋葱管线已合并：
+> §2.5 sema 按洋葱模型重述，十九层映射/拆层终态/onion.h API/pkg 数据模型落地）。
+> US202611280001 四段模型语义不变，层安装序即四段序。
 > 本文件是后续增量设计的全量设计基线。
 > 权威规范：docs/whitepaper/（语言规范）+ docs/sema-design.md（sema 阶段权威设计）。
 
@@ -35,7 +37,7 @@ clux 是一门系统级语言（类 C 值语义 + RAII + 闭包 + 泛型 + 模�
 |------|----------|----------|----------|
 | core | 基础设施：分配器/容器/错误/位置/程序交接物 | ICU(第三方) | allocator, vec, rbtree, string, program_t, error, perf |
 | parser | lexer + 递归下降解析 + AST 节点 + unparse 序列化 | core | parser, lexer, node_*, unparse |
-| sema | 语义分析 + 全部脱糖 + 合法性检查 + 纯克隆输出（四段模型管线） | core, parser, engine | sema, pipeline, phase_a, check1, mount, fixpoint, pass_n1..n5, phase_c, pass_output, verify |
+| sema | 语义分析 + 全部脱糖 + 合法性检查 + 纯克隆输出（洋葱管线，层安装序即四段序） | core, parser, engine | sema, onion, pipeline, semantic 组（install/instantiate/comptime/decorate/classext/classhook/classflat/solidify）, typecheck 组, raii 组（anon/lifecycle/hoist）, flowcheck 组, erase_out, output, verify |
 | engine | 类型系统 + 值 + 作用域 + 模块（解释执行基座） | core | type, value, scope, struct, class, func, template, module, interface |
 | exec | CTFE 解释执行（walk/物化/装饰器/泛型约束求值） | core, parser, engine | exec, expr, stmt, call, generic, literal, builtin |
 | cmd | CLI 子命令 | core, parser, sema | clux build/run/test/format/install/version/perf |
@@ -58,12 +60,13 @@ graph TB
         UNP[unparse 序列化]
     end
 
-    subgraph sema 层(四段模型管线)
-        PIPE[pipeline 四段编排 + verify 边界校验]
-        PHA[phase_a 语义期: check-1⇄exec-1 交织至不动点]
-        NRM[归一期 N1..N5 纯形态线性 per-pass]
-        PHC[phase_c 检查期: check-2 结构检查]
-        OUTP[pass_output 输出期: id 消解+纯克隆]
+    subgraph sema 层(洋葱管线, 层安装序即四段序)
+        PIPE[pipeline 装配点: 层安装 + pipe_ctx 构造]
+        ONI[onion 引擎: pkg 交接 + 栈游标 + fixpoint]
+        SEM[语义期: fixpoint 段 install+instantiate → comptime..solidify 六线性层 + typecheck]
+        NRM[归一期: desugar→closure→lift→method→anon→lifecycle→hoist 七层]
+        PHC[检查期: flowcheck + erase_out 两层]
+        OUTP[output 输出期: id 消解+纯克隆]
     end
 
     subgraph exec 层(CTFE)
@@ -85,8 +88,8 @@ graph TB
     CLI --> PAR --> LEX
     PAR --> AST
     AST --> PIPE
-    PIPE --> PHA --> NRM --> PHC --> OUTP
-    PHA --> EXE
+    PIPE --> ONI --> SEM --> NRM --> PHC --> OUTP
+    SEM --> EXE
     EXE --> TY
     EXE --> VAL
     EXE --> MOD
@@ -188,45 +191,86 @@ read 函数契约：调用方备好 token，失败 push_error 后仍返回可安
 - error 是引擎级硬错误值：捕获时直接销毁子 scope 树不走 pop_scope，
   避免 defer 二次错误。
 
-### 2.5 sema（四段模型管线，US202611280001 重写落地）
+### 2.5 sema（洋葱管线，US202612090001 重组落地）
 
 #### 2.5.1 模块职责
 
 权威设计 docs/sema-design.md。纯 AST 产物：输入 parser 的 PROGRAM 树
 （**sema_walk 消耗输入树**），输出 program_t（输出期纯克隆的规范形态树）。
-内部四段模型：**语义期（check-1 & exec-1 复合交织至不动点）→ 归一期
-（N1..N5 纯形态线性 per-pass）→ 检查期（check-2 结构检查）→ 输出期
-（id 消解 + 纯克隆）**。三个计算体：
+内部为**洋葱管线**（SPEC §5.18 十二规则）：pkg=`{ast, arena}` 所有权包
+层间交接，嵌套调用链执行模型（before → next → after，栈游标驱动），
+install/wrap/fixpoint 组合 API，**层安装序即四段序**（语义期→归一期→
+检查期→输出期）。三个计算体：
 
 - **exec-1**：语义期内的编译期执行体（基于 clux_context_t 独立实例），
   **exec 是唯一编译期求值器**——comptime var/if/foreach 求值、装饰器求值
   应用、泛型单态化全走 exec 函数族。
-- **check-1**：值/表达式合法性检查（check_expr/check_call_value 家族，
-  scope 树 + shadow value 演算）——源码形态固化树上执行。
-- **check-2**：宏观上下文合法性检查——控制流/DFA/TDZ/作用域遮蔽，归一期
-  产物树上执行，defer 退化形态零特判全量进检。
+- **check-1（typecheck 层）**：值/表达式合法性检查（check_expr/
+  check_call_value 家族，scope 树 + shadow value 演算）——源码形态固化
+  树上执行。
+- **check-2（flowcheck 层）**：宏观上下文合法性检查——控制流/DFA/TDZ/
+  作用域遮蔽，归一期产物树上执行，defer 退化形态零特判全量进检。
 
-#### 2.5.2 源文件划分
+**引擎三文件分立**（单一职责，层安装序列是四段模型唯一事实描述）：
 
 | 文件 | 职责 |
 |------|------|
-| sema.c | 门面：生命周期；sema_walk → pipeline_run、sema_emit → pipeline_output 重接线 |
-| pipeline.c | 四段编排：pass 链表、arena 链交替、final arena 槽、runner 循环 |
-| phase_a.c | 语义期复合体：exec-1 环境、工作队列、不动点循环、comptime 求值/剪枝、装饰器应用、泛型物化、固化树产出；class 域变换：extends 成员迁移展开 → 四钩子 AST 合成 → 位置构造改写 `__init__` 调用 → 成员平铺（内部类型/属性全局化 ②e，`C$T`/`C$x` 合成名 + 引用改写） |
-| check1.c | check-1：check_expr/check_call_value 家族（shadow 演算） |
-| mount.c | 不动点 id 挂载 + 显式化回填（TYPE 槽 id 叶、字面量后缀、函数 id） |
-| fixpoint.c | 不动点表（id → 对象 + 展示名；类型/函数两表分立；结构化路径键） |
-| pass_n1_desugar.c | N1：defer→普通 func + defer 栈 LIFO；foreach→索引 for |
-| pass_n2_closure.c | N2：闭包退化 env+callee 平面形态 |
-| pass_n3_lift.c | N3：局部提升 + mangling（展示名定夺，树上 id 零改写） |
-| pass_n4_method.c | N4：class 方法全局化（CLASS_MEMBER 解壳，`$f$N` id + `C.m` 键） + member_call 退化（双宿主分派：STRUCT/CLASS 各自 is_method） |
-| pass_n5_anon_raii.c | N5：匿名具名化 + RAII dispose/lift/unwind 展开；构造源形态二分——匿名 `.{...}` 不铺平走临时三连（物化 → __init_copy__ → __dispose__），显式类型化 `.T{...}` 维持到位构造；dispose/copy 按 trivial 分流（平凡 memcpy 块合并、非平凡逐成员经钩子） |
-| phase_c.c | 检查期 check-2：控制流/DFA/TDZ/作用域树遮蔽；out 义务检查（must-init/写前禁读/签名清除/out const 时序门，类型驱动——phase_c 按名豁免通道已于 US202612080001 批E-1 删除） |
-| pass_erase_out.c | 擦除趟（表位 8，检查期后/输出前）：OUT 类型前缀剥除 + `#out(a)` 改写回 `a.&`——编译期标注擦除，检查后产物零 OUT/零 #out 残留 |
-| pass_output.c | 输出期：id 消解 + 纯克隆 → program_t（带错守卫） |
-| verify.c | 边界校验（形态契约表 + id 残留扫描） |
+| onion.c | 引擎本体：pkg 协议、栈游标、层描述子、install/wrap/fixpoint |
+| pipeline.c | 装配点：层安装（安装序=四段序的可读证明）+ 管线级 pipe_ctx 构造 |
+| verify.c | 按层名的边界形态契约（分派键=层名字符串）+ id 残留扫描 |
 
-#### 2.5.3 闭包退化协议（N2 目标形态）
+#### 2.5.2 十九层映射表（层名=文件名=变换语义，纯语义短名）
+
+| # | 层名 | 组 | 变换语义 |
+|---|------|----|----------|
+| 1 | install | semantic | 安装段：声明入 exec-1 + comptime var 求值（fixpoint 段内，round=1 跑源前缀） |
+| 2 | instantiate | semantic | 泛型收集→物化→拼体（fixpoint 段内每轮；**唯一置收敛信号层**） |
+| 3 | comptime | semantic | 全树 comptime if/foreach 剪枝展开 |
+| 4 | decorate | semantic | 装饰器求值应用 |
+| 5 | classext | semantic | class extends 成员迁移展开 |
+| 6 | classhook | semantic | class 四钩子 AST 合成 + 构造门禁 |
+| 7 | classflat | semantic | class 成员平铺 + 引用改写 |
+| 8 | solidify | semantic | 固化树深克隆 + mount 挂载（do_rebuild 规范用例：clone 新包→旧包销毁） |
+| 9 | typecheck | semantic | check-1 shadow 演算（单遍，拆文件不拆层） |
+| 10 | desugar | normalization | defer→func、foreach→for 脱糖 |
+| 11 | closure | normalization | 闭包退化 env+callee |
+| 12 | lift | normalization | 函数级局部提升 + mangling |
+| 13 | method | normalization | class 方法全局化 + member_call 退化 |
+| 14 | anon | normalization | 匿名具名化 + anon/dispose/copy/assign 函数合成 |
+| 15 | lifecycle | normalization | 构造源二分（lc_*）+ assign 改写 + dispose 调用退化 |
+| 16 | hoist | normalization | $tmp 临时提升 + unwind 展开 + 循环降维 |
+| 17 | flowcheck | verification | check-2 控制流/DFA/TDZ/遮蔽（单遍，拆文件不拆层） |
+| 18 | erase_out | verification | OUT 编译期标注擦除（检查期后/输出前） |
+| 19 | output | output | id 消解 + 纯克隆 → program_t |
+
+#### 2.5.3 拆层终态与组织纪律
+
+**变换单元拆层、检查单元拆文件**（check-1/check-2 单遍演算语义不可分——
+scope 活性依赖遍历序，多遍破坏 scope 生命周期假设）：
+
+- **semantic 组**：fixpoint 段装 install + instantiate（PA_MAX_ROUNDS 语义
+  保持，安装游标跨轮续跑升 ctx 显式字段 install_cursor）；收敛后六个线性层
+  按依赖序 comptime → decorate → classext → classhook → classflat →
+  solidify；typecheck 独立成层收尾。typecheck 组拆五文件：typecheck.c
+  （入口+骨架）+ typecheck_type.c（类型环境）+ typecheck_magic.c（magic
+  派发）+ typecheck_call.c（call/member/out 门/构造协议）+
+  typecheck_modvar.c（模块 var+泛型约束）。
+- **raii 组**：n5 单趟交织拆为三趟线性层，每层独立 scan，用 verify 边界换
+  可组合性：anon → lifecycle → hoist（趟序是**语义序而非任意序**——anon
+  的输出契约被 lifecycle 反向依赖（消费删除），hoist 的登记豁免规则依赖
+  lifecycle 的退化产物形态；verify 分别覆盖三出口契约）。共用服务下沉
+  raii_service.c（类型求值/render/mangle/登记与合成器，非层）。
+  flowcheck 组拆四文件：flowcheck.c + flowcheck_dfa.c + flowcheck_out.c
+  + flowcheck_walk.c。
+- **归档（REMOVED）**：`g_pipeline[8]` 静态表与 runner 循环删除（onion_t
+  安装期动态构造取代）；runner 侧 absorb 三分支特判删除（原位修改层的
+  分配归属内化为层责任——before 段新分配登记进本层 arena 随包传出）；
+  表位族 `pipeline_run_upto(last_pass_id)`/`pipeline_pass_count`/
+  `pipeline_pass_name` 自产品头删除（测试 golden seam 由
+  `pipeline_onion_run`（层名截断签名，sema_internal.h，不对外安装）
+  承载）。
+
+#### 2.5.4 闭包退化协议（closure 层目标形态）
 
 ```
 var f: $closure$f$N = .$closure$f$N{$callee = $callee$f$N}
@@ -238,56 +282,120 @@ func $callee$f$N($env: *$closure$f$N, 原形参...)
   `$env.$callee($env, args)`。
 - 形态统一：所有函数（含模块级零捕获）统一走 env+callee 协议，模块级 env
   恒只含 `$callee` 单字段。
-- synth_seq 每取号单元独立计数器（语义期一个、N1..N5 各一），单元内幂等；
-  跨单元冲突由名字语义域隔离兜底。
+- synth_seq 每取号单元独立计数器（语义期一个、归一期各层各一），单元内
+  幂等；跨单元冲突由名字语义域隔离兜底。
 - 嵌套资格：AST 指针包含判定，非名字前缀。
 - bail 语义码保留：-2 defer/非候选边界内引用；-3 经中间闭包跨层链；
   -4 按名引用容器——达成路径为 id 直查 + 结构化判定（敏感名字域扫描/
   per-site 表已删除）。
 
-#### 2.5.4 不动点内部 id 协议
+#### 2.5.5 管线上下文 pipe_ctx_t
+
+跨层持久状态收拢为管线级显式字段（单次运行一份，原 sema 隐式借用通道
+退化；sema_t 退化为诊断通道 + 类型表引擎借用）：
+
+```c
+struct pipe_ctx_t {
+    allocator_t *alloc;              /* 借用 engine ctx allocator */
+    sema_t      *sema;               /* 借用：diag 收集 + types 引擎 */
+    arena_t     *mount_arena;        /* 合成文本挂载（跨层至输出期消解） */
+    arena_t     *final_arena_slot;   /* 末层产物 arena 槽 */
+    vec_t       *type_results;       /* 类型结果表（轮入口清空） */
+    sema_fixpoint_t fixpoint;        /* 不动点表（类型/函数分立，值字段） */
+    bool         fixpoint_pending;   /* 收敛信号（仅 instantiate 置位） */
+    int          fixpoint_round;
+    size_t       install_cursor;     /* 语义期安装游标（跨轮续跑） */
+    synth_seq_t  seq;                /* 单点取号（按单元独立） */
+    dfa 三件组    dfa_entries/dfa_frames/dfa_marks;  /* flowcheck 帧表 */
+    size_t       pipeline_run_seq;   /* 轮次序号 */
+};
+```
+
+层只经 ctx 显式字段读写跨层状态；字段以现状实有借用通道为准逐项迁移，
+不新增发明。
+
+#### 2.5.6 onion.h API（组合 API，SPEC §5.18.3）
+
+```c
+/* 引擎生命周期 */
+onion_t *onion_create(allocator_t *);
+void     onion_destroy(onion_t *);
+
+/* 组合 API */
+void onion_install(onion_t *, const char *name, layer_fn fn);   /* 尾装 */
+void onion_wrap(onion_t *, const char *target, const char *name,
+                layer_hook_t before, layer_hook_t after);        /* 套皮，继承 verify */
+void onion_fixpoint_begin(onion_t *, const char *label,
+                          int max_rounds, converge_fn converge); /* 段开始 */
+void onion_fixpoint_end(onion_t *);                              /* 段结束 */
+
+/* 执行 */
+pkg_t    onion_run(onion_t *, pipe_ctx_t *, pkg_t in);
+pkg_t    onion_call_next(layer_next_t *, pkg_t);   /* 层内前进唯一原语 */
+pkg_t    onion_pkg_destroy(pipe_ctx_t *, pkg_t);   /* 包整体销毁 */
+pkg_t    onion_run_upto(onion_t *, pipe_ctx_t *, pkg_t, const char *layer_name);
+
+/* 层签名 */
+typedef pkg_t (*layer_fn)(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+typedef pkg_t (*layer_hook_t)(pipe_ctx_t *, pkg_t);   /* wrap 的 before/after */
+typedef bool  (*converge_fn)(pipe_ctx_t *);           /* fixpoint 收敛谓词 */
+```
+
+`onion_wrap` 合成层继承内层 verify 契约（引擎复制绑定时挂同层名契约）；
+fixpoint 段以 FIXPOINT_BEGIN/END 哨兵条目实现（运行时遇 begin 记录回跳点、
+遇 end 调收敛谓词，未收敛回跳重走段内层）。
+
+#### 2.5.7 洋葱执行与 unwind 流程
+
+一次运行：`sema_walk → onion_run(in_pkg)`，游标逐层下行（before 段递归
+下行、after 段逆序回栈），嵌套深度=安装层数，每层一帧，无额外堆分配；
+末层产物 arena 挂 final_arena_slot。
+
+失败 unwind：任一层返回 PKG_NULL 或 verify 违约——该层先销毁自己持有的
+pkg，立即返回 PKG_NULL；外层收到 PKG_NULL：销毁自己持有 pkg → 直传失败
+（跳过 next 与 after 变换体）→ 逐层出栈；首个失败层已报错的不级联补报；
+fixpoint 段内失败同样出段中止。下游段（检查期/输出期）不执行。
+
+#### 2.5.8 不动点内部 id 协议
 
 类型对象与函数对象是语义期演算的编译期不动点：语义期收尾（check-1 成功后）
 建立不动点表，树上引用固化为内部 id——原生/具名类型**原名即 id**，复合类型
 `$t$N`，函数 `$f$N`（函数表条目键 = 结构化路径键，`#b` 块帧隔离）。归一期
-提升类 pass 孤立移动对象（改表内展示名，树上 id 叶零改写）；输出期消解
+提升类层孤立移动对象（改表内展示名，树上 id 叶零改写）；输出期消解
 id → 最终展示名写回，verify 扫描 `$t$`/`$f$` 残留。挂载点：TYPE 槽 id 叶
 回填（含推断显式化）、CONSTRUCT 根、CALL callee/函数定义名、无后缀整数
 字面量按绑定类型补齐后缀。
 
-#### 2.5.5 sema API（签名不变，内部重接线）
+#### 2.5.9 sema API（签名不变，内部重接线）
 
 ```c
 sema_t *sema_create(engine_t *, allocator_t *out_allocator, ...);
-void sema_walk(sema_t *, node_t *program);   /* 消耗输入树；pipeline_run 四段 */
+void sema_walk(sema_t *, node_t *program);   /* 消耗输入树；onion_run */
 bool sema_has_error(const sema_t *);
-program_t *sema_emit(sema_t *);              /* pipeline_output：id 消解+纯克隆 */
+program_t *sema_emit(sema_t *);              /* 输出期：id 消解+纯克隆 */
 void sema_destroy(sema_t *);
 ```
 
-#### 2.5.6 内存与运行时序
+#### 2.5.10 内存与运行时序
 
 1. cmd 层创建 engine + sema（out_allocator 与 engine 无关）。
-2. `sema_walk(program)`：
-   - 语义期：工作树原地修改（剪枝/引用折叠/实例拼接），收敛后深克隆产
-     固化树、原树销毁；check-1 在深克隆后全树演算（类型结果按固化树
-     节点指针记录）。
-   - 归一期：per-pass arena 链交替——pass N 从 arena_{N-1} 读树、产树写
-     arena_N，完成后销毁 arena_{N-1}，**内存峰值恒定 2 棵树**；每 pass
-     出口 verify 形态契约校验。
-   - 检查期：check-2 结构检查；输出期：纯克隆 program_t。
+2. `sema_walk(program)`：pipeline.c 构造 pipe_ctx + onion 装配（安装序即
+   四段序），onion_run 按 pkg 协议逐层流转。
+   - **pkg 内存纪律**：原位修改层 before 段新分配登记进本层 arena（即
+     in_pkg.arena）随包传出；重建层（do_rebuild）clone 进新 arena →
+     产出 out_pkg → 销毁 in_pkg（旧树随旧 arena 同灭）。产物树**永不
+     逐节点销毁**（包整体销毁即树随 arena 同灭）。
 3. **mount_arena**：树上 loc 借用的合成文本（id 叶、后缀、折叠字面量、
-   实例名）挂 sema 持有的 mount_arena（跨 pass 存活至输出期消解），
-   不分配在 pass 自己的 arena。
-4. **final arena 槽**：管线最终树的 arena 挂 sema（生命周期延至 emit
-   消费或 destroy），防产树后悬空。
+   实例名）挂 ctx.mount_arena（跨层存活至输出期消解）。
+4. **final arena 槽**：末层（output）产物包的 arena 挂 ctx.final_arena_slot
+   （生命周期延至 emit 消费或 sema_destroy），防产树后悬空。
 5. 生命周期：`sema_destroy(child)` 已收口——module_info 悬空陷阱不再存在。
 
 ### 2.6 cmd
 
 CLI 子命令各一文件（build/run/test/format/install/version/perf）。
-test 子命令跑仓库内 gtest 套件（tests/，struct/class 架构分离收口基线
-3188 绿）+ conformance/ 自声明用例集。
+test 子命令跑仓库内 gtest 套件（tests/，洋葱管线 T3.3 收口基线
+3298 绿）+ conformance/ 自声明用例集。
 
 ## 3. 数据模型
 
@@ -297,9 +405,9 @@ test 子命令跑仓库内 gtest 套件（tests/，struct/class 架构分离收�
 graph LR
     SRC[源码 .cx] -->|lexer| TOK[token]
     TOK -->|parser| AST[node_t AST]
-    AST -->|语义期 check-1⇄exec-1| FIX[固化树 + 不动点表 id]
-    FIX -->|归一期 N1..N5 线性克隆| NRM[归一树]
-    NRM -->|检查期 check-2| CHK[检查通过树]
+    AST -->|语义期 typecheck⇄instantiate| FIX[固化树 + 不动点表 id]
+    FIX -->|归一期 desugar→closure→lift→method→anon→lifecycle→hoist 七层链| NRM[归一树]
+    NRM -->|检查期 flowcheck + erase_out| CHK[检查通过树]
     CHK -->|输出期 id 消解+纯克隆| PROG[program_t]
     PROG --> CV[virtual 下游 compiler/VM]
     AST -->|exec CTFE| VAL[value_t/scope]
@@ -313,12 +421,16 @@ graph LR
 |------|------|-----------|
 | node_t | AST 节点（60+ kind，children 兼作数组与 map） | parent/删除手工维护 |
 | type_t | 类型对象（kind + ownership + trivial 正交字段） | engine types vec 持有；trivial 三态，seal 时急切推导固化；CLUX_TYPE_OUT 包装 kind（1 子类型，位置决定通道；判等严格递归，clone/size/align 透传 wrapped——运行期值与 wrapped 同构） |
-| pc_bind 帧条目 | 检查期 DFA 绑定（phase_c）：assigned 置位标志 + field_tdz 字段级 TDZ 位图 + out_const 时序锁定位 | 函数帧内生命周期，退出帧即消失；`*out` 形参入帧 assigned=0（out_pending），履行/签名清除置位 |
+| pc_bind 帧条目 | 检查期 DFA 绑定（flowcheck 层）：assigned 置位标志 + field_tdz 字段级 TDZ 位图 + out_const 时序锁定位 | 函数帧内生命周期，退出帧即消失；`*out` 形参入帧 assigned=0（out_pending），履行/签名清除置位 |
 | value_t | 值（本体归 scope，栈上只放借用引用） | scope owned 向量管生命周期 |
 | scope_t | 作用域（vars 借用映射 + owned 向量） | pop_scope 批量释放 |
 | program_t | sema→compiler 交接物（decls + strings） | allocator 来自 out_allocator |
 | sema_fixpoint_t | 不动点表（id → 类型/函数对象 + 展示名；结构化路径键） | 挂 sema，随管线销毁，不逃逸 |
-| pass_ctx | 归一期 per-pass 上下文（树 + arena + synth_seq） | per-pass arena 链交替，峰值恒 2 树 |
+| pkg_t | 洋葱管线层间流转包 `{ast, arena}` | 按值传递即所有权转移；PKG_NULL 表失败；free(in) = 包整体销毁（产物树随 arena 同灭） |
+| layer_desc_t | 安装表条目 | kind ∈ {SIMPLE, WRAP 合成, FIXPOINT_BEGIN, FIXPOINT_END}；name 为 verify 分派键与诊断指名源 |
+| layer_next_t | wrap 合成层的下游调用柄 | `{layer, next_fn}` 对；call_next 驱动续接 |
+| onion_t | 洋葱引擎 | pkg 栈 + 游标 + install 表；层本体零状态（per-run 状态全在 pipe_ctx，入口清空） |
+| pipe_ctx | per-run 管线上下文（alloc/sema 借用 + mount_arena + final_arena_slot + type_results + fixpoint 字段 + dfa 三件组 + pipeline_run_seq） | 挂 sema；按节点指针为键的状态跨 run 须轮入口清空（§2.5.5） |
 
 ### 3.3 名字方案（mangling，§3）
 
@@ -353,7 +465,7 @@ graph LR
 - unwind 展开：return 展开到全链 unwind；break/continue 展开到循环体水位；
   do-while continue 前插 gate；foreach 元素逐轮析构。
 - $ret 引用待析构绑定形态。
-- 构造源形态二分（N5 匿名具名化通道）：匿名 `.{...}` 不铺平——临时物化 →
+- 构造源形态二分（anon/lifecycle 层通道）：匿名 `.{...}` 不铺平——临时物化 →
   `__init_copy__` 复制 → `__dispose__` 临时析构三连；显式类型化 `.T{...}`
   维持到位构造（仅 `__init__` 一次，无临时无 copy）。判据是语法形态
   （CONSTRUCT 节点有/无类型叶），平凡复合实现层自由但统一按形态分流。
@@ -372,12 +484,15 @@ argument→body；exports 为 run 阶段产出；跨模块类型引用走 IMPORT
 
 ### 4.5 测试基建
 
-- gtest（tests/，struct/class 架构分离收口基线 3188 用例），
+- gtest（tests/，洋葱管线 T3.3 收口基线 3298 用例），
   expect_sema_text 断言 unparse 产物文本。
-- golden 分层：归一期 per-pass golden（test_pass_n1..n5.cpp，EXPECT_STREC
-  精确断言防 unparse fallback 掩盖漏分派）+ 语义期整体 golden/语义事实断言
-  （test_phase_a.cpp）+ 检查期诊断 golden（test_phase_c.cpp）+ 输出期端到端
-  golden（test_pass_output.cpp）+ 管线骨架（test_pipeline.cpp）。
+- golden 分层（语义短名文件 = 层名）：归一期 per-layer golden
+  （test_desugar.cpp/test_closure.cpp/test_lift.cpp/test_method.cpp/
+  test_raii.cpp，EXPECT_STREC 精确断言防 unparse fallback 掩盖漏分派）+
+  语义期整体 golden/语义事实断言（test_semantic.cpp）+ 检查期诊断 golden
+  （test_flowcheck.cpp）+ 输出期端到端 golden（test_output.cpp）+
+  黑盒 e2e（test_sema_e2e*.cpp）+ 引擎三层（test_onion.cpp/
+  test_pipeline.cpp/test_sema.cpp）。
 - 幂等回归：同一计算单元重跑两次 unparse 一致（synth_seq 纪律守卫）。
 - WSL ASAN 纪律：`external_symbolizer_path=/usr/bin/addr2line`，
   PASSED 为最后一行即零泄漏；每次收尾必跑。
@@ -402,11 +517,11 @@ struct 兼职「记录」与「类」的双职责拆开：struct 纯化为数据
 | 3 | 四钩子 sema 期 AST 合成 | 无显式钩子则在固化树上合成 AST 节点（与用户定义同形态）；合成面仅 FIELD 成员；显式钩子一一覆盖 |
 | 4 | extends 语义期 AST 展开 | 父类成员拼接进子类声明头部；仅 class extends class；展开后树上无继承链信息 |
 | 5 | 位置构造改写 `__init__` 调用 | `.C{1,2}` 语义期改写 `C.__init__(dst, 1, 2)`；构造协议错误改写时诊断；具名字段构造语法层报错 |
-| 6 | 构造源形态二分（N5 收窄） | 匿名 `.{...}` 不铺平走临时三连；显式类型化 `.T{...}` 到位构造 |
+| 6 | 构造源形态二分（lifecycle 层收窄） | 匿名 `.{...}` 不铺平走临时三连；显式类型化 `.T{...}` 到位构造 |
 | 7 | 可见性命中后报 private | 仅诊断层——产物不过滤，固化树/program_t 保留全部成员，下游 VM 零感知 |
 | 8 | 硬切四批（加/迁/删/文） | 先加后删分批，每批全绿 + ASAN 零泄漏；双轨期仅批1-2 存在 |
-| 9 | class 方法全局化 | 退化为 struct+方法：mount 帧化（`C.m` 键 + `$f$N` id）、N2 CLASS_MEMBER 条目化豁免、N4 解壳搬运、phase_c 零特判 |
-| 10 | class 成员平铺 | 内部类型（STMT_TYPE）与属性（STMT_VAR）平铺到模块级（phase_a ②e，check-1 之前）；`C$T`/`C$x` 中缀合成名 + 树上引用改写 |
+| 9 | class 方法全局化 | 退化为 struct+方法：mount 帧化（`C.m` 键 + `$f$N` id）、closure 层 CLASS_MEMBER 条目化豁免、method 层解壳搬运、flowcheck 零特判 |
+| 10 | class 成员平铺 | 内部类型（STMT_TYPE）与属性（STMT_VAR）平铺到模块级（classflat 层，typecheck 之前）；`C$T`/`C$x` 中缀合成名 + 树上引用改写 |
 
 #### 4.6.2 class 声明语义期处理流程
 
@@ -425,10 +540,10 @@ flowchart TD
     H --> K[固化树产出]
     I --> K
     J --> K
-    K --> L[check1 可见性/构造协议/严格相等检查]
+    K --> L[typecheck 可见性/构造协议/严格相等检查]
 ```
 
-#### 4.6.3 构造源形态二分执行流程（N5）
+#### 4.6.3 构造源形态二分执行流程（lifecycle 层）
 
 ```mermaid
 flowchart TD
@@ -451,7 +566,7 @@ flowchart TD
 初始化状态升格为类型系统属性：`CLUX_TYPE_OUT` 包装 kind 编码 out 通道
 （三形态：`out T` 值类型 / `*out T`=PTR(OUT(T)) 整体通道 / `out *T`=OUT(PTR(T))
 义务通道），check-1 契约（must-init/写前禁读/签名清除/out const 时序门）由
-类型驱动；phase_c 按名前缀豁免表与层1 调用点特判已删除（批E-1），N5 合成
+类型驱动；检查期按名前缀豁免表与调用点特判已删除（批E-1），lifecycle 层合成
 产物直接类型化（仅构造系 `$copy$` 首参带 OUT；`$assign$`/`$dispose$` 保持
 `*T`；`$tmp$` 保持 T——TDZ 由 DFA assigned 承载）。规格全文见
 codespec/specs/spec.md §5.17 + §6.8。
@@ -463,9 +578,9 @@ codespec/specs/spec.md §5.17 + §6.8。
 | 1 | 包装 kind 编码 | `CLUX_TYPE_OUT` 枚举尾部追加（同 const/volatile 先例）；**位置决定通道**——out 外=指针义务/内=目标状态；统一传播语义 `OUT(X)`=「X 的内容须经出生通道」 |
 | 2 | 判等严格 + 兼容四向表 | type_equal 对 OUT 严格（OUT(T)≠T）；safe/assign 兼容运算实现降级门（`*out T`→`*T`）/重写门（`*T`→`*out T`）/单向吸收（`out *T`→`*out T`）/拒绝（反向与 `*T`→`out *T`）；递归点单向门防复合泄漏（const 协变同款事故预防） |
 | 3 | 帧内 DFA 状态机 | `*out` 形参未履行/已履行状态进检查期帧表（`assigned=0` 同构通道），不入类型编码（签名恒定）；all-paths 履行复用现有确定性赋值汇合框架（if/else 取交、循环体不传播、do-while 首轮直落）——`out_pending` 就是 `assigned=0` 的 out 语义翻版，汇合/循环规则零新设计 |
-| 4 | 签名清除落点 | 调用点实参为 TDZ 目标且形参含 OUT 时，调用后消费序列点直接清除 TDZ 登记（帧表置位/字段 TDZ 位图清除）；只看签名零函数体回溯；实参双轨（`x.&` 取址 / `#out(x)` 显式委托）同落点——擦除像相同（决策 6）故清除落点天然唯一；清除须同时落 check-1 与 phase_c 两层（各自独立上报） |
-| 5 | N5 产物类型化与特判删除分批 | 特判删除依赖类型化先行（切换批纪律）；验收闸门=「先加类型、跑绿、再删特判、再跑绿」；`$` 前缀 DFA 通用豁免保留（`$f$N`/`$closure$N` 协议名），仅删 out 语义承载部分 |
-| 6 | `#out` 内建 + 编译期标注擦除 | 双通道：`x.&`（语义纯度）与 `#out(x)`（显式委托，操作数不算 DFA 读消费、AST 标记即清除触发点零回溯推断）；**擦除同构**是双通道合法性根基——`out *T`/`*out T` 擦除后都是 `*T`，`#out(a)` 擦除后就是 `a.&`；擦除趟独立 pass（检查期后/输出前，管线第 8 pass），检查后产物零 OUT/零 #out 残留 |
+| 4 | 签名清除落点 | 调用点实参为 TDZ 目标且形参含 OUT 时，调用后消费序列点直接清除 TDZ 登记（帧表置位/字段 TDZ 位图清除）；只看签名零函数体回溯；实参双轨（`x.&` 取址 / `#out(x)` 显式委托）同落点——擦除像相同（决策 6）故清除落点天然唯一；清除须同时落 check-1 与 flowcheck 两层（各自独立上报） |
+| 5 | lifecycle 层产物类型化与特判删除分批 | 特判删除依赖类型化先行（切换批纪律）；验收闸门=「先加类型、跑绿、再删特判、再跑绿」；`$` 前缀 DFA 通用豁免保留（`$f$N`/`$closure$N` 协议名），仅删 out 语义承载部分 |
+| 6 | `#out` 内建 + 编译期标注擦除 | 双通道：`x.&`（语义纯度）与 `#out(x)`（显式委托，操作数不算 DFA 读消费、AST 标记即清除触发点零回溯推断）；**擦除同构**是双通道合法性根基——`out *T`/`*out T` 擦除后都是 `*T`，`#out(a)` 擦除后就是 `a.&`；擦除趟独立层（erase_out 层，检查期后/输出前），检查后产物零 OUT/零 #out 残留 |
 
 #### 4.7.2 *out 形参帧内生命周期
 
@@ -482,7 +597,7 @@ stateDiagram-v2
 
 落地批次序：批A 类型层 OUT kind+判等 → 批B lexer/parser out 关键字+两位置
 → 批C check-1 契约（帧状态机/四向表/#out/签名清除/out const 时序门）→
-批D 切换批（构造钩子 self 门禁硬切 `out *T` + N5 产物类型化 + 测试面同批
+批D 切换批（构造钩子 self 门禁硬切 `out *T` + lifecycle 层产物类型化 + 测试面同批
 改写）→ 批E 擦除趟 → 特判删除 → 文档收口。每批全量绿 + WSL ASAN 零泄漏；
 收口基线 3258 绿（批A-D 3252 + 擦除趟 6 新例；特判删除零新例零回归）。
 
