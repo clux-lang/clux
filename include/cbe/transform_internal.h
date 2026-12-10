@@ -1,0 +1,47 @@
+/* transform_internal.h：transform（program_t → C AST 验证）拆分文件的
+   TU 间共享契约（M2-1 后拆分，US202612100001 delta-design D2）。拆分自
+   原 transform.c 单 TU，static 函数跨文件共享升格为 external linkage，
+   声明集中于此；cbe_transform 编排入口的契约声明仍在 cbe_internal.h
+   （原名保持）。原 transform.c 头注释算法语义全述照旧生效：
+   C AST = CLUX AST 子集复用：仅做 kind 白名单校验，不产新树。顶层只认
+   STMT_FUNC，逐函数先经 naming 按声明序注册函数名（幂等，printer 前置
+   声明/调用点消解共用）再验证函数体；未覆盖 kind 显式报错"构造 X 尚不
+   支持 C 后端输出"（含构造名与源位置；禁止静默跳过/兜底原文输出——
+   unparse 前车之鉴）。 */
+#ifndef _H_CBE_TRANSFORM_INTERNAL_
+#define _H_CBE_TRANSFORM_INTERNAL_
+#include "cbe/cbe_internal.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- transform.c：源码区间文本工具（location offset 为源码指针） ---- */
+
+/* 叶子/符号节点的源码区间文本复制（NUL 结尾，调用方 allocator_free）。
+   location 无效（NULL/合成/越界）返回 NULL。 */
+char *loc_text_dup(cbe_ctx_t *ctx, node_t *node);
+
+/* symbol 区间文本首 '[' 尾 ']'（[]T 切片/[N]T 数组共用前缀形态，
+   "[]" 与 "[2]" 均命中；切片/数组由左子是否缺失区分——形态对照
+   先例 typecheck_type.c）。 */
+bool loc_text_is_brackets(node_t *node);
+
+/* 源码区间文本与给定字面量全等比较（node 须非 NULL）。 */
+bool loc_text_is(node_t *node, const char *text);
+
+/* ---- transform_type.c：类型表达式（M1 标量叶子 + *T；M2-1 增 []T） ---- */
+
+bool tr_type(cbe_ctx_t *ctx, node_t *type);
+
+/* ---- transform_expr.c：表达式（M1 白名单） ---- */
+
+bool tr_expr(cbe_ctx_t *ctx, node_t *node);
+
+/* ---- transform_stmt.c：语句（M1 白名单） ---- */
+
+bool tr_stmt(cbe_ctx_t *ctx, node_t *node);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,0 +1,69 @@
+/* printer_internal.h：printer（C AST → C11 文本）拆分文件的 TU 间共享
+   契约（M2-1 后拆分，US202612100001 delta-design D5/D8）。拆分自原
+   printer.c 单 TU，static 函数跨文件共享升格为 external linkage，声明
+   集中于此；cbe_printer 编排入口的契约声明仍在 cbe_internal.h（原名
+   保持）。原 printer.c 头注释算法语义全述照旧生效：
+   职责：标量类型映射（D4）、缩进布局、运算符优先级最小加括号、
+   非 export 函数 static 前置声明合成（产物侧结构，M1-1 定夺不进
+   parser）、.c/.h 落盘（<out>/src/<module>.c/.h）；printer 收口
+   运算符白名单（未收录运算符显式报错，禁止静默兜底原文输出）；
+   调用点/定义名经 cbe_naming_lookup 换模块前缀名；export→.h 原型
+   +外部链接、非 export→static 前置声明+static 定义。 */
+#ifndef _H_CBE_PRINTER_INTERNAL_
+#define _H_CBE_PRINTER_INTERNAL_
+#include "cbe/cbe_internal.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- 渲染共享状态（跨 .h 原型/.c 渲染两段共享，cbe_printer 栈置） ---- */
+
+typedef struct {
+  cbe_ctx_t *ctx;
+  string_t *out;
+  int depth;
+  string_t *typedefs; /* slice typedef 文本累积（.h 基础头后前插） */
+  vec_t *slice_names; /* 已注册 slice mangle 名（string_t*，去重） */
+} pr_t;
+
+/* ---- 优先级刻度（prec 越大结合越紧；表达式最小加括号共用） ---- */
+
+#define PR_PREC_ATOM 100     /* 字面量/标识符/调用/括号组 */
+#define PR_PREC_AS 95        /* binary-as 转型 */
+#define PR_PREC_UNARY 90     /* 一元前缀 */
+#define PR_PREC_ASSIGN 1     /* 赋值（右结合） */
+#define PR_PREC_POSTFIX (-2) /* 后缀形态：M1 无后缀运算符 */
+#define PR_PREC_UNKNOWN (-1) /* 未收录运算符/构造 */
+
+/* ---- printer.c：共享文本工具 + 落盘（所有拆分文件复用） ---- */
+
+bool pr_out_str(pr_t *pr, const char *text);
+void pr_out_indent(pr_t *pr);
+
+/* location 无效返回 false（叶子渲染依赖源码区间文本）。 */
+bool loc_valid(const location_t *loc);
+
+bool pr_loc_is(node_t *node, const char *text);
+bool pr_append_loc(pr_t *pr, node_t *node);
+bool pr_append_numeric(pr_t *pr, node_t *node);
+cbe_name_entry_t *pr_lookup_loc(cbe_ctx_t *ctx, node_t *node);
+bool pr_loc_is_brackets(node_t *node);
+
+/* ---- printer_type.c：类型渲染（D4 标量映射 + slice/指针） ---- */
+
+bool pr_type(pr_t *pr, node_t *type);
+bool pr_type_then_name(pr_t *pr, node_t *type, node_t *name);
+
+/* ---- printer_expr.c：表达式最小加括号渲染 ---- */
+
+bool pr_expr_min(pr_t *pr, node_t *node, int min);
+
+/* ---- printer_stmt.c：语句/函数签名渲染 ---- */
+
+bool pr_block(pr_t *pr, node_t *block);
+bool pr_signature(pr_t *pr, node_t *stmt, bool is_static);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
