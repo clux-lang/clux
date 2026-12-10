@@ -37,13 +37,13 @@ typedef struct {
   clux_sema_t *sema;
 } golden_env_t;
 
-static void golden_env_create(golden_env_t *env) {
+[[maybe_unused]] static void golden_env_create(golden_env_t *env) {
   env->a = create_allocator(malloc, free);
   env->ctx = create_clux_context(env->a);
   env->sema = sema_create(env->ctx, env->a);
 }
 
-static void golden_env_destroy(golden_env_t *env) {
+[[maybe_unused]] static void golden_env_destroy(golden_env_t *env) {
   sema_destroy(&env->sema);
   delete_clux_context(&env->ctx);
   delete_allocator(&env->a);

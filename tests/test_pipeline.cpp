@@ -5,8 +5,10 @@
    来源标记传播。T1.5 起 per-pass 编排协议（快速失败/arena 链交替/
    synth 域隔离）内化进洋葱薄壳层 pass_shell——原 run_seq 骨架用例
    随 seam 退役删除，行为由批0 e2e 黑盒语料 + ASAN 全量预跑验收。
-   golden 文本→文本断言见 sema_golden.h（golden_pass 用例在本文件
-   末段冒烟，per-pass 专属用例随 T2+ 各批落 test_pass_sN.cpp）。 */
+   golden 文本→文本断言见 sema_golden.h（原 golden 冒烟用例系
+   helper 链路冒烟，T3.3 #479 归因为过程验证使命完成删除——路径
+   由各层专属测试的真实调用点全量覆盖；归因清单见 SDD
+   t3.3-whitebox-golden-attribution.md）。 */
 #include "sema_golden.h"
 
 #include "core/location.h"
@@ -189,28 +191,4 @@ TEST(LocationSyntheticTest, MarkPropagatesByValueCopy) {
   delete_node(&ast);
   delete_parser(&p);
   delete_allocator(&a);
-}
-
-/* ---- golden 冒烟（golden_pass 全链路：parse 门禁 + 截断 +
-   产物树断言 + unparse 精确比对 + roundtrip 幂等） ---- */
-
-TEST(PipelineGoldenTest, PhaseAKeepShapeGoldenSmoke) {
-  golden_env_t env;
-  golden_env_create(&env);
-  /* T7 起取 closure 退化形态：模块级零捕获函数同退化（var + struct +
-     callee 三件套，$callee 首字段）；$ 合成名不可再解析，关
-     roundtrip。 */
-  golden_pass(&env,
-              "func main(): void { var x = 1; }\n",
-              "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
-              "struct $closure$1 {\n"
-              "  $callee: func (*$closure$1) -> void;\n"
-              "}\n"
-              "func $f$1($env: *$closure$1): void {\n"
-              "  var x: i32 = 1i32;\n"
-              "}\n",
-              "flowcheck",
-              /*roundtrip=*/false);
-  golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", "desugar");
-  golden_env_destroy(&env);
 }
