@@ -306,9 +306,15 @@
 
 ### T3.5 批3 收口（#480 收尾提交）
 
-- [ ] `git grep`（代码/测试/docs/全量 SPEC+DESIGN）旧名
+- [x] `git grep`（代码/测试/docs/全量 SPEC+DESIGN）旧名
   check1/phase_a/pass_n1..n5/phase_c **零残留**（delta-design §2.6 验收）
-- [ ] WSL ASAN + conformance + 黑盒较批2 零 diff 终验；SDD 收口
+  （2026-12-10 终验：五旧名全域零残留；pass_output/pass_erase_out 为
+  现行层入口函数名不在退役清单；spec.md §5.18.5 规则 12 禁令文本
+  两处豁免——历史归档注记语境；codespec/changes/ 历史 SDD 归档豁免）
+- [x] WSL ASAN + conformance + 黑盒较批2 零 diff 终验；SDD 收口
+  （2026-12-10：WSL ASAN 3298 绿 PASSED 末行零泄漏；conformance
+  断言内嵌全量 gtest（#423 口径）；黑盒判据四文件批2 收口 791724e
+  →HEAD 零改动）
 - **验收**：US202612090001 全收口（四批三指标全绿）
 - **依赖**：T3.4
 
