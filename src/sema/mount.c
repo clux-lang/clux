@@ -1,32 +1,32 @@
 /* 语义期收尾挂载器（US202611280001 T7a，delta-design 2.11）：
-   check-1 成功后对固化树一次性先序遍历——
+   typecheck 成功后对固化树一次性先序遍历——
    - STMT_VAR TYPE 槽缺失回填（§2.8 显式化）： VALUE 字面量形态
      （布尔=bool；带后缀数值以后缀定类型；无后缀整数默认 i32 且 VALUE
-     文本补 i32 后缀；构造值取构造点名）优先，兜底查 check-1 类型
+     文本补 i32 后缀；构造值取构造点名）优先，兜底查 typecheck 类型
      结果表（sema_get_node_type），具名类型原名即 id 顺带登记进
      不动点表；func 类型不强填（签名无名字形态可渲染，§2.8 边界）；
    - 函数定义名挂 $f$N：具名 + 有体 + 非合成名（$ 前缀/中缀属
      T4 实例名与内部合成名，跳过）；键为结构化路径键（帧前缀+名，
      块帧带单调序号消歧——同源码 → 同键 → 同 id）；无体前向声明壳
      未 seal 不挂载（引用点保持原名，与输出期展示名天然一致）；
-   - 值位置函数名引用固化（T12 修①，镜像 phase_c 值/类型双通道分
+   - 值位置函数名引用固化（T12 修①，镜像 flowcheck 值/类型双通道分
      派）：CALL callee 及全部值位置裸名叶按作用域栈解析命中函数绑定
      → 换 id 叶；命中变量/形参/捕获遮蔽绑定/未命中/synthetic 名 →
      不动（未命中的合法场景 = 前向声明引用，原名与输出期展示名一
      致）；类型位置零改写（5.12 规则 1 同层同名不同种类合法）；成
      员访问 "."/"::" 右侧为成员名不改写；switch patterns/泛型参数
-     /未收编装饰器保守不动（漏改由 phase_c 显式报错暴露，误改静默
-     破坏 N2/N3 前置，宁漏勿误）；
-   - struct 帧（T9，N4 调用点固化路线 A）：STMT_STRUCT push 帧
+     /未收编装饰器保守不动（漏改由 flowcheck 显式报错暴露，误改静默
+     破坏 closure/lift 前置，宁漏勿误）；
+   - struct 帧（T9，method 调用点固化路线 A）：STMT_STRUCT push 帧
      prefix=struct 名 → 方法键带类型限定 "S.m"（跨类型同名方法不
-     撞 id）；成员调用 s.m(args) 在此固化——check-1 类型表对原树
-     有效（克隆链断绝后 N4 内无法判定，故前移），receiver 类型
-     unwrap（指针取 base）为 STRUCT 且名字在 method 名单（check-1
+     撞 id）；成员调用 s.m(args) 在此固化——typecheck 类型表对原树
+     有效（克隆链断绝后 method 内无法判定，故前移），receiver 类型
+     unwrap（指针取 base）为 STRUCT 且名字在 method 名单（typecheck
      已 install 三表）时改写为普通调用：callee 换方法 id 叶（同
      "S.m" 键幂等取号）、receiver 前置首参（值接收者包 .& 后缀
      binary，指针原样——exec_member_call 同判据）；func 值字段
      调用/非 struct 接收者/"::" 命名空间形态不走本糖，保持原样。
-   id 叶形态沿 pa_ident_leaf：文本进 sema mount_arena（树上 loc
+   id 叶形态沿 sema_ident_leaf：文本进 sema mount_arena（树上 loc
    offset 指向该文本，pass arena 在链交替中被销毁，须跨 pass 存活
    至输出期）、synthetic loc、unparse 按区间原文输出、check '$'
    豁免。被换下的旧叶成孤儿，内存归本 pass arena（门面 free no-op），
@@ -108,7 +108,7 @@ typedef struct {
 } mnt_env_t;
 
 /* 名字形态：无孩子 SYMBOL / LITERAL_IDENTIFIER 叶（与
-   phase_a_is_name_form 同判据）。 */
+   sema_is_name_form 同判据）。 */
 static int mnt_is_name_form(node_t *node) {
   return node && vec_get_size(node_get_children(node)) == 0 &&
          (node_get_kind(node) == CLUX_NODE_SYMBOL ||
@@ -262,7 +262,8 @@ static node_t *mnt_value_leaf(mnt_env_t *m, node_t *leaf) {
   if (!id) {
     return NULL;
   }
-  node_t *rep = pa_ident_leaf(m->ctx, m->channel, id, node_get_location(leaf));
+  node_t *rep =
+      sema_ident_leaf(m->ctx, m->channel, id, node_get_location(leaf));
   if (!rep) {
     m->failed = 1;
   }
@@ -294,7 +295,7 @@ static void mnt_params(mnt_env_t *m, node_t *params) {
   }
 }
 
-/* 捕获表类型槽（FUNC_PARAMS 容错形态与 phase_c 同构展开）。 */
+/* 捕获表类型槽（FUNC_PARAMS 容错形态与 flowcheck 同构展开）。 */
 static void mnt_capture_types(mnt_env_t *m, node_t *captures) {
   if (!captures) {
     return;
@@ -355,7 +356,7 @@ static void mnt_type(mnt_env_t *m, node_t *node) {
   }
 }
 
-/* 值位置表达式遍历（mnt_visit 的表达式半边，镜像 phase_c pc_walk_value
+/* 值位置表达式遍历（mnt_visit 的表达式半边，镜像 flowcheck flowcheck_walk_value
    分派）：名字叶按作用域栈解析命中函数绑定换 id 叶；容器改子槽返回
    NULL、名字叶返回替换叶。"."/"::" 右侧为成员名（字段/成员访问）非
    引用点不改写；CALL 入口先过 mnt_fix_member_call（嵌套调用同规）。 */
@@ -503,8 +504,8 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
 }
 
 /* 捕获名/形参名登记为当前帧遮蔽绑定——同名函数被内层捕获/形参遮蔽
-   时引用不改写（N2 条目/捕获文本匹配正确性的前置）。仅用户源码名
-   （$ 合成名跳过）。容器容错形态与 pc_register_captures 同构。 */
+   时引用不改写（closure 条目/捕获文本匹配正确性的前置）。仅用户源码名
+   （$ 合成名跳过）。容器容错形态与 flowcheck_register_captures 同构。 */
 static int mnt_register_capture_names(mnt_env_t *m, node_t *captures) {
   if (!captures) {
     return 0;
@@ -584,12 +585,12 @@ static int mnt_register_shadow(mnt_env_t *m, node_t *captures, node_t *params) {
   return 0;
 }
 
-/* 语句分槽遍历（mnt_visit 的语句半边，镜像 phase_c pc_walk_stmt 分派
+/* 语句分槽遍历（mnt_visit 的语句半边，镜像 flowcheck flowcheck_walk_stmt 分派
    表——不携带 DFA）：条件/表达式走值位置，类型标注走类型位置，嵌套
    语句递归 mnt_visit（块/func/var 帧语义保留）。switch patterns 是
    模式形态（enum variant 引用非值引用）不改写；声明形态（struct/
    enum/union/interface/extern 等保守 child 遍历不改写——漏改由
-   phase_c 显式报错暴露，误改静默破坏 N2/N3，宁漏勿误）。 */
+   flowcheck 显式报错暴露，误改静默破坏 closure/lift，宁漏勿误）。 */
 static int mnt_stmt(mnt_env_t *m, node_t *node) {
   if (!node) {
     return 0;
@@ -685,7 +686,7 @@ static int mnt_stmt(mnt_env_t *m, node_t *node) {
     return rc;
   }
   case CLUX_NODE_STMT_DEFER: {
-    /* 捕获名遮蔽 + 帧：体内捕获名引用不误命中外层函数绑定（N1/N2
+    /* 捕获名遮蔽 + 帧：体内捕获名引用不误命中外层函数绑定（desugar/closure
        捕获文本匹配前置）。 */
     if (mnt_push_frame(m, mnt_top_frame(m) ? mnt_top_frame(m)->prefix : "") !=
         0) {
@@ -707,7 +708,7 @@ static int mnt_stmt(mnt_env_t *m, node_t *node) {
   return m->failed ? -1 : 0;
 }
 
-/* SYMBOL 叶（pa_ident_leaf 同款通道协议，kind 换 SYMBOL）：文本进
+/* SYMBOL 叶（sema_ident_leaf 同款通道协议，kind 换 SYMBOL）：文本进
    sema mount_arena（树上 loc 借用跨 pass 存活）+ synthetic loc。
    返回 NULL = 分配失败。 */
 static node_t *
@@ -733,10 +734,10 @@ mnt_symbol_leaf(mnt_env_t *m, const char *text, const location_t *ref) {
   return node;
 }
 
-/* 成员方法调用固化（T9 路线 A，N4 前移）：callee 为 "." binary（左
-   receiver、右方法名叶）且 receiver 类型（check-1 结果表，本 pass
-   输入 = phase_a 原树指针有效）unwrap 后为 struct、方法名在 method
-   名单（check-1 已 install 三表）→ 改写为普通调用：callee 换方法
+/* 成员方法调用固化（T9 路线 A，method 前移）：callee 为 "." binary（左
+   receiver、右方法名叶）且 receiver 类型（typecheck 结果表，本 pass
+   输入 = 语义期 原树指针有效）unwrap 后为 struct、方法名在 method
+   名单（typecheck 已 install 三表）→ 改写为普通调用：callee 换方法
    id 叶（键 "S.m" 与方法本体挂载键同源，sema_fixpoint_func_id 幂等
    ——先遇调用点后遇本体同号）、receiver 前置首参。self 形态判据与
    exec_member_call 对齐：值接收者包 .&（后缀 binary 无右叶），指针
@@ -786,10 +787,11 @@ static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
   }
   /* 方法名单门禁（#420 三表删除后 CLASS-only，镜像 exec_magic_is_host）：
      class 退化为 struct+方法（2026-12-07 裁决），方法键带类名限定
-     （"C.m"），固化后调用点直接命中 N4 全局化的模块级真值。struct 是
+     （"C.m"），固化后调用点直接命中 method 全局化的模块级真值。struct 是
      纯数据记录，无方法表，走通用路径。 */
   clux_type_kind_t host_kind = type ? clux_type_get_kind(type) : CLUX_TYPE_VOID;
-  int is_method = host_kind == CLUX_TYPE_CLASS && clux_class_is_method(type, mname);
+  int is_method =
+      host_kind == CLUX_TYPE_CLASS && clux_class_is_method(type, mname);
   if (!type || !is_method) {
     allocator_free(m->scratch, (void **)&mname);
     return; /* func 值字段调用/非方法名/非宿主接收者：通用路径 */
@@ -808,7 +810,7 @@ static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
     return;
   }
   node_t *leaf =
-      pa_ident_leaf(m->ctx, m->channel, id, node_get_location(method_ref));
+      sema_ident_leaf(m->ctx, m->channel, id, node_get_location(method_ref));
   node_t *self_arg = receiver;
   if (leaf && !by_ptr) {
     /* 值接收者取址：后缀形态复用 binary（无右叶），符号 ".&"。 */
@@ -837,7 +839,7 @@ static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
   vec_insert(node_get_children(node), CLUX_EXPR_CALL_FIRST_ARG, self_arg);
 }
 
-/* 尾部剥数值类型后缀（T12 切换批自 render.c 迁入——check1/N5 字面量
+/* 尾部剥数值类型后缀（T12 切换批自 render.c 迁入——typecheck/raii 字面量
    类型判别与 mount 回填共用；与 parser/literal.c 同一白名单，exec 侧
    是 static 不可复用）。返回后缀静态串或 NULL，*num_len 写数字部分
    长度。 */
@@ -939,7 +941,7 @@ static void mnt_var_fixup(mnt_env_t *m, node_t *stmt, node_t *value) {
     }
   }
   if (type_name && !m->failed) {
-    node_t *leaf = pa_ident_leaf(m->ctx, m->channel, type_name, loc);
+    node_t *leaf = sema_ident_leaf(m->ctx, m->channel, type_name, loc);
     if (!leaf) {
       m->failed = 1;
     } else {
@@ -979,7 +981,7 @@ static int mnt_visit_var(mnt_env_t *m, node_t *node) {
   /* 分槽：TYPE 类型位置零改写；VALUE 值位置固化函数名引用。 */
   mnt_type(m, type_child);
   mnt_value_slot(m, node, CLUX_STMT_VAR_VALUE);
-  /* 装饰器子（slot≥6，phase_a 已材质化常态无残留）：保留原 child
+  /* 装饰器子（slot≥6，语义期 已材质化常态无残留）：保留原 child
      遍历行为（装饰器 CALL callee 改写与切换前一致）。 */
   for (size_t idx = (size_t)CLUX_STMT_VAR_FIRST_DECORATOR;
        idx < vec_get_size(children);
@@ -1017,7 +1019,8 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
   if (!id) {
     return -1;
   }
-  node_t *leaf = pa_ident_leaf(m->ctx, m->channel, id, node_get_location(name));
+  node_t *leaf =
+      sema_ident_leaf(m->ctx, m->channel, id, node_get_location(name));
   if (!leaf) {
     return -1;
   }
@@ -1038,7 +1041,7 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
     return -1;
   }
   /* 捕获名/形参名登记为体帧遮蔽绑定——同名函数被内层形参/捕获遮蔽时
-     引用不改写（N2 条目/捕获文本匹配正确性的前置）。仅用户源码名。 */
+     引用不改写（closure 条目/捕获文本匹配正确性的前置）。仅用户源码名。 */
   node_t *captures = func_decl_node_get_captures(decl);
   node_t *params = func_decl_node_get_params(decl);
   if (mnt_register_shadow(m, captures, params) != 0) {
@@ -1056,7 +1059,7 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
     return -1;
   }
   /* STMT_FUNC 装饰器子（slot≥1，本批未收编）：保留原 child 遍历
-     行为（与切换前的 callee 改写一致，收编后随 phase_a 出口消解）。 */
+     行为（与切换前的 callee 改写一致，收编后随 语义期 出口消解）。 */
   vec_t *children = node_get_children(node);
   for (size_t idx = 1; idx < vec_get_size(children); idx++) {
     if (mnt_visit(m, node_get_child(node, idx)) != 0) {
@@ -1112,7 +1115,7 @@ static int mnt_visit(mnt_env_t *m, node_t *node) {
     /* class 帧（批 3，#409 黑盒解除）：class 退化为 struct+方法
        （2026-12-07 裁决）——prefix=类名 → 方法键 "C.m" 带类型限定（id
        + 命名空间容器名），跨类同名方法天然不撞；方法体帧随之嵌套
-       "C.m.<inner>"。与 struct 帧同构，N4 之后搬运到模块级时 $f$N
+       "C.m.<inner>"。与 struct 帧同构，method 之后搬运到模块级时 $f$N
        id 叶已固化，display 定夺按键末段产 "C$m"。 */
     node_t *decl = stmt_class_node_get_class_decl(node);
     node_t *name = decl ? class_decl_node_get_name(decl) : NULL;
@@ -1156,7 +1159,7 @@ static int mnt_visit(mnt_env_t *m, node_t *node) {
   }
 }
 
-int phase_a_mount_ids(pipe_ctx_t *ctx, node_t *tree) {
+int mount_ids(pipe_ctx_t *ctx, node_t *tree) {
   if (!ctx || !tree) {
     return -1;
   }
@@ -1182,7 +1185,7 @@ int phase_a_mount_ids(pipe_ctx_t *ctx, node_t *tree) {
   }
   /* 模块级函数预登记（5.14 规则 6 全序可见）：函数定义不问源码序对
      全模块可见，源码序注册会让先 walk 的函数体漏解析后置定义的调用点
-     （callee 保持用户文本，与 phase_c 按 id 登记的模块帧相位错位）。
+     （callee 保持用户文本，与 flowcheck 按 id 登记的模块帧相位错位）。
      先按源码序把全部有体 + plain name 的模块级函数以同名键取号并登记
      进模块帧，再进树 walk：id 取号顺序与逐定义 walk 一致（同键恒同
      id，mnt_visit_func 的重复注册幂等）；无体前向声明壳不预登记（与

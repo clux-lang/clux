@@ -105,9 +105,9 @@ char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
   if (written <= 0 || (size_t)written >= sizeof(buf)) {
     return NULL;
   }
-  /* 合成名文本被树上 loc 跨 pass 借用（N1 产物叶等），pass arena 在
+  /* 合成名文本被树上 loc 跨 pass 借用（desugar 产物叶等），pass arena 在
      链交替中被销毁 → 须投 mount_arena 跨 pass 存活至输出期消解
-     （pa_ident_leaf 同款通道协议；ctx->sema 缺席时兜底本 pass arena）。 */
+     （sema_ident_leaf 同款通道协议；ctx->sema 缺席时兜底本 pass arena）。 */
   pass_arena_t *text_arena = (ctx->sema && ctx->sema->mount_arena)
                                  ? ctx->sema->mount_arena
                                  : ctx->arena;
@@ -120,18 +120,18 @@ char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
 }
 
 /* ---- pass 表（四段模型固定执行序，delta-design 2.1：语义期 →
-   归一期 N1..N5 → 检查期 → 标注擦除；输出期产物形态不同，走
+   归一期 desugar..hoist → 检查期 → 标注擦除；输出期产物形态不同，走
    pipeline_output 独立入口不占表位。T2.2（US202612090001 delta-design
    §2.7.1 层表）起表位 14 条目：1..5 comptime/decorate/classext/
-   classhook/classflat（语义期五原位层——旧残段 phase_a 拆层）、
+   classhook/classflat（语义期五原位层——旧残段 语义期 拆层）、
    6 solidify（语义期收尾重建层，产物止步 ⑥ 固化树，T1.4 出列注记
-   见 solidify.c）、7 typecheck（check-1 演算 + T7a 挂载，
-   pass_typecheck）、8..11 N1..N4、12 raii_anon、13 raii_lifecycle、
-   14 raii_hoist（T2.3-c 拆层：旧单趟 N5 anon_raii 三趟线性化）、
-   15 phase_c、16 erase_out——check-1
-   从 phase_a 内部直调出列为独立层（T5 编排遗留形态解除），执行序
+   见 solidify.c）、7 typecheck（typecheck 演算 + T7a 挂载，
+   pass_typecheck）、8..11 desugar..method、12 raii_anon、13 raii_lifecycle、
+   14 raii_hoist（T2.3-c 拆层：旧单趟 raii anon_raii 三趟线性化）、
+   15 flowcheck、16 erase_out——typecheck
+   从 语义期 内部直调出列为独立层（T5 编排遗留形态解除），执行序
    与旧直调逐字同序（批3 命名迁移）。表位 16 擦除趟
-   （US202612080001 E-0）：out 修饰与 #out 仅 check-1/phase_c
+   （US202612080001 E-0）：out 修饰与 #out 仅 typecheck/flowcheck
    检查期存活，DFA 结束后整树擦除——检查后产物零 OUT/零 #out 残留
    （运行期零变化的编译期延伸）。golden 截断位 1..16 经 onion_run_upto
    点名截断落地（T1.6：层表恒全量安装，表位→层名映射后运行期截断，
@@ -158,15 +158,14 @@ static pkg_t shell_classhook(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_classflat(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_solidify(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_typecheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t shell_n3_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t shell_n4_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t shell_raii_anon(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t
-shell_raii_lifecycle(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t shell_raii_hoist(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_anon(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_lifecycle(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_hoist(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_flowcheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 
 static const pass_slot_t g_pipeline[] = {
@@ -177,18 +176,14 @@ static const pass_slot_t g_pipeline[] = {
     {5, "classflat", PASS_IN_PLACE, pass_classflat, shell_classflat},
     {6, "solidify", PASS_REBUILD, pass_solidify, shell_solidify},
     {7, "typecheck", PASS_IN_PLACE, pass_typecheck, shell_typecheck},
-    {8, "N1 desugar", PASS_REBUILD, pass_n1_desugar, shell_n1_desugar},
-    {9, "N2 closure", PASS_REBUILD, pass_n2_closure, shell_n2_closure},
-    {10, "N3 lift", PASS_IN_PLACE, pass_n3_lift, shell_n3_lift},
-    {11, "N4 method", PASS_IN_PLACE, pass_n4_method, shell_n4_method},
-    {12, "raii anon", PASS_IN_PLACE, pass_raii_anon, shell_raii_anon},
-    {13,
-     "raii lifecycle",
-     PASS_REBUILD,
-     pass_raii_lifecycle,
-     shell_raii_lifecycle},
-    {14, "raii hoist", PASS_REBUILD, pass_raii_hoist, shell_raii_hoist},
-    {15, "phase_c", PASS_IN_PLACE, pass_phase_c, shell_phase_c},
+    {8, "desugar", PASS_REBUILD, pass_desugar, shell_desugar},
+    {9, "closure", PASS_REBUILD, pass_closure, shell_closure},
+    {10, "lift", PASS_IN_PLACE, pass_lift, shell_lift},
+    {11, "method", PASS_IN_PLACE, pass_method, shell_method},
+    {12, "anon", PASS_IN_PLACE, pass_anon, shell_anon},
+    {13, "lifecycle", PASS_REBUILD, pass_lifecycle, shell_lifecycle},
+    {14, "hoist", PASS_REBUILD, pass_hoist, shell_hoist},
+    {15, "flowcheck", PASS_IN_PLACE, pass_flowcheck, shell_flowcheck},
     {16, "erase_out", PASS_REBUILD, pass_erase_out, shell_erase_out},
 };
 
@@ -220,11 +215,11 @@ const char *pipeline_pass_name(int pass_id) {
    每层按表声明形态二分：
    - PASS_REBUILD：建 work arena（serial 单调）→ ctx->arena=work →
      pass 产新树 → 毁输入包携 {out,work}；pass 亦可 identity 返回
-     （N2 无条目等"无面"形态），此时本层全部分配（含门面等技术块）
+     （closure 无条目等"无面"形态），此时本层全部分配（含门面等技术块）
      必须可废弃——毁 work 直传输入包，树上不得有本层分配残留
      （旧 absorb 保守搬运特判就此根除，违约由 ASAN 黑盒抓取）。
    - PASS_IN_PLACE：不建 work——ctx->arena 直接复用输入包 arena，
-     本层新分配（N3/N4 提升项、mount 挂载改写等）天然落存活载体
+     本层新分配（lift/method 提升项、mount 挂载改写等）天然落存活载体
      随包传出；产物必须即输入树（原位层无旧包分离销毁通道，重建
      需求由表形态声明承接）。入口包无 arena 仅链首前可发生（表位 1
      恒 REBUILD 产新树），防御拒绝。
@@ -287,7 +282,7 @@ static pkg_t pass_shell(pipe_ctx_t *ctx,
   }
   /* 契约先行校验（Option 2，严格旧 runner 时序：pass 产物即时检查，
      先于销毁）：旧 pass_verify 契约是"本 pass 出口残留物清除"谓词，
-     非下游产物上的单调不变量（N5 合成节点可带 comptime 槽残影，
+     非下游产物上的单调不变量（raii 合成节点可带 comptime 槽残影，
      verify(1) 在下游产物上假阳性实测）。违约即失败，诊断文本与旧
      runner 逐字同源。 */
   int verdict = pass_verify(slot->id, out);
@@ -360,36 +355,35 @@ static pkg_t shell_typecheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[6]);
 }
 
-static pkg_t shell_n1_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_desugar(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[7]);
 }
 
-static pkg_t shell_n2_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_closure(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[8]);
 }
 
-static pkg_t shell_n3_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_lift(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[9]);
 }
 
-static pkg_t shell_n4_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_method(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[10]);
 }
 
-static pkg_t shell_raii_anon(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_anon(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[11]);
 }
 
-static pkg_t
-shell_raii_lifecycle(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_lifecycle(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[12]);
 }
 
-static pkg_t shell_raii_hoist(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_hoist(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[13]);
 }
 
-static pkg_t shell_phase_c(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+static pkg_t shell_flowcheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[14]);
 }
 
@@ -416,7 +410,7 @@ pass_layer_boundary_noop(pipe_ctx_t *ctx, const char *layer_name, pkg_t out) {
    - 入口 pkg {program, 承载 arena}：输入 parser 树不属任何 pass
      arena，承载 arena 仅为满足表位 1..5 语义期原位层的 IN_PLACE
      非空 arena 检查（块表恒空，详见下方 T2.2 注记）；输入树无论
-     成败由 solidify 层消耗（同旧 runner 首轮 phase_a 契约）；
+     成败由 solidify 层消耗（同旧 runner 首轮 语义期 契约）；
    - 失败不触 sema->final_arena（旧值保留，同旧 runner）；
    - 成功：末 arena 挂 final_arena 槽（重复 run 先释放旧槽防泄漏）。 */
 static node_t *
@@ -458,14 +452,14 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
          ——install（源前缀安装 + comptime var 求值）与 instantiate
          （泛型收集→物化→拼体）两层装进 "generic" 段，收敛谓词读
          ctx->fixpoint_pending。轮上限诊断点位在 install 层头部（与旧
-         while 循环顶部同点位同文案），引擎上限传 PA_MAX_ROUNDS + 1
+         while 循环顶部同点位同文案），引擎上限传 FIXPOINT_MAX_ROUNDS + 1
          使末轮可达——第 65 轮由 install 自报诊断后失败即返，引擎上限
          仅不可达 backstop。段内层为 before 型变换（尾 onion_call_next
          续链），verify 挂恒真占位（失败协议内化层内，同 Option 2
          裁决）；golden 截断名自 T2.2 起为层名 "comptime"（段层先于
          表位 1 安装，run_upto 计数天然包含段层）。 */
       onion_fixpoint_begin(
-          onion, "generic", PA_MAX_ROUNDS + 1, pass_generic_converged);
+          onion, "generic", FIXPOINT_MAX_ROUNDS + 1, pass_generic_converged);
       onion_install(onion, "install", pass_install_layer);
       onion_layer_set_verify(onion, "install", pass_layer_boundary_noop);
       onion_install(onion, "instantiate", pass_instantiate_layer);
@@ -513,7 +507,7 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
   if (pkg_is_null(out)) {
     /* T2.1：fixpoint 段跨轮状态（genv/comptime 名表/exec-1）失败单点
        回收——残段与段内层的成功/失败路径已自行摘空，abort 幂等。 */
-    pass_phase_a_abort(&ctx);
+    pass_semantic_abort(&ctx);
     return NULL;
   }
   if (sema->final_arena) {

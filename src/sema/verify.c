@@ -18,7 +18,7 @@
 #include "parser/node_call.h"
 #include "parser/node_binary.h"
 
-/* 通用根形态：pass 边界树非空且根保持 PROGRAM（phase_a/N1..N5/检查期
+/* 通用根形态：pass 边界树非空且根保持 PROGRAM（语义期/desugar..hoist/检查期
    全体 pass 的公共契约；输出期行作用于 pipeline_output 前的 final
    树）。 */
 static int verify_root_form(node_t *tree) {
@@ -31,7 +31,7 @@ static int verify_root_form(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* 语义期出口细则（T2+T3）：全树无 comptime 构造残留——phase_a 已把
+/* 语义期出口细则（T2+T3）：全树无 comptime 构造残留——语义期 已把
    comptime var 语句定义摘除、引用点折叠为字面量（T2），comptime if
    剪枝、comptime foreach 展开、var 装饰器消费（T3）。边界上任意
    STMT_VAR 的 COMPTIME 槽非 NULL / COMPTIME_IF / COMPTIME_FOREACH
@@ -181,7 +181,7 @@ static int scan_unmaterialized(node_t *node,
 /* 泛型残留出口细则（T4）：收集顶层残留泛型定义名 loc（被消费定义已
    摘除，残留即无名字形态使用点的模板），全树扫描未物化使用点。
    def_locs 上限 64——超限直接放行（防数组漏写，物化实例数另有
-   PA_MAX_INSTANCES 上限兜底）。 */
+   GENERIC_MAX_INSTANCES 上限兜底）。 */
 static int scan_generic_residue(node_t *tree) {
   const location_t *def_locs[64];
   size_t def_count = 0;
@@ -213,7 +213,7 @@ static int scan_generic_residue(node_t *tree) {
   return 0;
 }
 
-/* N1 出口细则（T6）：全树无 DEFER/FOREACH 语法节点残留——defer 已
+/* desugar 出口细则（T6）：全树无 DEFER/FOREACH 语法节点残留——defer 已
    改写为普通 func + 退出点调用，foreach 已改写为索引 for。 */
 static int scan_defer_foreach_residue(node_t *node) {
   if (!node) {
@@ -232,7 +232,7 @@ static int scan_defer_foreach_residue(node_t *node) {
   return 0;
 }
 
-static int verify_n1_exit(node_t *tree) {
+static int verify_desugar_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
@@ -243,7 +243,7 @@ static int verify_n1_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* N2 出口细则（T7，delta-spec 5.15）：全树任意 STMT_FUNC 的
+/* closure 出口细则（T7，delta-spec 5.15）：全树任意 STMT_FUNC 的
    FUNC_DECL 不再携带捕获表——闭包已退化为 env+callee 平面形态
    （$closure 协议吸收为 id 体系，capture_count>0 即违约）。 */
 static int scan_capture_residue(node_t *node) {
@@ -266,7 +266,7 @@ static int scan_capture_residue(node_t *node) {
   return 0;
 }
 
-static int verify_n2_exit(node_t *tree) {
+static int verify_closure_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
@@ -280,7 +280,7 @@ static int verify_n2_exit(node_t *tree) {
 /* 显式化出口细则（T7a，delta-spec 5.15）：STMT_VAR 的 VALUE 为
    布尔/数值字面量 ⇒ TYPE 槽非空（挂载器已回填；字面量后缀补齐只在
    推断路径发生——显式类型 + 无后缀数值是合法输入，后缀完整性不是
-   phase_a 不变量，不检查）。 */
+   语义期 不变量，不检查）。 */
 static int scan_var_unexplicit(node_t *node) {
   if (!node) {
     return 0;
@@ -308,11 +308,11 @@ static int scan_var_unexplicit(node_t *node) {
   return 0;
 }
 
-/* N3 出口细则（T8，delta-spec 6.7/5.12）：模块作用域外无局部类型/
+/* lift 出口细则（T8，delta-spec 6.7/5.12）：模块作用域外无局部类型/
    函数声明——函数体内（含模块级 struct 方法体，in_func=1）出现
    STMT_FUNC 或类型声明（struct/union/enum/bitfield/interface/type）
    即违约（提升项已孤立移动至模块级，方法本体随 struct 留原地；扫描
-   判定与 N3 收集器对偶：STMT_FUNC 切换体内域）。局部 var 不在列。 */
+   判定与 lift 收集器对偶：STMT_FUNC 切换体内域）。局部 var 不在列。 */
 static int scan_local_decl(node_t *node, int in_func) {
   if (!node) {
     return 0;
@@ -335,7 +335,7 @@ static int scan_local_decl(node_t *node, int in_func) {
   return 0;
 }
 
-static int verify_n3_exit(node_t *tree) {
+static int verify_lift_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
@@ -346,11 +346,11 @@ static int verify_n3_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* N4 出口细则（T9，delta-spec 6.7）：全树任意 STRUCT_MEMBERS 直接
+/* method 出口细则（T9，delta-spec 6.7）：全树任意 STRUCT_MEMBERS 直接
    子级无 STMT_FUNC——struct 方法已全部搬运至模块级（调用点解析在
    mount 期已固化，树上 callee 为方法 id 叶的普通调用；func 值字段
    调用（"." callee 残留）不走方法糖，属通用 callee 求值路径，不在
-   本契约内）。N3 之后模块级已无局部 struct，全树扫描兜底（物化
+   本契约内）。lift 之后模块级已无局部 struct，全树扫描兜底（物化
    实例体同样搬运）。 */
 static int scan_struct_method_residue(node_t *node) {
   if (!node) {
@@ -376,7 +376,7 @@ static int scan_struct_method_residue(node_t *node) {
   return 0;
 }
 
-static int verify_n4_exit(node_t *tree) {
+static int verify_method_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
@@ -415,7 +415,7 @@ static int scan_construct_type_residue(node_t *node) {
 /* raii lifecycle 出口细则（T10b，delta-spec 6.7 表行 6）：无
    #dispose builtin 残留——单实参的 #dispose(x) 已全部脱糖为
    $dispose$T(x[.&]) 或按谓词退化为裸实参（判定与
-   n5_is_dispose_builtin 镜像：名字区间文本 "dispose" + 实参恰
+   raii_is_dispose_builtin 镜像：名字区间文本 "dispose" + 实参恰
    1；零分配区间比较，与 verify_loc_eq 同风格）。 */
 static int scan_dispose_residue(node_t *node) {
   if (!node) {
@@ -440,7 +440,7 @@ static int scan_dispose_residue(node_t *node) {
   return 0;
 }
 
-/* N5 出口细则（批C，§3.15.5 退化邻接契约）：四条退化路径（var 定义
+/* raii 出口细则（批C，§3.15.5 退化邻接契约）：四条退化路径（var 定义
    槽/实参/字段/return）发射的 $tmp$init$N var 满足邻接形态——VALUE
    是 undefined 字面量 + 下一非 NULL 兄弟是钩子调用语句（STMT_EXPR
    包裹 EXPR_CALL）且首实参为同名 ".&" 取址。用户源码无法产出该前缀
@@ -516,15 +516,15 @@ static int scan_lifecycle(node_t *node) {
   return 0;
 }
 
-/* T2.3-c（US202612090001 §2.7）：raii 拆三趟后 N5 旧单趟出口按
+/* T2.3-c（US202612090001 §2.7）：raii 拆三趟后 raii 旧单趟出口按
    趟位拆分——anon 出口（表位 12）查构造 TYPE 回填；lifecycle 出口
    （表位 13）查 #dispose 脱糖 + 退化邻接（$tmp$init$N 本趟产物）；
-   hoist 出口（表位 14）= 旧 verify_n5_exit 全组合——lifecycle 趟
+   hoist 出口（表位 14）= 旧 raii 单趟出口全组合——lifecycle 趟
    产物上的 scan_lifecycle 在 hoist 出口仍成立：多实参钩子调用的
    其余实参可携带裸构造（按值拷入 callee 形参析构兜底），hoist 对
-   $tmp$init$ 消费语句（n5_lift_is_tmp_init_consumer）保守直通不
+   $tmp$init$ 消费语句（hoist_is_tmp_init_consumer）保守直通不
    捕获发射，不插语句，邻接保持。 */
-static int verify_raii_anon_exit(node_t *tree) {
+static int verify_anon_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
@@ -535,7 +535,7 @@ static int verify_raii_anon_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-static int verify_raii_lifecycle_exit(node_t *tree) {
+static int verify_lifecycle_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
@@ -549,7 +549,7 @@ static int verify_raii_lifecycle_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-static int verify_raii_hoist_exit(node_t *tree) {
+static int verify_hoist_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
@@ -566,12 +566,12 @@ static int verify_raii_hoist_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* T1.4（US202612090001 §2.9）：check-1 演算与 T7a 挂载从 phase_a 内部
+/* T1.4（US202612090001 §2.9）：typecheck 演算与 T7a 挂载从 语义期 内部
    出列为 typecheck 层（T2.2 起表位 7）后，solidify 出口止步 ⑥ 固化树——
-   var 显式化（TYPE 槽回填）经 mount 读 check-1 的 type_results 完成，
+   var 显式化（TYPE 槽回填）经 mount 读 typecheck 的 type_results 完成，
    故在 ⑥ 固化树产物上 scan_var_unexplicit 必违约。本谓词即固化树出
-   口版（原 verify_phase_a_exit 去掉显式化子谓词），显式化检查随
-   check-1 后移至 typecheck 行（表位 7）。 */
+   口版（原 verify_typecheck_exit 去掉显式化子谓词），显式化检查随
+   typecheck 后移至 typecheck 行（表位 7）。 */
 static int verify_solidify_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
@@ -586,7 +586,7 @@ static int verify_solidify_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-static int verify_phase_a_exit(node_t *tree) {
+static int verify_typecheck_exit(node_t *tree) {
   int root = verify_root_form(tree);
   if (root != PASS_VERIFY_OK) {
     return root;
@@ -654,12 +654,12 @@ static int verify_erase_out_exit(node_t *tree) {
    （1..5=语义期五原位层 comptime/decorate/classext/classhook/
    classflat（轻契约：根形态——原位变换的中间态无逐层出口谓词，语义
    期出口细则统一挂 solidify 出口）、6=solidify（⑥ 固化树出口）、
-   7=typecheck（check-1 演算 + T7a 挂载，出口=旧 phase_a 完整出口）、
-   8..11=归一期 N1..N4、12..14=raii anon/lifecycle/hoist（T2.3-c 拆
-   三趟，旧 N5 单趟出口按趟位拆分）、15=检查期、16=标注擦除趟）+
+   7=typecheck（typecheck 演算 + T7a 挂载，出口=旧 语义期 完整出口）、
+   8..11=归一期 desugar..method、12..14=raii anon/lifecycle/hoist（T2.3-c 拆
+   三趟，旧 raii 单趟出口按趟位拆分）、15=检查期、16=标注擦除趟）+
    输出期（作用于 pipeline_output 前的 final 树）。T1.4
    （US202612090001 §2.9）拆出 verify_solidify_exit：显式化子谓词随
-   check-1 出列后移 typecheck 行；批3 命名迁移时谓词名对齐层名。 */
+   typecheck 出列后移 typecheck 行；批3 命名迁移时谓词名对齐层名。 */
 typedef int (*pass_verify_fn)(node_t *tree);
 static const pass_verify_fn g_pass_verify[] = {
     verify_root_form, /* comptime: 段收敛 prologue + ③④ comptime 摘除/
@@ -671,23 +671,23 @@ static const pass_verify_fn g_pass_verify[] = {
     verify_solidify_exit, /* solidify: 无 comptime var/if/foreach 残留
                             （T2/T3）+ 无未物化泛型使用点（T4）；
                             产物止步 ⑥ 固化树（T1.4） */
-    verify_phase_a_exit, /* typecheck: +字面量初值 var 全显式化（T7a，
-                            mount 读 check-1 type_results 原位回填）——
-                            即旧 phase_a 完整出口契约 */
-    verify_n1_exit,      /* N1: 无 DEFER/FOREACH 语法节点（T6） */
-    verify_n2_exit,      /* N2: +闭包仅存 env+callee 平面形态（T7） */
-    verify_n3_exit,      /* N3: +模块作用域外无局部类型/函数声明（T8） */
-    verify_n4_exit,      /* N4: +STRUCT_MEMBERS 内无 STMT_FUNC（T9） */
-    verify_raii_anon_exit, /* raii anon: +无匿名构造（T10a——TYPE 槽
+    verify_typecheck_exit, /* typecheck: +字面量初值 var 全显式化（T7a，
+                            mount 读 typecheck type_results 原位回填）——
+                            即旧 语义期 完整出口契约 */
+    verify_desugar_exit,   /* desugar: 无 DEFER/FOREACH 语法节点（T6） */
+    verify_closure_exit,   /* closure: +闭包仅存 env+callee 平面形态（T7） */
+    verify_lift_exit,      /* lift: +模块作用域外无局部类型/函数声明（T8） */
+    verify_method_exit,    /* method: +STRUCT_MEMBERS 内无 STMT_FUNC（T9） */
+    verify_anon_exit,      /* raii anon: +无匿名构造（T10a——TYPE 槽
                              回填 + 空壳追加，IN_PLACE 原位） */
-    verify_raii_lifecycle_exit, /* raii lifecycle: +无 #dispose 残留
+    verify_lifecycle_exit, /* raii lifecycle: +无 #dispose 残留
                                  （T10b 脱糖/退化裸实参）+退化邻接
                                  （$tmp$init$N，本趟产物） */
-    verify_raii_hoist_exit, /* raii hoist: =旧 N5 完整出口——构造/#
+    verify_hoist_exit,     /* raii hoist: =旧 raii 完整出口——构造/#
                              dispose/退化邻接三谓词全组合（lift 提升/
                              unwind/三表合成零破坏，§2.7.4） */
-    verify_root_form, /* 检查期: phase_c 零变换（只检不改，T11 实装），
-                            树契约同 N5 出口；名字/类型/DFA/$ 检查零错误
+    verify_root_form, /* 检查期: flowcheck 零变换（只检不改，T11 实装），
+                            树契约同 raii 出口；名字/类型/DFA/$ 检查零错误
                             经 diag 通道，pipeline_output 出口守卫拒绝
                             带错树 */
     verify_erase_out_exit, /* 擦除趟: OUT/#out 标注零残留（E-0 实装，

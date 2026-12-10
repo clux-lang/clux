@@ -1,6 +1,6 @@
 /* sema 门面（T12 切换批重接线，codespec US202611280001 delta-design
-   §2 四段模型）：sema_walk → pipeline_run（语义期 phase_a → 归一期
-   N1..N5 → 检查期 phase_c），固化树存 sema->final_tree（final_arena
+   §2 四段模型）：sema_walk → pipeline_run（语义期 → 归一期
+   desugar..hoist → 检查期 flowcheck），固化树存 sema->final_tree（final_arena
    持有，随 sema 销毁）；sema_emit → pipeline_output（输出期纯克隆，
    产全新 program_t）。旧 walk/emit 两阶段克隆器通道（hoist/per-site/
    closure/dispose 收集表体系）已随本批删除，收集/变换全部由管线各
@@ -37,7 +37,7 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->type_results = create_vec(allocator);
   sema->final_tree = NULL; /* pipeline_run 成功后由 final_arena 持有 */
   sema->return_type = NULL;
-  sema->construct_in_var_value = 0;   /* check-1 按槽位置位/清零（批F-2） */
+  sema->construct_in_var_value = 0;   /* typecheck 按槽位置位/清零（批F-2） */
   sema->construct_slot_target = NULL; /* 批F-3 到位判定：捕获即清 */
   sema->current_class_type = NULL;    /* #412 可见性：方法体检查接入前恒 NULL */
   sema->dfa_entries = create_vec(allocator);
@@ -48,11 +48,11 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->final_arena = NULL; /* 管线首次 run 后挂最终 arena（2.5） */
   sema->mount_arena = pass_arena_create(allocator, -1); /* 挂载文本通道
                                     （2.11）：串号 -1 不占 pass 建/销序 */
-  /* 兼容表：generic_defs 恒空（新链路由 phase_a 物化拼树处理，表不
-     写入、循环零迭代）；const_defs 由 phase_a 求值 comptime var 后写入
-     （T12 修③——承载名字+类型供 check-1 影子安装 / 初值合法性判别 /
-     phase_c 模块帧补收）；instance_bodies 由 phase_a 物化收敛后写入
-     （T12 修④——stmt/args 深克隆独立持有，供 check-1 §8.9 P12 约束
+  /* 兼容表：generic_defs 恒空（新链路由 语义期 物化拼树处理，表不
+     写入、循环零迭代）；const_defs 由 语义期 求值 comptime var 后写入
+     （T12 修③——承载名字+类型供 typecheck 影子安装 / 初值合法性判别 /
+     flowcheck 模块帧补收）；instance_bodies 由 语义期 物化收敛后写入
+     （T12 修④——stmt/args 深克隆独立持有，供 typecheck §8.9 P12 约束
      判定 + 失败实例体剔除）。sema_destroy 逐条释放克隆。 */
   sema->generic_defs = create_vec(allocator);
   sema->const_defs = create_vec(allocator);
@@ -113,7 +113,7 @@ void sema_destroy(clux_sema_t **sema) {
     }
     delete_vec(&body->args);
     if (body->pack_arg) {
-      delete_node(&body->pack_arg); /* 防御：phase_a 不再填（恒 NULL） */
+      delete_node(&body->pack_arg); /* 防御：语义期 不再填（恒 NULL） */
     }
     /* inst_stmt 借用固化树节点：final_arena 已于上方批量释放，
        不得触碰（防 use-after-free）。 */
@@ -146,7 +146,7 @@ bool sema_has_error(const clux_sema_t *sema) {
 }
 
 /* 不动点表访问器（2.11）：表内嵌 sema 生命周期，借用指针归 sema；
-   语义期（check-1 收尾挂载器）写入，N2/N3/N4 与输出期消费。单测
+   语义期（typecheck 收尾挂载器）写入，closure/lift/method 与输出期消费。单测
    直测表 API 走此通道（可测试性接口授权）。 */
 sema_fixpoint_t *sema_get_fixpoint(clux_sema_t *sema) {
   return sema ? &sema->fixpoint : NULL;
@@ -300,7 +300,7 @@ static const sema_decl_meta_t *sema_decl_meta_of(node_t *stmt) {
 }
 
 /* 按 node kind 分派取声明的泛型参数表（GENERIC_PARAMS），非泛型声明
-   返回 NULL。check-1 的 §8.9 约束检查按它对齐形参与实例实参。 */
+   返回 NULL。typecheck 的 §8.9 约束检查按它对齐形参与实例实参。 */
 node_t *sema_stmt_generics_node(node_t *stmt) {
   const sema_decl_meta_t *meta = sema_decl_meta_of(stmt);
   return meta && meta->generics_of ? meta->generics_of(stmt) : NULL;
