@@ -30,6 +30,14 @@ const char *program_get_module_name(program_t *self);
 void program_set_source_path(program_t *self, const char *path);
 const char *program_get_source_path(program_t *self);
 
+/* 模块 id 短 hash（US202612100001-cbackend输出 D3）：定长八位小写
+   十六进制（FNV-1a 32 位 + 固定盐，模块 id 锚定，重跑幂等），sema
+   输出期与 set_module_name 同批次锚定；仅 cbe 消费（模块前缀命名
+   输入），exec/compiler/VM 不感知。拷贝进自有 string_t；
+   传 NULL 清空。 */
+void program_set_module_hash(program_t *self, const char *hash);
+const char *program_get_module_hash(program_t *self);
+
 /* 常量字符串表：去重登记，返回稳定借用（NUL 结尾，program 存活期内
    有效）。同内容重复登记返回同一指针。 */
 const char *

@@ -25,6 +25,7 @@ TEST(CoreProgramTest, CreateDeleteLifecycle) {
   EXPECT_EQ(program_get_decls(program), nullptr);
   EXPECT_EQ(program_get_module_name(program), nullptr);
   EXPECT_EQ(program_get_source_path(program), nullptr);
+  EXPECT_EQ(program_get_module_hash(program), nullptr);
   EXPECT_EQ(vec_get_size(program_get_strings(program)), 0u);
   delete_program(&program);
   EXPECT_EQ(program, nullptr);
@@ -39,6 +40,8 @@ TEST(CoreProgramTest, NullAllocatorAndNullSelfAreSafe) {
   EXPECT_EQ(program_get_module_name(nullptr), nullptr);
   program_set_source_path(nullptr, "p");
   EXPECT_EQ(program_get_source_path(nullptr), nullptr);
+  program_set_module_hash(nullptr, "h");
+  EXPECT_EQ(program_get_module_hash(nullptr), nullptr);
   EXPECT_EQ(program_intern_string(nullptr, "x", 1), nullptr);
   EXPECT_EQ(program_get_strings(nullptr), nullptr);
   delete_program(nullptr);
@@ -63,18 +66,23 @@ TEST(CoreProgramTest, DeclsOwnershipTransfersAndOldIsFreed) {
 TEST(CoreProgramTest, NamesAreCopiedNotBorrowed) {
   allocator_t *a = create_allocator(malloc, free);
   program_t *program = create_program(a);
-  char buffer[8];
+  char buffer[16];
   strcpy(buffer, "main");
   program_set_module_name(program, buffer);
   program_set_source_path(program, buffer);
+  strcpy(buffer, "3f9a2c1d");
+  program_set_module_hash(program, buffer);
   /* 修改原缓冲不影响 program 内的拷贝。 */
   strcpy(buffer, "xxxx");
   EXPECT_STREQ(program_get_module_name(program), "main");
   EXPECT_STREQ(program_get_source_path(program), "main");
+  EXPECT_STREQ(program_get_module_hash(program), "3f9a2c1d");
   /* NULL 清空。 */
   program_set_module_name(program, nullptr);
   EXPECT_EQ(program_get_module_name(program), nullptr);
   EXPECT_STREQ(program_get_source_path(program), "main");
+  program_set_module_hash(program, nullptr);
+  EXPECT_EQ(program_get_module_hash(program), nullptr);
   delete_program(&program);
   delete_allocator(&a);
 }
@@ -111,6 +119,8 @@ TEST(CoreProgramTest, FullLifecycleDoesNotLeak) {
   program_set_module_name(program, "app");
   program_set_module_name(program, "other"); /* 旧 string 释放 */
   program_set_source_path(program, "src/app.clux");
+  program_set_module_hash(program, "3f9a2c1d");
+  program_set_module_hash(program, "0a1b2c3e"); /* 旧 string 释放 */
   program_set_decls(program, create_node(a, CLUX_NODE_PROGRAM));
   program_set_decls(program, create_node(a, CLUX_NODE_PROGRAM));
   program_intern_string(program, "a", 1);

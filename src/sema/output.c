@@ -20,6 +20,7 @@
 #include "sema/pipeline.h"
 #include "sema/sema_internal.h"
 
+#include <stdint.h>
 #include <string.h>
 
 #include "engine/module.h"
@@ -164,6 +165,31 @@ static node_t *po_clone(po_env_t *env, node_t *src) {
   return out;
 }
 
+/* 模块 id 短 hash 锚定（US202612100001-cbackend输出 D3）：模块名 +
+   固定盐过 FNV-1a 32 位，渲染八位小写十六进制。hash 输入仅模块 id 与
+   固定盐（无时间/路径随机量），重跑幂等；仅 cbe 消费（模块前缀命名
+   输入），exec/compiler/VM 不感知。模块缺失（裸 sema）不锚定。 */
+static void po_anchor_module_hash(program_t *program, const char *name) {
+  static const char kSalt[] = "clux-module-id-v1";
+  uint32_t hash = 2166136261u; /* FNV-1a offset basis */
+  for (size_t i = 0; name[i] != '\0'; ++i) {
+    hash ^= (unsigned char)name[i];
+    hash *= 16777619u; /* FNV-1a prime */
+  }
+  for (size_t i = 0; kSalt[i] != '\0'; ++i) {
+    hash ^= (unsigned char)kSalt[i];
+    hash *= 16777619u;
+  }
+  char text[9];
+  static const char kHex[] = "0123456789abcdef";
+  for (size_t i = 0; i < 8; ++i) {
+    text[7 - i] = kHex[hash & 0xFu];
+    hash >>= 4;
+  }
+  text[8] = '\0';
+  program_set_module_hash(program, text);
+}
+
 program_t *pass_output(clux_sema_t *sema, node_t *final) {
   if (!sema || !final || !sema->out_allocator ||
       node_get_kind(final) != CLUX_NODE_PROGRAM) {
@@ -175,6 +201,7 @@ program_t *pass_output(clux_sema_t *sema, node_t *final) {
   }
   if (sema->module) {
     program_set_module_name(program, clux_module_get_name(sema->module));
+    po_anchor_module_hash(program, clux_module_get_name(sema->module));
   }
   po_env_t env = {sema->out_allocator, program, sema};
   node_t *decls = po_clone(&env, final);

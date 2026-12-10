@@ -3,10 +3,11 @@
 #include <string.h>
 
 struct _program_t {
-  node_t *decls;         /* 所有权归 program，可为 NULL */
-  string_t *module_name; /* 可为 NULL */
-  string_t *source_path; /* 可为 NULL */
-  vec_t *strings;        /* string_t*，intern 表 */
+  node_t *decls;            /* 所有权归 program，可为 NULL */
+  string_t *module_name;    /* 可为 NULL */
+  string_t *source_path;    /* 可为 NULL */
+  string_t *module_id_hash; /* 模块 id 短 hash（D3），可为 NULL */
+  vec_t *strings;           /* string_t*，intern 表 */
   allocator_t *allocator;
 };
 
@@ -18,6 +19,7 @@ program_t *create_program(allocator_t *allocator) {
   program->decls = NULL;
   program->module_name = NULL;
   program->source_path = NULL;
+  program->module_id_hash = NULL;
   program->strings = create_vec(allocator);
   program->allocator = allocator;
   return program;
@@ -36,6 +38,9 @@ void delete_program(program_t **program) {
   }
   if (self->source_path) {
     delete_string(&self->source_path);
+  }
+  if (self->module_id_hash) {
+    delete_string(&self->module_id_hash);
   }
   while (vec_get_size(self->strings) > 0) {
     string_t *str = vec_erase(self->strings, 0);
@@ -93,6 +98,25 @@ void program_set_source_path(program_t *self, const char *path) {
 const char *program_get_source_path(program_t *self) {
   return (self && self->source_path) ? string_get_data(self->source_path)
                                      : NULL;
+}
+
+void program_set_module_hash(program_t *self, const char *hash) {
+  if (!self) {
+    return;
+  }
+  if (self->module_id_hash) {
+    delete_string(&self->module_id_hash);
+  }
+  self->module_id_hash = NULL;
+  if (hash) {
+    self->module_id_hash = create_string(self->allocator);
+    string_append_cstr(self->module_id_hash, hash);
+  }
+}
+
+const char *program_get_module_hash(program_t *self) {
+  return (self && self->module_id_hash) ? string_get_data(self->module_id_hash)
+                                        : NULL;
 }
 
 const char *

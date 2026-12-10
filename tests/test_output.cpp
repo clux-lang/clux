@@ -63,6 +63,30 @@ TEST(PassOutputTest, VarOnlyEndToEndGolden) {
   golden_env_destroy(&env);
 }
 
+/* ---- 模块 id 短 hash 锚定（D3）：八位十六进制 + 重跑幂等 ---- */
+TEST(PassOutputTest, ModuleIdHashAnchoredAndStable) {
+  golden_env_t env;
+  golden_env_create(&env);
+  program_t *first = po_run_output(&env, "var x = 1;\n");
+  ASSERT_NE(first, nullptr);
+  const char *hash = program_get_module_hash(first);
+  ASSERT_NE(hash, nullptr);
+  EXPECT_EQ(strlen(hash), 8u) << "hash must be fixed-width 8 hex digits";
+  for (size_t i = 0; i < 8; ++i) {
+    EXPECT_TRUE((hash[i] >= '0' && hash[i] <= '9') ||
+                (hash[i] >= 'a' && hash[i] <= 'f'))
+        << "hash must be lowercase hex: " << hash;
+  }
+  /* 重跑幂等：hash 输入仅模块 id 与固定盐。 */
+  program_t *second = po_run_output(&env, "var y = 2;\n");
+  ASSERT_NE(second, nullptr);
+  EXPECT_STREQ(program_get_module_hash(second), hash)
+      << "same module must anchor the same hash across runs";
+  delete_program(&first);
+  delete_program(&second);
+  golden_env_destroy(&env);
+}
+
 /* ---- $f$ id 叶消解：原名还原 ---- */
 
 /* 模块级 func 定义经 closure 闭包退化：定义名/定义点 var/$callee 引用均
