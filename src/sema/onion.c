@@ -165,6 +165,13 @@ void onion_layer_set_verify(onion_t *onion,
 
 pkg_t onion_pkg_destroy(pipe_ctx_t *ctx, pkg_t pkg) {
   (void)ctx; /* 预留：final_arena 挂载等归装配点，引擎只销毁 */
+  /* T2.6（US202612090001）：ext_ast 外树（入口 parser 树形态）本体
+     不属任何块表，arena 批释放管不到——destroy 时逐树销毁；正常
+     产物树归块表，随 arena 同灭（禁逐节点销毁）。T2.2 起 solidify
+     接手消耗外树，ext 标志经 REBUILD 层摘除，此处不再遇悬垂。 */
+  if (pkg.ext_ast && pkg.ast) {
+    delete_node(&pkg.ast);
+  }
   if (pkg.arena) {
     pass_arena_t *arena = pkg.arena;
     pass_arena_destroy(&arena); /* 树随块表整批释放，禁逐节点销毁 */

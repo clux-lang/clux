@@ -244,9 +244,14 @@ static pkg_t pass_shell(pipe_ctx_t *ctx,
     if (!work) {
       clux_context_diag(
           ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+      /* 未摘 ext 标：外树尚存，destroy 逐树销毁之 */
       return onion_pkg_destroy(ctx, in);
     }
     ctx->arena = work;
+    /* T2.6：REBUILD 层 pass 接手消耗输入树（solidify 收尾自毁外树；
+       表位 7+ REBUILD 输入树归 in.arena 块表随毁批释）——摘外树
+       标防 downstream destroy 对已毁树悬垂 delete。 */
+    in.ext_ast = false;
   } else {
     if (!in.arena) {
       clux_context_diag(ctx->engine,
@@ -271,6 +276,10 @@ static pkg_t pass_shell(pipe_ctx_t *ctx,
                         "pipeline pass %s failed",
                         slot->name);
     }
+    /* T2.6：pass 失败即已消耗输入树（表位 1..6 外树契约逐树自毁；
+       表位 7+ 树归 in.arena 块表随毁批释）——摘外树标防 destroy
+       对已毁树悬垂 delete。 */
+    in.ext_ast = false;
     if (work) {
       pass_arena_destroy(&work);
     }
@@ -309,6 +318,7 @@ static pkg_t pass_shell(pipe_ctx_t *ctx,
     handoff = in; /* 分配已随 ctx->arena=in.arena 落存活载体 */
   } else {
     handoff.ast = out;
+    handoff.ext_ast = false; /* REBUILD 产物归 work 块表，外树标志不承继 */
     if (out != in.ast) {
       onion_pkg_destroy(ctx, in);
       handoff.arena = work;
@@ -480,9 +490,15 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
      （REBUILD）产新树后 shell 对输入包 onion_pkg_destroy 只批释放
      承载 arena（块表空无害），输入树本体由 solidify 层收尾自毁；
      截断于表位 1..5 的 golden 产物树（parser 树）归调用方
-     delete_node 消耗，承载 arena 恒空释放。 */
+     delete_node 消耗，承载 arena 恒空释放。
+     T2.6 补漏：输入 parser 树不归任何块表，早期失败（段层/表位
+     1..5 层/verify 违约/solidify 前）下承载 arena 批释放够不着树
+     本体——泄漏根因。ext_ast 外树标志随包声明此形态：onion_pkg_
+     destroy 按标志逐树销毁；solidify（REBUILD）接手消耗时由
+     pass_shell 摘标，下游不再遇悬垂指针。 */
   pkg_t in;
   in.ast = program;
+  in.ext_ast = true; /* 入口 parser 外树：本体不属任何块表 */
   in.arena = pass_arena_create(channel, g_pass_arena_serial++);
   if (!in.arena) {
     clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");

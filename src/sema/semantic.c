@@ -3922,14 +3922,17 @@ cleanup:
    shell_phase_a 照常驱动（pass_id/synth_seq/arena 壳层赋值——安装段
    /物化轮不取号，pass_synth_name 消费点仅在残段 ②e）。 */
 
-/* 段内持有包销毁：入段包为 parser 树（arena 恒 NULL——phase_a 是管线
-   首层），delete_node 整树；arena 形态防御（协议上不可达）。 */
+/* 段内持有包销毁：入段包为 {parser 外树, 承载 arena}（T2.2 起承载
+   arena 块表恒空，树本体不归块表）——外树逐树销毁 + 承载 arena 批
+   释放空块表，两者各销毁其一。T2.6 前按「arena 恒 NULL」旧前提二
+   分：T2.2 起走 arena 分支吞掉外树即泄漏根源（段层失败通道）。 */
 static pkg_t phase_a_pkg_drop(pkg_t pkg) {
+  if (pkg.ext_ast && pkg.ast) {
+    delete_node(&pkg.ast);
+  }
   if (pkg.arena) {
     pass_arena_t *arena = pkg.arena;
     pass_arena_destroy(&arena);
-  } else if (pkg.ast) {
-    delete_node(&pkg.ast);
   }
   return PKG_NULL;
 }

@@ -17,7 +17,10 @@ extern "C" {
 
    pkg 按值协议（5.18.1）：pkg 作为层输入传入即所有权转移、作为返回值
    传出即所有权交出；失败统一返回 PKG_NULL；free(in) = 包整体销毁
-   （树随 arena 同灭，禁逐节点销毁）。层间禁止脱离 arena 交接裸 ast。 */
+   （树随 arena 同灭，禁逐节点销毁）。层间禁止脱离 arena 交接裸 ast。
+   唯一例外是入口包（T2.2/US202612090001）：输入 parser 树不属任何
+   块表，与承载 arena（块表恒空）同包入管线——ext_ast 标志此形态，
+   destroy 时本体逐树销毁（solidify 接手消耗后由 REBUILD 层摘标）。 */
 
 /* 管线级共享上下文（5.18.2 规则 5）：单次管线运行的跨层持久状态。
    结构体由 T1.2（#466）在 pass_ctx.h 定稿；引擎只透传指针，不触碰
@@ -29,6 +32,9 @@ typedef struct pipe_ctx_t pipe_ctx_t;
 typedef struct pkg_t {
   node_t *ast;         /* 产物树根（层边界不允许空树） */
   pass_arena_t *arena; /* 产出该树的块内存（登记-逐释通道）；树随其同灭 */
+  bool ext_ast; /* 外树标志：ast 本体不属 arena 块表（入口 parser
+                           树形态），destroy 时逐树销毁；正常产物层恒
+                           false（树随块表批释） */
 } pkg_t;
 
 /* PKG_NULL：失败哨兵（ast/arena 双空）。pkg_is_null 判别亦要求双空——
@@ -37,6 +43,7 @@ static inline pkg_t pkg_null(void) {
   pkg_t pkg;
   pkg.ast = NULL;
   pkg.arena = NULL;
+  pkg.ext_ast = false;
   return pkg;
 }
 #define PKG_NULL (pkg_null())
@@ -162,8 +169,9 @@ pkg_t onion_run_upto(onion_t *onion,
    不分派层、原样直传（失败下游不执行）。 */
 pkg_t onion_call_next(layer_next_t *next, pkg_t in);
 
-/* 包整体销毁：树随 arena 同灭，禁逐节点销毁。恒返回 PKG_NULL 便于
-   失败路径链式直传。ctx 预留（final_arena 挂载等归装配点）。 */
+/* 包整体销毁：树随 arena 同灭，禁逐节点销毁；ext_ast 外树（入口
+   parser 树形态）本体逐树销毁。恒返回 PKG_NULL 便于失败路径链式
+   直传。ctx 预留（final_arena 挂载等归装配点）。 */
 pkg_t onion_pkg_destroy(pipe_ctx_t *ctx, pkg_t pkg);
 #ifdef __cplusplus
 }
