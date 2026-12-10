@@ -32,22 +32,22 @@ clux_value_t *check_safe_cast_gap(clux_sema_t *sema,
 }
 
 /* 隐式构造资格（白皮书 §3.15 统一钩子协议，批F-3 裁决三：有钩子必须
-   用钩子，与 N5 n5_implicit_init_hook 同谓词）：目标为 class 且带
+   用钩子，与 raii raii_implicit_init_hook 同谓词）：目标为 class 且带
    指针 self 的 __init__ method 即命中退化（#420 三表删除后钩子宿主
    仅 class——struct 是纯数据记录，无钩子，走 memcpy/报错通道）。
    命中还须退化为 T::__init__(a.&, src) 调用后可交验通过：__init__
    恰一值形参且 source 判等（与调用交验同判据）——退化产物发生在
-   check-1 之后，phase_c 无实参交验通道，此处的静态镜像校验就是
+   typecheck 之后，flowcheck 无实参交验通道，此处的静态镜像校验就是
    唯一把关点（#420：class↔class / struct→class 异型赋值静默位拷贝
-   缺口由此收口）。check 放行面严格 ⊆ N5 退化面（var 定义槽/直调
+   缺口由此收口）。check 放行面严格 ⊆ raii 退化面（var 定义槽/直调
    实参/return/var VALUE 槽一层构造字段），命中即免 safe_cast 报错；
    不命中仍按通道报错（memcpy 直通只限无钩子类型，§3.15）。值 self
    钩子维持非合法形态（不命中）。 */
 int check_implicit_init_hit(clux_type_t *target,
                             clux_type_t *source,
                             node_t *source_node) {
-  /* N5 四槽退化均以名字形态源为前提（n5_is_name_form 门控），check
-     放行面须 ⊆ 退化面：字面量/成员访问等非名字叶源 N5 不退化，
+  /* raii 四槽退化均以名字形态源为前提（raii_is_name_form 门控），check
+     放行面须 ⊆ 退化面：字面量/成员访问等非名字叶源 raii 不退化，
      放行会造成静默位拷贝初始化（缺口 3b）。 */
   if (!check_is_name_form(source_node) || !target || !source ||
       clux_type_get_kind(target) != CLUX_TYPE_CLASS ||
@@ -68,9 +68,9 @@ int check_implicit_init_hit(clux_type_t *target,
   return clux_type_equal(source, clux_func_get_param(ftype, 1));
 }
 
-/* 构造源隐式构造资格（批F-3 裁决一/二，与 N5 n5_lc_plan INIT_ARG 分支
+/* 构造源隐式构造资格（批F-3 裁决一/二，与 raii lifecycle_plan INIT_ARG 分支
    同谓词）：初值是构造表达式（匿名 .{...} / 异型 .V{args}）且目标 T
-   带指针 self + 至少一个非 self 形参的 __init__ → N5 退化为
+   带指针 self + 至少一个非 self 形参的 __init__ → raii 退化为
    var $tmp:U = <构造>; T::__init__(a.&, $tmp)，V→U 兼容经 var 初始化
    safe_cast 通道兜底。命中即免 gap 报错；无 __init__ 或无值形参不命中
    （memcpy/报错通道不受影响）。 */
@@ -97,8 +97,8 @@ int check_construct_init_hit(clux_type_t *target) {
 
 /* 到位钩子存在性（批F-3 位置构造放行判定）：T 带指针 self 的 __init__
    即钩子存在，形参个数不限（退化为 T::__init__(a.&, args...) 后由
-   phase_c 调用交验报错，裁决三）。与 check_construct_init_hit 的差别：
-   不要求首个非 self 形参——N5_LC_INIT unpack 退化面（位置构造成员直传
+   flowcheck 调用交验报错，裁决三）。与 check_construct_init_hit 的差别：
+   不要求首个非 self 形参——LIFECYCLE_INIT unpack 退化面（位置构造成员直传
    钩子）无需 param1；INIT_ARG 中转退化面（$tmp:U 标注）才需要。 */
 int check_init_hook_present(clux_type_t *target) {
   if (!target || clux_type_get_kind(target) != CLUX_TYPE_CLASS ||
@@ -170,7 +170,7 @@ int check_class_slot_covered(clux_sema_t *sema,
 
 /* #411：class 位置构造协议交验（§5.16.1-2/§5.16.8-7）——.C{args}
    语义期按 __init__ 签名报个数/类型错（C.__init__(dst, args) 调用
-   形态物化归 N5 槽位通道，#413 开 class 门禁）。具名元素与 __init__
+   形态物化归 raii 槽位通道，#413 开 class 门禁）。具名元素与 __init__
    互斥拒绝（与 struct 侧同文案）；不可演算实参不硬报（与
    check_call_value 同则）；无 __init__ 或签名不可解析降级静默
    （未装表/签名异常）。self 是 param 0（合成/显式钩子同协议），
@@ -198,7 +198,7 @@ void check_class_init_protocol(clux_sema_t *sema,
     if (elem && node_get_kind(elem) == CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
       if (anon_slot) {
         /* 匿名槽具名元素（form 4，§5.16.5-6 #413 保留通道）：字段名
-           命中 class 字段表 → 静默放行交 N5 __init_copy__ 临时三连
+           命中 class 字段表 → 静默放行交 raii __init_copy__ 临时三连
            （named 不按 __init__ 签名计数）；未命中报 no field——异型
            匿名隐式构造按 #413 裁决有意删除（struct 侧静默现状留观察，
            class 侧明确报错）。 */
@@ -415,18 +415,18 @@ int check_out_arg_gate(clux_type_t *ptype, clux_type_t *atype) {
     /* 重写门：*T 实参 → *out T 形参 */
     return clux_type_equal(clux_type_get_out_base(pbase), abase);
   }
-  /* 降级门：*out T 实参 → *T 形参（"已履行"的状态约束由 phase_c DFA
+  /* 降级门：*out T 实参 → *T 形参（"已履行"的状态约束由 flowcheck DFA
      承载——TDZ 名字的地址进 plain 通道走 tdz-to-plain-ptr，本层只认类型） */
   return clux_type_equal(pbase, clux_type_get_out_base(abase));
 }
 
 /* 批C-3 签名清除（5.17.1 规则9，用例2）：*out T 形参 + TDZ 目标实参
    （双轨——x.& 取址 / #out(x) 委托）→ 实参演算前置位本层 DFA 条目。
-   时序即解法（与 phase_c 帧表清除双层同款）：x.& 的操作数叶消费检查
+   时序即解法（与 flowcheck 帧表清除双层同款）：x.& 的操作数叶消费检查
    （check_dfa_consume）发生在 check_expr 实参演算中，置位先行则
    天然无报错，无需豁免机制。只看签名零函数体回溯；模块级 var 无
    DFA 条目天然不适用；裸名形态不置位（普通值裸传 *out 是类型层
-   错误，转传履行的帧表侧由 phase_c guard 承载）。 */
+   错误，转传履行的帧表侧由 flowcheck guard 承载）。 */
 void check_out_signature_clear(clux_sema_t *sema,
                                clux_type_t *param,
                                node_t *arg) {
@@ -505,7 +505,7 @@ clux_value_t *check_call_value(clux_sema_t *sema,
     }
     clux_type_t *ptype = clux_func_get_param(ftype, idx);
     clux_type_t *atype = clux_value_get_type(arg);
-    /* 异型实参命中单参 __init__ 隐式构造（N5 args plan 名字 callee 直调
+    /* 异型实参命中单参 __init__ 隐式构造（raii args plan 名字 callee 直调
        退化面内）免报；member call/__call__ 派发点不退不放行。 */
     if (!ptype ||
         (!clux_type_equal(atype, ptype) &&
@@ -561,9 +561,9 @@ clux_value_t *check_member_call_value(clux_sema_t *sema, node_t *node) {
     return NULL; /* 非 name 形态方法名（P9 不硬报） */
   }
   char *name = location_get(node_get_location(name_node), allocator);
-  /* 批F-3（#402）：闭包实例调用（N2 退化形 c.$callee(c.$env, args)）实参
+  /* 批F-3（#402）：闭包实例调用（closure 退化形 c.$callee(c.$env, args)）实参
      站到位目标位——receiver 是 FUNC 钩子签名时构造实参按形参下标判位
-     （实参 0 为 $env 借用，与形参 0 同为 $env，下标对齐，N5 arg_base=1
+     （实参 0 为 $env 借用，与形参 0 同为 $env，下标对齐，raii arg_base=1
      同构）。 */
   clux_type_t *closure_ftype =
       name && strcmp(name, "$callee") == 0 &&

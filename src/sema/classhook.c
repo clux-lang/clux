@@ -1,13 +1,13 @@
 /* classhook 层（T2.2，US202612090001 delta-design §2.7.1 层表位 4）：
    步骤②b-门禁 + ②d class 四钩子默认合成（实现见 semantic.c，算法
    零改写）：
-   - gate（phase_a_gate_ctor_hooks）：构造钩子 __init__/__init_copy__/
+   - gate（classhook_gate_ctors）：构造钩子 __init__/__init_copy__/
      __assign__/__dispose__ 的 self 强制 out *T（批D 裁决 2026-12-09）
      ——fail-fast 一次一条。旧残段在 ②c 迁移之前执行（ extends 克隆
      副本带原 loc，事后扫描会双报）；T2.2 层序移到 classext 之后：
      declare-before-use 下基类总在子类前，首个违例仍命中原始声明，
      仅"前向 extends"罕见场景改判（黑盒 e2e 语料无此形态）；
-   - synth（phase_a_synth_class_hooks，#410，delta-spec §5.16.1-3/4/5）：
+   - synth（classhook_synth，#410，delta-spec §5.16.1-3/4/5）：
      无显式 __init__ 合成默认构造（全字段含私有按声明序作参数 + 逐
      字段赋值）；无显式 __init_copy__/__assign__ 合成同体递归（逐字段
      self.f = o.f，全非 class 字段即 memcpy 等价的源头折算）；无显式
@@ -30,11 +30,11 @@ node_t *pass_classhook(pipe_ctx_t *ctx, node_t *tree_in) {
     return NULL;
   }
   allocator_t *channel = clux_context_get_allocator(ctx->engine);
-  if (phase_a_gate_ctor_hooks(ctx, channel, tree_in) != 0) {
+  if (classhook_gate_ctors(ctx, channel, tree_in) != 0) {
     delete_node(&tree_in);
     return NULL;
   }
-  if (phase_a_synth_class_hooks(ctx, channel, tree_in) != 0) {
+  if (classhook_synth(ctx, channel, tree_in) != 0) {
     delete_node(&tree_in);
     return NULL;
   }

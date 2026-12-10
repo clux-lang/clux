@@ -1,9 +1,9 @@
-/* typecheck 层——骨架（delta-design 2.7.2 T2.4 拆分）：check-1
-   单遍 shadow 演算入口 check1_run（sema_internal.h 契约保持原名）与
+/* typecheck 层——骨架（delta-design 2.7.2 T2.4 拆分）：typecheck
+   单遍 shadow 演算入口 typecheck_run（sema_internal.h 契约保持原名）与
    check_stmt/check_expr/check_func_decl 家族、名字定义门、DFA 确定性
    赋值帧表。单遍演算语义不动（用户裁决 2026-12-09：拆文件不拆层）；
    跨文件共享函数经 typecheck_internal.h 声明（static 升格），算法
-   语义全述见该头文件所录原 check1.c 头注释。 */
+   语义全述见该头文件所录原 typecheck.c 头注释。 */
 #include "sema/typecheck_internal.h"
 
 /* ---- 基础提取 ---- */
@@ -221,17 +221,17 @@ clux_value_t *check_literal_value(clux_sema_t *sema, node_t *node) {
 /* 登记前门禁：本层判重 + 内建类型遮蔽诊断。
    - 本层已有同名：dup_diag（局部语句）报 "duplicate declaration"；静默
      （模块级/块级预扫描）直接跳过——模块级同名判重/补完由检查期
-     phase_c Phase 1 模块表（pc_dup_or_complete，5.12/5.14 通道协议）
-     统一产出，check-1 的 scope-shadow 登记不重复报。
+     flowcheck Phase 1 模块表（flowcheck_dup_or_complete，5.12/5.14 通道协议）
+     统一产出，typecheck 的 scope-shadow 登记不重复报。
    - 命中 global 内建类型名（TYPE kind 值）：报 "cannot shadow builtin
      type"，仍继续登记（外层名字允许遮蔽，遮蔽本身合法只是要提示）。
    - §1.3 三分法：'$' 为编译器保留（$ 前缀合成符号 / $ 中缀连接符；
      lexer 禁 '$' 首字符故合成名用户不可写出，但 '$' 可作后续字符——
      用户仍能写出 id$x，真名含 '$' 照报不误）。用户声明名含 '$' 报
      "reserved for compiler-generated symbols" 并引导改名，仍继续
-     登记（防级联）。物化实例体豁免走 synthetic loc（T4 pa_mat_clone
+     登记（防级联）。物化实例体豁免走 synthetic loc（T4 inst_clone
      改名时已标 synthetic；旧管线查 instance_bodies 表的通道在新管线
-     恒空失效，check-1 副本据此改判 loc），体内源码代换名不含 '$'
+     恒空失效，typecheck 副本据此改判 loc），体内源码代换名不含 '$'
      照常受检。
    返回 1 = 允许登记（*name_out 由调用方释放），0 = 跳过。 */
 
@@ -700,8 +700,8 @@ void check_stmt(clux_sema_t *sema, node_t *stmt) {
     sema->construct_in_var_value = 0;
     sema->construct_slot_target = NULL;
     if (type && value) {
-      /* 异型源命中 __init__ 隐式构造（名字叶源，N5 INIT_SINGLE 退化面
-  内）或构造源命中（匿名/异型 .V{args}，N5 INIT_ARG 退化面内）免报；
+      /* 异型源命中 __init__ 隐式构造（名字叶源，raii INIT_SINGLE 退化面
+  内）或构造源命中（匿名/异型 .V{args}，raii INIT_ARG 退化面内）免报；
          先判再查避免产生 gap error 值（§3.15 矩阵，批F-2/批F-3）。 */
       int init_hit = check_implicit_init_hit(
                          type, clux_value_get_type(value), value_node) ||
@@ -731,7 +731,7 @@ void check_stmt(clux_sema_t *sema, node_t *stmt) {
     }
     check_define_value_name(sema, stmt_var_node_get_name(stmt), bind, 1);
     sema_record_node_type(sema, stmt, bind);
-    /* P10：函数体局部 var 登记赋值状态（形态级，与 phase_c 同粒度：有
+    /* P10：函数体局部 var 登记赋值状态（形态级，与 flowcheck 同粒度：有
        初值且非 undefined 即已赋；`var x: T;` 与 `= undefined` 均未赋）。
        不得以演算值非 NULL 判已赋——匿名构造源（TYPE 槽 NULL）check 演算
        按设计降级返回 NULL（EXPR_CONSTRUCT 出口），以其判已赋会让构造源
@@ -908,7 +908,7 @@ void check_stmt(clux_sema_t *sema, node_t *stmt) {
        运行期 cast 同一通道）。return_type 上下文 NULL（不在函数体/
        void/未定局）或值不可演算时放行。 */
     node_t *value_node = stmt_return_node_get_value(stmt);
-    /* 批F-3（#402）：return 槽到位目标位（N5 ret plan construct_hit
+    /* 批F-3（#402）：return 槽到位目标位（raii ret plan construct_hit
        退化面）——构造值检查前置 slot_target，捕获即清。 */
     if (value_node && node_get_kind(value_node) == CLUX_NODE_EXPR_CONSTRUCT &&
         sema->return_type) {
@@ -917,7 +917,7 @@ void check_stmt(clux_sema_t *sema, node_t *stmt) {
     clux_value_t *value = check_expr_checked(sema, value_node);
     sema->construct_slot_target = NULL;
     if (value && sema->return_type) {
-      /* 异型源命中单参 __init__ 隐式构造（N5 ret plan 退化面内）免报。 */
+      /* 异型源命中单参 __init__ 隐式构造（raii ret plan 退化面内）免报。 */
       clux_value_t *gap =
           check_implicit_init_hit(
               sema->return_type, clux_value_get_type(value), value_node)
@@ -1496,8 +1496,8 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     }
     clux_value_t *callee = check_expr(sema, callee_node);
     size_t argc = call_node_get_arg_count(node);
-    /* 批F-3（#402）：实参站到位目标位（N5 args plan construct_hit 退化
-       面）——callee 形态门控镜像 N5（$defer$ 协议调用跳过；member call
+    /* 批F-3（#402）：实参站到位目标位（raii args plan construct_hit 退化
+       面）——callee 形态门控镜像 raii（$defer$ 协议调用跳过；member call
        早退不设、闭包实例 "$callee" 形态走 member 通道自身实参站）。 */
     clux_type_t *call_ftype =
         callee && !check_is_real_error(callee) &&
@@ -1508,11 +1508,11 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     if (call_ftype && check_is_name_form(callee_node)) {
       char *cname = check_name_of(allocator, callee_node);
       if (cname && strncmp(cname, "$defer$", 7) == 0) {
-        call_ftype = NULL; /* N1 defer 退出点协议调用：不设目标位 */
+        call_ftype = NULL; /* desugar defer 退出点协议调用：不设目标位 */
       }
       allocator_free(allocator, (void **)&cname);
     } else {
-      call_ftype = NULL; /* 仅名字形态直调与 N5 退化面同构 */
+      call_ftype = NULL; /* 仅名字形态直调与 raii 退化面同构 */
     }
     clux_value_t **argv =
         argc ? allocator_alloc(allocator, argc * sizeof(clux_value_t *)) : NULL;
@@ -1561,7 +1561,7 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     }
   call_done:
     /* 类型结果表锚点：CALL 返回类型（§4.17 P3 clone 期临时根判定按
-       此处登记类型做生命周期判定，N5 侧 n5_type_needs_dispose）。 */
+       此处登记类型做生命周期判定，raii 侧 raii_type_needs_dispose）。 */
     if (result && !check_is_real_error(result)) {
       sema_record_node_type(sema, node, check_value_bind_type(result));
     }
@@ -1656,7 +1656,7 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
   }
   case CLUX_NODE_EXPR_CONSTRUCT: {
     /* 批F-2：捕获 var VALUE 槽标志后即清——只有第一层构造的字段槽享受
-       隐式构造放行（精确对齐 N5 fields plan 嵌套构造不退化）。 */
+       隐式构造放行（精确对齐 raii fields plan 嵌套构造不退化）。 */
     int in_var_value = sema->construct_in_var_value;
     sema->construct_in_var_value = 0;
     clux_type_t *slot_target = sema->construct_slot_target;
@@ -1671,9 +1671,9 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
           elem && node_get_kind(elem) == CLUX_NODE_EXPR_CONSTRUCT_FIELD
               ? construct_field_node_get_value(elem)
               : elem;
-      /* 批F-3（#402）：字段槽到位目标位（N5 fields plan construct_hit
+      /* 批F-3（#402）：字段槽到位目标位（raii fields plan construct_hit
          退化面）——var VALUE 一层构造（in_var_value && slot_target ==
-         type 门控，精确对齐 N5 退化面）的字段值是构造时按字段名查
+         type 门控，精确对齐 raii 退化面）的字段值是构造时按字段名查
          field_type 判位，捕获即清。 */
       int field_slot = 0;
       if (in_var_value && slot_target == type && type &&
@@ -1726,10 +1726,10 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       size_t field_count = clux_struct_field_count(type);
       /* 批F-3 到位位置构造（#402 扩三槽）：T 带指针 self __init__ 且本
          构造是 var/实参/return 槽的到位目标（同类型表指针相等，
-         EXPR_CONSTRUCT 一层捕获）→ 位置构造放行（N5_LC_INIT unpack
+         EXPR_CONSTRUCT 一层捕获）→ 位置构造放行（LIFECYCLE_INIT unpack
          /construct_hit 退化面），缺字段循环一并跳过。in_var_value 不
          参与判定（ret/args 槽无 var 上下文），仅保留字段槽 gap 门控
-         职责。钩子形参交验后置到 phase_c（裁决三）。 */
+         职责。钩子形参交验后置到 flowcheck（裁决三）。 */
       int init_hooked = check_init_hook_present(type);
       int positional_ok = init_hooked && slot_target == type;
       int construct_rejected = 0; /* #405：钩子拒绝已报明确语义错误，
@@ -1811,7 +1811,7 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
         }
         /* 字段值兼容：与 construct_write_view 的运行期 safe_cast 同通道
            （复用外层演算结果，不二次求值防双报）。var VALUE 槽一层构造
-           的异型字段值命中单参 __init__ 隐式构造（N5 fields plan 退化面
+           的异型字段值命中单参 __init__ 隐式构造（raii fields plan 退化面
            内）免报；其余位置构造不退不放行。 */
         clux_type_t *field_type = clux_struct_get_field(type, midx)->type;
         /* #411：class 字段槽协议（§5.16.5-4 两合法来源——内层位置构造
@@ -1912,16 +1912,16 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
   return NULL;
 }
 
-int check1_run(clux_sema_t *sema, node_t *tree) {
+int typecheck_run(clux_sema_t *sema, node_t *tree) {
   if (!sema || !sema->ctx || !tree ||
       node_get_kind(tree) != CLUX_NODE_PROGRAM) {
     return -1;
   }
   /* current scope 须为 module scope（管线入口 pipeline_onion_run 已建 "main"
-     模块并 set_current_module）。检查域 = phase_a 交付的固化树顶层：
+     模块并 set_current_module）。检查域 = 语义期 交付的固化树顶层：
      §8.7 P11 物化语义在 T4 后换形态——物化实例体拼接 prog 尾后随树
      深克隆固化，当普通声明走同一套 register/函数体/方法体循环（已在
-     tops 内）；instance_bodies（T12 修④，phase_a 登记）仅供 §8.9 P12
+     tops 内）；instance_bodies（T12 修④，语义期 登记）仅供 §8.9 P12
      约束判定 + 失败实例体剔除，此处不追加（防双计）。 */
   allocator_t *allocator = clux_context_get_allocator(sema->ctx);
   vec_t *tops = create_vec(allocator);
@@ -2016,7 +2016,7 @@ int check1_run(clux_sema_t *sema, node_t *tree) {
     }
   }
   /* comptime 常量影子安装（T12 修③消费点限制）：comptime var 定义已由
-     phase_a 摘除、真值走折叠通道，此处按 const_defs 把名字以物化类型
+     语义期 摘除、真值走折叠通道，此处按 const_defs 把名字以物化类型
      shadow 安装进 scope——模块级 var 初始化器中 K.& 的操作数可解析
      定型（ref 产 *T 记入 type_results）。安装时点即消费点限制本体：
      函数/方法体在上方已检查完，体内 K.& 查无此名 → "undefined name"
@@ -2082,25 +2082,25 @@ int check1_run(clux_sema_t *sema, node_t *tree) {
   return 0;
 }
 
-/* T1.4（US202612090001 §2.9）：check-1 从 phase_a 内部调用出列为管线
+/* T1.4（US202612090001 §2.9）：typecheck 从 语义期 内部调用出列为管线
    第 2 表位 typecheck 层（T5 编排遗留形态解除）。调用点位等价平移：
-   固化树产出（phase_a ⑥）之后、mount 挂载之前——mount 的 var 显式
-   化/TYPE 槽回填读 check-1 的 type_results（按节点指针记录），故两者
-   必须同层保持「check-1 → mount」执行序与旧直调逐字同序（批2 拆层时
+   固化树产出（语义期 ⑥）之后、mount 挂载之前——mount 的 var 显式
+   化/TYPE 槽回填读 typecheck 的 type_results（按节点指针记录），故两者
+   必须同层保持「typecheck → mount」执行序与旧直调逐字同序（批2 拆层时
    mount 随 solidify 归位再分离，§2.6 映射表）。identity 复合层：树
    本体不变（mount 原位改写），mount 产块经 pass_arena_facade 落进
    本层 work arena，由薄壳 absorb 并入前一 arena。失败路径不逐节点
    销毁——固化树归 pass arena，由薄壳层销毁接管；诊断已收集即失败
-   （check-1 全收集不 fast-fail，此处汇总判定）。 */
+   （typecheck 全收集不 fast-fail，此处汇总判定）。 */
 node_t *pass_typecheck(pipe_ctx_t *ctx, node_t *tree) {
   if (!ctx || !tree) {
     return NULL;
   }
-  if (check1_run(ctx->sema, tree) != 0 ||
+  if (typecheck_run(ctx->sema, tree) != 0 ||
       clux_context_diag_has_error(ctx->engine)) {
     return NULL;
   }
-  if (phase_a_mount_ids(ctx, tree) != 0) {
+  if (mount_ids(ctx, tree) != 0) {
     return NULL;
   }
   return tree;

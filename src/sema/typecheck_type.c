@@ -260,10 +260,10 @@ clux_type_t *check_build_struct(clux_sema_t *sema, node_t *stmt) {
 
 /* 非泛型 STMT_CLASS → class 类型（#411）：BODY 是 CLASS_MEMBERS 成员表
    （CLASS_MEMBER 包装，#406 协议），字段成员仅 FIELD——属性（STMT_VAR）
-   与内部类型（STMT_TYPE）已由 phase_a ②e 平铺为模块级声明（C$x/C$T），
+   与内部类型（STMT_TYPE）已由 语义期 ②e 平铺为模块级声明（C$x/C$T），
    类体内不再参与字段表，方法 STMT_FUNC 成员（含 ②d 合成四钩子）。字段
    表经 context 两阶段 begin 构建托管；extends 迁移（②c）与钩子合成
-   （②d）已在 phase_a 展开，此处成员即全量。无体前向声明（body NULL）
+   （②d）已在 语义期 展开，此处成员即全量。无体前向声明（body NULL）
    降级 NULL 占位（前向声明 class 的类型登记随后续批次）。 */
 clux_type_t *check_build_class(clux_sema_t *sema, node_t *stmt) {
   node_t *decl = stmt_class_node_get_class_decl(stmt);
@@ -466,7 +466,7 @@ void check_class_install_visibility(clux_sema_t *sema,
 /* class 成员可见性判定门（#412，delta-design §2.7）：类外访问私有成员
    报 private——信息量优先，指明成员名与宿主类型，不假装 not found。
    公有（1）放行；非成员（-1）放行交 not found 通道诊断；类内访问经
-   current_class_type 留缝放行（check-1 现行不 walk 方法体，字段恒
+   current_class_type 留缝放行（typecheck 现行不 walk 方法体，字段恒
    NULL=类外判定）；名单未安装（非 check 路径建的 class）放行保持旧行
    为。命中产 error value 堵 magic 链二次诊断。 */
 clux_value_t *check_class_visibility_gate(clux_sema_t *sema,

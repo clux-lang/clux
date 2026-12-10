@@ -1,22 +1,22 @@
 /* solidify 层（T2.2，US202612090001 delta-design §2.7.1 层表位 6）：
    语义期收尾两步（实现见 semantic.c，算法零改写）：
-   - ⑤ 全树按名折叠（phase_a_fold_children）：命中 comptime 常量表的
+   - ⑤ 全树按名折叠（solidify_fold_children）：命中 comptime 常量表的
      引用点替换为字面量（arena 终态节点，delete 工作树时 free 为
      no-op，归 arena destroy 批量释放）；
-   - ⑥ 纯深克隆产固化树（phase_a_clone_tree，零变换，经门面全部落
+   - ⑥ 纯深克隆产固化树（solidify_clone_tree，零变换，经门面全部落
      进 work arena）+ 实例体固化树指针回填（T12 修④：克隆改变节点
      指针，物化体在固化树中的新指针按声明名匹配——拼名含 '$'，用户
      声明不可能撞名；匹配失败保持 NULL，约束判定按防御态跳过）；
    - 收尾：工作树销毁 + comptime 名表/exec-1 环境释放（T2.1 起三项
      跨轮状态由 install 层经 ctx 交付，本层消费后摘空；失败路径不
-     清理，交 pass_phase_a_abort 单点幂等回收）。
+     清理，交 pass_semantic_abort 单点幂等回收）。
    重建层（PASS_REBUILD，out != tree_in）：shell 预建 work arena 挂
    ctx->arena，fold/clone 经 pass_arena_facade 全部落 work 随产物传
    下游；输入树由本层收尾自毁（shell 对输入包只批释放承载 arena，
    块表空无害）。
-   T1.4 注记（US202612090001 §2.9）：⑦ check-1 演算与 ⑧ T7a 收尾
-   挂载已从旧 phase_a 出列为管线第 7 表位 typecheck 层——调用点位
-   等价平移（固化树产出之后、mount 挂载之前，下游 N1 仍见 mount
+   T1.4 注记（US202612090001 §2.9）：⑦ typecheck 演算与 ⑧ T7a 收尾
+   挂载已从旧 语义期 出列为管线第 7 表位 typecheck 层——调用点位
+   等价平移（固化树产出之后、mount 挂载之前，下游 desugar 仍见 mount
    后树）。本层以固化树产物（⑥）收尾。 */
 #include "sema/pipeline.h"
 #include "sema/sema_internal.h"
@@ -45,12 +45,12 @@ node_t *pass_solidify(pipe_ctx_t *ctx, node_t *tree_in) {
     delete_node(&tree_in);
     return NULL;
   }
-  if (phase_a_fold_children(ctx, exec1, facade, names, tree_in) != 0) {
+  if (solidify_fold_children(ctx, exec1, facade, names, tree_in) != 0) {
     delete_node(&tree_in);
     return NULL;
   }
   /* ⑥ 纯深克隆产固化树（零变换，经门面全部落进本 pass arena）。 */
-  node_t *out = phase_a_clone_tree(facade, tree_in);
+  node_t *out = solidify_clone_tree(facade, tree_in);
   if (!out) {
     clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
     delete_node(&tree_in);
@@ -67,7 +67,7 @@ node_t *pass_solidify(pipe_ctx_t *ctx, node_t *tree_in) {
       body->inst_stmt = NULL;
       for (size_t t = 0; t < top_count && !body->inst_stmt; t++) {
         node_t *stmt = program_node_get_stmt(out, t);
-        node_t *name_node = stmt ? pa_stmt_name_node(stmt) : NULL;
+        node_t *name_node = stmt ? sema_stmt_name_node(stmt) : NULL;
         if (!name_node) {
           continue;
         }

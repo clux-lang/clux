@@ -178,9 +178,9 @@ int check_modvar_init_is_const(clux_sema_t *sema, node_t *expr) {
     return check_modvar_init_is_const(sema,
                                       construct_field_node_get_value(expr));
   case CLUX_NODE_EXPR_CALL: {
-    /* phase_a 装饰器材质化 CALL 放行（delta-design 问题 5 定稿：材质化
+    /* 语义期 装饰器材质化 CALL 放行（delta-design 问题 5 定稿：材质化
        为 CALL 节点留待 check 期解析）：synthetic loc 是材质化标记
-       （phase_a_decorate_var 打标），callee 为已过 exec-1 求值验证的
+       （decorate_var 打标），callee 为已过 exec-1 求值验证的
        装饰器表达式不再收窄，实参（用户原初值）递归保持常量校验。
        用户源码 CALL（真实 loc）仍属运行期求值形态，照拒。 */
     if (!location_is_synthetic(node_get_location(expr))) {
