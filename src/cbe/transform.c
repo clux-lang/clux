@@ -291,6 +291,57 @@ static bool tr_module_var(cbe_ctx_t *ctx, node_t *stmt) {
   return ok;
 }
 
+/* ---- 入口协议（M2-6 D6）：名为 main 的顶层函数 = 模块入口 ---- */
+
+/* 入口校验失败报错（英文，非"尚不支持"通道——入口协议是语义约束
+   不是能力缺口）：统一文案含标准签名提示。 */
+static bool tr_entry_fail(cbe_ctx_t *ctx, node_t *node) {
+  clux_error_t *error = create_error(ctx->a,
+                                     node ? node_get_location(node) : NULL,
+                                     "entry 'main' must be exported with "
+                                     "signature 'func main(args: []str): i32'");
+  if (error) {
+    vec_push(ctx->errors, error);
+  }
+  return false;
+}
+
+/* 入口模块判定+签名校验：顶层存在名为 main 的 STMT_FUNC 即入口模块
+   （transform 登记 ctx->entry_main，printer 生成 cluxrt_entry 跳板）；
+   无 main = 库模块，不校验不生成跳板（"无 main → build 报错"归
+   M3-2 build 聚合层——build 知道入口文件）。校验：export 槽非空、
+   恰 1 形参且类型为 []str 切片（symbol 精确 "[]"，排除 [N]T）、
+   返回类型 i32。 */
+static bool tr_entry_check(cbe_ctx_t *ctx, node_t *entry) {
+  if (!stmt_func_node_get_export(entry)) {
+    return tr_entry_fail(ctx, entry);
+  }
+  node_t *decl = stmt_func_node_get_func_decl(entry);
+  node_t *params = decl ? func_decl_node_get_params(decl) : NULL;
+  vec_t *children = params ? node_get_children(params) : NULL;
+  if (!decl || !params || !children || vec_get_size(children) != 1) {
+    return tr_entry_fail(ctx, entry);
+  }
+  node_t *param_type = func_param_node_get_type((node_t *)vec_get(children, 0));
+  bool slice_str =
+      param_type && node_get_kind(param_type) == CLUX_NODE_EXPR_BINARY;
+  if (slice_str) {
+    node_t *left = binary_node_get_left(param_type);
+    node_t *right = binary_node_get_right(param_type);
+    node_t *symbol = binary_node_get_symbol(param_type);
+    slice_str = !left && right && symbol && loc_text_is(symbol, "[]") &&
+                loc_text_is(right, "str");
+  }
+  if (!slice_str) {
+    return tr_entry_fail(ctx, entry);
+  }
+  node_t *ret = func_decl_node_get_return(decl);
+  if (!ret || !loc_text_is(ret, "i32")) {
+    return tr_entry_fail(ctx, entry);
+  }
+  return true;
+}
+
 /* ---- 入口：顶层白名单 + 逐函数验证/注册 ---- */
 
 bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
@@ -326,6 +377,17 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
       if (!tr_func(ctx, stmt)) {
         return false;
       }
+      /* D6：名为 main 的顶层函数 = 模块入口（首个命中），主循环
+         收口后走 tr_entry_check 强校验。 */
+      if (!ctx->entry_main) {
+        node_t *name =
+            func_decl_node_get_name(stmt_func_node_get_func_decl(stmt));
+        char *text = name ? loc_text_dup(ctx, name) : NULL;
+        if (text && strcmp(text, "main") == 0) {
+          ctx->entry_main = stmt;
+        }
+        allocator_free(ctx->a, (void **)&text);
+      }
       break;
     case CLUX_NODE_STMT_STRUCT:
       if (!tr_struct(ctx, stmt)) {
@@ -350,6 +412,10 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
     default:
       return cbe_fail_unsupported(ctx, stmt, cbe_kind_desc(stmt));
     }
+  }
+  /* 入口模块收口校验（D6）：无 main = 库模块，不校验不生成跳板。 */
+  if (ctx->entry_main && !tr_entry_check(ctx, ctx->entry_main)) {
+    return false;
   }
   return true;
 }

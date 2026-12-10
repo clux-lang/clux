@@ -508,6 +508,30 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
              node_get_kind(body) == CLUX_NODE_STMT_BLOCK &&
              pr_block(&pr, body) && string_push(cbuf, '\n') != (size_t)-1;
       }
+      /* ---- 入口跳板（M2-6 D6）：cluxrt 固定入口转调 <prefix>_main。
+         clux_slice_str typedef 由 pass1 渲 main 签名 []str 形参时
+         注册进 .h（.c include .h 后可用）；签名与 cluxrt.h 契约
+         int32_t cluxrt_entry(int32_t, const char *const *) 一致。 ---- */
+      if (ok && ctx->entry_main) {
+        cbe_name_entry_t *entry = cbe_naming_lookup(ctx, "main");
+        if (!entry) {
+          clux_error_t *error =
+              create_error(ctx->a, NULL, "unresolved entry 'main' symbol");
+          if (error) {
+            vec_push(ctx->errors, error);
+          }
+          ok = false;
+        } else {
+          ok = pr_out_str(&pr,
+                          "\nint32_t cluxrt_entry(int32_t argc, "
+                          "const char *const *argv) {\n"
+                          "  clux_slice_str args = {(const char *const *)argv, "
+                          "(size_t)argc};\n"
+                          "  return ") &&
+               pr_out_str(&pr, string_get_data(entry->c_symbol)) &&
+               pr_out_str(&pr, "(args);\n}\n");
+        }
+      }
     }
     /* ---- .h 组装：guard + includes + 值 typedef（收集串）+ 类型定义
        （export）+ 原型——组装序保证 C 编译序 ---- */

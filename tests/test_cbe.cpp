@@ -332,6 +332,19 @@ static void expect_single_unsupported_error(cbe_result_t *result,
   EXPECT_EQ(result->errors, nullptr);
 }
 
+/* 精确消息断言（M2-6 入口协议等非"尚不支持"通道错误）：恰 1 条
+   错误且消息全等；产物路径不落；destroy 后全清零。 */
+static void expect_single_error(cbe_result_t *result, const char *message) {
+  ASSERT_NE(result->errors, nullptr);
+  ASSERT_EQ(vec_get_size(result->errors), 1u);
+  clux_error_t *error = (clux_error_t *)vec_get(result->errors, 0);
+  EXPECT_STREQ(error_get_message(error), message);
+  EXPECT_EQ(result->c_path, nullptr);
+  EXPECT_EQ(result->h_path, nullptr);
+  cbe_result_destroy(result);
+  EXPECT_EQ(result->errors, nullptr);
+}
+
 /* ---- 入参与结果防御 ---- */
 
 TEST(CbeEmitTest, NullArgsRejected) {
@@ -511,7 +524,7 @@ TEST(CbeEmitTest, CompositeTypeRejected) {
         program_get_decls(program),
         make_stmt_func(
             a,
-            "main",
+            "f",
             nullptr,
             make_ident(a, "i32"),
             make_block(a,
@@ -534,7 +547,7 @@ TEST(CbeEmitTest, CompositeTypeRejected) {
         program_get_decls(program),
         make_stmt_func(
             a,
-            "main",
+            "f",
             nullptr,
             make_ident(a, "i32"),
             make_block(
@@ -566,7 +579,7 @@ TEST(CbeEmitTest, DeferInBodyUnsupported) {
       program_get_decls(program),
       make_stmt_func(
           a,
-          "main",
+          "f",
           nullptr,
           make_ident(a, "i32"),
           make_block(a, create_node(a, CLUX_NODE_STMT_DEFER), nullptr),
@@ -588,7 +601,7 @@ TEST(CbeEmitTest, UnknownOperatorRejected) {
       program_get_decls(program),
       make_stmt_func(
           a,
-          "main",
+          "f",
           nullptr,
           make_ident(a, "i32"),
           make_block(
@@ -652,7 +665,8 @@ TEST(CbeEmitTest, TrivialSubsetGolden) {
           nullptr),
       false);
 
-  /* export func main(): i32 */
+  /* export func start(): i32（M2-6 起顶层 main 受入口协议强校验，
+     非入口语料改名 start 规避） */
   node_t *call_15 = make_call(a, "helper");
   call_node_add_arg(call_15, make_num(a, "1'5"));
   node_t *call_r = make_call(a, "helper");
@@ -675,11 +689,11 @@ TEST(CbeEmitTest, TrivialSubsetGolden) {
       if_go,
       make_stmt_return(a, make_ident(a, "r")),
       nullptr);
-  node_t *main_fn =
-      make_stmt_func(a, "main", nullptr, make_ident(a, "i32"), body, true);
+  node_t *start_fn =
+      make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true);
 
   node_add_child(program_get_decls(program), helper);
-  node_add_child(program_get_decls(program), main_fn);
+  node_add_child(program_get_decls(program), start_fn);
 
   cbe_result_t result;
   ASSERT_TRUE(cbe_emit_program(
@@ -699,7 +713,7 @@ static int32_t m3f9a2c1d_helper(int32_t x) {
   return x + 1;
 }
 
-int32_t m3f9a2c1d_main(void) {
+int32_t m3f9a2c1d_start(void) {
   int32_t r = m3f9a2c1d_helper(15);
   const char *s = "hi";
   const char *t = "go";
@@ -717,7 +731,7 @@ int32_t m3f9a2c1d_main(void) {
 #include <stddef.h>
 #include <stdint.h>
 
-int32_t m3f9a2c1d_main(void);
+int32_t m3f9a2c1d_start(void);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -865,7 +879,7 @@ TEST(CbeEmitTest, ParensAndChainGolden) {
 
   node_add_child(
       program_get_decls(program),
-      make_stmt_func(a, "main", nullptr, make_ident(a, "i32"), body, true));
+      make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true));
 
   cbe_result_t result;
   ASSERT_TRUE(cbe_emit_program(
@@ -874,7 +888,7 @@ TEST(CbeEmitTest, ParensAndChainGolden) {
   ASSERT_NE(result.h_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m1_parens/src/main.c"),
             R"CBE(#include "main.h"
-int32_t m3f9a2c1d_main(void) {
+int32_t m3f9a2c1d_start(void) {
   int32_t a = 1 + 2 * 3;
   int32_t b = (1 + 2) * 3;
   int64_t c = (int64_t)((a + b));
@@ -909,7 +923,7 @@ int32_t m3f9a2c1d_main(void) {
 #include <stddef.h>
 #include <stdint.h>
 
-int32_t m3f9a2c1d_main(void);
+int32_t m3f9a2c1d_start(void);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -1139,7 +1153,7 @@ TEST(CbeEmitTest, FixedLengthArrayTypeRejected) {
       program_get_decls(program),
       make_stmt_func(
           a,
-          "main",
+          "f",
           nullptr,
           make_ident(a, "i32"),
           make_block(
@@ -1781,6 +1795,245 @@ TEST(CbeEmitTest, TypeDefBodyRejectedForms) {
     delete_program(&program);
   }
   delete_allocator(&a);
+}
+
+/* ---- M2-6：入口协议 + cluxrt_entry 跳板（D6） ---- */
+
+/* 入口 golden：export main(args: []str): i32 过签名校验，.c 尾部渲
+   cluxrt_entry 跳板（argc/argv 包 clux_slice_str 转调 <prefix>_main，
+   签名与 cluxrt.h 契约一致）；[]str 形参类型经 pass1 注册
+   clux_slice_str 值 typedef 进 .h。 */
+TEST(CbeEmitTest, EntryTrampolineGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *params = create_func_params_node(a);
+  func_params_node_add_param(
+      params,
+      make_param_of_type(
+          a, "args", make_binary(a, "[]", nullptr, make_ident(a, "str"))));
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(
+          a,
+          "main",
+          params,
+          make_ident(a, "i32"),
+          make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+          true));
+
+  cbe_result_t result;
+  ASSERT_TRUE(
+      cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_entry", a, &result));
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_entry/src/main.c"),
+            R"CBE(#include "main.h"
+int32_t m3f9a2c1d_main(clux_slice_str args) {
+  return 0;
+}
+
+int32_t cluxrt_entry(int32_t argc, const char *const *argv) {
+  clux_slice_str args = {(const char *const *)argv, (size_t)argc};
+  return m3f9a2c1d_main(args);
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_entry/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct clux_slice_str {
+  const char *const *ptr;
+  size_t len;
+} clux_slice_str;
+
+int32_t m3f9a2c1d_main(clux_slice_str args);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* 入口校验错误面：不 export / 无形参 / 形参非 []str / 返回非 i32
+   四形态同报统一英文文案（含标准签名提示，非"尚不支持"通道）。 */
+TEST(CbeEmitTest, EntryProtocolRejectedForms) {
+  allocator_t *a = create_allocator(malloc, free);
+  const char *dir = CLUX_TEST_TMP_DIR "/cbe_m2_entry_err";
+  const char *message = "entry 'main' must be exported with signature "
+                        "'func main(args: []str): i32'";
+  /* 形态一：合法签名但不 export。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *params = create_func_params_node(a);
+    func_params_node_add_param(
+        params,
+        make_param_of_type(
+            a, "args", make_binary(a, "[]", nullptr, make_ident(a, "str"))));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(
+            a,
+            "main",
+            params,
+            make_ident(a, "i32"),
+            make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+            false));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_error(&result, message);
+    delete_program(&program);
+  }
+  /* 形态二：无形参。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(
+            a,
+            "main",
+            nullptr,
+            make_ident(a, "i32"),
+            make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+            true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_error(&result, message);
+    delete_program(&program);
+  }
+  /* 形态三：形参类型为标量 i32（须 []str 切片）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *params = create_func_params_node(a);
+    func_params_node_add_param(params, make_param(a, "args", "i32"));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(
+            a,
+            "main",
+            params,
+            make_ident(a, "i32"),
+            make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+            true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_error(&result, message);
+    delete_program(&program);
+  }
+  /* 形态四：返回类型 u32（须 i32）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *params = create_func_params_node(a);
+    func_params_node_add_param(
+        params,
+        make_param_of_type(
+            a, "args", make_binary(a, "[]", nullptr, make_ident(a, "str"))));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(
+            a,
+            "main",
+            params,
+            make_ident(a, "u32"),
+            make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+            true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_error(&result, message);
+    delete_program(&program);
+  }
+  delete_allocator(&a);
+}
+
+/* 链接测试编译器（CMake 可经 CLUX_TEST_CC 注入覆盖；默认取本机安装
+   路径，fopen 探测失败 GTEST_SKIP——链接验收依赖外部工具链）。 */
+#ifndef CLUX_TEST_CC
+#define CLUX_TEST_CC                                                           \
+  "D:/Program Files/clang+llvm-22.1.3-x86_64-pc-windows-msvc/bin/clang."       \
+  "exe"
+#endif
+
+/* 两模块入口链接场景：入口模块（export main + 跳板）+ 库模块（export
+   helper），clang 编译两 .c + runtime/cluxrt.c 链接成可执行文件，运行
+   断言退出码 = clux main 返回值（42）。跨模块调用走 callee 未消解原文
+   放行（a1b2c3d4_helper 即库模块前缀名）；库模块 .h 经 -include 注入
+   入口翻译单元提供原型。C main 由 cluxrt.c 提供（D6）。 */
+TEST(CbeEmitTest, EntryModulesLinkAndRun) {
+  FILE *probe = fopen(CLUX_TEST_CC, "rb");
+  if (!probe) {
+    GTEST_SKIP() << "clang not found at " CLUX_TEST_CC;
+  }
+  fclose(probe);
+  allocator_t *a = create_allocator(malloc, free);
+  const char *dir_a = CLUX_TEST_TMP_DIR "/cbe_m2_link_a";
+  const char *dir_b = CLUX_TEST_TMP_DIR "/cbe_m2_link_b";
+  /* 入口模块 entry：export main(args: []str): i32 { return
+     a1b2c3d4_helper(); }——callee 未在本模块消解表，原文放行命中
+     库模块前缀名。 */
+  program_t *prog_a = make_program(a, "m3f9a2c1d");
+  program_set_module_name(prog_a, "entry");
+  node_t *main_params = create_func_params_node(a);
+  func_params_node_add_param(
+      main_params,
+      make_param_of_type(
+          a, "args", make_binary(a, "[]", nullptr, make_ident(a, "str"))));
+  node_add_child(
+      program_get_decls(prog_a),
+      make_stmt_func(
+          a,
+          "main",
+          main_params,
+          make_ident(a, "i32"),
+          make_block(
+              a, make_stmt_return(a, make_call(a, "a1b2c3d4_helper")), nullptr),
+          true));
+  /* 库模块 lib：export helper(): i32 { return 42; }。 */
+  program_t *prog_b = make_program(a, "a1b2c3d4");
+  program_set_module_name(prog_b, "lib");
+  node_add_child(
+      program_get_decls(prog_b),
+      make_stmt_func(
+          a,
+          "helper",
+          nullptr,
+          make_ident(a, "i32"),
+          make_block(a, make_stmt_return(a, make_num(a, "42")), nullptr),
+          true));
+
+  cbe_result_t result_a;
+  cbe_result_t result_b;
+  ASSERT_TRUE(cbe_emit_program(prog_a, dir_a, a, &result_a));
+  ASSERT_TRUE(cbe_emit_program(prog_b, dir_b, a, &result_b));
+  cbe_result_destroy(&result_a);
+  cbe_result_destroy(&result_b);
+  delete_program(&prog_a);
+  delete_program(&prog_b);
+  delete_allocator(&a);
+
+  char cmd[2048];
+  /* cmd.exe /c 对首字符为引号的命令剥首引号+末引号，整条命令
+     再包一对额外引号保住带空格路径（cmd /? 引号规则）。 */
+  snprintf(
+      cmd,
+      sizeof(cmd),
+      "\"\"%s\" -std=c11 -I\"%s/src\" -I\"%s/src\" -include \"%s/src/lib.h\" "
+      "\"%s/src/entry.c\" \"%s/src/lib.c\" \"%s/runtime/cluxrt.c\" -o "
+      "\"%s/cbe_m2_link_app.exe\"\"",
+      CLUX_TEST_CC,
+      dir_a,
+      dir_b,
+      dir_b,
+      dir_a,
+      dir_b,
+      CLUX_SOURCE_DIR,
+      CLUX_TEST_TMP_DIR);
+  ASSERT_EQ(system(cmd), 0) << "link compile failed: " << cmd;
+  /* Windows cmd 只认带 .exe 扩展的可执行文件，-o 目标显式带 .exe。 */
+  snprintf(
+      cmd, sizeof(cmd), "\"\"%s/cbe_m2_link_app.exe\"\"", CLUX_TEST_TMP_DIR);
+  EXPECT_EQ(system(cmd), 42); /* 退出码 = clux main 返回值 */
 }
 
 /* ---- naming.c 白盒（M1-5，D3 规则 1/2）---- */

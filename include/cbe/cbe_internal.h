@@ -36,6 +36,9 @@ typedef struct {
   vec_t *name_table;       /* cbe_name_entry_t* 消解表（D3 规则 2），可 NULL */
   vec_t
       *exported_names; /* string_t* 导出声明原始名（M2-3 D5 可见性），可 NULL */
+  node_t *entry_main; /* 入口模块顶层 STMT_FUNC main（M2-6 D6 入口协议），
+                          transform 登记、printer 消费生成 cluxrt_entry
+                          跳板；无 main（库模块）为 NULL */
 } cbe_ctx_t;
 
 /* kind → 构造中文名（错误通道文案）。未收录 kind 走静态缓冲区

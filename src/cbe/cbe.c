@@ -140,6 +140,7 @@ bool cbe_emit_program(const program_t *prog,
   node_t *decls = program_get_decls(mutable_prog);
   ctx.name_table = NULL;     /* $ 消解表懒创建（naming.c） */
   ctx.exported_names = NULL; /* 导出名表懒创建（M2-3 可见性） */
+  ctx.entry_main = NULL;     /* 入口模块 main（M2-6 transform 登记） */
   if (!cbe_transform(&ctx, decls)) {
     cbe_naming_table_destroy(&ctx);
     cbe_naming_exported_destroy(&ctx);

@@ -97,7 +97,7 @@
     `<prefix>_main`、退出码透传）、panic/assert（语义化消息+非零退出）、
     slice 越界检查、optional 判别（D6）
   - 验收：`int main(` 定义仅 cluxrt.c 一处；panic/越界确定性失败非 UB
-- [ ] **M2-6 入口协议 + main 校验**
+- [x] **M2-6 入口协议 + main 校验**
   - `func main(args: []str): i32` 必须 export；无 main/未 export →
     build 报错（含标准签名提示）
   - 验收：退出码 = clux main 返回值；两模块入口链接场景通过
