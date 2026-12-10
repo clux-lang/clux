@@ -125,7 +125,7 @@ static const struct {
     {"!", CLUX_OP_LNOT},
 };
 
-static int check_binary_op_text(const char *text, clux_binary_op_t *out) {
+int check_binary_op_text(const char *text, clux_binary_op_t *out) {
   for (size_t idx = 0;
        idx < sizeof(k_check_binary_ops) / sizeof(k_check_binary_ops[0]);
        idx++) {
