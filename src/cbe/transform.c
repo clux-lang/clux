@@ -4,15 +4,20 @@
    表达式在 transform_expr.c、语句在 transform_stmt.c；跨文件共享契约
    见 include/cbe/transform_internal.h。原算法语义全述：
    C AST = CLUX AST 子集复用：仅做 kind 白名单校验，不产新树。顶层白名单
-   （M2-2 起四类）：STMT_FUNC 函数、STMT_STRUCT/STMT_CLASS/STMT_UNION
-   类型声明，逐节点先经 naming 按声明序注册名字（幂等，printer 前置
+   （M2-4 起五类）：STMT_FUNC 函数、STMT_STRUCT/STMT_CLASS/STMT_UNION
+   类型声明、STMT_VAR 模块级 var（预扫描注册名，D7），
+   逐节点先经 naming 按声明序注册名字（幂等，printer 前置
    声明/调用点消解共用）再验证；未覆盖 kind 显式报错"构造 X 尚不
    支持 C 后端输出"（含构造名与源位置；禁止静默跳过/兜底原文输出——
    unparse 前车之鉴）。 */
 #include "cbe/transform_internal.h"
+#include "parser/node_binary.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
+#include "parser/node_group.h"
 #include "parser/node_stmt_func.h"
+#include "parser/node_stmt_var.h"
+#include <stdio.h>
 #include <string.h>
 
 /* ---- 源码区间文本工具（location offset 为源码 const char* 指针） ---- */
@@ -147,6 +152,145 @@ static bool tr_func(cbe_ctx_t *ctx, node_t *stmt) {
   return tr_stmt(ctx, body);
 }
 
+/* ---- 模块级 var（M2-4 D7：.c 顶层 C 静态初始化器定义） ---- */
+
+/* 模块级 var 拒绝报错（英文）：文案带 var 名，node 携源位置
+   （D7 报错须指明 var 名与源位置）。desc 短生命周期，
+   cbe_fail_unsupported 构造错误时复制。 */
+static bool tr_var_init_fail(cbe_ctx_t *ctx,
+                             node_t *node,
+                             const char *var_name,
+                             const char *reason) {
+  char desc[160];
+  size_t name_len = var_name ? strlen(var_name) : 0;
+  if (name_len > 0 && name_len + strlen(reason) + 24 < sizeof(desc)) {
+    snprintf(desc, sizeof(desc), "module-level var '%s': %s", var_name, reason);
+  } else {
+    snprintf(desc, sizeof(desc), "module-level var: %s", reason);
+  }
+  return cbe_fail_unsupported(ctx, node, desc);
+}
+
+/* 模块级 var 初始化器 C 静态可表达性验证（D7）：cbe 侧白名单 =
+   C11 常量表达式——字面量常量、常量算术（一元 -/+/!/~、二元）、
+   as 转型、地址常量 &var（操作数为已注册模块级 var 名——预扫描
+   注册保证前向引用可命中）；裸标识符值引用/调用/赋值非常量表达式，
+   显式拒绝（sema"模块级 var 初始化器编译期可知性校验"漏放——
+   上游缺陷，cbe 报错指明 var 名与源位置）。 */
+static bool
+tr_module_var_init(cbe_ctx_t *ctx, node_t *node, const char *var_name) {
+  switch (node_get_kind(node)) {
+  case CLUX_NODE_LITERAL_NUMERIC:
+  case CLUX_NODE_LITERAL_STRING:
+  case CLUX_NODE_LITERAL_BOOLEAN:
+    return true; /* 字面量常量 */
+  case CLUX_NODE_EXPR_GROUP: {
+    node_t *expr = group_node_get_expr(node);
+    return expr ? tr_module_var_init(ctx, expr, var_name)
+                : cbe_fail_unsupported(ctx, node, cbe_kind_desc(node));
+  }
+  case CLUX_NODE_EXPR_BINARY: {
+    node_t *left = binary_node_get_left(node);
+    node_t *right = binary_node_get_right(node);
+    node_t *symbol = binary_node_get_symbol(node);
+    if (!symbol || (!left && !right)) {
+      return cbe_fail_unsupported(ctx, node, cbe_kind_desc(node));
+    }
+    if (!left && right) {
+      /* 一元前缀：& 是地址常量，操作数须为已注册的模块级 var 名
+         （依赖链 a 引用 b 的 D7 形态）。 */
+      if (loc_text_is(symbol, "&")) {
+        if (node_get_kind(right) != CLUX_NODE_LITERAL_IDENTIFIER) {
+          return tr_var_init_fail(
+              ctx, node, var_name, "& initializer operand is not a name");
+        }
+        char *dep = loc_text_dup(ctx, right);
+        if (!dep) {
+          return tr_var_init_fail(ctx,
+                                  node,
+                                  var_name,
+                                  "& initializer operand missing source "
+                                  "location");
+        }
+        bool known = cbe_naming_lookup(ctx, dep) != NULL;
+        allocator_free(ctx->a, (void **)&dep);
+        return known ? true
+                     : tr_var_init_fail(ctx,
+                                        node,
+                                        var_name,
+                                        "& references an unregistered name");
+      }
+      if (!loc_text_is(symbol, "-") && !loc_text_is(symbol, "+") &&
+          !loc_text_is(symbol, "!") && !loc_text_is(symbol, "~")) {
+        return tr_var_init_fail(
+            ctx, node, var_name, "non-constant prefix operator");
+      }
+      return tr_module_var_init(ctx, right, var_name);
+    }
+    if (left && !right) {
+      return tr_var_init_fail(ctx, node, var_name, "postfix operator");
+    }
+    /* binary-as 转型（算术转型常量）：右子为类型表达式。 */
+    if (left && right && loc_text_is(symbol, "as")) {
+      return tr_module_var_init(ctx, left, var_name) && tr_type(ctx, right);
+    }
+    /* 其余二元常量算术运算符白名单由 printer 收口。 */
+    return tr_module_var_init(ctx, left, var_name) &&
+           tr_module_var_init(ctx, right, var_name);
+  }
+  case CLUX_NODE_LITERAL_IDENTIFIER:
+    return tr_var_init_fail(
+        ctx, node, var_name, "value reference is not a C constant expression");
+  case CLUX_NODE_EXPR_CALL:
+    return tr_var_init_fail(
+        ctx, node, var_name, "function call is not a C constant expression");
+  case CLUX_NODE_EXPR_ASSIGN:
+    return tr_var_init_fail(
+        ctx, node, var_name, "assignment is not a C constant expression");
+  default:
+    return tr_var_init_fail(ctx, node, var_name, cbe_kind_desc(node));
+  }
+}
+
+/* 模块级 var 验证（D7）：直接转写为 .c 顶层 C 静态初始化器定义，
+   零运行期初始化代码（禁止 init 包装函数）；名字由 cbe_transform
+   预扫描注册（&b 前向引用可命中）。export var 显式拒绝（.h extern
+   声明不在 M2-4 范围）；comptime/装饰器与局部 var 同由拒绝。 */
+static bool tr_module_var(cbe_ctx_t *ctx, node_t *stmt) {
+  node_t *name = stmt_var_node_get_name(stmt);
+  if (!name) {
+    return cbe_fail_unsupported(ctx, stmt, "模块级匿名 var");
+  }
+  char *name_text = loc_text_dup(ctx, name);
+  if (!name_text) {
+    return cbe_fail_unsupported(ctx, stmt, "缺失源位置的模块级 var 名");
+  }
+  if (!cbe_naming_lookup(ctx, name_text)) {
+    allocator_free(ctx->a, (void **)&name_text);
+    return cbe_fail_unsupported(
+        ctx, stmt, "未锚定模块的模块级 var（module_hash 缺失）");
+  }
+  bool ok;
+  if (stmt_var_node_get_export(stmt)) {
+    ok = tr_var_init_fail(ctx, stmt, name_text, "export variable unsupported");
+  } else if (stmt_var_node_get_comptime(stmt)) {
+    ok =
+        tr_var_init_fail(ctx, stmt, name_text, "comptime variable unsupported");
+  } else if (stmt_var_node_get_decorator_count(stmt) > 0) {
+    ok = tr_var_init_fail(
+        ctx, stmt, name_text, "decorated variable unsupported");
+  } else if (!stmt_var_node_get_type(stmt)) {
+    ok = tr_var_init_fail(ctx, stmt, name_text, "missing type annotation");
+  } else if (!stmt_var_node_get_value(stmt)) {
+    ok = tr_var_init_fail(ctx, stmt, name_text, "missing initializer");
+  } else {
+    ok = tr_type(ctx, stmt_var_node_get_type(stmt)) &&
+         tr_module_var_init(ctx, stmt_var_node_get_value(stmt), name_text);
+  }
+  allocator_free(ctx->a, (void **)&name_text);
+  return ok;
+}
+
 /* ---- 入口：顶层白名单 + 逐函数验证/注册 ---- */
 
 bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
@@ -158,6 +302,23 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
   }
   vec_t *children = node_get_children(decls);
   size_t count = vec_get_size(children);
+  /* 预扫描注册模块级 var 名（M2-4）：指针模式（&b）允许前向引用——
+     名字须先进消解表（幂等），主循环再逐项验证。 */
+  for (size_t i = 0; i < count; i++) {
+    node_t *stmt = (node_t *)vec_get(children, i);
+    if (node_get_kind(stmt) != CLUX_NODE_STMT_VAR) {
+      continue;
+    }
+    char *name_text = loc_text_dup(ctx, stmt_var_node_get_name(stmt));
+    if (!name_text) {
+      continue; /* 无名/缺源位置：主循环报错 */
+    }
+    string_t *symbol = cbe_naming_module_symbol(ctx, name_text);
+    if (symbol) {
+      delete_string(&symbol);
+    }
+    allocator_free(ctx->a, (void **)&name_text);
+  }
   for (size_t i = 0; i < count; i++) {
     node_t *stmt = (node_t *)vec_get(children, i);
     switch (node_get_kind(stmt)) {
@@ -178,6 +339,11 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
       break;
     case CLUX_NODE_STMT_UNION:
       if (!tr_union(ctx, stmt)) {
+        return false;
+      }
+      break;
+    case CLUX_NODE_STMT_VAR:
+      if (!tr_module_var(ctx, stmt)) {
         return false;
       }
       break;

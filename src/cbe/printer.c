@@ -13,11 +13,14 @@
    cbe_naming_lookup 换模块前缀名；export→.h 原型+外部链接、
    非 export→static 前置声明+static 定义。 */
 #include "cbe/printer_internal.h"
+#include "parser/node_binary.h"
 #include "parser/node_func_decl.h"
+#include "parser/node_group.h"
 #include "parser/node_stmt_class.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_struct.h"
 #include "parser/node_stmt_union.h"
+#include "parser/node_stmt_var.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -214,6 +217,154 @@ static void pr_append_dir(string_t *out, const char *dir, const char *rel) {
   string_append_cstr(out, rel);
 }
 
+/* ---- 模块级 var 渲染（M2-4 D7：.c 顶层 C 静态初始化器） ---- */
+
+/* 地址常量依赖（初始化器中 &var 操作数）是否全部已渲？递归走初始
+   化器表达式，收集一元 & 的操作数消解表条目，按表条目指针同一性
+   与已渲集合比对。查表 miss 为不变量破坏（transform 预扫描已注册
+   + tr_module_var_init 已验证），走错误通道。 */
+static bool pr_var_deps_ready(pr_t *pr,
+                              node_t *expr,
+                              cbe_name_entry_t **rendered,
+                              size_t rendered_count,
+                              bool *ready) {
+  if (node_get_kind(expr) == CLUX_NODE_EXPR_GROUP) {
+    node_t *inner = group_node_get_expr(expr);
+    return !inner ||
+           pr_var_deps_ready(pr, inner, rendered, rendered_count, ready);
+  }
+  if (node_get_kind(expr) != CLUX_NODE_EXPR_BINARY) {
+    return true; /* 字面量常量等无 & 依赖（transform 已白名单收口） */
+  }
+  node_t *left = binary_node_get_left(expr);
+  node_t *right = binary_node_get_right(expr);
+  node_t *symbol = binary_node_get_symbol(expr);
+  if (!left && right && symbol && pr_loc_is(symbol, "&") &&
+      node_get_kind(right) == CLUX_NODE_LITERAL_IDENTIFIER) {
+    cbe_name_entry_t *dep = pr_lookup_loc(pr->ctx, right);
+    if (!dep) {
+      return cbe_fail_unsupported(pr->ctx,
+                                  right,
+                                  "unregistered name in module-level var "
+                                  "initializer");
+    }
+    for (size_t i = 0; i < rendered_count; i++) {
+      if (rendered[i] == dep) {
+        return true;
+      }
+    }
+    *ready = false;
+    return true;
+  }
+  if (left && !pr_var_deps_ready(pr, left, rendered, rendered_count, ready)) {
+    return false;
+  }
+  if (right && !pr_var_deps_ready(pr, right, rendered, rendered_count, ready)) {
+    return false;
+  }
+  return true;
+}
+
+/* 单条模块级 var：static <type> <模块前缀名> = <初始化器>;。
+   名字经消解表换模块前缀名（transform 预扫描注册）。 */
+static bool pr_module_var_line(pr_t *pr, node_t *stmt) {
+  node_t *type = stmt_var_node_get_type(stmt);
+  node_t *value = stmt_var_node_get_value(stmt);
+  cbe_name_entry_t *entry =
+      pr_lookup_loc(pr->ctx, stmt_var_node_get_name(stmt));
+  if (!entry) {
+    return cbe_fail_unsupported(
+        pr->ctx, stmt, "未注册的模块级 var 名（消解表缺失）");
+  }
+  if (!pr_out_str(pr, "static ") || !pr_type(pr, type)) {
+    return false;
+  }
+  size_t sz = string_get_size(pr->out);
+  if (sz == 0 || string_get(pr->out, sz - 1) != '*') {
+    string_push(pr->out, ' ');
+  }
+  return pr_out_str(pr, string_get_data(entry->c_symbol)) &&
+         pr_out_str(pr, " = ") && pr_expr_min(pr, value, PR_PREC_ASSIGN) &&
+         pr_out_str(pr, ";\n");
+}
+
+/* 模块级 var 段渲染（D7）：拓扑序——& 依赖的被引用者先渲（C 要求
+   名字先定义后使用；地址常量语义与渲序无关，重排安全），声明序为
+   遍历基线，贪心轮扫；一轮无进展 = 依赖环（非地址常量依赖
+   tr_module_var_init 已拒），显式报错。渲到 pr->out。 */
+static bool pr_module_vars(pr_t *pr, vec_t *decls, size_t count) {
+  size_t var_count = 0;
+  for (size_t i = 0; i < count; i++) {
+    if (node_get_kind((node_t *)vec_get(decls, i)) == CLUX_NODE_STMT_VAR) {
+      var_count++;
+    }
+  }
+  if (var_count == 0) {
+    return true;
+  }
+  node_t **vars =
+      (node_t **)allocator_alloc(pr->ctx->a, var_count * sizeof(node_t *));
+  cbe_name_entry_t **rendered = (cbe_name_entry_t **)allocator_alloc(
+      pr->ctx->a, var_count * sizeof(cbe_name_entry_t *));
+  bool *done = (bool *)allocator_alloc(pr->ctx->a, var_count * sizeof(bool));
+  bool ok = vars && rendered && done;
+  if (ok) {
+    size_t n = 0;
+    for (size_t i = 0; i < count; i++) {
+      node_t *stmt = (node_t *)vec_get(decls, i);
+      if (node_get_kind(stmt) == CLUX_NODE_STMT_VAR) {
+        vars[n] = stmt;
+        done[n] = false;
+        n++;
+      }
+    }
+    size_t rendered_count = 0;
+    size_t remaining = var_count;
+    while (ok && remaining > 0) {
+      bool progress = false;
+      for (size_t i = 0; i < var_count && ok; i++) {
+        if (done[i]) {
+          continue;
+        }
+        bool ready = true;
+        ok = pr_var_deps_ready(pr,
+                               stmt_var_node_get_value(vars[i]),
+                               rendered,
+                               rendered_count,
+                               &ready);
+        if (!ok || !ready) {
+          continue;
+        }
+        ok = pr_module_var_line(pr, vars[i]);
+        if (!ok) {
+          break;
+        }
+        done[i] = true;
+        rendered[rendered_count++] =
+            pr_lookup_loc(pr->ctx, stmt_var_node_get_name(vars[i]));
+        remaining--;
+        progress = true;
+      }
+      if (ok && !progress) {
+        node_t *cyc = NULL;
+        for (size_t i = 0; i < var_count; i++) {
+          if (!done[i]) {
+            cyc = vars[i];
+            break;
+          }
+        }
+        ok = cbe_fail_unsupported(
+            pr->ctx, cyc, "module-level var static initializer cycle");
+        break;
+      }
+    }
+  }
+  allocator_free(pr->ctx->a, (void **)&vars);
+  allocator_free(pr->ctx->a, (void **)&rendered);
+  allocator_free(pr->ctx->a, (void **)&done);
+  return ok;
+}
+
 /* ---- 产物组装与主流程 ---- */
 
 /* 类型声明的 export 槽读取（M2-3 可见性批前本层只做二分分流）。 */
@@ -250,12 +401,13 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
   string_t *typedefs = create_string(ctx->a);
   string_t *h_types = create_string(ctx->a);
   string_t *c_types = create_string(ctx->a);
+  string_t *vars_buf = create_string(ctx->a);
   vec_t *typedef_names = create_vec(ctx->a);
   string_t *src_dir = create_string(ctx->a);
   string_t *hpath = create_string(ctx->a);
   string_t *cpath = create_string(ctx->a);
   bool ok = hbuf && cbuf && guard && proto && typedefs && h_types && c_types &&
-            typedef_names && src_dir && hpath && cpath;
+            vars_buf && typedef_names && src_dir && hpath && cpath;
   if (ok) {
     /* 值 typedef（slice/opt）收集与去重状态跨 .h/.c 渲染共享
        （M2-1）；类型定义渲到独立串（h_types/c_types），字段嵌套
@@ -276,6 +428,9 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
              string_append_cstr(proto, ";\n") != (size_t)-1;
         pr.in_header = false;
         continue;
+      }
+      if (node_get_kind(stmt) == CLUX_NODE_STMT_VAR) {
+        continue; /* 模块级 var 由 vars 段渲染（D7），非 pass1 原型/类型定义通道 */
       }
       node_t *export = pr_type_export(stmt);
       if (export) {
@@ -300,6 +455,23 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
         ok = string_append(cbuf,
                            string_get_data(c_types),
                            string_get_size(c_types)) != (size_t)-1;
+      }
+      /* 模块级 var：C 静态初始化器段（D7，M2-4）渲独立串再拼——
+         拓扑序渲染（& 依赖先渲）；.h 无对应声明（非 export，D5）。 */
+      if (ok) {
+        pr.out = vars_buf;
+        ok = pr_module_vars(&pr, decls, count);
+        pr.out = cbuf;
+      }
+      if (ok && string_get_size(vars_buf) > 0) {
+        size_t prev = string_get_size(cbuf);
+        if (prev < 2 || string_get(cbuf, prev - 1) != '\n' ||
+            string_get(cbuf, prev - 2) != '\n') {
+          pr_out_str(&pr, "\n");
+        }
+        ok = string_append(cbuf,
+                           string_get_data(vars_buf),
+                           string_get_size(vars_buf)) != (size_t)-1;
       }
       bool has_static = false;
       for (size_t i = 0; i < count && ok; i++) {
@@ -393,6 +565,7 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
   delete_string(&typedefs);
   delete_string(&h_types);
   delete_string(&c_types);
+  delete_string(&vars_buf);
   for (size_t i = 0; i < vec_get_size(typedef_names); i++) {
     string_t *name = (string_t *)vec_get(typedef_names, i);
     delete_string(&name);

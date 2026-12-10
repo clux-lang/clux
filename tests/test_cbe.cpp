@@ -358,16 +358,143 @@ TEST(CbeEmitTest, ResultDestroyIsSafe) {
 /* ---- transform trivial 白名单错误面（M1-6 统一错误通道） ---- */
 
 /* 顶层只认 STMT_FUNC：顶层 var 显式拒绝（不静默跳过）。 */
-TEST(CbeEmitTest, TopLevelVarIsUnsupported) {
+/* ---- M2-4：模块级 var C 静态初始化器（D7） ---- */
+
+/* 顶层 STMT_VAR 曾走 default 报错（M1），M2-4 起转写为 .c 顶层
+   C 静态初始化器：字面量常量零运行期初始化代码；& 依赖链后向
+   （&limit）原序渲出、前向引用（&limit2）拓扑重排（被引用者先渲，
+   C 名字先定义后使用）；初始化器/函数体内 identifier 引用换模块
+   前缀名；非 export 无 .h 声明（D5 static 仅存 .c）。 */
+TEST(CbeEmitTest, ModuleVarStaticInitializerGolden) {
   allocator_t *a = create_allocator(malloc, free);
   program_t *program = make_program(a, "m3f9a2c1d");
   node_add_child(program_get_decls(program),
-                 make_stmt_var(a, "g", "i32", make_num(a, "1")));
+                 make_stmt_var(a, "limit", "i32", make_num(a, "42")));
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_var(a,
+                    "name",
+                    "str",
+                    make_text_node(a, CLUX_NODE_LITERAL_STRING, "\"clux\"")));
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_var(a,
+                    "verbose",
+                    "bool",
+                    make_text_node(a, CLUX_NODE_LITERAL_BOOLEAN, "true")));
+  /* 后向依赖链：&limit（声明序在前，原序渲出）。 */
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_var_of_type(a,
+                            "p",
+                            make_unary(a, "*", make_ident(a, "i32")),
+                            make_unary(a, "&", make_ident(a, "limit"))));
+  /* 前向引用：&limit2（声明序在后，拓扑重排 limit2 先渲）。 */
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_var_of_type(a,
+                            "q",
+                            make_unary(a, "*", make_ident(a, "i32")),
+                            make_unary(a, "&", make_ident(a, "limit2"))));
+  node_add_child(program_get_decls(program),
+                 make_stmt_var(a, "limit2", "i32", make_num(a, "7")));
+  /* 函数体内引用模块级 var：identifier 换模块前缀名（M2-4 消解）。 */
+  node_t *main_fn = make_stmt_func(
+      a,
+      "get",
+      nullptr,
+      make_ident(a, "i32"),
+      make_block(a, make_stmt_return(a, make_ident(a, "limit")), nullptr),
+      true);
+  node_add_child(program_get_decls(program), main_fn);
+
   cbe_result_t result;
-  EXPECT_FALSE(cbe_emit_program(
-      program, CLUX_TEST_TMP_DIR "/cbe_m1_errors", a, &result));
-  expect_single_unsupported_error(&result, "变量定义语句");
+  ASSERT_TRUE(
+      cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_var", a, &result));
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_var/src/main.c"),
+            R"CBE(#include "main.h"
+
+static int32_t m3f9a2c1d_limit = 42;
+static const char *m3f9a2c1d_name = "clux";
+static bool m3f9a2c1d_verbose = true;
+static int32_t *m3f9a2c1d_p = &m3f9a2c1d_limit;
+static int32_t m3f9a2c1d_limit2 = 7;
+static int32_t *m3f9a2c1d_q = &m3f9a2c1d_limit2;
+int32_t m3f9a2c1d_get(void) {
+  return m3f9a2c1d_limit;
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_var/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+int32_t m3f9a2c1d_get(void);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
   delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* 拒绝面（D7——初始化器非 C 常量表达式 = sema"编译期可知性校验"
+   漏放，cbe 显式报错指明 var 名；报错文案按新代码规则用英文）：
+   裸标识符值引用 / 函数调用 / & 未注册名 / export var。 */
+TEST(CbeEmitTest, ModuleVarRejectedForms) {
+  allocator_t *a = create_allocator(malloc, free);
+  const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";
+  /* 形态一：裸标识符值引用（非常量表达式）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_add_child(program_get_decls(program),
+                   make_stmt_var(a, "x", "i32", make_ident(a, "b")));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(
+        &result, "value reference is not a C constant expression");
+    delete_program(&program);
+  }
+  /* 形态二：函数调用初始化器。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_add_child(program_get_decls(program),
+                   make_stmt_var(a, "y", "i32", make_call(a, "f")));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(
+        &result, "function call is not a C constant expression");
+    delete_program(&program);
+  }
+  /* 形态三：& 引用未注册名（&ghost——非模块级 var 名）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_var_of_type(a,
+                              "z",
+                              make_unary(a, "*", make_ident(a, "i32")),
+                              make_unary(a, "&", make_ident(a, "ghost"))));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result,
+                                    "& references an unregistered name");
+    delete_program(&program);
+  }
+  /* 形态四：export var（.h extern 声明不在 M2-4 范围）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *var = make_stmt_var(a, "w", "i32", make_num(a, "1"));
+    stmt_var_node_set_export(var, make_symbol(a, "export"));
+    node_add_child(program_get_decls(program), var);
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "export variable unsupported");
+    delete_program(&program);
+  }
   delete_allocator(&a);
 }
 

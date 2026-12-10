@@ -145,11 +145,21 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     break;
   case CLUX_NODE_LITERAL_STRING:
   case CLUX_NODE_LITERAL_BOOLEAN:
-  case CLUX_NODE_LITERAL_IDENTIFIER:
     if (!pr_append_loc(pr, node)) {
       return false;
     }
     break;
+  case CLUX_NODE_LITERAL_IDENTIFIER: {
+    /* 标识符消解（M2-4）：模块级名（函数/模块 var）换模块前缀名；
+       未命中原文放行（局部 var/形参名不经 transform 注册）。 */
+    cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, node);
+    if (entry) {
+      pr_out_str(pr, string_get_data(entry->c_symbol));
+    } else if (!pr_append_loc(pr, node)) {
+      return false;
+    }
+    break;
+  }
   case CLUX_NODE_EXPR_GROUP: {
     string_push(pr->out, '(');
     node_t *inner = group_node_get_expr(node);
