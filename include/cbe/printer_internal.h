@@ -4,6 +4,8 @@
    集中于此；cbe_printer 编排入口的契约声明仍在 cbe_internal.h（原名
    保持）。原 printer.c 头注释算法语义全述照旧生效：
    职责：标量类型映射（D4）、缩进布局、运算符优先级最小加括号、
+   顶层类型定义渲染（M2-2：struct/class 字段平铺、tag union 变体按
+   tag 命名、?T 双表示按元素 C 表示静态选定）、
    非 export 函数 static 前置声明合成（产物侧结构，M1-1 定夺不进
    parser）、.c/.h 落盘（<out>/src/<module>.c/.h）；printer 收口
    运算符白名单（未收录运算符显式报错，禁止静默兜底原文输出）；
@@ -22,8 +24,8 @@ typedef struct {
   cbe_ctx_t *ctx;
   string_t *out;
   int depth;
-  string_t *typedefs; /* slice typedef 文本累积（.h 基础头后前插） */
-  vec_t *slice_names; /* 已注册 slice mangle 名（string_t*，去重） */
+  string_t *typedefs;  /* 值类型 typedef 文本累积（.h 基础头后前插） */
+  vec_t *typedef_names; /* 已注册 typedef mangle 名（string_t*，去重） */
 } pr_t;
 
 /* ---- 优先级刻度（prec 越大结合越紧；表达式最小加括号共用） ---- */
@@ -49,10 +51,15 @@ bool pr_append_numeric(pr_t *pr, node_t *node);
 cbe_name_entry_t *pr_lookup_loc(cbe_ctx_t *ctx, node_t *node);
 bool pr_loc_is_brackets(node_t *node);
 
-/* ---- printer_type.c：类型渲染（D4 标量映射 + slice/指针） ---- */
+/* ---- printer_type.c：类型渲染（D4 标量映射 + slice/指针/?T） ---- */
 
 bool pr_type(pr_t *pr, node_t *type);
 bool pr_type_then_name(pr_t *pr, node_t *type, node_t *name);
+
+/* 顶层类型声明渲染（M2-2）：struct/class 字段平铺、tag union 变体按 tag
+   命名（struct{tag,union{...}} as 形态）；渲到 pr->out（主流程切独立串，
+   与 typedefs 收集隔离——字段嵌套 ?T/[]T 注册不得撕裂类型定义文本）。 */
+bool pr_type_def(pr_t *pr, node_t *stmt);
 
 /* ---- printer_expr.c：表达式最小加括号渲染 ---- */
 

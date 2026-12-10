@@ -3,9 +3,10 @@
    cbe_transform 编排入口（M2-1 后拆分）。类型验证在 transform_type.c、
    表达式在 transform_expr.c、语句在 transform_stmt.c；跨文件共享契约
    见 include/cbe/transform_internal.h。原算法语义全述：
-   C AST = CLUX AST 子集复用：仅做 kind 白名单校验，不产新树。顶层只认
-   STMT_FUNC，逐函数先经 naming 按声明序注册函数名（幂等，printer 前置
-   声明/调用点消解共用）再验证函数体；未覆盖 kind 显式报错"构造 X 尚不
+   C AST = CLUX AST 子集复用：仅做 kind 白名单校验，不产新树。顶层白名单
+   （M2-2 起四类）：STMT_FUNC 函数、STMT_STRUCT/STMT_CLASS/STMT_UNION
+   类型声明，逐节点先经 naming 按声明序注册名字（幂等，printer 前置
+   声明/调用点消解共用）再验证；未覆盖 kind 显式报错"构造 X 尚不
    支持 C 后端输出"（含构造名与源位置；禁止静默跳过/兜底原文输出——
    unparse 前车之鉴）。 */
 #include "cbe/transform_internal.h"
@@ -150,11 +151,29 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
   size_t count = vec_get_size(children);
   for (size_t i = 0; i < count; i++) {
     node_t *stmt = (node_t *)vec_get(children, i);
-    if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC) {
+    switch (node_get_kind(stmt)) {
+    case CLUX_NODE_STMT_FUNC:
+      if (!tr_func(ctx, stmt)) {
+        return false;
+      }
+      break;
+    case CLUX_NODE_STMT_STRUCT:
+      if (!tr_struct(ctx, stmt)) {
+        return false;
+      }
+      break;
+    case CLUX_NODE_STMT_CLASS:
+      if (!tr_class(ctx, stmt)) {
+        return false;
+      }
+      break;
+    case CLUX_NODE_STMT_UNION:
+      if (!tr_union(ctx, stmt)) {
+        return false;
+      }
+      break;
+    default:
       return cbe_fail_unsupported(ctx, stmt, cbe_kind_desc(stmt));
-    }
-    if (!tr_func(ctx, stmt)) {
-      return false;
     }
   }
   return true;

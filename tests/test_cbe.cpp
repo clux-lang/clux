@@ -1,7 +1,7 @@
 /* cbe 端到端单测（US202612100001 M1-2/M1-4/M1-5/M1-6）。覆盖：
    - 入参防御：prog/output_dir/allocator/result 任一 NULL 拒绝；
-   - transform trivial 白名单错误面：顶层 STMT_VAR、复合类型（?T
-     类型标注 / binary-as 右子）、体内 defer、未收录运算符、缺
+   - transform trivial 白名单错误面：顶层 STMT_VAR、复合类型（&T
+     借用类型标注 / binary-as 右子）、体内 defer、未收录运算符、缺
      module_hash——均走统一错误通道"构造 X 尚不支持 C 后端输出"
      （恰 1 条，含构造名），产物路径保持 NULL；
    - printer trivial golden：helper（非 export → static 前置声明）+
@@ -10,6 +10,11 @@
      签名（str 返回类型星号贴名）；
    - cbe_result_destroy：errors 元素 + vec + 路径字段全释放
      （容器不持有元素：vec_erase 后逐个 delete_error）；
+   - M2-2：?T 双表示（非指针 clux_opt_<elem> typedef / 指针表示
+     零开销直出+去重）；struct/class 字段平铺 + tag union 变体
+     typedef（消解表前缀名，export→.h / 非 export→.c 分流，字段
+     嵌套值 typedef 不撕裂类型定义文本）；类型声明拒绝面（cunion/
+     extends/泛型/装饰器/非 FIELD 成员/零变体）；
    - naming.c 白盒（M1-5，D3 规则 1/2）。
    program_t 手工构建（不依赖 sema 管线，管线产物闭包退化形态归
    M2），内存归 delete_program。产物断言走 CLUX_TEST_TMP_DIR。 */
@@ -22,15 +27,23 @@
 #include "parser/node_assign.h"
 #include "parser/node_binary.h"
 #include "parser/node_call.h"
+#include "parser/node_class_decl.h"
+#include "parser/node_class_member.h"
+#include "parser/node_field.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
 #include "parser/node_group.h"
+#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_expr.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_if.h"
 #include "parser/node_stmt_return.h"
+#include "parser/node_stmt_struct.h"
+#include "parser/node_stmt_union.h"
 #include "parser/node_stmt_var.h"
 #include "parser/node_stmt_while.h"
+#include "parser/node_struct_decl.h"
+#include "parser/node_union.h"
 #include <gtest/gtest.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -190,6 +203,92 @@ static node_t *make_stmt_func(allocator_t *a,
   return stmt;
 }
 
+/* ---- M2-2 类型声明构建工具 ---- */
+
+static node_t *make_field(allocator_t *a, const char *name, node_t *type) {
+  node_t *field = create_field_node(a);
+  field_node_set_name(field, make_ident(a, name));
+  field_node_set_type(field, type);
+  return field;
+}
+
+/* 字段列表（FIELD 变参，nullptr 结尾）；tag union 变体列表共用。 */
+static node_t *make_fields(allocator_t *a, ...) {
+  node_t *fields = create_fields_node(a);
+  va_list args;
+  va_start(args, a);
+  node_t *field;
+  while ((field = va_arg(args, node_t *)) != nullptr) {
+    fields_node_add_field(fields, field);
+  }
+  va_end(args);
+  return fields;
+}
+
+static node_t *make_stmt_struct(allocator_t *a,
+                                const char *name,
+                                node_t *body,
+                                bool is_export) {
+  node_t *decl = create_struct_decl_node(a);
+  struct_decl_node_set_keyword(decl, make_symbol(a, "struct"));
+  struct_decl_node_set_name(decl, make_ident(a, name));
+  if (body) {
+    struct_decl_node_set_body(decl, body);
+  }
+  node_t *stmt = create_stmt_struct_node(a);
+  stmt_struct_node_set_struct_decl(stmt, decl);
+  if (is_export) {
+    stmt_struct_node_set_export(stmt, make_symbol(a, "export"));
+  }
+  return stmt;
+}
+
+/* class 成员包装（PUB 槽默认 NULL，私有成员形态）。 */
+static node_t *make_class_member(allocator_t *a, node_t *member) {
+  node_t *wrapper = create_class_member_node(a);
+  class_member_node_set_member(wrapper, member);
+  return wrapper;
+}
+
+/* class：body 为 CLASS_MEMBER 包装列表（make_class_member 产物）。 */
+static node_t *make_stmt_class_of_body(allocator_t *a,
+                                       const char *name,
+                                       node_t *body,
+                                       bool is_export) {
+  node_t *decl = create_class_decl_node(a);
+  class_decl_node_set_keyword(decl, make_symbol(a, "class"));
+  class_decl_node_set_name(decl, make_ident(a, name));
+  if (body) {
+    class_decl_node_set_body(decl, body);
+  }
+  node_t *stmt = create_stmt_class_node(a);
+  stmt_class_node_set_class_decl(stmt, decl);
+  if (is_export) {
+    stmt_class_node_set_export(stmt, make_symbol(a, "export"));
+  }
+  return stmt;
+}
+
+/* union/cunion 共用：keyword 文本区分（tr_union 判 "cunion" 拒绝）。 */
+static node_t *make_stmt_union(allocator_t *a,
+                               const char *keyword,
+                               const char *name,
+                               node_t *body,
+                               bool is_export) {
+  node_t *decl = create_union_node(a);
+  union_node_set_keyword(decl, make_symbol(a, keyword));
+  union_node_set_name(decl, make_ident(a, name));
+  if (body) {
+    union_node_set_body(decl, body);
+  }
+  node_t *stmt = create_stmt_union_node(a);
+  stmt_union_node_set_union_decl(stmt, decl);
+  if (is_export) {
+    stmt_union_node_set_export(stmt, make_symbol(a, "export"));
+  }
+  return stmt;
+}
+
 /* 顶层 PROGRAM 节点 + 模块名/短 hash；hash 传 nullptr 构造缺 hash
    场景（naming 拒绝点）。 */
 static program_t *make_program(allocator_t *a, const char *module_hash) {
@@ -272,12 +371,13 @@ TEST(CbeEmitTest, TopLevelVarIsUnsupported) {
   delete_allocator(&a);
 }
 
-/* M1-2 形态对照固化：?T 前缀复合类型识别后显式拒绝（?T/[N]T/const
-   等复用 EXPR_BINARY 前缀形态，仅 *T 放行，golden 见 ParensAndChain）。 */
+/* 复合类型白名单收口：&T 借用前缀类型显式拒绝（EXPR_BINARY 前缀
+   形态仅解 *T/[]T/?T，golden 见 ParensAndChain/SliceTypedefGolden/
+   OptionalTypedefGolden）。 */
 TEST(CbeEmitTest, CompositeTypeRejected) {
   allocator_t *a = create_allocator(malloc, free);
   const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";
-  /* 形态一：局部 var 的类型标注为 ?T。 */
+  /* 形态一：局部 var 的类型标注为 &T。 */
   {
     program_t *program = make_program(a, "m3f9a2c1d");
     node_add_child(
@@ -291,7 +391,7 @@ TEST(CbeEmitTest, CompositeTypeRejected) {
                        make_stmt_var_of_type(
                            a,
                            "t",
-                           make_binary(a, "?", nullptr, make_ident(a, "i32")),
+                           make_binary(a, "&", nullptr, make_ident(a, "i32")),
                            make_num(a, "5")),
                        nullptr),
             true));
@@ -300,7 +400,7 @@ TEST(CbeEmitTest, CompositeTypeRejected) {
     expect_single_unsupported_error(&result, "复合类型");
     delete_program(&program);
   }
-  /* 形态二：binary-as 转型目标为 ?T（右子走 tr_type 同一白名单）。 */
+  /* 形态二：binary-as 转型目标为 &T（右子走 tr_type 同一白名单）。 */
   {
     program_t *program = make_program(a, "m3f9a2c1d");
     node_add_child(
@@ -320,7 +420,7 @@ TEST(CbeEmitTest, CompositeTypeRejected) {
                         a,
                         "as",
                         make_ident(a, "a"),
-                        make_binary(a, "?", nullptr, make_ident(a, "i32")))),
+                        make_binary(a, "&", nullptr, make_ident(a, "i32")))),
                 nullptr),
             true));
     cbe_result_t result;
@@ -972,6 +1072,389 @@ TEST(CbeEmitTest, SliceElementWhitelistRejected) {
     cbe_result_t result;
     EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
     expect_single_unsupported_error(&result, "slice 元素复合类型");
+    delete_program(&program);
+  }
+  delete_allocator(&a);
+}
+
+/* ---- M2-2：?T optional + 顶层类型定义（D4 双表示） ---- */
+
+/* ?T 双表示黄金语料：非指针元素注册 clux_opt_<elem> 值 typedef
+   （struct{val,has}），重复去重直出；指针表示零开销直出——?str→
+   const char *（判别=指针 NULL）、?*i32→int32_t *（?T 包 *T 与
+   ?str 均按元素 C 表示尾 '*' 静态选定，无 typedef）。 */
+TEST(CbeEmitTest, OptionalTypedefGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  /* export take(o: ?i32, c: str, d: *i32): ?i32——?i32 注册 opt
+     typedef；局部 var 的 ?str/?*i32 零开销直出。 */
+  node_t *take_params = create_func_params_node(a);
+  func_params_node_add_param(
+      take_params,
+      make_param_of_type(
+          a, "o", make_binary(a, "?", nullptr, make_ident(a, "i32"))));
+  func_params_node_add_param(take_params, make_param(a, "c", "str"));
+  func_params_node_add_param(
+      take_params,
+      make_param_of_type(a, "d", make_unary(a, "*", make_ident(a, "i32"))));
+  node_t *take = make_stmt_func(
+      a,
+      "take",
+      take_params,
+      make_binary(a, "?", nullptr, make_ident(a, "i32")),
+      make_block(
+          a,
+          make_stmt_var_of_type(
+              a,
+              "s",
+              make_binary(a, "?", nullptr, make_ident(a, "str")),
+              make_ident(a, "c")),
+          make_stmt_var_of_type(
+              a,
+              "u",
+              make_binary(
+                  a, "?", nullptr, make_unary(a, "*", make_ident(a, "i32"))),
+              make_ident(a, "d")),
+          make_stmt_return(a, make_ident(a, "o")),
+          nullptr),
+      true);
+  /* 非 export give(m: ?i32): ?i32——重复 ?i32 去重（直出，不再注册）。 */
+  node_t *give_params = create_func_params_node(a);
+  func_params_node_add_param(
+      give_params,
+      make_param_of_type(
+          a, "m", make_binary(a, "?", nullptr, make_ident(a, "i32"))));
+  node_t *give = make_stmt_func(
+      a,
+      "give",
+      give_params,
+      make_binary(a, "?", nullptr, make_ident(a, "i32")),
+      make_block(a, make_stmt_return(a, make_ident(a, "m")), nullptr),
+      false);
+  node_add_child(program_get_decls(program), take);
+  node_add_child(program_get_decls(program), give);
+
+  cbe_result_t result;
+  ASSERT_TRUE(
+      cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_opt", a, &result));
+  ASSERT_NE(result.c_path, nullptr);
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_opt/src/main.c"),
+            R"CBE(#include "main.h"
+
+/* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
+static clux_opt_i32 m3f9a2c1d_give(clux_opt_i32 m);
+clux_opt_i32 m3f9a2c1d_take(clux_opt_i32 o, const char *c, int32_t *d) {
+  const char *s = c;
+  int32_t *u = d;
+  return o;
+}
+
+static clux_opt_i32 m3f9a2c1d_give(clux_opt_i32 m) {
+  return m;
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_opt/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct clux_opt_i32 {
+  int32_t val;
+  bool has;
+} clux_opt_i32;
+
+clux_opt_i32 m3f9a2c1d_take(clux_opt_i32 o, const char *c, int32_t *d);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* struct/class 定义黄金语料：字段平铺 + 消解表前缀名；export→.h
+   类型定义、非 export class→.c 头部（include 后）；class 成员经
+   CLASS_MEMBER 解壳（pub/私有两形态）；零字段 struct 占位渲染
+   （C 空结构体非法）；字段嵌套 []i32 注册值 typedef 到 .h 收集段
+   （组装序保证编译序，不撕裂类型定义文本）。 */
+TEST(CbeEmitTest, StructClassDefGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  /* export struct Point { x: i32; y: *Point; }——自引用指针经消解表
+     换前缀名。 */
+  node_t *point_body = make_fields(
+      a,
+      make_field(a, "x", make_ident(a, "i32")),
+      make_field(a, "y", make_unary(a, "*", make_ident(a, "Point"))),
+      nullptr);
+  node_t *point = make_stmt_struct(a, "Point", point_body, true);
+  /* export struct Unit {}——零字段占位。 */
+  node_t *unit = make_stmt_struct(a, "Unit", nullptr, true);
+  /* 非 export class Inner { pub n: i64; c: []i32; }——CLASS_MEMBER
+     包装（首成员带 pub），[]i32 字段注册值 typedef。 */
+  node_t *inner_body = create_class_members_node(a);
+  node_t *n_member =
+      make_class_member(a, make_field(a, "n", make_ident(a, "i64")));
+  class_member_node_set_pub(n_member, make_symbol(a, "pub"));
+  class_members_node_add_member(inner_body, n_member);
+  class_members_node_add_member(
+      inner_body,
+      make_class_member(
+          a,
+          make_field(
+              a, "c", make_binary(a, "[]", nullptr, make_ident(a, "i32")))));
+  node_t *inner = make_stmt_class_of_body(a, "Inner", inner_body, false);
+  /* export func make(x: i32): i32 { var v: i32 = 1; return v; }——函数
+     段照常渲（类型定义与函数段共存组装）。 */
+  node_t *make_fn =
+      make_stmt_func(a,
+                     "make",
+                     nullptr,
+                     make_ident(a, "i32"),
+                     make_block(a,
+                                make_stmt_var(a, "v", "i32", make_num(a, "1")),
+                                make_stmt_return(a, make_ident(a, "v")),
+                                nullptr),
+                     true);
+  node_add_child(program_get_decls(program), point);
+  node_add_child(program_get_decls(program), unit);
+  node_add_child(program_get_decls(program), inner);
+  node_add_child(program_get_decls(program), make_fn);
+
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m2_struct", a, &result));
+  ASSERT_NE(result.c_path, nullptr);
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_struct/src/main.c"),
+            R"CBE(#include "main.h"
+typedef struct m3f9a2c1d_Inner {
+  int64_t n;
+  clux_slice_i32 c;
+} m3f9a2c1d_Inner;
+
+int32_t m3f9a2c1d_make(void) {
+  int32_t v = 1;
+  return v;
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_struct/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct clux_slice_i32 {
+  const int32_t *ptr;
+  size_t len;
+} clux_slice_i32;
+
+typedef struct m3f9a2c1d_Point {
+  int32_t x;
+  m3f9a2c1d_Point *y;
+} m3f9a2c1d_Point;
+
+typedef struct m3f9a2c1d_Unit {
+  char _clux_placeholder;
+} m3f9a2c1d_Unit;
+
+int32_t m3f9a2c1d_make(void);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* tag union 定义黄金语料：struct{tag, union{...} as}，变体按 tag
+   命名平铺；函数签名用户类型经消解表换前缀名。 */
+TEST(CbeEmitTest, TagUnionDefGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  /* export union Shape { circle: i32; label: str; wide: []u8; }——str
+     变体尾星贴名，[]u8 变体注册值 typedef。 */
+  node_t *shape_body = make_fields(
+      a,
+      make_field(a, "circle", make_ident(a, "i32")),
+      make_field(a, "label", make_ident(a, "str")),
+      make_field(a, "wide", make_binary(a, "[]", nullptr, make_ident(a, "u8"))),
+      nullptr);
+  node_t *shape = make_stmt_union(a, "union", "Shape", shape_body, true);
+  /* export func use(s: Shape): Shape { return s; } */
+  node_t *use_params = create_func_params_node(a);
+  func_params_node_add_param(use_params, make_param(a, "s", "Shape"));
+  node_t *use_fn = make_stmt_func(
+      a,
+      "use",
+      use_params,
+      make_ident(a, "Shape"),
+      make_block(a, make_stmt_return(a, make_ident(a, "s")), nullptr),
+      true);
+  node_add_child(program_get_decls(program), shape);
+  node_add_child(program_get_decls(program), use_fn);
+
+  cbe_result_t result;
+  ASSERT_TRUE(
+      cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_union", a, &result));
+  ASSERT_NE(result.c_path, nullptr);
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_union/src/main.c"),
+            R"CBE(#include "main.h"
+m3f9a2c1d_Shape m3f9a2c1d_use(m3f9a2c1d_Shape s) {
+  return s;
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_union/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct clux_slice_u8 {
+  const uint8_t *ptr;
+  size_t len;
+} clux_slice_u8;
+
+typedef struct m3f9a2c1d_Shape {
+  uint32_t tag;
+  union {
+    int32_t circle;
+    const char *label;
+    clux_slice_u8 wide;
+  } as;
+} m3f9a2c1d_Shape;
+
+m3f9a2c1d_Shape m3f9a2c1d_use(m3f9a2c1d_Shape s);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* 类型声明四类拒绝面（transform 统一错误通道）：cunion（D4 表无
+   C 表示行）、class extends（无继承布局）、泛型声明、装饰器类型
+   声明。 */
+TEST(CbeEmitTest, TypeDeclRejectedForms) {
+  allocator_t *a = create_allocator(malloc, free);
+  const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";
+  /* 形态一：cunion 显式拒绝。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_union(
+            a,
+            "cunion",
+            "Raw",
+            make_fields(a, make_field(a, "x", make_ident(a, "i32")), nullptr),
+            true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "cunion declaration");
+    delete_program(&program);
+  }
+  /* 形态二：class 带显式拒绝（无继承布局）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *stmt = make_stmt_class_of_body(a, "Sub", nullptr, true);
+    class_decl_node_set_extends(stmt_class_node_get_class_decl(stmt),
+                                make_ident(a, "Base"));
+    node_add_child(program_get_decls(program), stmt);
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "class with extends clause");
+    delete_program(&program);
+  }
+  /* 形态三：泛型类型声明显式拒绝。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *stmt = make_stmt_struct(a, "Box", nullptr, true);
+    struct_decl_node_set_generics(stmt_struct_node_get_struct_decl(stmt),
+                                  make_ident(a, "T"));
+    node_add_child(program_get_decls(program), stmt);
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "generic type declaration");
+    delete_program(&program);
+  }
+  /* 形态四：装饰器类型声明显式拒绝。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *stmt = make_stmt_struct(a, "Tagged", nullptr, true);
+    stmt_struct_node_add_decorator(stmt, make_symbol(a, "@marker"));
+    node_add_child(program_get_decls(program), stmt);
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "decorated type declaration");
+    delete_program(&program);
+  }
+  delete_allocator(&a);
+}
+
+/* 类型声明的体内成员拒绝面：struct 方法成员（方法应经 method pass
+   全局化，出口树残留即防御报错）、class 非 FIELD 成员（属性应经
+   classflat pass 平铺）、零变体 tag union（渲染期拒绝，C union 至
+   少一员）。 */
+TEST(CbeEmitTest, TypeDefBodyRejectedForms) {
+  allocator_t *a = create_allocator(malloc, free);
+  const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";
+  /* 形态一：struct 体内 STMT_FUNC 方法成员。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *body = create_fields_node(a);
+    node_add_child(
+        body,
+        make_stmt_func(
+            a, "run", nullptr, nullptr, make_block(a, nullptr), false));
+    node_add_child(program_get_decls(program),
+                   make_stmt_struct(a, "Host", body, true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "struct method member");
+    delete_program(&program);
+  }
+  /* 形态二：class 体内 STMT_VAR 属性成员（应平铺为模块级，非 FIELD）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *body = create_class_members_node(a);
+    class_members_node_add_member(
+        body,
+        make_class_member(a, make_stmt_var(a, "n", "i32", make_num(a, "1"))));
+    node_add_child(program_get_decls(program),
+                   make_stmt_class_of_body(a, "Hold", body, true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "non-field class member");
+    delete_program(&program);
+  }
+  /* 形态三：struct 体内 STMT_VAR 成员（字段/属性二分后仅 FIELD 放行）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *body = create_fields_node(a);
+    node_add_child(body, make_stmt_var(a, "n", "i32", make_num(a, "1")));
+    node_add_child(program_get_decls(program),
+                   make_stmt_struct(a, "HoldS", body, true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "non-field struct member");
+    delete_program(&program);
+  }
+  /* 形态四：零变体 tag union 渲染期拒绝。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_add_child(program_get_decls(program),
+                   make_stmt_union(a, "union", "Empty", nullptr, true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "tag union without variants");
     delete_program(&program);
   }
   delete_allocator(&a);

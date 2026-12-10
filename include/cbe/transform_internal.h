@@ -3,9 +3,10 @@
    原 transform.c 单 TU，static 函数跨文件共享升格为 external linkage，
    声明集中于此；cbe_transform 编排入口的契约声明仍在 cbe_internal.h
    （原名保持）。原 transform.c 头注释算法语义全述照旧生效：
-   C AST = CLUX AST 子集复用：仅做 kind 白名单校验，不产新树。顶层只认
-   STMT_FUNC，逐函数先经 naming 按声明序注册函数名（幂等，printer 前置
-   声明/调用点消解共用）再验证函数体；未覆盖 kind 显式报错"构造 X 尚不
+   C AST = CLUX AST 子集复用：仅做 kind 白名单校验，不产新树。顶层白名单
+   （M2-2 起四类）：STMT_FUNC 函数、STMT_STRUCT/STMT_CLASS/STMT_UNION
+   类型声明，逐节点先经 naming 按声明序注册名字（幂等，printer 前置
+   声明/调用点消解共用）再验证；未覆盖 kind 显式报错"构造 X 尚不
    支持 C 后端输出"（含构造名与源位置；禁止静默跳过/兜底原文输出——
    unparse 前车之鉴）。 */
 #ifndef _H_CBE_TRANSFORM_INTERNAL_
@@ -29,9 +30,16 @@ bool loc_text_is_brackets(node_t *node);
 /* 源码区间文本与给定字面量全等比较（node 须非 NULL）。 */
 bool loc_text_is(node_t *node, const char *text);
 
-/* ---- transform_type.c：类型表达式（M1 标量叶子 + *T；M2-1 增 []T） ---- */
+/* ---- transform_type.c：类型表达式（M1 标量叶子 + *T；M2-1 增 []T；
+   M2-2 增 ?T 与顶层类型声明验证） ---- */
 
 bool tr_type(cbe_ctx_t *ctx, node_t *type);
+
+/* 顶层类型声明验证（M2-2）：struct/class 字段平铺 + tag union（cunion
+   显式拒绝）；名字经 naming 注册，成员仅 FIELD 放行。 */
+bool tr_struct(cbe_ctx_t *ctx, node_t *stmt);
+bool tr_class(cbe_ctx_t *ctx, node_t *stmt);
+bool tr_union(cbe_ctx_t *ctx, node_t *stmt);
 
 /* ---- transform_expr.c：表达式（M1 白名单） ---- */
 
