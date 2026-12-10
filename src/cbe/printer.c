@@ -259,8 +259,10 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
   if (ok) {
     /* 值 typedef（slice/opt）收集与去重状态跨 .h/.c 渲染共享
        （M2-1）；类型定义渲到独立串（h_types/c_types），字段嵌套
-       []T/?T 注册进收集串不撕裂类型定义文本（M2-2）。 */
-    pr_t pr = {ctx, proto, 0, typedefs, typedef_names};
+       []T/?T 注册进收集串不撕裂类型定义文本（M2-2）。in_header
+       标 .h 段渲染（proto/h_types），printer_type 用户类型引用
+       门禁按它判可见性（M2-3）。 */
+    pr_t pr = {ctx, proto, 0, typedefs, typedef_names, false};
     /* ---- pass1 export 段：函数原型（proto）+ 类型定义（h_types），
        值 typedef 渲染期收集（typedefs） ---- */
     for (size_t i = 0; i < count && ok; i++) {
@@ -269,18 +271,23 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
         if (!stmt_func_node_get_export(stmt)) {
           continue;
         }
+        pr.in_header = true;
         ok = pr_signature(&pr, stmt, false) &&
              string_append_cstr(proto, ";\n") != (size_t)-1;
+        pr.in_header = false;
         continue;
       }
       node_t *export = pr_type_export(stmt);
       if (export) {
         pr.out = h_types;
+        pr.in_header = true;
       } else {
         pr.out = c_types;
+        pr.in_header = false;
       }
       ok = pr_type_def(&pr, stmt);
       pr.out = proto;
+      pr.in_header = false;
     }
     /* ---- .c：include + 非 export 类型定义 + 非 export static
        前置声明块 + 声明序函数定义 ---- */
@@ -290,7 +297,8 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
       pr_out_str(&pr, ctx->module_name);
       pr_out_str(&pr, ".h\"\n");
       if (string_get_size(c_types) > 0) {
-        ok = string_append(cbuf, string_get_data(c_types),
+        ok = string_append(cbuf,
+                           string_get_data(c_types),
                            string_get_size(c_types)) != (size_t)-1;
       }
       bool has_static = false;
@@ -347,7 +355,8 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
                          string_get_data(typedefs),
                          string_get_size(typedefs)) != (size_t)-1) &&
           (string_get_size(h_types) == 0 ||
-           string_append(hbuf, string_get_data(h_types),
+           string_append(hbuf,
+                         string_get_data(h_types),
                          string_get_size(h_types)) != (size_t)-1) &&
           string_append(hbuf, string_get_data(proto), string_get_size(proto)) !=
               (size_t)-1 &&

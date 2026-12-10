@@ -78,11 +78,11 @@
     （clang -std=c11 -Wall -Wextra -Werror -c 零警告；[N]T 定长数组
     与非标量 slice 元素显式报错归 M2-2；类型表示层先行，值层操作
     归 M2-2+）
-- [ ] **M2-2 复合类型 C 表示（二）：?T + tag union + struct/class**
+- [x] **M2-2 复合类型 C 表示（二）：?T + tag union + struct/class**
   - ?T 双表示（指针 NULL 判别 / struct{val,has}）；tag union
     struct{tag,union{...}}；struct/class 字段平铺（方法已全局化）
   - 验收：对应 conformance 语料双通道一致
-- [ ] **M2-3 可见性映射 + 导出传递性 + 前置声明序**
+- [x] **M2-3 可见性映射 + 导出传递性 + 前置声明序**
   - export→.h 声明+外部链接；非 export→C static 仅存 .c（D5）；
     export class 子类型/方法/属性随 class 进 .h
   - printer 前置声明序：定义先于使用

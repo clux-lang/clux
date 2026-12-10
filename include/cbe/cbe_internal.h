@@ -34,6 +34,8 @@ typedef struct {
   const char *module_name; /* program_t 模块名（D8 产物文件名），可 NULL */
   const char *output_dir;  /* 输出目录（D8 分层布局根），可 NULL */
   vec_t *name_table;       /* cbe_name_entry_t* 消解表（D3 规则 2），可 NULL */
+  vec_t
+      *exported_names; /* string_t* 导出声明原始名（M2-3 D5 可见性），可 NULL */
 } cbe_ctx_t;
 
 /* kind → 构造中文名（错误通道文案）。未收录 kind 走静态缓冲区
@@ -60,6 +62,20 @@ cbe_name_entry_t *cbe_naming_lookup(cbe_ctx_t *ctx, const char *name);
 /* 消解表清理：逐条目释放（clux_name + c_symbol + 条目本体）再删表。
    cbe_emit_program 两条退出路径均须调用（表条目走 allocator 通道）。 */
 void cbe_naming_table_destroy(cbe_ctx_t *ctx);
+
+/* 导出名登记（M2-3 D5 导出传递性）：export 槽非空的顶层声明在注册名
+   后调用，登记原始 clux 名；幂等（重复登记跳过）。表懒创建，条目为
+   string_t*（名正本），清理归 cbe_naming_exported_destroy。 */
+bool cbe_naming_mark_exported(cbe_ctx_t *ctx, const char *name);
+
+/* 导出名查询：printer 渲 .h 段时对引用的用户类型名判可见性——未导出
+   不得进 .h（否则跨文件引用非导出符号，编译拒绝且产物自相矛盾）。
+   表不存在/未命中返回 false。 */
+bool cbe_naming_is_exported(cbe_ctx_t *ctx, const char *name);
+
+/* 导出名表清理：逐名 delete_string 再删表（cbe_emit_program 两条退出
+   路径均须调用）。 */
+void cbe_naming_exported_destroy(cbe_ctx_t *ctx);
 
 /* ---- transform.c：program_t → C AST（kind 分派，D2） ---- */
 

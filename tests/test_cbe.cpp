@@ -1342,6 +1342,202 @@ m3f9a2c1d_Shape m3f9a2c1d_use(m3f9a2c1d_Shape s);
 /* 类型声明四类拒绝面（transform 统一错误通道）：cunion（D4 表无
    C 表示行）、class extends（无继承布局）、泛型声明、装饰器类型
    声明。 */
+/* ---- M2-3：可见性映射 + 导出传递性（D5） ---- */
+
+/* export 类型进 .h、非 export 函数 static 仅存 .c、export 函数签名引用
+   export 类型走门禁放行——.h/.c 分流黄金语料。 */
+TEST(CbeEmitTest, ExportVisibilityGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  /* export struct Pair { a: i32; }——导出类型登记，.h 渲染。 */
+  node_t *pair = make_stmt_struct(
+      a,
+      "Pair",
+      make_fields(a, make_field(a, "a", make_ident(a, "i32")), nullptr),
+      true);
+  /* 非 export func helper(x: i32): i32 { return x; }——static 仅存 .c。 */
+  node_t *helper_params = create_func_params_node(a);
+  func_params_node_add_param(helper_params, make_param(a, "x", "i32"));
+  node_t *helper = make_stmt_func(
+      a,
+      "helper",
+      helper_params,
+      make_ident(a, "i32"),
+      make_block(a, make_stmt_return(a, make_ident(a, "x")), nullptr),
+      false);
+  /* export func get(p: Pair): i32 { var v: i32 = 1; return v; }——签名引用
+     export 类型，门禁放行。 */
+  node_t *get_params = create_func_params_node(a);
+  func_params_node_add_param(get_params, make_param(a, "p", "Pair"));
+  node_t *get_fn =
+      make_stmt_func(a,
+                     "get",
+                     get_params,
+                     make_ident(a, "i32"),
+                     make_block(a,
+                                make_stmt_var(a, "v", "i32", make_num(a, "1")),
+                                make_stmt_return(a, make_ident(a, "v")),
+                                nullptr),
+                     true);
+  node_add_child(program_get_decls(program), pair);
+  node_add_child(program_get_decls(program), helper);
+  node_add_child(program_get_decls(program), get_fn);
+
+  cbe_result_t result;
+  ASSERT_TRUE(
+      cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_visib", a, &result));
+  ASSERT_NE(result.c_path, nullptr);
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_visib/src/main.c"),
+            R"CBE(#include "main.h"
+
+/* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
+static int32_t m3f9a2c1d_helper(int32_t x);
+static int32_t m3f9a2c1d_helper(int32_t x) {
+  return x;
+}
+
+int32_t m3f9a2c1d_get(m3f9a2c1d_Pair p) {
+  int32_t v = 1;
+  return v;
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_visib/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct m3f9a2c1d_Pair {
+  int32_t a;
+} m3f9a2c1d_Pair;
+
+int32_t m3f9a2c1d_get(m3f9a2c1d_Pair p);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* .h 段引用非导出类型显式拒绝：export 函数签名 / export struct 字段 /
+ * export 函数 []T 参数三种形态均报 "references non-exported type"，
+ * 防生成引用 .c 内部符号的不可编译头文件。 */
+TEST(CbeEmitTest, ExportReferencesHiddenTypeRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  const char *dir = CLUX_TEST_TMP_DIR "/cbe_m2_visib_err";
+  /* 形态一：export func 参数引用非 export struct。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_struct(
+            a,
+            "Secret",
+            make_fields(a, make_field(a, "v", make_ident(a, "i32")), nullptr),
+            false));
+    node_t *params = create_func_params_node(a);
+    func_params_node_add_param(params, make_param(a, "s", "Secret"));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(
+            a,
+            "peek",
+            params,
+            make_ident(a, "i32"),
+            make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+            true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(
+        &result, "exported declaration references non-exported type");
+    delete_program(&program);
+  }
+  /* 形态二：export struct 字段引用非 export struct。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_struct(
+            a,
+            "Secret",
+            make_fields(a, make_field(a, "v", make_ident(a, "i32")), nullptr),
+            false));
+    node_add_child(program_get_decls(program),
+                   make_stmt_struct(
+                       a,
+                       "Leaks",
+                       make_fields(a,
+                                   make_field(a, "s", make_ident(a, "Secret")),
+                                   nullptr),
+                       true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(
+        &result, "exported declaration references non-exported type");
+    delete_program(&program);
+  }
+  /* 形态三：export func []T 参数，T 非 export——slice 元素经 sub 渲染
+     递归门禁同报。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_struct(
+            a,
+            "Secret",
+            make_fields(a, make_field(a, "v", make_ident(a, "i32")), nullptr),
+            false));
+    node_t *params = create_func_params_node(a);
+    func_params_node_add_param(
+        params,
+        make_param_of_type(
+            a,
+            "secrets",
+            make_binary(a, "[]", nullptr, make_ident(a, "Secret"))));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(
+            a,
+            "sweep",
+            params,
+            make_ident(a, "i32"),
+            make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+            true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(
+        &result, "exported declaration references non-exported type");
+    delete_program(&program);
+  }
+  delete_allocator(&a);
+}
+
+/* ---- M2-3：导出表（D5 可见性/导出传递性） ---- */
+
+/* 前置声明：定义在 naming.c 白盒段（M1-5）。 */
+static cbe_ctx_t
+make_naming_ctx(allocator_t *a, vec_t *errors, const char *hash);
+
+/* 导出名登记/查询/销毁白盒：mark 登记后 is 命中；重复 mark 幂等（表
+   不重复登记）；未登记名 is 返 false；destroy 后表清零。 */
+TEST(CbeEmitTest, ExportRegistrationIdempotent) {
+  allocator_t *a = create_allocator(malloc, free);
+  vec_t *errors = create_vec(a);
+  cbe_ctx_t ctx = make_naming_ctx(a, errors, "3f9a2c1d");
+  EXPECT_FALSE(cbe_naming_is_exported(&ctx, "f"));
+  ASSERT_TRUE(cbe_naming_mark_exported(&ctx, "f"));
+  EXPECT_TRUE(cbe_naming_mark_exported(&ctx, "f")); /* 幂等：重复登记不报错 */
+  EXPECT_TRUE(cbe_naming_is_exported(&ctx, "f"));
+  EXPECT_FALSE(cbe_naming_is_exported(&ctx, "g"));
+  cbe_naming_exported_destroy(&ctx);
+  EXPECT_EQ(ctx.exported_names, nullptr);
+  delete_vec(&errors);
+  delete_allocator(&a);
+}
+
 TEST(CbeEmitTest, TypeDeclRejectedForms) {
   allocator_t *a = create_allocator(malloc, free);
   const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";
@@ -1472,6 +1668,7 @@ make_naming_ctx(allocator_t *a, vec_t *errors, const char *hash) {
   ctx.module_name = NULL;
   ctx.output_dir = NULL;
   ctx.name_table = NULL;
+  ctx.exported_names = NULL;
   return ctx;
 }
 

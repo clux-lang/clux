@@ -95,12 +95,21 @@ static bool tr_func(cbe_ctx_t *ctx, node_t *stmt) {
     return cbe_fail_unsupported(ctx, stmt, "缺失源位置的函数名");
   }
   string_t *symbol = cbe_naming_module_symbol(ctx, name_text);
-  allocator_free(ctx->a, (void **)&name_text);
   if (!symbol) {
+    allocator_free(ctx->a, (void **)&name_text);
     return cbe_fail_unsupported(
         ctx, stmt, "未锚定模块的函数（module_hash 缺失）");
   }
   delete_string(&symbol);
+  /* 导出登记（M2-3 D5）：export 槽非空 → 名字进导出表，printer 渲
+     .h 段（原型/类型字段）时按表判可见性门禁。方法经 method pass
+     继承宿主 export 槽。 */
+  if (stmt_func_node_get_export(stmt) &&
+      !cbe_naming_mark_exported(ctx, name_text)) {
+    allocator_free(ctx->a, (void **)&name_text);
+    return cbe_fail_unsupported(ctx, stmt, "导出名登记失败");
+  }
+  allocator_free(ctx->a, (void **)&name_text);
   /* 形参：须有名有型、无默认值；类型走 tr_type 白名单。 */
   node_t *params = func_decl_node_get_params(decl);
   if (params) {

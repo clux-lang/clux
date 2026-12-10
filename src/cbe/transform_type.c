@@ -65,32 +65,41 @@ static bool tr_field(cbe_ctx_t *ctx, node_t *field) {
 }
 
 /* 类型名注册（naming 表幂等）：缺 hash/缺失源位置由 naming 拒绝，
-   走统一错误通道。与函数注册同一通道（D3 模块前缀协议）。 */
-static bool tr_register_type_name(cbe_ctx_t *ctx, node_t *name) {
+   走统一错误通道。与函数注册同一通道（D3 模块前缀协议）。export 槽
+   非空时同名进导出表（M2-3 D5 导出传递性——export class 的字段/方法
+   类型须整体可见，printer 渲 .h 段按表判可见性门禁）。 */
+static bool
+tr_register_type_name(cbe_ctx_t *ctx, node_t *name, node_t *export_slot) {
   char *name_text = loc_text_dup(ctx, name);
   if (!name_text) {
     return cbe_fail_unsupported(ctx, name, "类型名缺失源位置");
   }
   string_t *symbol = cbe_naming_module_symbol(ctx, name_text);
-  allocator_free(ctx->a, (void **)&name_text);
   if (!symbol) {
+    allocator_free(ctx->a, (void **)&name_text);
     return cbe_fail_unsupported(
         ctx, name, "未锚定模块的类型（module_hash 缺失）");
   }
   delete_string(&symbol);
+  if (export_slot && !cbe_naming_mark_exported(ctx, name_text)) {
+    allocator_free(ctx->a, (void **)&name_text);
+    return false;
+  }
+  allocator_free(ctx->a, (void **)&name_text);
   return true;
 }
 
-/* 语句包装层公共门禁：装饰器/export 槽（export 放行——可见性映射归
-   M2-3，本层仅校验形态）、泛型拒绝。decl 槽缺失走 kind 兜底报错。 */
-static bool tr_decl_gate(cbe_ctx_t *ctx, node_t *stmt, node_t *decl,
-                         node_t *(*has_export)(node_t *),
+/* 语句包装层公共门禁：装饰器拒绝（export 槽由调用点直取消费——M2-3
+   导出登记在 tr_register_type_name，门禁不再传槽）、泛型拒绝。decl
+   槽缺失走 kind 兜底报错。 */
+static bool tr_decl_gate(cbe_ctx_t *ctx,
+                         node_t *stmt,
+                         node_t *decl,
                          size_t (*decorator_count)(node_t *),
                          const char *what) {
   if (!decl) {
     return cbe_fail_unsupported(ctx, stmt, cbe_kind_desc(stmt));
   }
-  (void)has_export; /* EXPORT 槽 M2-3 可见性批消费，本层放行 */
   if (decorator_count(stmt) > 0) {
     return cbe_fail_unsupported(ctx, stmt, what);
   }
@@ -100,8 +109,9 @@ static bool tr_decl_gate(cbe_ctx_t *ctx, node_t *stmt, node_t *decl,
 /* struct：非泛型、无装饰器；成员仅 FIELD（方法已全局化——method pass
    连壳摘除，出口树残留即防御性报错；嵌入/属性成员显式拒绝）。 */
 bool tr_struct(cbe_ctx_t *ctx, node_t *stmt) {
-  if (!tr_decl_gate(ctx, stmt, stmt_struct_node_get_struct_decl(stmt),
-                    stmt_struct_node_get_export,
+  if (!tr_decl_gate(ctx,
+                    stmt,
+                    stmt_struct_node_get_struct_decl(stmt),
                     stmt_struct_node_get_decorator_count,
                     "decorated type declaration")) {
     return false;
@@ -114,7 +124,7 @@ bool tr_struct(cbe_ctx_t *ctx, node_t *stmt) {
   if (struct_decl_node_get_generics(decl)) {
     return cbe_fail_unsupported(ctx, stmt, "generic type declaration");
   }
-  if (!tr_register_type_name(ctx, name)) {
+  if (!tr_register_type_name(ctx, name, stmt_struct_node_get_export(stmt))) {
     return false;
   }
   node_t *body = struct_decl_node_get_body(decl);
@@ -147,8 +157,9 @@ bool tr_struct(cbe_ctx_t *ctx, node_t *stmt) {
 /* class：同 struct（extends 拒绝——D4 方法/字段平铺无继承布局；
    成员经 CLASS_MEMBER 包装解壳，仅 FIELD 放行）。 */
 bool tr_class(cbe_ctx_t *ctx, node_t *stmt) {
-  if (!tr_decl_gate(ctx, stmt, stmt_class_node_get_class_decl(stmt),
-                    stmt_class_node_get_export,
+  if (!tr_decl_gate(ctx,
+                    stmt,
+                    stmt_class_node_get_class_decl(stmt),
                     stmt_class_node_get_decorator_count,
                     "decorated type declaration")) {
     return false;
@@ -164,7 +175,7 @@ bool tr_class(cbe_ctx_t *ctx, node_t *stmt) {
   if (class_decl_node_get_extends(decl)) {
     return cbe_fail_unsupported(ctx, stmt, "class with extends clause");
   }
-  if (!tr_register_type_name(ctx, name)) {
+  if (!tr_register_type_name(ctx, name, stmt_class_node_get_export(stmt))) {
     return false;
   }
   node_t *body = class_decl_node_get_body(decl);
@@ -204,8 +215,9 @@ bool tr_class(cbe_ctx_t *ctx, node_t *stmt) {
 /* union：tag union（keyword `union`）放行，cunion 显式拒绝（D4 表无
    C 表示行——具名成员复合理 C union 布局归后续批次，不静默放行）。 */
 bool tr_union(cbe_ctx_t *ctx, node_t *stmt) {
-  if (!tr_decl_gate(ctx, stmt, stmt_union_node_get_union_decl(stmt),
-                    stmt_union_node_get_export,
+  if (!tr_decl_gate(ctx,
+                    stmt,
+                    stmt_union_node_get_union_decl(stmt),
                     stmt_union_node_get_decorator_count,
                     "decorated type declaration")) {
     return false;
@@ -222,7 +234,7 @@ bool tr_union(cbe_ctx_t *ctx, node_t *stmt) {
   if (union_node_get_generics(decl)) {
     return cbe_fail_unsupported(ctx, stmt, "generic type declaration");
   }
-  if (!tr_register_type_name(ctx, name)) {
+  if (!tr_register_type_name(ctx, name, stmt_union_node_get_export(stmt))) {
     return false;
   }
   node_t *body = union_node_get_body(decl);

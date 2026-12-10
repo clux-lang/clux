@@ -24,8 +24,9 @@ typedef struct {
   cbe_ctx_t *ctx;
   string_t *out;
   int depth;
-  string_t *typedefs;  /* 值类型 typedef 文本累积（.h 基础头后前插） */
+  string_t *typedefs;   /* 值类型 typedef 文本累积（.h 基础头后前插） */
   vec_t *typedef_names; /* 已注册 typedef mangle 名（string_t*，去重） */
+  bool in_header;       /* 正渲 .h 段（原型/导出类型定义，M2-3 门禁） */
 } pr_t;
 
 /* ---- 优先级刻度（prec 越大结合越紧；表达式最小加括号共用） ---- */

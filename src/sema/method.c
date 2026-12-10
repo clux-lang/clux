@@ -299,6 +299,15 @@ node_t *pass_method(pipe_ctx_t *ctx, node_t *tree_in) {
       if (!member || node_get_kind(member) != CLUX_NODE_STMT_FUNC) {
         continue;
       }
+      /* 导出传递性（cbe M2-3 D5）：宿主 struct/class export 槽非空则
+         继承到搬出的 STMT_FUNC——方法 parent 变 PROGRAM 后 cbe 无从
+         回查宿主，传递须在搬运点落槽。共享 SYMBOL 节点安全：槽位
+         覆盖式赋值仅设 parent 指针，树归 arena 整体销毁。 */
+      node_t *host_export = wraps ? stmt_class_node_get_export(stmt)
+                                  : stmt_struct_node_get_export(stmt);
+      if (host_export) {
+        stmt_func_node_set_export(member, host_export);
+      }
       method_item_t *item = pass_arena_alloc(ctx->arena, sizeof(method_item_t));
       if (!item) {
         clux_context_diag(

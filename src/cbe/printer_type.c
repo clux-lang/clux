@@ -46,6 +46,35 @@ static const struct {
 
 bool pr_type(pr_t *pr, node_t *type);
 
+/* ---- .h 段用户类型可见性门禁（M2-3 D5） ---- */
+
+/* in_header 渲染的用户类型引用须导出（transform 期导出表登记）：
+   .h 中引用 .c 内部类型会产不可编译头文件，显式报错不静默兜底。
+   调用点保证 transform 已注册该名（entry 命中路径）。 */
+static bool pr_header_type_visible(pr_t *pr, node_t *type) {
+  if (!pr->in_header) {
+    return true;
+  }
+  const location_t *loc = node_get_location(type);
+  if (!loc_valid(loc)) {
+    return cbe_fail_unsupported(pr->ctx, type, "缺失源位置的标记");
+  }
+  size_t len = (size_t)(loc->end.offset - loc->begin.offset);
+  char *key = (char *)allocator_alloc(pr->ctx->a, len + 1);
+  if (!key) {
+    return false;
+  }
+  memcpy(key, loc->begin.offset, len);
+  key[len] = '\0';
+  bool visible = cbe_naming_is_exported(pr->ctx, key);
+  allocator_free(pr->ctx->a, (void **)&key);
+  if (!visible) {
+    return cbe_fail_unsupported(
+        pr->ctx, type, "exported declaration references non-exported type");
+  }
+  return true;
+}
+
 /* ---- 共享：mangle 组装 + typedef 注册 ---- */
 
 /* 源码区间原文追加到任意 string（mangle 名组装用；location 无效
@@ -131,7 +160,8 @@ static bool pr_slice_type(pr_t *pr, node_t *elem) {
     string_t *elem_c = create_string(pr->ctx->a);
     ok = elem_c != NULL;
     if (ok) {
-      pr_t sub = {pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names};
+      pr_t sub = {
+          pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
       ok = pr_type(&sub, elem);
       if (ok) {
         /* D4：const T* ptr——元素已带 const（str→const char *）不
@@ -177,7 +207,8 @@ static bool pr_optional_type(pr_t *pr, node_t *elem) {
   if (!elem_c) {
     return false;
   }
-  pr_t sub = {pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names};
+  pr_t sub = {
+      pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
   bool ok = pr_type(&sub, elem);
   if (ok) {
     size_t csize = string_get_size(elem_c);
@@ -250,11 +281,18 @@ bool pr_type(pr_t *pr, node_t *type) {
         return true;
       }
     }
-    /* 非内置标量（用户类型名，M2-2）：经消解表换模块前缀名，
-       未命中原文放行（transform 未覆盖形态交上层收口）。 */
+    /* 非内置标量（用户类型名，M2-2）：经消解表换模块前缀名，未命中
+       原文放行（transform 未覆盖形态交上层收口）；.h 段（M2-3）导出
+       声明不得引用非导出类型——entry 命中查导出表，miss 同错（导出
+       必注册，未注册 = 非本模块顶层导出类型）。 */
     cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, type);
     if (entry) {
-      return pr_out_str(pr, string_get_data(entry->c_symbol));
+      return pr_header_type_visible(pr, type) &&
+             pr_out_str(pr, string_get_data(entry->c_symbol));
+    }
+    if (pr->in_header) {
+      return cbe_fail_unsupported(
+          pr->ctx, type, "exported declaration references non-exported type");
     }
     return pr_append_loc(pr, type);
   }

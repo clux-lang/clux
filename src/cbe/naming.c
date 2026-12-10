@@ -122,3 +122,63 @@ void cbe_naming_table_destroy(cbe_ctx_t *ctx) {
   }
   delete_vec(&ctx->name_table);
 }
+
+/* ---- 导出名登记（M2-3 D5 可见性/导出传递性） ---- */
+
+static bool exported_find(cbe_ctx_t *ctx, const char *name) {
+  if (!ctx->exported_names) {
+    return false;
+  }
+  size_t size = vec_get_size(ctx->exported_names);
+  for (size_t i = 0; i < size; i++) {
+    string_t *entry = (string_t *)vec_get(ctx->exported_names, i);
+    if (strcmp(string_get_data(entry), name) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool cbe_naming_mark_exported(cbe_ctx_t *ctx, const char *name) {
+  if (!ctx || !name || name[0] == '\0') {
+    return false;
+  }
+  if (exported_find(ctx, name)) {
+    return true; /* 幂等：重登记只记一次（值类型/函数可多引用面） */
+  }
+  if (!ctx->exported_names) {
+    ctx->exported_names = create_vec(ctx->a);
+    if (!ctx->exported_names) {
+      return false;
+    }
+  }
+  string_t *owned = create_string(ctx->a);
+  if (!owned || string_append_cstr(owned, name) == (size_t)-1) {
+    delete_string(&owned);
+    return false;
+  }
+  if (!vec_push(ctx->exported_names, owned)) {
+    delete_string(&owned);
+    return false;
+  }
+  return true;
+}
+
+bool cbe_naming_is_exported(cbe_ctx_t *ctx, const char *name) {
+  if (!ctx || !name) {
+    return false;
+  }
+  return exported_find(ctx, name);
+}
+
+void cbe_naming_exported_destroy(cbe_ctx_t *ctx) {
+  if (!ctx || !ctx->exported_names) {
+    return;
+  }
+  while (vec_get_size(ctx->exported_names) > 0) {
+    string_t *name = (string_t *)vec_erase(
+        ctx->exported_names, vec_get_size(ctx->exported_names) - 1);
+    delete_string(&name);
+  }
+  delete_vec(&ctx->exported_names);
+}
