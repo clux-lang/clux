@@ -10,7 +10,7 @@
 #include <string.h>
 
 /* OUT/#out 编译期标注擦除趟（US202612080001 E-0，delta-design §2.6
-   裁决）：out 修饰与 #out 是纯检查期标注——DFA（phase_c）之后、输出
+   裁决）：out 修饰与 #out 是纯检查期标注——DFA（flowcheck）之后、输出
    之前整树擦除，检查后产物零 OUT/零 #out 残留（运行期零变化硬约束
    的编译期延伸）。擦除映射在 AST 层全收敛于两形态：
    1. 类型表达式 out 前缀节点（read_out 产物形态：BINARY + LEFT
@@ -19,11 +19,11 @@
       （PTR(OUT(T))→PTR(T)）、out *T（OUT(PTR(T))→PTR(T)）全形态
       （OUT 只经该节点进树，无需类型层反查）；
    2. #out(a) 内建（EXPR_BUILTIN + NAME 'out' + 单实参）→ 后缀
-      a.&（BINARY：LEFT=实参、SYMBOL '.&'、RIGHT 缺失——n2_postfix
+      a.&（BINARY：LEFT=实参、SYMBOL '.&'、RIGHT 缺失——closure_postfix
       同款形态）。#out 与 .& 运行期同构，双轨合法性（delta-spec
       5.17 场景 2）的形式化根基即本趟的擦除同构。
-   其余节点纯克隆（n2_deep 协议：同 kind + 逐槽递归，NULL 槽保留
-   下标——槽位结构即语义，克隆不改写）。带错免检放行（同 phase_c：
+   其余节点纯克隆（closure_deep 协议：同 kind + 逐槽递归，NULL 槽保留
+   下标——槽位结构即语义，克隆不改写）。带错免检放行（同 flowcheck：
    检查期错误免级联二次报错，输出门 sema_has_error 拦截产物）。 */
 
 typedef struct {
@@ -53,7 +53,7 @@ static int eo_is_out_prefix(node_t *expr) {
 }
 
 /* #out(a)（5.17.1 规则 12）：NAME 叶文本 'out' + 单实参（parser 沿
-   #take/#len 协议产 EXPR_BUILTIN；location_is 判定与 phase_c/builtin.c
+   #take/#len 协议产 EXPR_BUILTIN；location_is 判定与 flowcheck/builtin.c
    消费端一致）。 */
 static int eo_is_out_builtin(node_t *node) {
   return node && node_get_kind(node) == CLUX_NODE_EXPR_BUILTIN &&
@@ -62,7 +62,7 @@ static int eo_is_out_builtin(node_t *node) {
 }
 
 /* 合成文本叶：文本投 sema mount_arena（兜底本 pass arena）——树上
-   loc 偏移指向的文本须跨 pass 存活至输出期（n2_text_node 同款协议）
+   loc 偏移指向的文本须跨 pass 存活至输出期（closure_text_node 同款协议）
    + synthetic 标记。 */
 static node_t *
 eo_text_leaf(eo_env_t *env, const char *text, const location_t *ref) {
@@ -97,7 +97,7 @@ static node_t *eo_erase(eo_env_t *env, node_t *src) {
     return eo_erase(env, binary_node_get_right(src));
   }
   /* 映射 2：#out(a) → a.&——实参保持原形态（名字叶/成员访问均可作
-     后缀基座），loc 取实参（n2_postfix 同款：范围以基座为准）。 */
+     后缀基座），loc 取实参（closure_postfix 同款：范围以基座为准）。 */
   if (eo_is_out_builtin(src)) {
     node_t *arg = eo_erase(env, builtin_node_get_arg(src, 0));
     if (!arg) {
@@ -142,7 +142,7 @@ node_t *pass_erase_out(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine || !tree_in) {
     return NULL;
   }
-  /* 带错免检放行（同 phase_c：上游诊断残留不放大为二次噪声；输出门
+  /* 带错免检放行（同 flowcheck：上游诊断残留不放大为二次噪声；输出门
      sema_has_error 拦截产物）。 */
   if (clux_context_diag_has_error(ctx->engine)) {
     return tree_in;

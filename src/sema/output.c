@@ -1,9 +1,9 @@
 /* 输出期（US202611280001 T11，delta-design 2.1/2.11 条款 6、delta-spec
    5.15.1.6/6.5/6.7）：最终固化树纯克隆 → program_t。零变换逐节点克隆
-   （n5_clone 通用路径同构：create_node + node_set_location + 逐 children
+   （raii_clone 通用路径同构：create_node + node_set_location + 逐 children
    保 NULL 槽），分配全部来自 out_allocator；三条产物化通道：
    - $f$ id 叶消解：mount 挂载的函数定义名（$f$N）查不动点表定夺展示名
-     ——display 已定夺（N3 mangling/N4 方法全局化触碰过）用 display，
+     ——display 已定夺（lift mangling/method 方法全局化触碰过）用 display，
      未定夺回退 key 尾段（最后一个 "." 之后，模块级键即原名——普通
      函数原名还原的唯一通道）；消解后产物不含任何 id 叶（5.15.1.6）；
    - $t$ id 叶逃逸快败：mount 只挂 $f$（树上 TYPE 槽为结构形态渲染），
@@ -151,7 +151,7 @@ static node_t *po_clone(po_env_t *env, node_t *src) {
   for (size_t idx = 0; idx < vec_get_size(children); idx++) {
     node_t *child = (node_t *)vec_get(children, idx);
     if (!child) {
-      node_add_child(out, NULL); /* NULL 槽保留下标（N1 起共协议） */
+      node_add_child(out, NULL); /* NULL 槽保留下标（desugar 起共协议） */
       continue;
     }
     node_t *copy = po_clone(env, child);

@@ -25,7 +25,7 @@
 #include "parser/node_struct_member.h"
 #include <string.h>
 
-/* N2 闭包退化（US202611280001 delta-spec 6.7 / delta-design 2.3/2.11，
+/* closure 闭包退化（US202611280001 delta-spec 6.7 / delta-design 2.3/2.11，
    T7 实装）：$closure 协议吸收为不动点 id 体系形态（5.15 规则 4）——
    - 达标 STMT_FUNC（无 export/comptime/装饰器、keyword "func"、具名
      id 叶、无泛型、形参全带类型、有体）= 退化条目：函数对象孤立移动，
@@ -45,57 +45,57 @@
      判定（替代旧 Scan/敏感名/per-site 表）；
    - 捕获引用改写 `$env.<cap>`（via_env 跨层命中构造点 $env 快照）；
      裸捕获（无 TYPE 槽）显式报错（F 项：类型锚点回填通道未实现）。
-   defer func（N1 产物 $defer$N 名）按统一协议退化。函数表达式
+   defer func（desugar 产物 $defer$N 名）按统一协议退化。函数表达式
    （EXPR_FUNC_DECL）不退化（旧通道同）。产物树经 ctx->arena 门面
    分配，输出树上 loc 引用的合成文本经 mount_arena 跨 pass 存活。 */
 
-typedef struct n2_cap_s {
+typedef struct closure_cap_s {
   node_t *name_leaf;   /* 借用：捕获名叶（loc 复用源） */
   const char *name;    /* 名叶文本拷贝（pass arena，pass 存续期持有） */
   node_t *type_src;    /* 借用：TYPE 槽（deep 克隆源） */
   node_t *default_src; /* 借用：DEFAULT 槽（值克隆源，可 NULL） */
   int via_env;         /* 命中祖先条目 cap 表 → 构造字段值 $env.<cap> */
-} n2_cap_t;
+} closure_cap_t;
 
-typedef struct n2_entry_s {
-  node_t *stmt;               /* 输入树 STMT_FUNC（查表键，指针即真相） */
-  node_t *decl;               /* 借用：FUNC_DECL */
-  node_t *name_leaf;          /* 定义名叶（loc 复用源，文本 = $f$N/$defer$N） */
-  const char *name;           /* 名叶文本拷贝 */
-  const char *env_name;       /* "$closure$N"（pass_synth_name，N2 独立计数） */
-  vec_t *caps;                /* n2_cap_t*（pass arena 持有，随 arena 生灭） */
-  struct n2_entry_s *def_ctx; /* 最近包裹条目（NULL = 模块路径） */
-  node_t *def_fn;             /* 定义点最内层非条目函数 stmt（可 NULL） */
-} n2_entry_t;
+typedef struct closure_entry_s {
+  node_t *stmt;         /* 输入树 STMT_FUNC（查表键，指针即真相） */
+  node_t *decl;         /* 借用：FUNC_DECL */
+  node_t *name_leaf;    /* 定义名叶（loc 复用源，文本 = $f$N/$defer$N） */
+  const char *name;     /* 名叶文本拷贝 */
+  const char *env_name; /* "$closure$N"（pass_synth_name，closure 独立计数） */
+  vec_t *caps;          /* closure_cap_t*（pass arena 持有，随 arena 生灭） */
+  struct closure_entry_s *def_ctx; /* 最近包裹条目（NULL = 模块路径） */
+  node_t *def_fn;                  /* 定义点最内层非条目函数 stmt（可 NULL） */
+} closure_entry_t;
 
-typedef struct n2_env_s {
+typedef struct closure_env_s {
   pipe_ctx_t *ctx;
-  allocator_t *facade;   /* pass_arena_facade：产物树分配通道 */
-  allocator_t *channel;  /* 主 allocator：loc 文本等瞬态 */
-  vec_t *entries;        /* n2_entry_t*，先序登记序 = 条目序 */
-  n2_entry_t *cur_entry; /* 当前 cap 改写条目（跨非条目函数体持续） */
-  node_t *cur_fn;        /* 当前最内层函数 stmt（自递归/同域判定） */
-  int bailed;            /* 语义 diag 已上报（免除 OOM 兜底） */
-} n2_env_t;
+  allocator_t *facade;        /* pass_arena_facade：产物树分配通道 */
+  allocator_t *channel;       /* 主 allocator：loc 文本等瞬态 */
+  vec_t *entries;             /* closure_entry_t*，先序登记序 = 条目序 */
+  closure_entry_t *cur_entry; /* 当前 cap 改写条目（跨非条目函数体持续） */
+  node_t *cur_fn;             /* 当前最内层函数 stmt（自递归/同域判定） */
+  int bailed;                 /* 语义 diag 已上报（免除 OOM 兜底） */
+} closure_env_t;
 
-/* ---- 通用叶子/文本辅助（n1/phase_a 同款通道协议） ---- */
+/* ---- 通用叶子/文本辅助（desugar/语义期 同款通道协议） ---- */
 
-static int n2_leaf_is(node_t *node) {
+static int closure_leaf_is(node_t *node) {
   return node && node_get_kind(node) == CLUX_NODE_LITERAL_IDENTIFIER &&
          vec_get_size(node_get_children(node)) == 0;
 }
 
 /* 名叶 loc 文本（channel 分配，即取即用即释）。 */
-static char *n2_leaf_text(n2_env_t *env, node_t *leaf) {
+static char *closure_leaf_text(closure_env_t *env, node_t *leaf) {
   return location_get(node_get_location(leaf), env->channel);
 }
 
-static void n2_text_free(n2_env_t *env, char **text) {
+static void closure_text_free(closure_env_t *env, char **text) {
   allocator_free(env->channel, (void **)text);
 }
 
 /* 文本深拷进本 pass arena（条目/捕获名跨整个 pass 存续）。 */
-static const char *n2_save_text(n2_env_t *env, const char *text) {
+static const char *closure_save_text(closure_env_t *env, const char *text) {
   size_t len = strlen(text);
   char *owned = (char *)pass_arena_alloc(env->ctx->arena, len + 1);
   if (!owned) {
@@ -107,11 +107,11 @@ static const char *n2_save_text(n2_env_t *env, const char *text) {
 
 /* 合成文本节点：文本投 sema mount_arena（兜底本 pass arena）——树上
    loc offset 指向的文本须跨 pass 存活至输出期（pass arena 在链交替
-   中被销毁，pa_ident_leaf/n1_text_node 同款协议）+ synthetic 标记。 */
-static node_t *n2_text_node(n2_env_t *env,
-                            node_kind_t kind,
-                            const char *text,
-                            const location_t *ref) {
+   中被销毁，sema_ident_leaf/desugar_text_node 同款协议）+ synthetic 标记。 */
+static node_t *closure_text_node(closure_env_t *env,
+                                 node_kind_t kind,
+                                 const char *text,
+                                 const location_t *ref) {
   size_t len = strlen(text);
   pass_arena_t *text_arena = (env->ctx->sema && env->ctx->sema->mount_arena)
                                  ? env->ctx->sema->mount_arena
@@ -134,17 +134,17 @@ static node_t *n2_text_node(n2_env_t *env,
 }
 
 static node_t *
-n2_ident(n2_env_t *env, const char *text, const location_t *ref) {
-  return n2_text_node(env, CLUX_NODE_LITERAL_IDENTIFIER, text, ref);
+closure_ident(closure_env_t *env, const char *text, const location_t *ref) {
+  return closure_text_node(env, CLUX_NODE_LITERAL_IDENTIFIER, text, ref);
 }
 
 static node_t *
-n2_symbol(n2_env_t *env, const char *text, const location_t *ref) {
-  return n2_text_node(env, CLUX_NODE_SYMBOL, text, ref);
+closure_symbol(closure_env_t *env, const char *text, const location_t *ref) {
+  return closure_text_node(env, CLUX_NODE_SYMBOL, text, ref);
 }
 
 /* 名叶复用：新节点 + 复用源叶 loc（零新文本分配，id 协议本意）。 */
-static node_t *n2_leaf_reuse(n2_env_t *env, node_t *src_leaf) {
+static node_t *closure_leaf_reuse(closure_env_t *env, node_t *src_leaf) {
   node_t *out = create_node(env->facade, CLUX_NODE_LITERAL_IDENTIFIER);
   if (!out) {
     return NULL;
@@ -153,55 +153,55 @@ static node_t *n2_leaf_reuse(n2_env_t *env, node_t *src_leaf) {
   return out;
 }
 
-static node_t *n2_binary(n2_env_t *env,
-                         node_t *left,
-                         const char *op,
-                         node_t *right,
-                         const location_t *loc) {
+static node_t *closure_binary(closure_env_t *env,
+                              node_t *left,
+                              const char *op,
+                              node_t *right,
+                              const location_t *loc) {
   node_t *binary = create_binary_node(env->facade);
   if (!binary) {
     return NULL;
   }
   node_set_location(binary, loc);
   binary_node_set_left(binary, left);
-  binary_node_set_symbol(binary, n2_symbol(env, op, loc));
+  binary_node_set_symbol(binary, closure_symbol(env, op, loc));
   binary_node_set_right(binary, right);
   return binary;
 }
 
 /* 前缀一元形态（类型位置 *T）：LEFT 缺失，SYMBOL + RIGHT。 */
-static node_t *n2_prefix(n2_env_t *env,
-                         const char *op,
-                         node_t *operand,
-                         const location_t *loc) {
+static node_t *closure_prefix(closure_env_t *env,
+                              const char *op,
+                              node_t *operand,
+                              const location_t *loc) {
   node_t *prefix = create_binary_node(env->facade);
   if (!prefix) {
     return NULL;
   }
   node_set_location(prefix, loc);
-  binary_node_set_symbol(prefix, n2_symbol(env, op, loc));
+  binary_node_set_symbol(prefix, closure_symbol(env, op, loc));
   binary_node_set_right(prefix, operand);
   return prefix;
 }
 
 /* 后缀一元形态（X.&）：LEFT + SYMBOL，RIGHT 缺失。 */
-static node_t *n2_postfix(n2_env_t *env,
-                          node_t *operand,
-                          const char *op,
-                          const location_t *loc) {
+static node_t *closure_postfix(closure_env_t *env,
+                               node_t *operand,
+                               const char *op,
+                               const location_t *loc) {
   node_t *postfix = create_binary_node(env->facade);
   if (!postfix) {
     return NULL;
   }
   node_set_location(postfix, node_get_location(operand));
   binary_node_set_left(postfix, operand);
-  binary_node_set_symbol(postfix, n2_symbol(env, op, loc));
+  binary_node_set_symbol(postfix, closure_symbol(env, op, loc));
   return postfix;
 }
 
 /* ---- 纯结构克隆（类型/头部槽位：零语义改写） ---- */
 
-static node_t *n2_deep(n2_env_t *env, node_t *src) {
+static node_t *closure_deep(closure_env_t *env, node_t *src) {
   if (!src) {
     return NULL;
   }
@@ -217,7 +217,7 @@ static node_t *n2_deep(n2_env_t *env, node_t *src) {
       node_add_child(out, NULL); /* NULL 槽保留下标（clone.c 协议） */
       continue;
     }
-    node_t *clone = n2_deep(env, child);
+    node_t *clone = closure_deep(env, child);
     if (!clone) {
       return NULL;
     }
@@ -231,7 +231,7 @@ static node_t *n2_deep(n2_env_t *env, node_t *src) {
 /* 形态谓词（closure_shape_decl 移植）：STMT_FUNC、无 EXPORT/COMPTIME/
    装饰器、keyword "func"（非 cfunc）、NAME 为名字叶、无泛型、形参全带
    类型、有体（无体前向声明壳不退化——挂载器未挂 id，名字不匹配）。 */
-static int n2_shape_ok(n2_env_t *env, node_t *stmt) {
+static int closure_shape_ok(closure_env_t *env, node_t *stmt) {
   if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_FUNC) {
     return 0;
   }
@@ -244,10 +244,10 @@ static int n2_shape_ok(n2_env_t *env, node_t *stmt) {
     return 0;
   }
   node_t *keyword = func_decl_node_get_keyword(decl);
-  char *kw = keyword ? n2_leaf_text(env, keyword) : NULL;
+  char *kw = keyword ? closure_leaf_text(env, keyword) : NULL;
   int is_func = kw && strcmp(kw, "func") == 0;
-  n2_text_free(env, &kw);
-  if (!is_func || !n2_leaf_is(func_decl_node_get_name(decl)) ||
+  closure_text_free(env, &kw);
+  if (!is_func || !closure_leaf_is(func_decl_node_get_name(decl)) ||
       func_decl_node_get_generics(decl) || !func_decl_node_get_body(decl)) {
     return 0;
   }
@@ -265,9 +265,9 @@ static int n2_shape_ok(n2_env_t *env, node_t *stmt) {
   return 1;
 }
 
-static n2_cap_t *n2_cap_find(vec_t *caps, const char *name) {
+static closure_cap_t *closure_cap_find(vec_t *caps, const char *name) {
   for (size_t idx = 0; idx < vec_get_size(caps); idx++) {
-    n2_cap_t *cap = (n2_cap_t *)vec_get(caps, idx);
+    closure_cap_t *cap = (closure_cap_t *)vec_get(caps, idx);
     if (cap && strcmp(cap->name, name) == 0) {
       return cap;
     }
@@ -275,9 +275,9 @@ static n2_cap_t *n2_cap_find(vec_t *caps, const char *name) {
   return NULL;
 }
 
-static n2_entry_t *n2_find_by_stmt(n2_env_t *env, node_t *stmt) {
+static closure_entry_t *closure_find_by_stmt(closure_env_t *env, node_t *stmt) {
   for (size_t idx = 0; idx < vec_get_size(env->entries); idx++) {
-    n2_entry_t *entry = (n2_entry_t *)vec_get(env->entries, idx);
+    closure_entry_t *entry = (closure_entry_t *)vec_get(env->entries, idx);
     if (entry && entry->stmt == stmt) {
       return entry;
     }
@@ -285,9 +285,10 @@ static n2_entry_t *n2_find_by_stmt(n2_env_t *env, node_t *stmt) {
   return NULL;
 }
 
-static n2_entry_t *n2_find_by_name(n2_env_t *env, const char *text) {
+static closure_entry_t *closure_find_by_name(closure_env_t *env,
+                                             const char *text) {
   for (size_t idx = 0; idx < vec_get_size(env->entries); idx++) {
-    n2_entry_t *entry = (n2_entry_t *)vec_get(env->entries, idx);
+    closure_entry_t *entry = (closure_entry_t *)vec_get(env->entries, idx);
     if (entry && strcmp(entry->name, text) == 0) {
       return entry;
     }
@@ -298,7 +299,8 @@ static n2_entry_t *n2_find_by_name(n2_env_t *env, const char *text) {
 /* 条目登记：捕获提取（FUNC_CAPTURES 的唯一 FUNC_PARAMS 子节点）+
    via_env 分类（条目链由内向外查祖先条目 cap 表）。返回 1=登记，
    0=形态不合法不退化，-1=失败（裸捕获已报错 / OOM）。 */
-static int n2_register_entry(n2_env_t *env, node_t *stmt, node_t *decl) {
+static int
+closure_register_entry(closure_env_t *env, node_t *stmt, node_t *decl) {
   vec_t *caps = create_vec(env->facade); /* pass arena 持有，随 arena 生灭 */
   if (!caps) {
     return -1;
@@ -317,13 +319,13 @@ static int n2_register_entry(n2_env_t *env, node_t *stmt, node_t *decl) {
     for (size_t idx = 0; idx < vec_get_size(children); idx++) {
       node_t *param = (node_t *)vec_get(children, idx);
       if (!param || node_get_kind(param) != CLUX_NODE_FUNC_PARAM ||
-          !n2_leaf_is(func_param_node_get_name(param))) {
+          !closure_leaf_is(func_param_node_get_name(param))) {
         return 0;
       }
       node_t *name_leaf = func_param_node_get_name(param);
       node_t *type_src = func_param_node_get_type(param);
       if (!type_src) {
-        /* 裸捕获：type_results 不含 N1 产物树锚点，N2 拿不到类型——
+        /* 裸捕获：type_results 不含 desugar 产物树锚点，closure 拿不到类型——
            显式报错（SDD F 项：类型锚点回填通道推迟）。 */
         clux_context_diag(env->ctx->engine,
                           CLUX_DIAG_ERROR,
@@ -332,17 +334,17 @@ static int n2_register_entry(n2_env_t *env, node_t *stmt, node_t *decl) {
         env->bailed = 1;
         return -1;
       }
-      char *text = n2_leaf_text(env, name_leaf);
+      char *text = closure_leaf_text(env, name_leaf);
       if (!text) {
         return -1;
       }
-      const char *name = n2_save_text(env, text);
-      n2_text_free(env, &text);
+      const char *name = closure_save_text(env, text);
+      closure_text_free(env, &text);
       if (!name) {
         return -1;
       }
-      n2_cap_t *cap =
-          (n2_cap_t *)pass_arena_alloc(env->ctx->arena, sizeof(n2_cap_t));
+      closure_cap_t *cap = (closure_cap_t *)pass_arena_alloc(
+          env->ctx->arena, sizeof(closure_cap_t));
       if (!cap) {
         return -1;
       }
@@ -357,12 +359,12 @@ static int n2_register_entry(n2_env_t *env, node_t *stmt, node_t *decl) {
     }
   }
   node_t *name_leaf = func_decl_node_get_name(decl);
-  char *text = n2_leaf_text(env, name_leaf);
+  char *text = closure_leaf_text(env, name_leaf);
   if (!text) {
     return -1;
   }
-  const char *name = n2_save_text(env, text);
-  n2_text_free(env, &text);
+  const char *name = closure_save_text(env, text);
+  closure_text_free(env, &text);
   if (!name) {
     return -1;
   }
@@ -370,8 +372,8 @@ static int n2_register_entry(n2_env_t *env, node_t *stmt, node_t *decl) {
   if (!env_name) {
     return -1;
   }
-  n2_entry_t *entry =
-      (n2_entry_t *)pass_arena_alloc(env->ctx->arena, sizeof(n2_entry_t));
+  closure_entry_t *entry = (closure_entry_t *)pass_arena_alloc(
+      env->ctx->arena, sizeof(closure_entry_t));
   if (!entry) {
     return -1;
   }
@@ -386,10 +388,10 @@ static int n2_register_entry(n2_env_t *env, node_t *stmt, node_t *decl) {
   /* via_env：cap 名在祖先条目 cap 表命中 → 构造字段值走 $env.<cap>
      （词法合法性保证中间链已捕获；非条目函数体不传播 cap 上下文）。 */
   for (size_t idx = 0; idx < vec_get_size(caps); idx++) {
-    n2_cap_t *cap = (n2_cap_t *)vec_get(caps, idx);
-    for (n2_entry_t *e = env->cur_entry; e && cap && !cap->via_env;
+    closure_cap_t *cap = (closure_cap_t *)vec_get(caps, idx);
+    for (closure_entry_t *e = env->cur_entry; e && cap && !cap->via_env;
          e = e->def_ctx) {
-      if (n2_cap_find(e->caps, cap->name)) {
+      if (closure_cap_find(e->caps, cap->name)) {
         cap->via_env = 1;
       }
     }
@@ -400,16 +402,16 @@ static int n2_register_entry(n2_env_t *env, node_t *stmt, node_t *decl) {
   return 1;
 }
 
-static int n2_collect(n2_env_t *env, node_t *node, node_t *parent);
+static int closure_collect(closure_env_t *env, node_t *node, node_t *parent);
 
-static int n2_collect_children(n2_env_t *env, node_t *node) {
+static int closure_collect_children(closure_env_t *env, node_t *node) {
   vec_t *children = node_get_children(node);
   for (size_t idx = 0; idx < vec_get_size(children); idx++) {
     node_t *child = (node_t *)vec_get(children, idx);
     if (!child) {
       continue;
     }
-    if (!n2_collect(env, child, node)) {
+    if (!closure_collect(env, child, node)) {
       return 0;
     }
   }
@@ -420,7 +422,7 @@ static int n2_collect_children(n2_env_t *env, node_t *node) {
    函数体递归（cur_fn=stmt）、struct 方法（STRUCT_MEMBERS 直接子级）
    不条目化但体内照常（F-12）、EXPR_FUNC_DECL 子树整体跳过（函数
    表达式不退化，旧通道同）。 */
-static int n2_collect(n2_env_t *env, node_t *node, node_t *parent) {
+static int closure_collect(closure_env_t *env, node_t *node, node_t *parent) {
   if (!node) {
     return 1;
   }
@@ -430,7 +432,7 @@ static int n2_collect(n2_env_t *env, node_t *node, node_t *parent) {
      （表达式位置）为真函数表达式，子树整体跳过不退化。 */
   if (kind == CLUX_NODE_EXPR_FUNC_DECL) {
     if (parent && node_get_kind(parent) == CLUX_NODE_STMT_FUNC) {
-      return n2_collect_children(env, node);
+      return closure_collect_children(env, node);
     }
     return 1;
   }
@@ -438,48 +440,48 @@ static int n2_collect(n2_env_t *env, node_t *node, node_t *parent) {
     int registered = 0;
     /* struct/class 宿主方法不条目化（批 3 class 补豁免）：struct 方法
        经 STRUCT_MEMBERS 直挂、class 方法经 CLASS_MEMBER 包装挂——均由
-       N4 全局化搬运到模块级并挂 $f$N id，此处条目化会合成裸名 callee
-       并提升顶层，同名钩子跨类必撞（phase_c dup）。豁免者以 cur_fn
+       method 全局化搬运到模块级并挂 $f$N id，此处条目化会合成裸名 callee
+       并提升顶层，同名钩子跨类必撞（flowcheck dup）。豁免者以 cur_fn
        语境体内照常递归收集闭包。 */
     node_kind_t pk = parent ? node_get_kind(parent) : CLUX_NODE_PROGRAM;
     if (pk != CLUX_NODE_STRUCT_MEMBERS && pk != CLUX_NODE_CLASS_MEMBER) {
-      if (n2_shape_ok(env, node)) {
+      if (closure_shape_ok(env, node)) {
         node_t *decl = stmt_func_node_get_func_decl(node);
-        int rc = n2_register_entry(env, node, decl);
+        int rc = closure_register_entry(env, node, decl);
         if (rc < 0) {
           return 0;
         }
         registered = rc;
       }
     }
-    n2_entry_t *saved_entry = env->cur_entry;
+    closure_entry_t *saved_entry = env->cur_entry;
     node_t *saved_fn = env->cur_fn;
     if (registered) {
-      env->cur_entry = n2_find_by_stmt(env, node);
+      env->cur_entry = closure_find_by_stmt(env, node);
       env->cur_fn = NULL;
     } else {
       env->cur_fn = node; /* 非条目函数（含 struct 方法）体内语境 */
     }
-    int ok = n2_collect_children(env, node);
+    int ok = closure_collect_children(env, node);
     env->cur_entry = saved_entry;
     env->cur_fn = saved_fn;
     return ok;
   }
-  return n2_collect_children(env, node);
+  return closure_collect_children(env, node);
 }
 
 /* ---- 可见性（结构化判定，替代旧 Scan/越界扫描） ---- */
 
 /* 调用点可见：模块级条目（def_ctx/def_fn 双 NULL）恒可见；cur_fn 语境
    内嵌套块条目/自递归按函数指针判；条目链上由 def_ctx 逐级上溯。 */
-static int n2_visible(n2_env_t *env, n2_entry_t *g) {
+static int closure_visible(closure_env_t *env, closure_entry_t *g) {
   if (!g->def_ctx && !g->def_fn) {
     return 1;
   }
   if (env->cur_fn && (g->stmt == env->cur_fn || g->def_fn == env->cur_fn)) {
     return 1;
   }
-  for (n2_entry_t *e = env->cur_entry; e; e = e->def_ctx) {
+  for (closure_entry_t *e = env->cur_entry; e; e = e->def_ctx) {
     if (g == e || g->def_ctx == e) {
       return 1;
     }
@@ -489,14 +491,14 @@ static int n2_visible(n2_env_t *env, n2_entry_t *g) {
 
 /* ---- 值语境克隆（主分派） ---- */
 
-static node_t *n2_value(n2_env_t *env, node_t *src);
+static node_t *closure_value(closure_env_t *env, node_t *src);
 
 /* 非条目函数（含 struct 方法）：头部槽 deep + 体值语境递归
    （cur_fn=stmt，cur_entry 保持——体内捕获引用照常改写）。 */
-static node_t *n2_plain_func(n2_env_t *env, node_t *src) {
+static node_t *closure_plain_func(closure_env_t *env, node_t *src) {
   node_t *src_decl = stmt_func_node_get_func_decl(src);
   if (!src_decl) {
-    return n2_deep(env, src);
+    return closure_deep(env, src);
   }
   node_t *decl = create_func_decl_node(env->facade);
   if (!decl) {
@@ -504,20 +506,20 @@ static node_t *n2_plain_func(n2_env_t *env, node_t *src) {
   }
   node_set_location(decl, node_get_location(src_decl));
   func_decl_node_set_keyword(
-      decl, n2_deep(env, func_decl_node_get_keyword(src_decl)));
+      decl, closure_deep(env, func_decl_node_get_keyword(src_decl)));
   func_decl_node_set_name(decl,
-                          n2_deep(env, func_decl_node_get_name(src_decl)));
+                          closure_deep(env, func_decl_node_get_name(src_decl)));
   func_decl_node_set_generics(
-      decl, n2_deep(env, func_decl_node_get_generics(src_decl)));
+      decl, closure_deep(env, func_decl_node_get_generics(src_decl)));
   func_decl_node_set_captures(
-      decl, n2_deep(env, func_decl_node_get_captures(src_decl)));
-  func_decl_node_set_params(decl,
-                            n2_deep(env, func_decl_node_get_params(src_decl)));
-  func_decl_node_set_return(decl,
-                            n2_deep(env, func_decl_node_get_return(src_decl)));
+      decl, closure_deep(env, func_decl_node_get_captures(src_decl)));
+  func_decl_node_set_params(
+      decl, closure_deep(env, func_decl_node_get_params(src_decl)));
+  func_decl_node_set_return(
+      decl, closure_deep(env, func_decl_node_get_return(src_decl)));
   node_t *saved_fn = env->cur_fn;
   env->cur_fn = src;
-  node_t *body = n2_value(env, func_decl_node_get_body(src_decl));
+  node_t *body = closure_value(env, func_decl_node_get_body(src_decl));
   env->cur_fn = saved_fn;
   if (func_decl_node_get_body(src_decl) && !body) {
     return NULL;
@@ -529,11 +531,12 @@ static node_t *n2_plain_func(n2_env_t *env, node_t *src) {
   }
   node_set_location(out, node_get_location(src));
   stmt_func_node_set_func_decl(out, decl);
-  stmt_func_node_set_export(out, n2_deep(env, stmt_func_node_get_export(src)));
-  stmt_func_node_set_comptime(out,
-                              n2_deep(env, stmt_func_node_get_comptime(src)));
+  stmt_func_node_set_export(out,
+                            closure_deep(env, stmt_func_node_get_export(src)));
+  stmt_func_node_set_comptime(
+      out, closure_deep(env, stmt_func_node_get_comptime(src)));
   for (size_t idx = 0; idx < stmt_func_node_get_decorator_count(src); idx++) {
-    node_t *decor = n2_deep(env, stmt_func_node_get_decorator(src, idx));
+    node_t *decor = closure_deep(env, stmt_func_node_get_decorator(src, idx));
     if (!decor) {
       return NULL;
     }
@@ -546,25 +549,26 @@ static node_t *n2_plain_func(n2_env_t *env, node_t *src) {
    .$closure$N{.$callee=<id叶>, .<cap>=...}。cap 值三路：via_env（容器
    来源 $env.<cap>）/ 标注默认值（构造点求值，值语境复刻——当前
    cur_entry 即容器条目）/ 名叶快照（loc 复用零分配）。 */
-static node_t *n2_var_stmt(n2_env_t *env, n2_entry_t *entry) {
+static node_t *closure_var_stmt(closure_env_t *env, closure_entry_t *entry) {
   const location_t *loc = node_get_location(entry->stmt);
   node_t *construct = create_construct_node(env->facade);
   if (!construct) {
     return NULL;
   }
   node_set_location(construct, loc);
-  construct_node_set_type(construct, n2_ident(env, entry->env_name, loc));
+  construct_node_set_type(construct, closure_ident(env, entry->env_name, loc));
   node_t *callee_field = create_construct_field_node(env->facade);
   if (!callee_field) {
     return NULL;
   }
   node_set_location(callee_field, loc);
-  construct_field_node_set_name(callee_field, n2_ident(env, "$callee", loc));
+  construct_field_node_set_name(callee_field,
+                                closure_ident(env, "$callee", loc));
   construct_field_node_set_value(callee_field,
-                                 n2_leaf_reuse(env, entry->name_leaf));
+                                 closure_leaf_reuse(env, entry->name_leaf));
   construct_node_add_elem(construct, callee_field);
   for (size_t idx = 0; idx < vec_get_size(entry->caps); idx++) {
-    n2_cap_t *cap = (n2_cap_t *)vec_get(entry->caps, idx);
+    closure_cap_t *cap = (closure_cap_t *)vec_get(entry->caps, idx);
     if (!cap) {
       continue;
     }
@@ -573,18 +577,19 @@ static node_t *n2_var_stmt(n2_env_t *env, n2_entry_t *entry) {
       return NULL;
     }
     node_set_location(field, loc);
-    construct_field_node_set_name(field, n2_leaf_reuse(env, cap->name_leaf));
+    construct_field_node_set_name(field,
+                                  closure_leaf_reuse(env, cap->name_leaf));
     node_t *value = NULL;
     if (cap->default_src) {
-      value = n2_value(env, cap->default_src);
+      value = closure_value(env, cap->default_src);
     } else if (cap->via_env) {
-      value = n2_binary(env,
-                        n2_ident(env, "$env", loc),
-                        ".",
-                        n2_leaf_reuse(env, cap->name_leaf),
-                        loc);
+      value = closure_binary(env,
+                             closure_ident(env, "$env", loc),
+                             ".",
+                             closure_leaf_reuse(env, cap->name_leaf),
+                             loc);
     } else {
-      value = n2_leaf_reuse(env, cap->name_leaf);
+      value = closure_leaf_reuse(env, cap->name_leaf);
     }
     construct_field_node_set_value(field, value);
     construct_node_add_elem(construct, field);
@@ -594,9 +599,9 @@ static node_t *n2_var_stmt(n2_env_t *env, n2_entry_t *entry) {
     return NULL;
   }
   node_set_location(var, loc);
-  stmt_var_node_set_keyword(var, n2_symbol(env, "var", loc));
-  stmt_var_node_set_name(var, n2_leaf_reuse(env, entry->name_leaf));
-  stmt_var_node_set_type(var, n2_ident(env, entry->env_name, loc));
+  stmt_var_node_set_keyword(var, closure_symbol(env, "var", loc));
+  stmt_var_node_set_name(var, closure_leaf_reuse(env, entry->name_leaf));
+  stmt_var_node_set_type(var, closure_ident(env, entry->env_name, loc));
   stmt_var_node_set_value(var, construct);
   stmt_var_node_set_export(var, NULL);
   stmt_var_node_set_comptime(var, NULL);
@@ -606,21 +611,21 @@ static node_t *n2_var_stmt(n2_env_t *env, n2_entry_t *entry) {
 /* 调用点改写：自递归 $env.$callee($env, args)；条目命中 X.$callee(X.&,
    args)（不可见 bail 越界）；未命中走一般值克隆（cap 改写通道）。
    条目名（$ 系 id）与 cap 名（用户名）文本域不相交，次序天然无歧义。 */
-static node_t *n2_value_call(n2_env_t *env, node_t *src) {
+static node_t *closure_value_call(closure_env_t *env, node_t *src) {
   node_t *callee = call_node_get_callee(src);
-  n2_entry_t *hit = NULL;
+  closure_entry_t *hit = NULL;
   int self = 0;
-  if (n2_leaf_is(callee)) {
-    char *text = n2_leaf_text(env, callee);
+  if (closure_leaf_is(callee)) {
+    char *text = closure_leaf_text(env, callee);
     if (!text) {
       return NULL;
     }
     if (env->cur_entry && strcmp(text, env->cur_entry->name) == 0) {
       self = 1;
     } else {
-      hit = n2_find_by_name(env, text);
+      hit = closure_find_by_name(env, text);
     }
-    n2_text_free(env, &text);
+    closure_text_free(env, &text);
   }
   const location_t *loc = node_get_location(src);
   node_t *call = create_call_node(env->facade);
@@ -631,14 +636,14 @@ static node_t *n2_value_call(n2_env_t *env, node_t *src) {
   if (self) {
     /* $env 已是 *$closure$N 指针，直传不取址。 */
     call_node_set_callee(call,
-                         n2_binary(env,
-                                   n2_ident(env, "$env", loc),
-                                   ".",
-                                   n2_ident(env, "$callee", loc),
-                                   loc));
-    call_node_add_arg(call, n2_ident(env, "$env", loc));
+                         closure_binary(env,
+                                        closure_ident(env, "$env", loc),
+                                        ".",
+                                        closure_ident(env, "$callee", loc),
+                                        loc));
+    call_node_add_arg(call, closure_ident(env, "$env", loc));
   } else if (hit) {
-    if (!n2_visible(env, hit)) {
+    if (!closure_visible(env, hit)) {
       clux_context_diag(env->ctx->engine,
                         CLUX_DIAG_ERROR,
                         loc,
@@ -647,15 +652,17 @@ static node_t *n2_value_call(n2_env_t *env, node_t *src) {
       return NULL;
     }
     call_node_set_callee(call,
-                         n2_binary(env,
-                                   n2_leaf_reuse(env, hit->name_leaf),
-                                   ".",
-                                   n2_ident(env, "$callee", loc),
-                                   loc));
+                         closure_binary(env,
+                                        closure_leaf_reuse(env, hit->name_leaf),
+                                        ".",
+                                        closure_ident(env, "$callee", loc),
+                                        loc));
     call_node_add_arg(
-        call, n2_postfix(env, n2_leaf_reuse(env, hit->name_leaf), ".&", loc));
+        call,
+        closure_postfix(
+            env, closure_leaf_reuse(env, hit->name_leaf), ".&", loc));
   } else {
-    node_t *callee_out = n2_value(env, callee);
+    node_t *callee_out = closure_value(env, callee);
     if (callee && !callee_out) {
       return NULL;
     }
@@ -663,7 +670,7 @@ static node_t *n2_value_call(n2_env_t *env, node_t *src) {
   }
   size_t count = call_node_get_arg_count(src);
   for (size_t idx = 0; idx < count; idx++) {
-    node_t *arg = n2_value(env, call_node_get_arg(src, idx));
+    node_t *arg = closure_value(env, call_node_get_arg(src, idx));
     if (!arg) {
       return NULL;
     }
@@ -674,45 +681,47 @@ static node_t *n2_value_call(n2_env_t *env, node_t *src) {
 
 /* 值位 ident 叶：cur_entry cap 命中 → $env.<cap>（cap 名叶复用捕获
    参数名叶 loc）。 */
-static node_t *n2_value_ident(n2_env_t *env, node_t *src) {
+static node_t *closure_value_ident(closure_env_t *env, node_t *src) {
   if (!env->cur_entry) {
-    return n2_deep(env, src);
+    return closure_deep(env, src);
   }
-  char *text = n2_leaf_text(env, src);
+  char *text = closure_leaf_text(env, src);
   if (!text) {
     return NULL;
   }
-  n2_cap_t *cap = n2_cap_find(env->cur_entry->caps, text);
-  n2_text_free(env, &text);
+  closure_cap_t *cap = closure_cap_find(env->cur_entry->caps, text);
+  closure_text_free(env, &text);
   if (!cap) {
-    return n2_deep(env, src);
+    return closure_deep(env, src);
   }
-  return n2_binary(env,
-                   n2_ident(env, "$env", node_get_location(src)),
-                   ".",
-                   n2_leaf_reuse(env, cap->name_leaf),
-                   node_get_location(src));
+  return closure_binary(env,
+                        closure_ident(env, "$env", node_get_location(src)),
+                        ".",
+                        closure_leaf_reuse(env, cap->name_leaf),
+                        node_get_location(src));
 }
 
-static node_t *n2_value_var(n2_env_t *env, node_t *src) {
+static node_t *closure_value_var(closure_env_t *env, node_t *src) {
   node_t *out = create_stmt_var_node(env->facade);
   if (!out) {
     return NULL;
   }
   node_set_location(out, node_get_location(src));
-  stmt_var_node_set_keyword(out, n2_deep(env, stmt_var_node_get_keyword(src)));
-  stmt_var_node_set_name(out, n2_deep(env, stmt_var_node_get_name(src)));
-  stmt_var_node_set_type(out, n2_deep(env, stmt_var_node_get_type(src)));
-  node_t *value = n2_value(env, stmt_var_node_get_value(src));
+  stmt_var_node_set_keyword(out,
+                            closure_deep(env, stmt_var_node_get_keyword(src)));
+  stmt_var_node_set_name(out, closure_deep(env, stmt_var_node_get_name(src)));
+  stmt_var_node_set_type(out, closure_deep(env, stmt_var_node_get_type(src)));
+  node_t *value = closure_value(env, stmt_var_node_get_value(src));
   if (stmt_var_node_get_value(src) && !value) {
     return NULL;
   }
   stmt_var_node_set_value(out, value);
-  stmt_var_node_set_export(out, n2_deep(env, stmt_var_node_get_export(src)));
-  stmt_var_node_set_comptime(out,
-                             n2_deep(env, stmt_var_node_get_comptime(src)));
+  stmt_var_node_set_export(out,
+                           closure_deep(env, stmt_var_node_get_export(src)));
+  stmt_var_node_set_comptime(
+      out, closure_deep(env, stmt_var_node_get_comptime(src)));
   for (size_t idx = 0; idx < stmt_var_node_get_decorator_count(src); idx++) {
-    node_t *decor = n2_deep(env, stmt_var_node_get_decorator(src, idx));
+    node_t *decor = closure_deep(env, stmt_var_node_get_decorator(src, idx));
     if (!decor) {
       return NULL;
     }
@@ -721,13 +730,13 @@ static node_t *n2_value_var(n2_env_t *env, node_t *src) {
   return out;
 }
 
-static node_t *n2_value_construct(n2_env_t *env, node_t *src) {
+static node_t *closure_value_construct(closure_env_t *env, node_t *src) {
   node_t *out = create_construct_node(env->facade);
   if (!out) {
     return NULL;
   }
   node_set_location(out, node_get_location(src));
-  construct_node_set_type(out, n2_deep(env, construct_node_get_type(src)));
+  construct_node_set_type(out, closure_deep(env, construct_node_get_type(src)));
   size_t count = construct_node_get_elem_count(src);
   for (size_t idx = 0; idx < count; idx++) {
     node_t *elem = construct_node_get_elem(src, idx);
@@ -738,15 +747,15 @@ static node_t *n2_value_construct(n2_env_t *env, node_t *src) {
       }
       node_set_location(field, node_get_location(elem));
       construct_field_node_set_name(
-          field, n2_deep(env, construct_field_node_get_name(elem)));
-      node_t *value = n2_value(env, construct_field_node_get_value(elem));
+          field, closure_deep(env, construct_field_node_get_name(elem)));
+      node_t *value = closure_value(env, construct_field_node_get_value(elem));
       if (construct_field_node_get_value(elem) && !value) {
         return NULL;
       }
       construct_field_node_set_value(field, value);
       construct_node_add_elem(out, field);
     } else {
-      node_t *clone = n2_value(env, elem);
+      node_t *clone = closure_value(env, elem);
       if (elem && !clone) {
         return NULL;
       }
@@ -756,16 +765,16 @@ static node_t *n2_value_construct(n2_env_t *env, node_t *src) {
   return out;
 }
 
-static node_t *n2_value_field(n2_env_t *env, node_t *src) {
+static node_t *closure_value_field(closure_env_t *env, node_t *src) {
   node_t *out = create_field_node(env->facade);
   if (!out) {
     return NULL;
   }
   node_set_location(out, node_get_location(src));
-  field_node_set_name(out, n2_deep(env, field_node_get_name(src)));
-  field_node_set_type(out, n2_deep(env, field_node_get_type(src)));
+  field_node_set_name(out, closure_deep(env, field_node_get_name(src)));
+  field_node_set_type(out, closure_deep(env, field_node_get_type(src)));
   for (size_t idx = 0; idx < field_node_get_decorator_count(src); idx++) {
-    node_t *decor = n2_deep(env, field_node_get_decorator(src, idx));
+    node_t *decor = closure_deep(env, field_node_get_decorator(src, idx));
     if (!decor) {
       return NULL;
     }
@@ -774,15 +783,17 @@ static node_t *n2_value_field(n2_env_t *env, node_t *src) {
   return out;
 }
 
-static node_t *n2_value_param(n2_env_t *env, node_t *src) {
+static node_t *closure_value_param(closure_env_t *env, node_t *src) {
   node_t *out = create_func_param_node(env->facade);
   if (!out) {
     return NULL;
   }
   node_set_location(out, node_get_location(src));
-  func_param_node_set_name(out, n2_deep(env, func_param_node_get_name(src)));
-  func_param_node_set_type(out, n2_deep(env, func_param_node_get_type(src)));
-  node_t *def = n2_value(env, func_param_node_get_default(src));
+  func_param_node_set_name(out,
+                           closure_deep(env, func_param_node_get_name(src)));
+  func_param_node_set_type(out,
+                           closure_deep(env, func_param_node_get_type(src)));
+  node_t *def = closure_value(env, func_param_node_get_default(src));
   if (func_param_node_get_default(src) && !def) {
     return NULL;
   }
@@ -790,27 +801,27 @@ static node_t *n2_value_param(n2_env_t *env, node_t *src) {
   return out;
 }
 
-static node_t *n2_value_binary(n2_env_t *env, node_t *src) {
+static node_t *closure_value_binary(closure_env_t *env, node_t *src) {
   node_t *symbol = binary_node_get_symbol(src);
-  char *op = symbol ? n2_leaf_text(env, symbol) : NULL;
+  char *op = symbol ? closure_leaf_text(env, symbol) : NULL;
   int is_dot = op && strcmp(op, ".") == 0;
   if (op) {
-    n2_text_free(env, &op);
+    closure_text_free(env, &op);
   }
-  node_t *left = n2_value(env, binary_node_get_left(src));
+  node_t *left = closure_value(env, binary_node_get_left(src));
   if (binary_node_get_left(src) && !left) {
     return NULL;
   }
-  node_t *symbol_out = n2_deep(env, binary_node_get_symbol(src));
+  node_t *symbol_out = closure_deep(env, binary_node_get_symbol(src));
   if (binary_node_get_symbol(src) && !symbol_out) {
     return NULL;
   }
   node_t *right_src = binary_node_get_right(src);
   node_t *right = NULL;
-  if (is_dot && n2_leaf_is(right_src)) {
-    right = n2_deep(env, right_src); /* 成员名不走 cap 改写 */
+  if (is_dot && closure_leaf_is(right_src)) {
+    right = closure_deep(env, right_src); /* 成员名不走 cap 改写 */
   } else {
-    right = n2_value(env, right_src);
+    right = closure_value(env, right_src);
   }
   if (right_src && !right) {
     return NULL;
@@ -828,10 +839,10 @@ static node_t *n2_value_binary(n2_env_t *env, node_t *src) {
 
 /* struct 语句：成员表内 STMT_FUNC = 方法（不条目化，F-12），头部 deep
    + 体值语境递归；其余成员（FIELD/EMBED）deep。 */
-static node_t *n2_value_struct(n2_env_t *env, node_t *src) {
+static node_t *closure_value_struct(closure_env_t *env, node_t *src) {
   node_t *src_decl = stmt_struct_node_get_struct_decl(src);
   if (!src_decl) {
-    return n2_deep(env, src);
+    return closure_deep(env, src);
   }
   node_t *decl = create_struct_decl_node(env->facade);
   if (!decl) {
@@ -839,13 +850,13 @@ static node_t *n2_value_struct(n2_env_t *env, node_t *src) {
   }
   node_set_location(decl, node_get_location(src_decl));
   struct_decl_node_set_keyword(
-      decl, n2_deep(env, struct_decl_node_get_keyword(src_decl)));
-  struct_decl_node_set_name(decl,
-                            n2_deep(env, struct_decl_node_get_name(src_decl)));
+      decl, closure_deep(env, struct_decl_node_get_keyword(src_decl)));
+  struct_decl_node_set_name(
+      decl, closure_deep(env, struct_decl_node_get_name(src_decl)));
   struct_decl_node_set_generics(
-      decl, n2_deep(env, struct_decl_node_get_generics(src_decl)));
+      decl, closure_deep(env, struct_decl_node_get_generics(src_decl)));
   struct_decl_node_set_implements(
-      decl, n2_deep(env, struct_decl_node_get_implements(src_decl)));
+      decl, closure_deep(env, struct_decl_node_get_implements(src_decl)));
   node_t *members_src = struct_decl_node_get_body(src_decl);
   node_t *members = NULL;
   if (members_src) {
@@ -859,9 +870,9 @@ static node_t *n2_value_struct(n2_env_t *env, node_t *src) {
       node_t *member = struct_members_node_get_member(members_src, idx);
       node_t *clone = NULL;
       if (member && node_get_kind(member) == CLUX_NODE_STMT_FUNC) {
-        clone = n2_plain_func(env, member);
+        clone = closure_plain_func(env, member);
       } else {
-        clone = n2_deep(env, member);
+        clone = closure_deep(env, member);
       }
       if (member && !clone) {
         return NULL;
@@ -876,10 +887,10 @@ static node_t *n2_value_struct(n2_env_t *env, node_t *src) {
   }
   node_set_location(out, node_get_location(src));
   stmt_struct_node_set_struct_decl(out, decl);
-  stmt_struct_node_set_export(out,
-                              n2_deep(env, stmt_struct_node_get_export(src)));
+  stmt_struct_node_set_export(
+      out, closure_deep(env, stmt_struct_node_get_export(src)));
   for (size_t idx = 0; idx < stmt_struct_node_get_decorator_count(src); idx++) {
-    node_t *decor = n2_deep(env, stmt_struct_node_get_decorator(src, idx));
+    node_t *decor = closure_deep(env, stmt_struct_node_get_decorator(src, idx));
     if (!decor) {
       return NULL;
     }
@@ -888,36 +899,36 @@ static node_t *n2_value_struct(n2_env_t *env, node_t *src) {
   return out;
 }
 
-static node_t *n2_value(n2_env_t *env, node_t *src) {
+static node_t *closure_value(closure_env_t *env, node_t *src) {
   if (!src) {
     return NULL;
   }
   switch (node_get_kind(src)) {
   case CLUX_NODE_STMT_FUNC: {
-    n2_entry_t *entry = n2_find_by_stmt(env, src);
+    closure_entry_t *entry = closure_find_by_stmt(env, src);
     if (entry) {
-      return n2_var_stmt(env, entry); /* 原位换 var 构造（孤立移动） */
+      return closure_var_stmt(env, entry); /* 原位换 var 构造（孤立移动） */
     }
-    return n2_plain_func(env, src);
+    return closure_plain_func(env, src);
   }
   case CLUX_NODE_EXPR_FUNC_DECL:
-    return n2_deep(env, src); /* 函数表达式不退化（旧通道同） */
+    return closure_deep(env, src); /* 函数表达式不退化（旧通道同） */
   case CLUX_NODE_EXPR_CALL:
-    return n2_value_call(env, src);
+    return closure_value_call(env, src);
   case CLUX_NODE_STMT_VAR:
-    return n2_value_var(env, src);
+    return closure_value_var(env, src);
   case CLUX_NODE_EXPR_CONSTRUCT:
-    return n2_value_construct(env, src);
+    return closure_value_construct(env, src);
   case CLUX_NODE_FIELD:
-    return n2_value_field(env, src);
+    return closure_value_field(env, src);
   case CLUX_NODE_FUNC_PARAM:
-    return n2_value_param(env, src);
+    return closure_value_param(env, src);
   case CLUX_NODE_EXPR_BINARY:
-    return n2_value_binary(env, src);
+    return closure_value_binary(env, src);
   case CLUX_NODE_LITERAL_IDENTIFIER:
-    return n2_value_ident(env, src);
+    return closure_value_ident(env, src);
   case CLUX_NODE_STMT_STRUCT:
-    return n2_value_struct(env, src);
+    return closure_value_struct(env, src);
   default: {
     node_t *out = create_node(env->facade, node_get_kind(src));
     if (!out) {
@@ -931,7 +942,7 @@ static node_t *n2_value(n2_env_t *env, node_t *src) {
         node_add_child(out, NULL); /* NULL 槽保留下标 */
         continue;
       }
-      node_t *clone = n2_value(env, child);
+      node_t *clone = closure_value(env, child);
       if (!clone) {
         return NULL;
       }
@@ -946,7 +957,8 @@ static node_t *n2_value(n2_env_t *env, node_t *src) {
 
 /* func(*$closure$N, 形参类型...) -> ret：$callee 字段类型（形参用裸类型
    形态，env 首参经前缀一元 * 包裹，无参名——旧 emit 协议形态）。 */
-static node_t *n2_callee_field_type(n2_env_t *env, n2_entry_t *entry) {
+static node_t *closure_callee_field_type(closure_env_t *env,
+                                         closure_entry_t *entry) {
   const location_t *loc = node_get_location(entry->stmt);
   node_t *type = create_func_type_node(env->facade);
   if (!type) {
@@ -964,7 +976,8 @@ static node_t *n2_callee_field_type(n2_env_t *env, n2_entry_t *entry) {
   }
   node_set_location(env_param, loc);
   func_param_node_set_type(
-      env_param, n2_prefix(env, "*", n2_ident(env, entry->env_name, loc), loc));
+      env_param,
+      closure_prefix(env, "*", closure_ident(env, entry->env_name, loc), loc));
   func_params_node_add_param(params, env_param);
   node_t *src_params = func_decl_node_get_params(entry->decl);
   if (src_params) {
@@ -980,19 +993,21 @@ static node_t *n2_callee_field_type(n2_env_t *env, n2_entry_t *entry) {
       }
       node_set_location(param, node_get_location(src_param));
       func_param_node_set_type(
-          param, n2_deep(env, func_param_node_get_type(src_param)));
+          param, closure_deep(env, func_param_node_get_type(src_param)));
       func_params_node_add_param(params, param);
     }
   }
   func_type_node_set_params(type, params);
   node_t *src_return = func_decl_node_get_return(entry->decl);
-  func_type_node_set_return(
-      type, src_return ? n2_deep(env, src_return) : n2_ident(env, "void", loc));
+  func_type_node_set_return(type,
+                            src_return ? closure_deep(env, src_return)
+                                       : closure_ident(env, "void", loc));
   return type;
 }
 
 /* struct $closure$N { $callee: <callee_field_type>; <cap>: T; } */
-static node_t *n2_struct_synth(n2_env_t *env, n2_entry_t *entry) {
+static node_t *closure_struct_synth(closure_env_t *env,
+                                    closure_entry_t *entry) {
   const location_t *loc = node_get_location(entry->stmt);
   node_t *members = create_struct_members_node(env->facade);
   if (!members) {
@@ -1004,11 +1019,11 @@ static node_t *n2_struct_synth(n2_env_t *env, n2_entry_t *entry) {
     return NULL;
   }
   node_set_location(callee_field, loc);
-  field_node_set_name(callee_field, n2_ident(env, "$callee", loc));
-  field_node_set_type(callee_field, n2_callee_field_type(env, entry));
+  field_node_set_name(callee_field, closure_ident(env, "$callee", loc));
+  field_node_set_type(callee_field, closure_callee_field_type(env, entry));
   struct_members_node_add_member(members, callee_field);
   for (size_t idx = 0; idx < vec_get_size(entry->caps); idx++) {
-    n2_cap_t *cap = (n2_cap_t *)vec_get(entry->caps, idx);
+    closure_cap_t *cap = (closure_cap_t *)vec_get(entry->caps, idx);
     if (!cap) {
       continue;
     }
@@ -1017,8 +1032,8 @@ static node_t *n2_struct_synth(n2_env_t *env, n2_entry_t *entry) {
       return NULL;
     }
     node_set_location(field, loc);
-    field_node_set_name(field, n2_leaf_reuse(env, cap->name_leaf));
-    field_node_set_type(field, n2_deep(env, cap->type_src));
+    field_node_set_name(field, closure_leaf_reuse(env, cap->name_leaf));
+    field_node_set_type(field, closure_deep(env, cap->type_src));
     struct_members_node_add_member(members, field);
   }
   node_t *decl = create_struct_decl_node(env->facade);
@@ -1026,8 +1041,8 @@ static node_t *n2_struct_synth(n2_env_t *env, n2_entry_t *entry) {
     return NULL;
   }
   node_set_location(decl, loc);
-  struct_decl_node_set_keyword(decl, n2_symbol(env, "struct", loc));
-  struct_decl_node_set_name(decl, n2_ident(env, entry->env_name, loc));
+  struct_decl_node_set_keyword(decl, closure_symbol(env, "struct", loc));
+  struct_decl_node_set_name(decl, closure_ident(env, entry->env_name, loc));
   struct_decl_node_set_generics(decl, NULL);
   struct_decl_node_set_implements(decl, NULL);
   struct_decl_node_set_body(decl, members);
@@ -1043,15 +1058,16 @@ static node_t *n2_struct_synth(n2_env_t *env, n2_entry_t *entry) {
 
 /* func <id叶>($env: *$closure$N, 原形参) { 体 }：体值语境克隆（cur_entry
    = 条目——体内 cap 改写/自递归/嵌套条目替换照常）。 */
-static node_t *n2_callee_synth(n2_env_t *env, n2_entry_t *entry) {
+static node_t *closure_callee_synth(closure_env_t *env,
+                                    closure_entry_t *entry) {
   const location_t *loc = node_get_location(entry->stmt);
   node_t *fn = create_func_decl_node(env->facade);
   if (!fn) {
     return NULL;
   }
   node_set_location(fn, loc);
-  func_decl_node_set_keyword(fn, n2_symbol(env, "func", loc));
-  func_decl_node_set_name(fn, n2_leaf_reuse(env, entry->name_leaf));
+  func_decl_node_set_keyword(fn, closure_symbol(env, "func", loc));
+  func_decl_node_set_name(fn, closure_leaf_reuse(env, entry->name_leaf));
   func_decl_node_set_generics(fn, NULL);
   func_decl_node_set_captures(fn, NULL);
   node_t *params = create_func_params_node(env->facade);
@@ -1063,9 +1079,10 @@ static node_t *n2_callee_synth(n2_env_t *env, n2_entry_t *entry) {
     return NULL;
   }
   node_set_location(env_param, loc);
-  func_param_node_set_name(env_param, n2_ident(env, "$env", loc));
+  func_param_node_set_name(env_param, closure_ident(env, "$env", loc));
   func_param_node_set_type(
-      env_param, n2_prefix(env, "*", n2_ident(env, entry->env_name, loc), loc));
+      env_param,
+      closure_prefix(env, "*", closure_ident(env, entry->env_name, loc), loc));
   func_params_node_add_param(params, env_param);
   node_t *src_params = func_decl_node_get_params(entry->decl);
   if (src_params) {
@@ -1075,7 +1092,7 @@ static node_t *n2_callee_synth(n2_env_t *env, n2_entry_t *entry) {
       if (!src_param) {
         continue;
       }
-      node_t *clone = n2_deep(env, src_param);
+      node_t *clone = closure_deep(env, src_param);
       if (!clone) {
         return NULL;
       }
@@ -1084,12 +1101,12 @@ static node_t *n2_callee_synth(n2_env_t *env, n2_entry_t *entry) {
   }
   func_decl_node_set_params(fn, params);
   func_decl_node_set_return(
-      fn, n2_deep(env, func_decl_node_get_return(entry->decl)));
-  n2_entry_t *saved_entry = env->cur_entry;
+      fn, closure_deep(env, func_decl_node_get_return(entry->decl)));
+  closure_entry_t *saved_entry = env->cur_entry;
   node_t *saved_fn = env->cur_fn;
   env->cur_entry = entry;
   env->cur_fn = entry->stmt;
-  node_t *body = n2_value(env, func_decl_node_get_body(entry->decl));
+  node_t *body = closure_value(env, func_decl_node_get_body(entry->decl));
   env->cur_entry = saved_entry;
   env->cur_fn = saved_fn;
   if (func_decl_node_get_body(entry->decl) && !body) {
@@ -1109,11 +1126,11 @@ static node_t *n2_callee_synth(n2_env_t *env, n2_entry_t *entry) {
 
 /* ---- 入口 ---- */
 
-node_t *pass_n2_closure(pipe_ctx_t *ctx, node_t *tree_in) {
+node_t *pass_closure(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine || !tree_in) {
     return NULL;
   }
-  n2_env_t env;
+  closure_env_t env;
   env.ctx = ctx;
   env.facade = pass_arena_facade(ctx->arena);
   env.channel = clux_context_get_allocator(ctx->engine);
@@ -1127,7 +1144,7 @@ node_t *pass_n2_closure(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!env.entries) {
     return NULL;
   }
-  if (!n2_collect(&env, tree_in, NULL)) {
+  if (!closure_collect(&env, tree_in, NULL)) {
     delete_vec(&env.entries);
     if (!env.bailed) {
       clux_context_diag(
@@ -1148,20 +1165,20 @@ node_t *pass_n2_closure(pipe_ctx_t *ctx, node_t *tree_in) {
     ok = 0;
   }
   for (size_t idx = 0; ok && idx < vec_get_size(env.entries); idx++) {
-    n2_entry_t *entry = (n2_entry_t *)vec_get(env.entries, idx);
-    node_t *product = entry ? n2_struct_synth(&env, entry) : NULL;
+    closure_entry_t *entry = (closure_entry_t *)vec_get(env.entries, idx);
+    node_t *product = entry ? closure_struct_synth(&env, entry) : NULL;
     if (!product || !vec_push(structs, product)) {
       ok = 0;
     }
   }
   for (size_t idx = 0; ok && idx < vec_get_size(env.entries); idx++) {
-    n2_entry_t *entry = (n2_entry_t *)vec_get(env.entries, idx);
-    node_t *product = entry ? n2_callee_synth(&env, entry) : NULL;
+    closure_entry_t *entry = (closure_entry_t *)vec_get(env.entries, idx);
+    node_t *product = entry ? closure_callee_synth(&env, entry) : NULL;
     if (!product || !vec_push(callees, product)) {
       ok = 0;
     }
   }
-  node_t *out = ok ? n2_value(&env, tree_in) : NULL;
+  node_t *out = ok ? closure_value(&env, tree_in) : NULL;
   if (out && node_get_kind(out) == CLUX_NODE_PROGRAM) {
     for (size_t idx = 0; idx < vec_get_size(structs); idx++) {
       program_node_add_stmt(out, (node_t *)vec_get(structs, idx));
