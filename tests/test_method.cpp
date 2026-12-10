@@ -1,12 +1,12 @@
-/* 归一期 N4 struct 方法全局化专属单测（US202611280001 T9，
+/* 归一期 method struct 方法全局化专属单测（US202611280001 T9，
    delta-design 2.1/2.11 + delta-spec 5.15/6.7）。覆盖：
    - 提升面 golden：STRUCT_MEMBERS 直接子级 STMT_FUNC 摘除、先序追加
-     PROGRAM 末尾（N2 闭包产品之后）；树上方法名叶保持 mount 挂载的
+     PROGRAM 末尾（closure 闭包产品之后）；树上方法名叶保持 mount 挂载的
      $f$N id 零改写；
    - 调用点固化（mount 期前移，T9 路线 A）：值接收者 callee 换方法
      id 叶 + receiver 包 .& 前置首参；指针接收者 receiver 原样前置；
      方法声明带显式 self 形参（receiver 前置对应声明首参）；
-     check-1 对 struct 接收者非方法名硬报错（check_member_call_value
+     typecheck 对 struct 接收者非方法名硬报错（check_member_call_value
      既有语义），func 值字段调用在源码面不可达，不在本批 golden 内；
    - 跨 struct 同名方法：结构化键 "S.m"/"T.m" 各自独立 id，display
      定夺 "S$m"/"T$m"（中缀 $，名字合成三分法）挂在不动点条目；
@@ -15,7 +15,7 @@
    - 幂等回归：同 env 两次 run 同 expect；
    - verify 出口契约：STRUCT_MEMBERS 直接子级残留 STMT_FUNC 即违约。
    文本→文本 golden 走 sema_golden.h（last_pass_id=11：语义期 +
-   typecheck + N1 + N2 + N3 + N4）。roundtrip=false：$ 合成名 lexer
+   typecheck + desugar + closure + lift + method）。roundtrip=false：$ 合成名 lexer
    禁首字符（§1.3 三分法），$f$N/$closure$N 产物永不再解析。 */
 #include "sema_golden.h"
 
@@ -105,7 +105,7 @@ TEST(PassN4GoldenTest, ValueReceiverCallFixedAndMethodsLifted) {
   /* 固化+定夺证据：跨 struct 同名方法 m 经结构化键 "S.m"/"T.m" 各自
      独立取号；树上 id 叶零改写，消歧证据在不动点条目 key/display。
      模块级自由函数（use）经 mount 预登记先取号（5.14 规则 6 全序
-     可见），不经 N4 定夺，display 保持 NULL 归 T11。 */
+     可见），不经 method 定夺，display 保持 NULL 归 T11。 */
   sema_fixpoint_t *fp = sema_get_fixpoint(env.sema);
   ASSERT_NE(fp, nullptr);
   sema_fixpoint_func_t *s_m = sema_fixpoint_find_func(fp, "$f$2");

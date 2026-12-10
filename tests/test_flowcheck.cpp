@@ -1,6 +1,6 @@
-/* 检查期 phase_c 专属单测（US202611280001 T11，delta-design 2.1/2.10 +
+/* 检查期 flowcheck 专属单测（US202611280001 T11，delta-design 2.1/2.10 +
    delta-spec 5.10/5.13/6.7 表行 7）。覆盖：
-   - 零变换契约：phase_c（T2.3-c 起表位 15）输出与 N5 出口逐字一致
+   - 零变换契约：flowcheck（T2.3-c 起表位 15）输出与 raii 出口逐字一致
      （检查期只检不改），
      含 defer 脱糖形态进检零特判（树上无 STMT_DEFER 残留）；
    - break/continue 位置检查（帧内 loop_depth 深度）；
@@ -12,10 +12,10 @@
    - never-defined：模块级 var 声明无定义 Phase 3 清扫；声明/定义
      对补完为干净路径。
    不在文本用例范围：'$' 声明名（lexer 禁 $ 首字符，用户源码不可达，
-   防御面）、undeclared（phase_a check-1 在 pass 1 已报，phase_c 的
-   pc_reference 是 N 变换后引用面的兜底）。诊断断言：diag 全部为
-   phase_c 产出的用户源码诊断，runner 对已报错误不级联补报——
-   总数 = phase_c 产出数。 */
+   防御面）、undeclared（语义期 typecheck 在 pass 1 已报，flowcheck 的
+   flowcheck_reference 是 N 变换后引用面的兜底）。诊断断言：diag 全部为
+   flowcheck 产出的用户源码诊断，runner 对已报错误不级联补报——
+   总数 = flowcheck 产出数。 */
 #include "sema_golden.h"
 
 #include <string.h>
@@ -24,8 +24,8 @@
 /* 跑管线至 last_pass_id 并对产物 unparse；失败（产物 NULL 或解析
    失败）返回 NULL。parser/text 在 helper 内闭合释放。 */
 static string_t *
-pc_run_unparse(golden_env_t *env, const char *src, int last_pass_id) {
-  parser_t *p = create_parser(env->a, "phase_c.clux", src);
+flowcheck_run_unparse(golden_env_t *env, const char *src, int last_pass_id) {
+  parser_t *p = create_parser(env->a, "flowcheck.clux", src);
   EXPECT_NE(p, nullptr);
   if (!p) {
     return nullptr;
@@ -44,8 +44,8 @@ pc_run_unparse(golden_env_t *env, const char *src, int last_pass_id) {
 }
 
 /* 干净路径：管线跑通、零诊断、产物文本可产出。 */
-static void pc_expect_clean(golden_env_t *env, const char *src) {
-  string_t *text = pc_run_unparse(env, src, 15);
+static void flowcheck_expect_clean(golden_env_t *env, const char *src) {
+  string_t *text = flowcheck_run_unparse(env, src, 15);
   EXPECT_NE(text, nullptr) << "src=" << src;
   EXPECT_FALSE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
   if (text) {
@@ -53,21 +53,22 @@ static void pc_expect_clean(golden_env_t *env, const char *src) {
   }
 }
 
-/* 诊断路径：产物 NULL、phase_c 产出 phase_c_count 条诊断（已报错误
+/* 诊断路径：产物 NULL、flowcheck 产出 flowcheck_count 条诊断（已报错误
    不级联补报），每个期望子串至少命中一条。 */
-static void pc_expect_diag(golden_env_t *env,
-                           const char *src,
-                           size_t phase_c_count,
-                           const char *const *subs,
-                           size_t sub_count) {
-  parser_t *p = create_parser(env->a, "phase_c.clux", src);
+static void flowcheck_expect_diag(golden_env_t *env,
+                                  const char *src,
+                                  size_t flowcheck_count,
+                                  const char *const *subs,
+                                  size_t sub_count) {
+  parser_t *p = create_parser(env->a, "flowcheck.clux", src);
   ASSERT_NE(p, nullptr);
   node_t *ast = parser_read_program(env->a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
   EXPECT_EQ(pipeline_run_upto(env->sema, ast, 15), nullptr) << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
-  EXPECT_EQ(clux_context_diag_count(env->ctx), phase_c_count) << "src=" << src;
+  EXPECT_EQ(clux_context_diag_count(env->ctx), flowcheck_count)
+      << "src=" << src;
   for (size_t s = 0; s < sub_count; s++) {
     bool found = false;
     for (size_t d = 0; d < clux_context_diag_count(env->ctx) && !found; d++) {
@@ -85,28 +86,28 @@ static void pc_expect_diag(golden_env_t *env,
 
 /* ---- 零变换契约 ---- */
 
-/* phase_c（表位 15）输出与 raii hoist 出口（表位 14）逐字一致：检查期只检
-   不改（identity 移交，verify 树契约同 N5 出口）。 */
+/* flowcheck（表位 15）输出与 raii hoist 出口（表位 14）逐字一致：检查期只检
+   不改（identity 移交，verify 树契约同 raii 出口）。 */
 TEST(PhaseCGoldenTest, CheckPassLeavesTreeUnchanged) {
   const char *src = "var x = 1;\nfunc f(): void { return; }\n";
-  golden_env_t n5_env;
-  golden_env_create(&n5_env);
-  string_t *n5_text = pc_run_unparse(&n5_env, src, 14);
-  ASSERT_NE(n5_text, nullptr);
-  EXPECT_FALSE(clux_context_diag_has_error(n5_env.ctx));
+  golden_env_t raii_env;
+  golden_env_create(&raii_env);
+  string_t *raii_text = flowcheck_run_unparse(&raii_env, src, 14);
+  ASSERT_NE(raii_text, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(raii_env.ctx));
   golden_env_t c_env;
   golden_env_create(&c_env);
-  string_t *c_text = pc_run_unparse(&c_env, src, 15);
+  string_t *c_text = flowcheck_run_unparse(&c_env, src, 15);
   ASSERT_NE(c_text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(c_env.ctx));
-  if (n5_text && c_text) {
-    EXPECT_STREQ(string_get_data(c_text), string_get_data(n5_text))
-        << "phase_c must not alter the N5-exit tree";
+  if (raii_text && c_text) {
+    EXPECT_STREQ(string_get_data(c_text), string_get_data(raii_text))
+        << "flowcheck must not alter the raii-exit tree";
   }
   delete_string(&c_text);
-  delete_string(&n5_text);
+  delete_string(&raii_text);
   golden_env_destroy(&c_env);
-  golden_env_destroy(&n5_env);
+  golden_env_destroy(&raii_env);
 }
 
 /* 全链 golden（pass 1..14）：最简模块 var 经显式化 + 检查期放行，
@@ -118,25 +119,25 @@ TEST(PhaseCGoldenTest, ModuleVarExplicitFormSurvivesCheck) {
   golden_env_destroy(&env);
 }
 
-/* defer 脱糖形态进检零特判：N1 产物（func 对象 + scope 栈展开）走
+/* defer 脱糖形态进检零特判：desugar 产物（func 对象 + scope 栈展开）走
    通用帧 walk，树上无 defer 残留。 */
 TEST(PhaseCGoldenTest, DeferredSugarCheckedWithoutSpecialCase) {
   golden_env_t env;
   golden_env_create(&env);
-  string_t *text = pc_run_unparse(&env,
-                                  "func f(): void {\n"
-                                  "  defer { var t = 1; }\n"
-                                  "  var x = 2;\n"
-                                  "  return;\n"
-                                  "}\n",
-                                  15);
+  string_t *text = flowcheck_run_unparse(&env,
+                                         "func f(): void {\n"
+                                         "  defer { var t = 1; }\n"
+                                         "  var x = 2;\n"
+                                         "  return;\n"
+                                         "}\n",
+                                         15);
   ASSERT_NE(text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
   if (text) {
-    /* N1 产物保留 $defer$N 合成函数名（§1.3 三分法），语法形态
+    /* desugar 产物保留 $defer$N 合成函数名（§1.3 三分法），语法形态
        "defer {" 不复存在。 */
     EXPECT_EQ(strstr(string_get_data(text), "defer {"), nullptr)
-        << "N1 must have desugared the defer statement before phase_c";
+        << "desugar must have desugared the defer statement before flowcheck";
     EXPECT_NE(strstr(string_get_data(text), "$defer$1("), nullptr)
         << "desugared defer call site must survive the check pass";
     delete_string(&text);
@@ -150,13 +151,13 @@ TEST(PhaseCDiagTest, BreakOutsideLoopReports) {
   golden_env_t env;
   golden_env_create(&env);
   const char *subs[] = {"break outside of a loop"};
-  pc_expect_diag(&env,
-                 "func f(): void {\n"
-                 "  break;\n"
-                 "}\n",
-                 1,
-                 subs,
-                 1);
+  flowcheck_expect_diag(&env,
+                        "func f(): void {\n"
+                        "  break;\n"
+                        "}\n",
+                        1,
+                        subs,
+                        1);
   golden_env_destroy(&env);
 }
 
@@ -164,13 +165,13 @@ TEST(PhaseCDiagTest, ContinueOutsideLoopReports) {
   golden_env_t env;
   golden_env_create(&env);
   const char *subs[] = {"continue outside of a loop"};
-  pc_expect_diag(&env,
-                 "func f(): void {\n"
-                 "  continue;\n"
-                 "}\n",
-                 1,
-                 subs,
-                 1);
+  flowcheck_expect_diag(&env,
+                        "func f(): void {\n"
+                        "  continue;\n"
+                        "}\n",
+                        1,
+                        subs,
+                        1);
   golden_env_destroy(&env);
 }
 
@@ -178,11 +179,11 @@ TEST(PhaseCDiagTest, ContinueOutsideLoopReports) {
 TEST(PhaseCDiagTest, LoopBreakAndContinueAreClean) {
   golden_env_t env;
   golden_env_create(&env);
-  pc_expect_clean(&env,
-                  "func f(c: bool): void {\n"
-                  "  while (c) { break; }\n"
-                  "  while (c) { continue; }\n"
-                  "}\n");
+  flowcheck_expect_clean(&env,
+                         "func f(c: bool): void {\n"
+                         "  while (c) { break; }\n"
+                         "  while (c) { continue; }\n"
+                         "}\n");
   golden_env_destroy(&env);
 }
 
@@ -193,15 +194,15 @@ TEST(PhaseCDiagTest, UseBeforeAssignmentStraightLine) {
   golden_env_t env;
   golden_env_create(&env);
   const char *subs[] = {"use before assignment 'x'"};
-  pc_expect_diag(&env,
-                 "func f(): void {\n"
-                 "  var x: i32 = undefined;\n"
-                 "  var y = x;\n"
-                 "  x = 1;\n"
-                 "}\n",
-                 1,
-                 subs,
-                 1);
+  flowcheck_expect_diag(&env,
+                        "func f(): void {\n"
+                        "  var x: i32 = undefined;\n"
+                        "  var y = x;\n"
+                        "  x = 1;\n"
+                        "}\n",
+                        1,
+                        subs,
+                        1);
   golden_env_destroy(&env);
 }
 
@@ -210,15 +211,15 @@ TEST(PhaseCDiagTest, WhileBodyAssignmentNotPromoted) {
   golden_env_t env;
   golden_env_create(&env);
   const char *subs[] = {"use before assignment 'x'"};
-  pc_expect_diag(&env,
-                 "func f(c: bool): void {\n"
-                 "  var x: i32 = undefined;\n"
-                 "  while (c) { x = 1; }\n"
-                 "  var y = x;\n"
-                 "}\n",
-                 1,
-                 subs,
-                 1);
+  flowcheck_expect_diag(&env,
+                        "func f(c: bool): void {\n"
+                        "  var x: i32 = undefined;\n"
+                        "  while (c) { x = 1; }\n"
+                        "  var y = x;\n"
+                        "}\n",
+                        1,
+                        subs,
+                        1);
   golden_env_destroy(&env);
 }
 
@@ -226,29 +227,29 @@ TEST(PhaseCDiagTest, WhileBodyAssignmentNotPromoted) {
 TEST(PhaseCDiagTest, IfBothArmsAssignedMergesClean) {
   golden_env_t env;
   golden_env_create(&env);
-  pc_expect_clean(&env,
-                  "func f(c: bool): void {\n"
-                  "  var x: i32 = undefined;\n"
-                  "  if (c) { x = 1; } else { x = 2; }\n"
-                  "  var y = x;\n"
-                  "}\n");
+  flowcheck_expect_clean(&env,
+                         "func f(c: bool): void {\n"
+                         "  var x: i32 = undefined;\n"
+                         "  if (c) { x = 1; } else { x = 2; }\n"
+                         "  var y = x;\n"
+                         "}\n");
   golden_env_destroy(&env);
 }
 
 /* 匿名构造源 var 定义后消费为干净路径（#444 批次0）：DFA 已赋登记是
    形态级（有初值且非 undefined 即已赋）——匿名构造源 check 演算按设计
    降级返回 NULL（TYPE 槽 NULL），以演算值判已赋会让消费误报 use
-   before assignment。pass 15 端到端钉死 check-1（T2.2 起表位 7）半边。 */
+   before assignment。pass 15 端到端钉死 typecheck（T2.2 起表位 7）半边。 */
 TEST(PhaseCDiagTest, AnonConstructSourceVarConsumeIsClean) {
   golden_env_t env;
   golden_env_create(&env);
-  pc_expect_clean(&env,
-                  "struct A { a: i32; b: i32; }\n"
-                  "func f(): void {\n"
-                  "  var x: A = .{.a=1, .b=2};\n"
-                  "  var y: i32 = x.b;\n"
-                  "  return;\n"
-                  "}\n");
+  flowcheck_expect_clean(&env,
+                         "struct A { a: i32; b: i32; }\n"
+                         "func f(): void {\n"
+                         "  var x: A = .{.a=1, .b=2};\n"
+                         "  var y: i32 = x.b;\n"
+                         "  return;\n"
+                         "}\n");
   golden_env_destroy(&env);
 }
 
@@ -260,7 +261,7 @@ TEST(PhaseCDiagTest, FuncForwardDeclWithoutDefinitionReports) {
   golden_env_t env;
   golden_env_create(&env);
   const char *subs[] = {"func 'f' is declared but has no definition"};
-  pc_expect_diag(&env, "func f(x: i32): i32;\n", 1, subs, 1);
+  flowcheck_expect_diag(&env, "func f(x: i32): i32;\n", 1, subs, 1);
   golden_env_destroy(&env);
 }
 
@@ -269,7 +270,7 @@ TEST(PhaseCDiagTest, TypeForwardDeclWithoutDefinitionReports) {
   golden_env_t env;
   golden_env_create(&env);
   const char *subs[] = {"type 'T' is declared but has no definition"};
-  pc_expect_diag(&env, "type T;\n", 1, subs, 1);
+  flowcheck_expect_diag(&env, "type T;\n", 1, subs, 1);
   golden_env_destroy(&env);
 }
 
@@ -278,11 +279,11 @@ TEST(PhaseCDiagTest, TypeForwardDeclWithoutDefinitionReports) {
 TEST(PhaseCDiagTest, DeclDefPairsAreClean) {
   golden_env_t env;
   golden_env_create(&env);
-  pc_expect_clean(&env,
-                  "func f(x: i32): i32;\n"
-                  "func f(x: i32): i32 { return x; }\n"
-                  "type T;\n"
-                  "type T = i32;\n");
+  flowcheck_expect_clean(&env,
+                         "func f(x: i32): i32;\n"
+                         "func f(x: i32): i32 { return x; }\n"
+                         "type T;\n"
+                         "type T = i32;\n");
   golden_env_destroy(&env);
 }
 
@@ -292,7 +293,7 @@ TEST(PhaseCDiagTest, ModuleVarDeclaredNeverDefinedReports) {
   golden_env_t env;
   golden_env_create(&env);
   const char *subs[] = {"variable 'x' is declared but never defined"};
-  pc_expect_diag(&env, "var x: i32 = undefined;\n", 1, subs, 1);
+  flowcheck_expect_diag(&env, "var x: i32 = undefined;\n", 1, subs, 1);
   golden_env_destroy(&env);
 }
 
@@ -300,31 +301,32 @@ TEST(PhaseCDiagTest, ModuleVarDeclaredNeverDefinedReports) {
 TEST(PhaseCDiagTest, ModuleVarDeclDefPairIsClean) {
   golden_env_t env;
   golden_env_create(&env);
-  pc_expect_clean(&env,
-                  "var x: i32 = undefined;\n"
-                  "var x = 1;\n");
+  flowcheck_expect_clean(&env,
+                         "var x: i32 = undefined;\n"
+                         "var x = 1;\n");
   golden_env_destroy(&env);
 }
 
 /* ---- class 方法全局化（US202612050001 批 3：dup 撞名回归） ---- */
 
 /* 两 class 各带同名方法 + 各自合成四钩子：方法键带类名限定（"A.m"/
-   "B.m"，id + 命名空间容器名），mount 取号互不冲突；N2 对 class 方法
-   不条目化（不会合成裸名 callee 提升顶层）、N4 全局化后 phase_c dup
-   通道零撞名。批 3 前此源码在 phase_c 报同名重复定义。id 固化断言：
+   "B.m"，id + 命名空间容器名），mount 取号互不冲突；closure 对 class 方法
+   不条目化（不会合成裸名 callee 提升顶层）、method 全局化后 flowcheck dup
+   通道零撞名。批 3 前此源码在 flowcheck 报同名重复定义。id 固化断言：
    mount 先序取号，A.m=$f$1（用户方法先于合成钩子 $f$2-5）、
    B.m=$f$6（钩子 $f$7-10），跨类零复用。 */
 TEST(PhaseCClassMethodTest, TwoClassesSameNameMethodsAndHooksAreClean) {
   golden_env_t env;
   golden_env_create(&env);
-  string_t *text = pc_run_unparse(&env,
-                                  "class A {\n"
-                                  "  func m(self: *A): i32 { return 1; }\n"
-                                  "}\n"
-                                  "class B {\n"
-                                  "  func m(self: *B): i32 { return 2; }\n"
-                                  "}\n",
-                                  15);
+  string_t *text =
+      flowcheck_run_unparse(&env,
+                            "class A {\n"
+                            "  func m(self: *A): i32 { return 1; }\n"
+                            "}\n"
+                            "class B {\n"
+                            "  func m(self: *B): i32 { return 2; }\n"
+                            "}\n",
+                            15);
   EXPECT_NE(text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
   if (text) {

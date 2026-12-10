@@ -1,12 +1,12 @@
-/* 归一期 N2 闭包退化专属单测（US202611280001 T7，delta-design 2.4 +
+/* 归一期 closure 闭包退化专属单测（US202611280001 T7，delta-design 2.4 +
    delta-spec 5.15 规则 4）。覆盖：$closure 协议吸收为 id 体系（退化
    函数走 $f$N id、$env/$callee 协议形态保留）/ 零捕获 env 恒只含
    $callee / 标注捕获三件套（原位 var + 末尾 struct/callee 产品）/
    defer func 统一退化 / 嵌套（块级函数跨 FUNC_DECL 声明本体收集 +
    跨层 via_env）/ F-12 struct 方法体内闭包 / 自递归 $env 直传 /
    裸捕获 bail / verify 出口契约。文本→文本 golden 走 sema_golden.h
-   （last_pass_id=9：语义期 + typecheck + N1 + N2）。roundtrip=false：
-   $ 合成名 lexer 禁首字符（§1.3 三分法），N2 产物含 $f$N/$closure$N/$env/
+   （last_pass_id=9：语义期 + typecheck + desugar + closure）。roundtrip=false：
+   $ 合成名 lexer 禁首字符（§1.3 三分法），closure 产物含 $f$N/$closure$N/$env/
    $callee 永不再解析。 */
 #include "sema_golden.h"
 
@@ -69,7 +69,7 @@ TEST(PassN2GoldenTest, BlockTypedCaptureDegrades) {
   golden_env_destroy(&env);
 }
 
-/* ---- defer func 统一退化（N1 产物 $defer$N 为 N2 条目） ---- */
+/* ---- defer func 统一退化（desugar 产物 $defer$N 为 closure 条目） ---- */
 
 TEST(PassN2GoldenTest, DeferFuncDegrades) {
   golden_env_t env;
@@ -171,7 +171,7 @@ TEST(PassN2GoldenTest, NestedCrossLevelViaEnv) {
 }
 
 /* ---- F-12：struct 方法体内的闭包照常退化，方法本体不条目化 ---- */
-/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——本例锁定 N2 对
+/* 批 2 #419 归因（2026-12-07）：宿主保持 struct——本例锁定 closure 对
    方法体内闭包退化的现行输出；class 方法全局化后本体照常条目化。
    批 3 #420 struct 纯化：struct 方法通道已死（parser 门禁），宿主
    切 class 保覆盖。 */

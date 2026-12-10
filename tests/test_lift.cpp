@@ -1,8 +1,8 @@
-/* 归一期 N3 局部提升 + mangling 专属单测（US202611280001 T8，
+/* 归一期 lift 局部提升 + mangling 专属单测（US202611280001 T8，
    delta-design 2.10/2.11 + delta-spec 5.12/5.15/6.7）。覆盖：
    - 提升面 golden：函数体内类型声明孤立移动到 PROGRAM 末尾（先序，
-     追加在 N2 产品之后）；module 级 struct 与方法本体不动、方法体内
-     局部声明照常提升；无体前向声明壳残留 STMT_FUNC 提升（N2 shape
+     追加在 closure 产品之后）；module 级 struct 与方法本体不动、方法体内
+     局部声明照常提升；无体前向声明壳残留 STMT_FUNC 提升（closure shape
      外不退化，名字未挂 id 保持原名）；
    - mangling：F-12 深块同名——同名类型撞模块级既有名，冲突者经
      fixpoint 表按出现序（nth）定夺展示名 S$1/S$2（树上 id 叶零改写，
@@ -11,7 +11,7 @@
    - verify 出口契约：in_func 残留 STMT_FUNC/类型声明即违约；模块级
      struct 的方法（STRUCT_MEMBERS 直系）免判，方法体内 in_func=1。
    文本→文本 golden 走 sema_golden.h（last_pass_id=10：语义期 +
-   typecheck + N1 + N2 + N3）。roundtrip=false：$ 合成名 lexer 禁首
+   typecheck + desugar + closure + lift）。roundtrip=false：$ 合成名 lexer 禁首
    字符（§1.3 三分法），$f$N/$closure$N 产物永不再解析。 */
 #include "sema_golden.h"
 
@@ -145,7 +145,7 @@ TEST(PassN3GoldenTest, DeepBlockSameNameStructsMangleByNth) {
   golden_env_destroy(&env);
 }
 
-/* ---- 无体前向声明壳：N2 shape 外残留 STMT_FUNC，N3 原名提升 ---- */
+/* ---- 无体前向声明壳：closure shape 外残留 STMT_FUNC，lift 原名提升 ---- */
 
 TEST(PassN3GoldenTest, BodylessNestedFuncLifts) {
   golden_env_t env;

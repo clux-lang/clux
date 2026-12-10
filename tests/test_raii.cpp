@@ -1,4 +1,4 @@
-/* 归一期 N5 匿名具名化 + RAII dispose/unwind 专属单测（US202611280001
+/* 归一期 raii 匿名具名化 + RAII dispose/unwind 专属单测（US202611280001
    T10a，delta-design 2.1/2.9 + delta-spec 6.7 表行 6）。覆盖：
    - 匿名具名化 golden：TYPE 槽 NULL 的 EXPR_CONSTRUCT 回填
      nonamed$N + struct 合成追加 PROGRAM 末尾（收集序）；
@@ -13,9 +13,9 @@
      ?→$x3f）+ 追加序；
    - 幂等复跑回归（匿名构造零收集 + 合成 struct 顶级去重）；
    - verify 出口契约：EXPR_CONSTRUCT TYPE 槽 NULL 即违约。
-   文本→文本 golden 走 sema_golden.h（T2.3-c 起旧 N5 拆三趟：
-   last_pass_id=14 = 语义期 + typecheck + N1..N4 + raii anon/
-   lifecycle/hoist——golden expect 均为旧 N5 单趟完整产物，行为
+   文本→文本 golden 走 sema_golden.h（T2.3-c 起旧 raii 拆三趟：
+   last_pass_id=14 = 语义期 + typecheck + desugar..method + raii anon/
+   lifecycle/hoist——golden expect 均为旧 raii 单趟完整产物，行为
    保持迁移到三趟出口）。roundtrip=false：$ 合成名 lexer 禁首
    字符（§1.3 三分法）。dispose/lift/unwind 展开收口归 T10b。 */
 #include "sema_golden.h"
@@ -184,7 +184,7 @@ TEST(PassN5GoldenTest, ContainerDisposeRecursiveExpansion) {
                  dispose 对容器字段成分的覆盖面如有缺口，独立裁决批处置，
                  不由本例替位固化）。
                  T2.3-c 拆层（US202612090001 §2.7）：hoist 趟 lift 发射
-                 统一走 n5_lift_emit_vars_lc——class CONSTRUCT 条目按
+                 统一走 hoist_emit_vars_lc——class CONSTRUCT 条目按
                  批F-3 钩子协议物化为 undefined + __init__ 到位对
                  （$f$3($tmp$0.&, 1)），VALUE 形态（var t = .C{...}
                  绕过构造钩子）退役；$tmp$1 数组构造非 class 保持
@@ -344,7 +344,7 @@ TEST(PassN5VerifyTest, RejectsDisposeBuiltinResidue) {
   node_add_child(other, n5v_builtin(a, "take", 4, 1));
   EXPECT_EQ(pass_verify(13, other), PASS_VERIFY_OK);
   delete_node(&other);
-  /* 负例：dispose 名字但 2 实参（谓词镜像 n5_is_dispose_builtin）
+  /* 负例：dispose 名字但 2 实参（谓词镜像 raii_is_dispose_builtin）
    * → 放行。 */
   node_t *two = create_node(a, CLUX_NODE_PROGRAM);
   node_add_child(two, n5v_builtin(a, "#dispose", 7, 2));
@@ -353,7 +353,7 @@ TEST(PassN5VerifyTest, RejectsDisposeBuiltinResidue) {
   delete_allocator(&a);
 }
 
-/* 真源 #dispose 经 N5 脱糖后 verify 干净（残留谓词不误伤脱糖产物）。 */
+/* 真源 #dispose 经 raii 脱糖后 verify 干净（残留谓词不误伤脱糖产物）。 */
 TEST(PassN5VerifyTest, DisposeSourceVerifiesClean) {
   golden_env_t env;
   golden_env_create(&env);
@@ -1028,7 +1028,7 @@ TEST(PassN5GoldenTest, LifecycleInitAndCopyDesugar) {
    批 3 #420（2026-12-08）：struct 纯化门禁落地后宿主切 class——
    构造源改位置形态 `.Plain{ n }`（批 3 语义）；
    批 D #456（2026-12-09）：构造钩子 self 门禁硬切——源级 `*T`/值形态
-   self 均被 phase_a 拒绝，本例改用 `out *T` self；类型化后位置构造经
+   self 均被 语义期 拒绝，本例改用 `out *T` self；类型化后位置构造经
    out 通道消费（`var x = undefined; $f$2(x.&, n)`，同
    NestedArgThreeLevelsForm3Desugar 形态），且合成 $f$3（copy 语义）
    首参带 out（golden 按实际输出固化）。 */
@@ -1675,11 +1675,11 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitReturnDesugar) {
 
 /* 批 3 #420（2026-12-08）：字段槽异型隐式 init 退化通道死亡改写——
    宿主 Res 随 struct 纯化切 class 后，.Outer{ .r = n }（r: Res 为
-   class 字段、n: i32 异型名字叶）被 check-1 的 class 字段门禁拒绝
-   （两合法形态仅内层位置构造 .Res{...} 与同型值，check1.c
+   class 字段、n: i32 异型名字叶）被 typecheck 的 class 字段门禁拒绝
+   （两合法形态仅内层位置构造 .Res{...} 与同型值，typecheck.c
    "positional construction" 通道）；「异型名字叶源 $tmp$init$N
    中转」的旧退化面在批 3 语义下不可达，按实际行为改写为管线失败
-   + 门禁诊断负面断言（check 放行面 ⊆ N5 退化面不变量的拒绝侧）。 */
+   + 门禁诊断负面断言（check 放行面 ⊆ raii 退化面不变量的拒绝侧）。 */
 TEST(PassN5GoldenTest, LifecycleImplicitInitFieldRejected) {
   golden_env_t env;
   golden_env_create(&env);
@@ -1770,7 +1770,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitCopyPriority) {
 
 /* 保守面——钩子形状不资格：__init__ 0 非 self 形参（W0）/ 2 非
    self 形参（W2）/ self 非指针（WV）均不退化。异型源（n: i32）不
-   命中单参 __init__ 谓词即无合法初始化通道——check-1 门禁按
+   命中单参 __init__ 谓词即无合法初始化通道——typecheck 门禁按
    safe_cast 通道拒绝（2026-12-04 裁决：memcpy 位拷贝直通只限
    同型），管线失败并产 cast 诊断；同型直通另见
    ConservativePassthroughChecksClean。 */
@@ -1815,7 +1815,7 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitConservativeHookShapes) {
 
 /* 保守面——源/形参形态不资格：字面量源（5，i32 vs f64 形参不
    判等）/ 异型形参源（m: i32）/ 成员访问源（o.w）均不退化，异型
-   不命中谓词无合法初始化通道——check-1 按 safe_cast 通道拒绝
+   不命中谓词无合法初始化通道——typecheck 按 safe_cast 通道拒绝
    （cast 诊断），管线失败。同型源直通见 check 侧
    ConservativePassthroughChecksClean。 */
 TEST(PassN5GoldenTest, LifecycleImplicitInitConservativeSourceForms) {
@@ -1902,13 +1902,13 @@ TEST(PassN5IdempotentTest, LifecycleImplicitInitRerunKeepsSameText) {
   golden_env_destroy(&env);
 }
 
-/* 保守面缺口验收（check ⊄ N5，2026-12-04 复核发现）：字面量源 5 +
-   __init__ 形参类型恰好判等（x: i32）——check-1 的
+/* 保守面缺口验收（check ⊄ raii，2026-12-04 复核发现）：字面量源 5 +
+   __init__ 形参类型恰好判等（x: i32）——typecheck 的
    check_implicit_init_hit 只查类型不查源形态（字面量非用户名字叶），
-   N5 退化面包在 n5_is_name_form 内不退化。按「check 放行面严格 ⊆
-   N5 退化面」不变量，此形态无合法初始化通道应报 cast 诊断；当前实现
-   check 放行 + N5 直通，管线静默产出 var w: WL = 5（位拷贝垃圾初始化
-   无诊断）。期望诊断即本测试为红——check1 四放行点补源形态判定
+   raii 退化面包在 raii_is_name_form 内不退化。按「check 放行面严格 ⊆
+   raii 退化面」不变量，此形态无合法初始化通道应报 cast 诊断；当前实现
+   check 放行 + raii 直通，管线静默产出 var w: WL = 5（位拷贝垃圾初始化
+   无诊断）。期望诊断即本测试为红——typecheck 四放行点补源形态判定
    （用户名字叶）后转绿。 */
 TEST(PassN5GoldenTest, LifecycleImplicitInitLiteralSourceNotNameLeaf) {
   golden_env_t env;
@@ -1926,8 +1926,8 @@ TEST(PassN5GoldenTest, LifecycleImplicitInitLiteralSourceNotNameLeaf) {
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
   node_t *out = pipeline_run_upto(env.sema, ast, 12);
-  EXPECT_EQ(out, nullptr)
-      << "literal source must not silently pass check-1 (check subset of N5)";
+  EXPECT_EQ(out, nullptr) << "literal source must not silently pass typecheck "
+                             "(check subset of raii)";
   ASSERT_TRUE(clux_context_diag_has_error(env.ctx)) << "src=" << src;
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);
@@ -2118,7 +2118,7 @@ TEST(PassN5GoldenTest, LifecycleConstructFieldForm3Desugar) {
 /* form 4 var 槽（批 3 #420 死亡改写）：宿主 Res 随 struct 纯化切
    class 后，#413 裁决的 class 侧交验语义落地——异型匿名源
    `.{ .m = n }`（m 命中 __init__ 形参 Inner 的字段而非 Res 字段）
-   按 #413 有意删除，class 侧明确报 no field（check1.c form 4
+   按 #413 有意删除，class 侧明确报 no field（typecheck.c form 4
    命名元素未命中字段表通道）。本例由 struct 时代的「静默穿过
    观察锚」改写为 class 侧拒绝的负面断言。 */
 TEST(PassN5GoldenTest, LifecycleConstructForm4VarRejected) {
@@ -2411,10 +2411,10 @@ TEST(PassN5GoldenTest, LifecycleConstructArgForm3SingleDesugar) {
   golden_env_destroy(&env);
 }
 
-/* ---- 批 #403：N5 args 槽嵌套调用实参递归退化（外部铺平裁决）——
+/* ---- 批 #403：raii args 槽嵌套调用实参递归退化（外部铺平裁决）——
    h(g(.Res{ n })) 的内层 g 实参构造 plan 期递归下钻
-   （n5_lc_args_scan_call，path/depth 记录外→内实参下标路径），发射期
-   克隆树上重放路径（n5_lc_args_locate_call，lift 条目间接跳）；嵌套
+   （lifecycle_args_scan_call，path/depth 记录外→内实参下标路径），发射期
+   克隆树上重放路径（lifecycle_args_locate_call，lift 条目间接跳）；嵌套
    命中经提升路径时前段完整发射（$tmp 先于提升 var），emitted 标记驱动
    post 段跳过 ---- */
 
@@ -2494,7 +2494,7 @@ TEST(PassN5GoldenTest, LifecycleNestedArgForm3Desugar) {
    二层调用实参；k 的可弃实参 h(g(...)) 整体提升为单 $tmp$0，内层
    g 调用在提升 var 初值内保持内联嵌套调用形态，最深处的构造源
    $tmp$init$0 仍先于提升 var 发射（外部铺平），析构逆序。
-   三层深度在 N5_LC_NEST_MAX 防御阈值内，退化不受误伤。 */
+   三层深度在 LIFECYCLE_NEST_MAX 防御阈值内，退化不受误伤。 */
 TEST(PassN5GoldenTest, LifecycleNestedArgThreeLevelsForm3Desugar) {
   golden_env_t env;
   golden_env_create(&env);

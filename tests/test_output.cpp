@@ -65,7 +65,7 @@ TEST(PassOutputTest, VarOnlyEndToEndGolden) {
 
 /* ---- $f$ id 叶消解：原名还原 ---- */
 
-/* 模块级 func 定义经 N2 闭包退化：定义名/定义点 var/$callee 引用均
+/* 模块级 func 定义经 closure 闭包退化：定义名/定义点 var/$callee 引用均
    为 $f$ id 叶 → fixpoint 表消解回写 "f"（display 未定夺走 key 尾段
    ——模块级键即原名）。协议残留（$closure$N/$env/$callee）非 $f$ id，
    按合成叶文本 re-own 原样保留（消解归后续批次）。 */
@@ -94,7 +94,7 @@ TEST(PassOutputTest, FuncIdLeavesResolvedToOriginalName) {
 /* ---- 带错守卫 ---- */
 
 /* comptime 折叠 + 泛型物化的输出期形态：折叠字面量（3i32）与物化
-   实例名叶（Pair$i32）文本经 mount_arena 跨 pass 存活（phase_a 产树
+   实例名叶（Pair$i32）文本经 mount_arena 跨 pass 存活（语义期 产树
    arena 链交替即销毁，树上 loc 借用文本不可落 pass arena——乱码
    回归锚点），final 树与产物两态一致。 */
 TEST(PassOutputTest, ComptimeFoldAndGenericMaterializationGolden) {

@@ -1,11 +1,11 @@
-/* 归一期 N1 控制流脱糖专属单测（US202611280001 T6，delta-design 2.3）。
+/* 归一期 desugar 控制流脱糖专属单测（US202611280001 T6，delta-design 2.3）。
    覆盖：defer → 具名局部 func $defer$N 原位声明 + LIFO 块尾/退出点
    展开（return 函数边界 / break-continue 循环边界 / 嵌套作用域 / defer
    体内退出点不越出）/ foreach → 索引 for（var 每轮重定义、裸名每轮
    赋值、iterable 求值一次）/ verify 出口契约（pass_verify(8) 无
    DEFER/FOREACH 残留）。文本→文本 golden 走 sema_golden.h
-   （last_pass_id=8：语义期 + typecheck + N1）。roundtrip=false：$ 合成名 lexer
-   禁首字符（§1.3 三分法——合成名用户不可写出），N1 产物含 $defer$N/
+   （last_pass_id=8：语义期 + typecheck + desugar）。roundtrip=false：$ 合成名 lexer
+   禁首字符（§1.3 三分法——合成名用户不可写出），desugar 产物含 $defer$N/
    $iter/$i/$f$N 永不再解析，往返校验不适用。
    T7a 起 golden 取挂载后形态：函数定义名 $f$N + 无后缀整数字面量
    var 补 ": i32 = 1i32" 显式化（§2.8/2.11）。 */

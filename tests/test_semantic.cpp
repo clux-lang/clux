@@ -1,4 +1,4 @@
-/* 语义期 phase_a 专属单测（US202611280001 T2+T3，delta-design 2.2）。
+/* 语义期 专属单测（US202611280001 T2+T3，delta-design 2.2）。
    T2 覆盖：comptime var 定义摘除 + 引用点折叠（数值/布尔/字符串/
    函数调用初值）/ 普通 var 引用报错语义保持 / 构造值不可字面量化
    报错 / 无初值 comptime var 报错 / 折叠节点 synthetic 来源标记。
@@ -11,7 +11,7 @@
    文本→文本 golden 走 sema_golden.h（roundtrip 幂等内建）。
    T7a 起 golden 取挂载后形态（§2.8/2.11）：var TYPE 槽回填 + 无后缀
    整数补 i32 后缀 + 具名函数定义名 $f$N + callee 命中改写；期望含
-   $f$N（lexer 禁 $ 首字符）的用例 roundtrip=false。T1.4 起 check-1
+   $f$N（lexer 禁 $ 首字符）的用例 roundtrip=false。T1.4 起 typecheck
    演算与挂载出列为 typecheck 层（T2.2 起表位 7；旧 run_upto(1) 行为
    = T2.2 起 run_upto(7)），本文件 golden/错误通道一律截断位 7。 */
 #include "sema_golden.h"
@@ -138,7 +138,7 @@ TEST(PhaseAErrorTest, RejectsNonLiteralComptimeValue) {
 }
 
 /* 无标注 comptime var 声明（comptime var n;）：声明通道要求类型标注
-   （5.14 规则 5——声明登记类型不折叠），exec 声明通道报错经 phase_a
+   （5.14 规则 5——声明登记类型不折叠），exec 声明通道报错经 语义期
    转发。 */
 TEST(PhaseAErrorTest, RejectsAnnotationlessComptimeVarDeclaration) {
   golden_env_t env;
@@ -161,7 +161,7 @@ TEST(PhaseAErrorTest, RejectsAnnotationlessComptimeVarDeclaration) {
 }
 
 /* 编译期 TDZ（delta-spec 5.14 规则 5 验收）：声明后、定义前引用
-   comptime var → exec 求值通道消费检查报错，phase_a 转发后语义期失败。 */
+   comptime var → exec 求值通道消费检查报错，语义期 转发后语义期失败。 */
 TEST(PhaseAErrorTest, RejectsComptimeUseBeforeDefinition) {
   golden_env_t env;
   golden_env_create(&env);
@@ -791,7 +791,7 @@ TEST(PhaseAGenericTest, MaterializesSelfRecursiveTemplate) {
 
 /* 调用点推导（值形参类型标注 = 裸类型参数名）：实参经 exec-1 求值
    取类型名绑定 → 实例 id$i32 物化 + callee 叶折叠（实参保持）。
-   调用点放函数体内（T5 起 check-1 接线：模块级 var 初值的 CALL 属
+   调用点放函数体内（T5 起 typecheck 接线：模块级 var 初值的 CALL 属
    运行期求值形态，§8.15 编译期可知性校验拒收——同旧管道语义，故
    模块级裸调用形不得再作合法样例）。 */
 TEST(PhaseAGenericTest, InfersAndMaterializesCall) {
@@ -960,9 +960,9 @@ TEST(PhaseAGenericErrorTest, RejectsConflictingInference) {
   golden_env_destroy(&env);
 }
 
-/* ---- ⑦ check-1 诊断通道（T5：克隆后对固化树演算的值/表达式检查） ---- */
+/* ---- ⑦ typecheck 诊断通道（T5：克隆后对固化树演算的值/表达式检查） ---- */
 
-/* 函数体内未定义名：check-1 名字解析报错（固化树上检查，诊断直达）。 */
+/* 函数体内未定义名：typecheck 名字解析报错（固化树上检查，诊断直达）。 */
 TEST(PhaseACheck1Test, RejectsUndefinedNameInFuncBody) {
   golden_env_t env;
   golden_env_create(&env);
@@ -1854,7 +1854,7 @@ TEST(PhaseALiftTest, RewritesQualifiedReferencesInPlace) {
   golden_env_destroy(&env);
 }
 
-/* 防撞名回归：类内同名属性（重复声明交 check 层报错，phase_a 不
+/* 防撞名回归：类内同名属性（重复声明交 check 层报错，语义期 不
    拒绝）第二个合成名经冲突域 mangled 为 C$x$1。 */
 TEST(PhaseALiftTest, ManglesSecondSameNameAttrOnCollision) {
   golden_env_t env;
