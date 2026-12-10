@@ -3566,7 +3566,7 @@ clux_value_t *exec_expr_assign(clux_context_t *ctx, node_t *node) {
   node_t *value_node = assign_node_get_value(node);
   allocator_t *allocator = clux_context_get_allocator(ctx);
   /* '_' 丢弃绑定：纯 '=' 求值右侧后丢弃（副作用保留，不绑定名字）；
-     复合赋值读取 '_' 报错（与 check-1 同消息）。运行期与 exec-1
+     复合赋值读取 '_' 报错（与 typecheck 同消息）。运行期与 exec-1
      编译期求值共用本通道。 */
   if (node_get_kind(target_node) == CLUX_NODE_LITERAL_IDENTIFIER &&
       vec_get_size(node_get_children(target_node)) == 0) {

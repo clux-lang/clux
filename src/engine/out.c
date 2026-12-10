@@ -51,7 +51,7 @@ static bool out_type_equal(clux_type_t *self, clux_type_t *other) {
 
 /* OUT 是状态标记不是收紧：OUT(T) 不 extends T（与 qualifier 相反——
    限定可剥而状态不可剥）。同 kind 时 base 递归 extends；兼容四向
-   （降级门/重写门/单向吸收）是 check-1 的显式门，不在此表达。 */
+   （降级门/重写门/单向吸收）是 typecheck 的显式门，不在此表达。 */
 static bool out_type_extends(clux_type_t *self, clux_type_t *base) {
   if (clux_type_get_kind(base) != CLUX_TYPE_OUT) {
     return false;
@@ -67,7 +67,7 @@ static bool out_type_extends(clux_type_t *self, clux_type_t *base) {
 /* ---- 静态委托：OUT 值与 base 同构（§5.17）——建 base view 走标准入口 ----
    OUT 是纯编译期状态标记，运行期值形态操作（运算/deref/field/转换）全部
    透传 base，与 qualifier 的 qualified_view 同一转发模式。类型判等与
-   extends 不受影响（上方仍严格）；兼容四向是 check-1 的显式门。 */
+   extends 不受影响（上方仍严格）；兼容四向是 typecheck 的显式门。 */
 
 /* ptr_offset(data,0) 生成内存共享的借用 view；data 为 0（shadow）时
    ptr_offset 返回 0，view 仍是 shadow。 */

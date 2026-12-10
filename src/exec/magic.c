@@ -1,7 +1,7 @@
 /* __deref__/__const_deref__ 魔法方法链（白皮书 §3.15/§3.15.5）。
    派发在 exec 层：钩子是真函数，调用须跨 clux 函数帧（invoke 帧协议
    在 exec），engine 不能反向调 exec。AST 保持 a.x 原样（运行期回退，
-   无 sema 改写），check 影子层在 check1.c 静态同构。
+   无 sema 改写），check 影子层在 typecheck.c 静态同构。
    链协议：从接收者出发逐层推进视图——指针经引擎 deref 一步（const
    随 pointee 保留）；struct 视图先查直接成员（字段/方法名单，命中即
    返回），未命中按 const 矩阵选钩子：
@@ -422,7 +422,7 @@ static const char *magic_prefix_hook(clux_prefix_op_t op) {
   }
 }
 
-/* 比较族/逻辑非钩子的 bool 返回强制：链上签名违规报硬错误（与 check-1
+/* 比较族/逻辑非钩子的 bool 返回强制：链上签名违规报硬错误（与 typecheck
    check_magic_*_once 同文案）。 */
 static clux_value_t *magic_require_bool(clux_context_t *ctx,
                                         clux_value_t *result,
@@ -529,7 +529,7 @@ clux_value_t *exec_magic_prefix_view(clux_context_t *ctx,
 /* 赋值回退（白皮书 §3.15.2：a = b; → T::__assign__(a.&, b.&)）：
    target 为带 __assign__ 的 struct 且非 const 时派发一次，rhs 按指针
    传（值形态取址，*R → *const R 由钩子调用的 safe_cast 吸收）。钩子
-   必须返回 void（非 void 报硬错误，与 check-1 同文案）。派发成功后
+   必须返回 void（非 void 报硬错误，与 typecheck 同文案）。派发成功后
    跳过通用 assign 的 memcpy（赋值语义完全由钩子定义），但副作用对齐：
    清除 TDZ 标记、表达式产 target（与通用 assign 返回左值一致）。
    返回 NULL 表示链断（调用方走原 assign 通道：safe_cast + memcpy），

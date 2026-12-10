@@ -185,7 +185,7 @@ clux_value_t *exec_expr_builtin(clux_context_t *ctx, node_t *node) {
       return len;
     }
     /* 白皮书签名 (self: *const T) -> usize：非 usize 返回是签名违规
-       （与 check-1 "len" 影子规则同文案）。 */
+       （与 typecheck "len" 影子规则同文案）。 */
     if (clux_type_get_kind(clux_value_get_type(len)) != CLUX_TYPE_USIZE) {
       const char *type_name = clux_type_get_name(type);
       return clux_context_create_error_message(
