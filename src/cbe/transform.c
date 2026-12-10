@@ -7,7 +7,10 @@
    M1 覆盖：i32/i64/f64/bool/str 标量、var（须显式类型+初始化器）、
    binary/unary/assign/call/group、if/while/return/block/break/continue/
    empty、函数定义（func，非泛型/非闭包/非 cfunc/无装饰器）、binary-as
-   转型（右子按类型表达式验证）。 */
+   转型（右子按类型表达式验证）。
+	   M2-1 增量：类型白名单放行 []T 切片（左子缺失形态，printer 渲染
+	   clux_slice_<elem> 胖指针 typedef）；[N]T 定长数组（左子为长度）
+	   显式拒绝，元素白名单由 printer 收口。 */
 #include "cbe/cbe_internal.h"
 #include "parser/node_assign.h"
 #include "parser/node_binary.h"
@@ -41,6 +44,19 @@ static char *loc_text_dup(cbe_ctx_t *ctx, node_t *node) {
   return text;
 }
 
+/* symbol 区间文本首 '[' 尾 ']'（[]T 切片/[N]T 数组共用前缀形态，
+   "[]" 与 "[2]" 均命中；切片/数组由左子是否缺失区分——形态对照
+   先例 typecheck_type.c）。 */
+static bool loc_text_is_brackets(node_t *node) {
+  const location_t *loc = node_get_location(node);
+  if (!loc || !loc->begin.offset || !loc->end.offset ||
+      loc->end.offset < loc->begin.offset + 2) {
+    return false;
+  }
+  size_t len = (size_t)(loc->end.offset - loc->begin.offset);
+  return loc->begin.offset[0] == '[' && loc->begin.offset[len - 1] == ']';
+}
+
 /* 源码区间文本与给定字面量全等比较（node 须非 NULL）。 */
 static bool loc_text_is(node_t *node, const char *text) {
   const location_t *loc = node_get_location(node);
@@ -56,20 +72,30 @@ static bool loc_text_is(node_t *node, const char *text) {
   return expect == 0 || strncmp(loc->begin.offset, text, len) == 0;
 }
 
-/* ---- 类型表达式（M1：标量标识符叶子 + *T 指针前缀） ---- */
+/* ---- 类型表达式（M1 标量叶子 + *T；M2-1 增 []T 切片） ---- */
 
 static bool tr_type(cbe_ctx_t *ctx, node_t *type) {
   switch (node_get_kind(type)) {
   case CLUX_NODE_LITERAL_IDENTIFIER:
     return true; /* 标量/用户类型名，printer 负责标量映射 */
   case CLUX_NODE_EXPR_BINARY: {
-    /* 仅放行 *T 指针前缀（一元形态：左子空、符号 *）；
-       ?T/[N]T/const/volatile/out 等 M2 复合类型在此显式拒绝
-       （M1-2 形态对照固化点：识别后报错，不静默）。 */
+    /* 放行 *T 指针前缀与 []T 切片（均一元形态：左子空）；const/
+       volatile/out 等 M2 复合类型在此显式拒绝（M1-2 形态对照固化
+       点：识别后报错，不静默）。 */
     node_t *left = binary_node_get_left(type);
     node_t *right = binary_node_get_right(type);
     node_t *symbol = binary_node_get_symbol(type);
     if (!left && right && symbol && loc_text_is(symbol, "*")) {
+      return tr_type(ctx, right);
+    }
+    if (symbol && loc_text_is_brackets(symbol)) {
+      if (left) {
+        return cbe_fail_unsupported(ctx, type, "定长数组类型");
+      }
+      if (!right) {
+        return cbe_fail_unsupported(ctx, type, "复合类型");
+      }
+      /* []T 切片（M2-1）：printer 渲染 clux_slice_<elem> typedef。 */
       return tr_type(ctx, right);
     }
     return cbe_fail_unsupported(ctx, type, "复合类型");

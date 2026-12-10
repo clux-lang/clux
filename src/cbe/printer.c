@@ -35,6 +35,8 @@ typedef struct {
   cbe_ctx_t *ctx;
   string_t *out;
   int depth;
+  string_t *typedefs; /* slice typedef 文本累积（.h 基础头后前插） */
+  vec_t *slice_names; /* 已注册 slice mangle 名（string_t*，去重） */
 } pr_t;
 
 static bool pr_out_str(pr_t *pr, const char *text) {
@@ -111,6 +113,19 @@ static cbe_name_entry_t *pr_lookup_loc(cbe_ctx_t *ctx, node_t *node) {
   return entry;
 }
 
+/* symbol 区间文本首 '[' 尾 ']'（[]T 切片/[N]T 数组共用前缀形态，
+   "[]" 与 "[2]" 均命中；切片/数组由左子是否缺失区分——transform
+   已固化左子缺失=切片，printer 白名单同型收口）。 */
+static bool pr_loc_is_brackets(node_t *node) {
+  const location_t *loc = node ? node_get_location(node) : NULL;
+  if (!loc || !loc->begin.offset || !loc->end.offset ||
+      loc->end.offset < loc->begin.offset + 2) {
+    return false;
+  }
+  size_t len = (size_t)(loc->end.offset - loc->begin.offset);
+  return loc->begin.offset[0] == '[' && loc->begin.offset[len - 1] == ']';
+}
+
 /* ---- 标量类型映射（D4）+ 类型渲染 ---- */
 
 static const struct {
@@ -135,6 +150,112 @@ static const struct {
 };
 
 static bool pr_type(pr_t *pr, node_t *type);
+
+/* ---- slice 胖指针 typedef（D4：struct { const T* ptr; size_t len; }） ---- */
+
+/* 源码区间原文追加到任意 string（mangle 名组装用；location 无效
+   返回 false，错误报文由调用方落）。 */
+static bool pr_append_loc_text(string_t *out, node_t *node) {
+  const location_t *loc = node_get_location(node);
+  if (!loc_valid(loc)) {
+    return false;
+  }
+  string_append(
+      out, loc->begin.offset, (size_t)(loc->end.offset - loc->begin.offset));
+  return true;
+}
+
+/* slice 元素 mangle：内置标量（PR_MAP）用 clux 名原样入名，嵌套
+   slice 递归 clux_slice_<...>（[][]i32→clux_slice_clux_slice_i32）；
+   用户类型/指针元素 M2-2 收敛，显式报错不静默。 */
+static bool pr_slice_elem_mangle(pr_t *pr, node_t *elem, string_t *mangle) {
+  if (node_get_kind(elem) == CLUX_NODE_EXPR_BINARY) {
+    node_t *left = binary_node_get_left(elem);
+    node_t *right = binary_node_get_right(elem);
+    node_t *symbol = binary_node_get_symbol(elem);
+    if (!left && right && symbol && pr_loc_is_brackets(symbol)) {
+      string_append_cstr(mangle, "clux_slice_");
+      return pr_slice_elem_mangle(pr, right, mangle);
+    }
+    return cbe_fail_unsupported(pr->ctx, elem, "slice 元素复合类型");
+  }
+  if (node_get_kind(elem) == CLUX_NODE_LITERAL_IDENTIFIER) {
+    for (size_t i = 0; i < sizeof(PR_MAP) / sizeof(PR_MAP[0]); i++) {
+      if (pr_loc_is(elem, PR_MAP[i].clux)) {
+        return pr_append_loc_text(mangle, elem);
+      }
+    }
+    return cbe_fail_unsupported(pr->ctx, elem, "非内置标量的 slice 元素类型");
+  }
+  return cbe_fail_unsupported(pr->ctx, elem, "slice 元素类型");
+}
+
+/* []T 渲染 clux_slice_<elem> typedef 名：首次遇到注册 typedef 文本到
+   pr->typedefs（.h 组装期前插；嵌套元素先注册保证依赖序），重复遇到
+   去重直出。 */
+static bool pr_slice_type(pr_t *pr, node_t *elem) {
+  string_t *mangle = create_string(pr->ctx->a);
+  if (!mangle) {
+    return false;
+  }
+  /* 本层名 = clux_ + 元素名（元素自身是 slice 时其名已含前缀，
+     [][]i32→clux_slice_clux_slice_i32）。 */
+  string_append_cstr(mangle, "clux_slice_");
+  bool ok = pr_slice_elem_mangle(pr, elem, mangle);
+  bool known = false;
+  if (ok) {
+    for (size_t i = 0; i < vec_get_size(pr->slice_names); i++) {
+      if (strcmp(string_get_data((string_t *)vec_get(pr->slice_names, i)),
+                 string_get_data(mangle)) == 0) {
+        known = true; /* 已注册：直接输出名 */
+        break;
+      }
+    }
+  }
+  bool pushed = false;
+  if (ok && !known) {
+    /* 元素 C 型渲到临时串（嵌套 slice 递归注册先行保证依赖序）。 */
+    string_t *elem_c = create_string(pr->ctx->a);
+    ok = elem_c != NULL;
+    if (ok) {
+      pr_t sub = {pr->ctx, elem_c, 0, pr->typedefs, pr->slice_names};
+      ok = pr_type(&sub, elem);
+      if (ok) {
+        /* D4：const T* ptr——元素已带 const（str→const char *）不
+           重复，已带尾星直接贴 ptr，否则 " *" 分隔。 */
+        string_t *td = pr->typedefs;
+        const char *ctext = string_get_data(elem_c);
+        size_t csize = string_get_size(elem_c);
+        string_append_cstr(td, "typedef struct ");
+        string_append_cstr(td, string_get_data(mangle));
+        string_append_cstr(td, " {\n  ");
+        if (!(csize >= 6 && strncmp(ctext, "const ", 6) == 0)) {
+          string_append_cstr(td, "const ");
+        }
+        string_append(td, ctext, csize);
+        if (!(csize > 0 && ctext[csize - 1] == '*')) {
+          string_append_cstr(td, " *");
+        }
+        string_append_cstr(td, "ptr;\n  size_t len;\n} ");
+        string_append_cstr(td, string_get_data(mangle));
+        string_append_cstr(td, ";\n\n");
+      }
+      delete_string(&elem_c);
+    }
+    if (ok) {
+      /* 名归 slice_names 表持有（cbe_printer 收尾统一释放）。 */
+      vec_push(pr->slice_names, mangle);
+      pushed = true;
+    }
+  }
+  if (ok) {
+    ok = string_append_cstr(pr->out, string_get_data(mangle)) != (size_t)-1;
+  }
+  if (!pushed) {
+    delete_string(&mangle);
+  }
+  return ok;
+}
 
 /* 指针类型：子类型渲染后追加重定向星号——子类型已带尾星（str 双星）
    直接贴，否则加空格（int32_t *、const char **）。 */
@@ -165,11 +286,15 @@ static bool pr_type(pr_t *pr, node_t *type) {
     return pr_append_loc(pr, type);
   }
   case CLUX_NODE_EXPR_BINARY: {
-    /* *T 指针前缀（transform 已固化该形态）。 */
+    /* *T 指针前缀与 []T 切片（transform 已固化左子缺失形态）。 */
     node_t *left = binary_node_get_left(type);
     node_t *right = binary_node_get_right(type);
-    if (!left && right && pr_loc_is(binary_node_get_symbol(type), "*")) {
+    node_t *symbol = binary_node_get_symbol(type);
+    if (!left && right && pr_loc_is(symbol, "*")) {
       return pr_pointer_type(pr, right);
+    }
+    if (!left && right && symbol && pr_loc_is_brackets(symbol)) {
+      return pr_slice_type(pr, right);
     }
     return cbe_fail_unsupported(pr->ctx, type, "复合类型");
   }
@@ -749,33 +874,25 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
   string_t *hbuf = create_string(ctx->a);
   string_t *cbuf = create_string(ctx->a);
   string_t *guard = create_string(ctx->a);
+  string_t *proto = create_string(ctx->a);
+  string_t *typedefs = create_string(ctx->a);
+  vec_t *slice_names = create_vec(ctx->a);
   string_t *src_dir = create_string(ctx->a);
   string_t *hpath = create_string(ctx->a);
   string_t *cpath = create_string(ctx->a);
-  bool ok = hbuf && cbuf && guard && src_dir && hpath && cpath;
+  bool ok = hbuf && cbuf && guard && proto && typedefs && slice_names &&
+            src_dir && hpath && cpath;
   if (ok) {
-    pr_t pr = {ctx, hbuf, 0};
-    /* ---- .h：guard + 基础头 + export 原型 + #endif ---- */
-    pr_append_guard(guard, ctx->module_name);
-    pr_out_str(&pr, "#ifndef ");
-    pr_out_str(&pr, string_get_data(guard));
-    pr_out_str(&pr, "\n#define ");
-    pr_out_str(&pr, string_get_data(guard));
-    pr_out_str(&pr,
-               "\n\n#include <stdbool.h>\n#include <stddef.h>\n"
-               "#include <stdint.h>\n\n");
+    /* slice typedef 与消解状态跨 .h 原型/.c 渲染共享（M2-1）。 */
+    pr_t pr = {ctx, proto, 0, typedefs, slice_names};
+    /* ---- 先渲 export 原型（slice typedef 渲染期收集） ---- */
     for (size_t i = 0; i < count && ok; i++) {
       node_t *stmt = (node_t *)vec_get(funcs, i);
       if (!stmt_func_node_get_export(stmt)) {
         continue;
       }
       ok = pr_signature(&pr, stmt, false) &&
-           string_append_cstr(hbuf, ";\n") != (size_t)-1;
-    }
-    if (ok) {
-      pr_out_str(&pr, "\n#endif /* ");
-      pr_out_str(&pr, string_get_data(guard));
-      pr_out_str(&pr, " */\n");
+           string_append_cstr(proto, ";\n") != (size_t)-1;
     }
     /* ---- .c：include + 非 export static 前置声明块 + 声明序定义 ---- */
     if (ok) {
@@ -813,6 +930,27 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
              pr_block(&pr, body) && string_push(cbuf, '\n') != (size_t)-1;
       }
     }
+    /* ---- .h 组装：guard + includes + slice typedefs + 原型 ---- */
+    if (ok) {
+      pr_append_guard(guard, ctx->module_name);
+      pr.out = hbuf;
+      ok =
+          pr_out_str(&pr, "#ifndef ") &&
+          pr_out_str(&pr, string_get_data(guard)) &&
+          pr_out_str(&pr, "\n#define ") &&
+          pr_out_str(&pr, string_get_data(guard)) &&
+          pr_out_str(&pr,
+                     "\n\n#include <stdbool.h>\n#include <stddef.h>\n#include "
+                     "<stdint.h>\n\n") &&
+          (string_get_size(typedefs) == 0 ||
+           string_append(hbuf,
+                         string_get_data(typedefs),
+                         string_get_size(typedefs)) != (size_t)-1) &&
+          string_append(hbuf, string_get_data(proto), string_get_size(proto)) !=
+              (size_t)-1 &&
+          pr_out_str(&pr, "\n#endif /* ") &&
+          pr_out_str(&pr, string_get_data(guard)) && pr_out_str(&pr, " */\n");
+    }
   }
   /* ---- 落盘：<out>/src/<module>.c/.h；成功才置产物路径 ---- */
   if (ok) {
@@ -839,6 +977,13 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
   delete_string(&hbuf);
   delete_string(&cbuf);
   delete_string(&guard);
+  delete_string(&proto);
+  delete_string(&typedefs);
+  for (size_t i = 0; i < vec_get_size(slice_names); i++) {
+    string_t *name = (string_t *)vec_get(slice_names, i);
+    delete_string(&name);
+  }
+  delete_vec(&slice_names);
   delete_string(&src_dir);
   return ok;
 }

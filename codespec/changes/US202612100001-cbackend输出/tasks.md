@@ -71,10 +71,13 @@
 
 ## M2 全量构造覆盖 + cluxrt + 模块前缀 + 静态初始化器
 
-- [ ] **M2-1 复合类型 C 表示（一）：标量族 + str + slice**
+- [x] **M2-1 复合类型 C 表示（一）：标量族 + str + slice**
   - D4 表落地：stdint/stdbool 映射；str = `const char*` 零长约定
     （intern 借用 + NUL 结尾）；`[]T` 胖指针 struct
   - 验收：含 str/slice 的 conformance 语料可转写编译运行
+    （clang -std=c11 -Wall -Wextra -Werror -c 零警告；[N]T 定长数组
+    与非标量 slice 元素显式报错归 M2-2；类型表示层先行，值层操作
+    归 M2-2+）
 - [ ] **M2-2 复合类型 C 表示（二）：?T + tag union + struct/class**
   - ?T 双表示（指针 NULL 判别 / struct{val,has}）；tag union
     struct{tag,union{...}}；struct/class 字段平铺（方法已全局化）

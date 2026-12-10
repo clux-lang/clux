@@ -127,6 +127,15 @@ make_param(allocator_t *a, const char *name, const char *type_text) {
   return param;
 }
 
+/* 复合类型形参：type 为调用方构建的类型表达式节点（[]T 切片等）。 */
+static node_t *
+make_param_of_type(allocator_t *a, const char *name, node_t *type) {
+  node_t *param = create_func_param_node(a);
+  func_param_node_set_name(param, make_ident(a, name));
+  func_param_node_set_type(param, type);
+  return param;
+}
+
 /* 块：语句变参列表，nullptr 结尾。 */
 static node_t *make_block(allocator_t *a, ...) {
   node_t *block = create_node(a, CLUX_NODE_STMT_BLOCK);
@@ -757,6 +766,214 @@ const char *m3f9a2c1d_conv(int64_t x, double y, bool z);
 )CBE");
   cbe_result_destroy(&result);
   delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* ---- M2-1：[]T 切片胖指针（D4） ---- */
+
+/* []T 形参/返回/局部 var：clux_slice_<elem> typedef 渲染期收集、.h
+   includes 后前插；同 slice 去重（多次出现 typedef 仅一条）；嵌套
+   [][]i32 递归注册保依赖序；[]str 元素已 const char * 不重复 const、
+   尾星直接贴 ptr。 */
+TEST(CbeEmitTest, SliceTypedefGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  /* 类型节点各处独立构建：AST 节点由父树独占持有，禁止跨树共享
+     （销毁按 children 递归，双父引用即双重释放）。 */
+  /* export take(v: []i32, t: []str): []i32 { var s: []i32 = v;
+     words(t); return s; }——t 传入 words 保调用链完整（未引用
+     static 会触发 -Wunused-function，M2-1 语料须自闭合）。 */
+  node_t *take_params = create_func_params_node(a);
+  func_params_node_add_param(
+      take_params,
+      make_param_of_type(
+          a, "v", make_binary(a, "[]", nullptr, make_ident(a, "i32"))));
+  func_params_node_add_param(
+      take_params,
+      make_param_of_type(
+          a, "t", make_binary(a, "[]", nullptr, make_ident(a, "str"))));
+  node_t *call_words = make_call(a, "words");
+  call_node_add_arg(call_words, make_ident(a, "t"));
+  node_t *take = make_stmt_func(
+      a,
+      "take",
+      take_params,
+      make_binary(a, "[]", nullptr, make_ident(a, "i32")),
+      make_block(a,
+                 make_stmt_var_of_type(
+                     a,
+                     "s",
+                     make_binary(a, "[]", nullptr, make_ident(a, "i32")),
+                     make_ident(a, "v")),
+                 make_stmt_expr(a, call_words),
+                 make_stmt_return(a, make_ident(a, "s")),
+                 nullptr),
+      true);
+  /* 非 export words(w: []str): []str { return w; } */
+  node_t *words_params = create_func_params_node(a);
+  func_params_node_add_param(
+      words_params,
+      make_param_of_type(
+          a, "w", make_binary(a, "[]", nullptr, make_ident(a, "str"))));
+  node_t *words = make_stmt_func(
+      a,
+      "words",
+      words_params,
+      make_binary(a, "[]", nullptr, make_ident(a, "str")),
+      make_block(a, make_stmt_return(a, make_ident(a, "w")), nullptr),
+      false);
+  /* export nest(m: [][]i32): [][]i32 { return m; } */
+  node_t *nest_params = create_func_params_node(a);
+  func_params_node_add_param(
+      nest_params,
+      make_param_of_type(
+          a,
+          "m",
+          make_binary(a,
+                      "[]",
+                      nullptr,
+                      make_binary(a, "[]", nullptr, make_ident(a, "i32")))));
+  node_t *nest = make_stmt_func(
+      a,
+      "nest",
+      nest_params,
+      make_binary(a,
+                  "[]",
+                  nullptr,
+                  make_binary(a, "[]", nullptr, make_ident(a, "i32"))),
+      make_block(a, make_stmt_return(a, make_ident(a, "m")), nullptr),
+      true);
+  node_add_child(program_get_decls(program), take);
+  node_add_child(program_get_decls(program), words);
+  node_add_child(program_get_decls(program), nest);
+
+  cbe_result_t result;
+  ASSERT_TRUE(
+      cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_slice", a, &result));
+  ASSERT_NE(result.c_path, nullptr);
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_slice/src/main.c"),
+            R"CBE(#include "main.h"
+
+/* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
+static clux_slice_str m3f9a2c1d_words(clux_slice_str w);
+clux_slice_i32 m3f9a2c1d_take(clux_slice_i32 v, clux_slice_str t) {
+  clux_slice_i32 s = v;
+  m3f9a2c1d_words(t);
+  return s;
+}
+
+static clux_slice_str m3f9a2c1d_words(clux_slice_str w) {
+  return w;
+}
+
+clux_slice_clux_slice_i32 m3f9a2c1d_nest(clux_slice_clux_slice_i32 m) {
+  return m;
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_slice/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct clux_slice_i32 {
+  const int32_t *ptr;
+  size_t len;
+} clux_slice_i32;
+
+typedef struct clux_slice_str {
+  const char *ptr;
+  size_t len;
+} clux_slice_str;
+
+typedef struct clux_slice_clux_slice_i32 {
+  const clux_slice_i32 *ptr;
+  size_t len;
+} clux_slice_clux_slice_i32;
+
+clux_slice_i32 m3f9a2c1d_take(clux_slice_i32 v, clux_slice_str t);
+clux_slice_clux_slice_i32 m3f9a2c1d_nest(clux_slice_clux_slice_i32 m);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* [N]T 定长数组（左子为长度）：transform 显式拒绝（M2-2 收敛前
+   不静默放行）。symbol 文本取 "[2]"（长度居中形态）覆盖结构匹配。 */
+TEST(CbeEmitTest, FixedLengthArrayTypeRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(
+          a,
+          "main",
+          nullptr,
+          make_ident(a, "i32"),
+          make_block(
+              a,
+              make_stmt_var_of_type(
+                  a,
+                  "arr",
+                  make_binary(a, "[2]", make_num(a, "2"), make_ident(a, "i32")),
+                  make_num(a, "0")),
+              nullptr),
+          true));
+  cbe_result_t result;
+  EXPECT_FALSE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m1_errors", a, &result));
+  expect_single_unsupported_error(&result, "定长数组类型");
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* slice 元素白名单收口（printer 侧）：transform 放行后 mangle 通道
+   显式报错——用户类型元素、指针元素各一条（M2-2 收敛）。 */
+TEST(CbeEmitTest, SliceElementWhitelistRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";
+  /* 形态一：[]Point（用户类型元素）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *params = create_func_params_node(a);
+    func_params_node_add_param(
+        params,
+        make_param_of_type(
+            a, "v", make_binary(a, "[]", nullptr, make_ident(a, "Point"))));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(
+            a, "take", params, nullptr, make_block(a, nullptr), true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "非内置标量的 slice 元素类型");
+    delete_program(&program);
+  }
+  /* 形态二：[]*i32（指针元素，复合形态）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *params = create_func_params_node(a);
+    func_params_node_add_param(
+        params,
+        make_param_of_type(
+            a,
+            "v",
+            make_binary(
+                a, "[]", nullptr, make_unary(a, "*", make_ident(a, "i32")))));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(
+            a, "take", params, nullptr, make_block(a, nullptr), true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "slice 元素复合类型");
+    delete_program(&program);
+  }
   delete_allocator(&a);
 }
 
