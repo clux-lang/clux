@@ -11,8 +11,8 @@ extern "C" {
 #endif
 /* sema 门面（T12 切换批，codespec US202611280001 delta-design §2 四段
    模型）：
-   - 阶段一 sema_walk：驱动归一化管线全程（语义期 phase_a → 归一期
-     N1..N5 → 检查期 phase_c），固化树存 sema（final_arena 持有，随
+   - 阶段一 sema_walk：驱动归一化管线全程（语义期 → 归一期
+     desugar..hoist → 检查期 flowcheck），固化树存 sema（final_arena 持有，随
      sema 销毁）。管线消耗输入树（含失败路径），调用方对入参不再负
      所有权责任。
    - 阶段二 sema_emit：输出期纯克隆——管线固化树 → 全新 program_t
@@ -44,9 +44,9 @@ program_t *sema_emit(clux_sema_t *sema);
    返回 NULL。emit 侧渲染回填在 P10 接入。 */
 clux_type_t *sema_get_node_type(clux_sema_t *sema, node_t *node);
 
-/* 不动点表（delta-design 2.11）：语义期 check-1 收尾挂载 id 之后，
+/* 不动点表（delta-design 2.11）：语义期 typecheck 收尾挂载 id 之后，
    类型/函数对象即不变点。借用指针（表随 sema 生灭）：挂载器写入，
-   N2/N3/N4 提升 pass 与输出期 id 消解消费。 */
+   closure/lift/method 提升 pass 与输出期 id 消解消费。 */
 sema_fixpoint_t *sema_get_fixpoint(clux_sema_t *sema);
 
 /* 管线固化树借用访问器（测试专用接口）：类型结果表按固化树节点指针

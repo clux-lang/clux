@@ -43,15 +43,15 @@ int pass_arena_serial(const pass_arena_t *arena);
    进 arena，同生共死；同一时刻仅一个 pass 活跃（runner 串行）。 */
 allocator_t *pass_arena_facade(pass_arena_t *arena);
 
-/* 前向声明：pass 实现借主 sema 状态作演算环境（check-1 的
+/* 前向声明：pass 实现借主 sema 状态作演算环境（typecheck 的
    type_results/dfa 栈/return_type 字段），定义在 sema_internal.h。 */
 struct _clux_sema_t;
 
 typedef struct pipe_ctx_t {
   /* —— per-pass 过渡字段（批1 平移期保留；T1.3 起由薄壳层逐层赋值、
      批2 拆层废 pass_id 表位语义，T1.5 随旧 runner 退役评估退场） —— */
-  int pass_id; /* 1..7 四段模型表位：1=语义期 phase_a；2..6=归一期
-                  N1..N5；7=检查期 phase_c。输出期独立入口 pass_output
+  int pass_id; /* 1..7 四段模型表位：1=语义期；2..6=归一期
+                  desugar..hoist；7=检查期 flowcheck。输出期独立入口 pass_output
                   不占表位（产物形态不同，走 pipeline_output）。 */
   /* 本 pass 合成名自增 id：每 pass 从 0 独立起计数（先 ++ 再取号），
      语义域隔离防跨 pass 撞名（delta-spec 5.10.3 场景 3）。 */
@@ -59,12 +59,12 @@ typedef struct pipe_ctx_t {
   pass_arena_t *arena;    /* 本 pass 产树 arena（runner 建/销） */
   clux_context_t *engine; /* ctx 借用：diag/类型表只读通道，错误经
                              clux_context_diag 上报 */
-  struct _clux_sema_t *sema; /* 主 sema 借用（T5）：check-1 演算载体——
+  struct _clux_sema_t *sema; /* 主 sema 借用（T5）：typecheck 演算载体——
                                 type_results/dfa 栈/return_type 字段
                                 与 ctx=engine 同旧管线环境。 */
   /* —— 跨层显式字段（批2 起自 sema/局部隐式通道收拢，§2.5）—— */
   size_t install_cursor; /* T2.0（US202612090001 §2.5/§2.7.3 风险 1）：
-                            语义期安装段跨轮续跑的源前缀游标（原 phase_a
+                            语义期安装段跨轮续跑的源前缀游标（原 语义期
                             安装段局部 idx 升格）——"游标即状态"：pkg 交接
                             后由后继层续读续跑；单次管线运行一份，pipeline
                             入口清零。T2.1 起在 fixpoint 段 install 层内
@@ -72,17 +72,17 @@ typedef struct pipe_ctx_t {
   /* —— T2.1 fixpoint 段跨轮状态（US202612090001 §2.4/§2.5/§2.7.1）—— */
   size_t fixpoint_round; /* 段轮计数：install 层头部自增（首轮=1 即源前缀
                             安装趟）；超限报收敛失败——与旧 while 循环顶部
-                            同点位同文案（PA_MAX_ROUNDS 见 pipeline.h）。 */
+                            同点位同文案（FIXPOINT_MAX_ROUNDS 见 pipeline.h）。 */
   int fixpoint_pending; /* 收敛信号：instantiate 层唯一写者（materialize
                             的 again 出参），收敛谓词 pass_generic_converged
                             读；§2.4 段外其他层禁改。 */
   clux_context_t *exec1; /* exec-1 求值环境（与语义 ctx 完全隔离）：install
-                            首轮建，残段 pass_phase_a 消费后销毁（成功路径
+                            首轮建，残段 语义期残段 消费后销毁（成功路径
                             摘空防 abort 双重释放）。 */
   vec_t *comptime_names; /* comptime var 名表（借用顺序表）：install 首轮
                             建，残段折叠消费后逐条释放（同上摘空）。 */
-  void *fixpoint;        /* pa_generic_env_t* 泛型物化环境（类型归
-                            phase_a.c；T2.2 拆层随层文件升型）：install
+  void *fixpoint;        /* generic_env_t* 泛型物化环境（类型归
+                            旧语义期残段；T2.2 拆层随层文件升型）：install
                             首轮建，残段头部消费销毁（同上摘空）。 */
 } pipe_ctx_t;
 

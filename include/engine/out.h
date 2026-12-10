@@ -9,7 +9,7 @@ extern "C" {
    interning（与 qualifier 同模式）。位置决定通道：OUT(T)=值 TDZ、
    PTR(OUT(T))=*out T 整体通道、OUT(PTR(T))=out *T 义务通道。纯编译期
    状态标记——size/align/平凡性透传 base，运行期值与 base 同构；判等
-   严格递归（OUT(T)≠T），兼容四向是 check-1 显式门，不进类型层
+   严格递归（OUT(T)≠T），兼容四向是 typecheck 显式门，不进类型层
    extends 偏序。不并入 qualifier 通道：unwrap/is_const 不穿透 OUT。 */
 clux_type_t *clux_type_get_out_type(clux_type_t *base);
 /* 是否为 OUT 包装（kind 判定，NULL 安全）。 */

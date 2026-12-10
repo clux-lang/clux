@@ -7,14 +7,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* 不动点表（delta-design 2.11，US202611280001 T7a）：语义期 check-1
+/* 不动点表（delta-design 2.11，US202611280001 T7a）：语义期 typecheck
    收尾对固化树挂载内部 id 之后，类型/函数对象即语义期不变点——归一
-   期 N2/N3/N4 提升类 pass 孤立移动对象时只改本表条目的 display_name，
+   期 closure/lift/method 提升类 pass 孤立移动对象时只改本表条目的 display_name，
    树上 id 叶零改写；输出期按 id 消解展示名写回。条目单点取号、永不
    变、永不复用：
    - 类型：原生/具名类型原名即 id（注册表唯一，零分配零 mangling）；
      无名类型 $t$N 序号兜底；
-   - 函数：$f$N 序号；键为结构化路径键（check-1 只把函数登记为
+   - 函数：$f$N 序号；键为结构化路径键（typecheck 只把函数登记为
      shadow 签名值、主 engine 无 clux_function_t 对象，故不能以函数
      对象指针为键——同源码 → 同键 → 同 id，幂等回归锚定于此）。
    生命周期：内嵌 clux_sema_t，随 sema 生灭（destroy 全销毁条目）。 */
@@ -53,7 +53,7 @@ const char *sema_fixpoint_type_id(sema_fixpoint_t *fp, clux_type_t *type);
    文本由表持有副本。 */
 const char *sema_fixpoint_func_id(sema_fixpoint_t *fp, const char *key);
 
-/* 按 id 直查条目（N2/N3/输出期消费），未命中返回 NULL。 */
+/* 按 id 直查条目（closure/lift/输出期消费），未命中返回 NULL。 */
 sema_fixpoint_type_t *sema_fixpoint_find_type(sema_fixpoint_t *fp,
                                               const char *id);
 sema_fixpoint_func_t *sema_fixpoint_find_func(sema_fixpoint_t *fp,
@@ -67,7 +67,7 @@ int sema_fixpoint_set_display(sema_fixpoint_t *fp,
 const char *sema_fixpoint_display(const sema_fixpoint_t *fp, const char *id);
 
 /* 按 id 第 nth 次出现（0 基，表序 = 登记序 = 树先序）定夺类型条目展示
-   名：深块同名提升的按序消歧通道（N3，delta-spec 5.12.1——同 id 多
+   名：深块同名提升的按序消歧通道（lift，delta-spec 5.12.1——同 id 多
    条目时按 id 的 set_display 只能命中首个）。未命中返回 -1。 */
 int sema_fixpoint_set_type_display_nth(sema_fixpoint_t *fp,
                                        const char *id,

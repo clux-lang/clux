@@ -1,16 +1,16 @@
 /* flowcheck_internal.h：检查期（flowcheck 层）拆分文件的 TU 间共享
-   契约（T2.5，拆文件不拆层、单遍 DFA 语义不动）。拆分自原 phase_c.c
+   契约（T2.5，拆文件不拆层、单遍 DFA 语义不动）。拆分自原 flowcheck.c
    单 TU，static 函数跨文件共享升格为 external linkage，声明集中于此；
-   pass_phase_c 编排入口的契约声明仍在 pipeline.h（原名保持）。
-   g_pc_builtin_types 表与其唯一消费方 pc_is_builtin_type 同留
-   flowcheck_dfa.c（保持 static）；pc_out_host_t 自函数流中间摘出
-   升格至此（out/walk 两组共用）。以下为 phase_c.c 原头注释（算法
+   pass_flowcheck 编排入口的契约声明仍在 pipeline.h（原名保持）。
+   g_pc_builtin_types 表与其唯一消费方 flowcheck_is_builtin_type 同留
+   flowcheck_dfa.c（保持 static）；flowcheck_out_host_t 自函数流中间摘出
+   升格至此（out/walk 两组共用）。以下为 flowcheck.c 原头注释（算法
    语义全述，照旧生效）：*/
 
-/* phase_c 检查期（US202611280001 T11，delta-design 2.1/2.4、delta-spec
+/* flowcheck 检查期（US202611280001 T11，delta-design 2.1/2.4、delta-spec
    5.12/5.14/6.7）：归一化终态树的结构守门检查。算法沿用旧检查
    通道重编排——物化/装饰器/类型演算检查已在语义期
-   phase_a（check-1）完成，本 pass 只做归一化结构检查：
+   语义期（typecheck）完成，本 pass 只做归一化结构检查：
    - '$' 名字检查：声明注册点的用户源码 loc 名字叶（synthetic 标记
      豁免编译器合成名：$f$N id 叶/$closure$N/$env 等协议名）；
    - break/continue 位置：loop 深度 > 0（switch 不消费 break——
@@ -23,7 +23,7 @@
      表匹配（定义名挂 $f$N id 叶，树上按名匹配失效）；无体类型
      声明按模块帧同名定义判定。
    同层同名不同种类放行（5.12 规则 1 是允许要求非报错项）；defer
-   退化形态零特判（N1 已脱糖）。
+   退化形态零特判（desugar 已脱糖）。
    两遍协议：Phase 1 模块帧全序收集（顶层声明首个同名入表、后续
    同名只更新 defined——assigned 按首个声明形态登记，补定义的置位
    由 Phase 2 源码序 walk 应用，保 TDZ 时序正确）；Phase 2 源码序
@@ -127,20 +127,20 @@ typedef struct _pc_bind_t {
   node_t *decl;  /* 借用：FUNC 通道条目的 EXPR_FUNC_DECL 本体
                            （调用点守卫的形参类型可达性，C-2 用例1：
                            tdz-to-plain-ptr 签名级拦截） */
-} pc_bind_t;
+} flowcheck_bind_t;
 
 /* struct 字段名（Phase 0 收集，文本借用树上 loc——identity pass 树
    存活期覆盖本 pass；层2 字段 TDZ 的字段清单）。 */
 typedef struct {
   const char *text;
   size_t len;
-} pc_field_name_t;
+} flowcheck_field_name_t;
 
 typedef struct {
   const char *text; /* struct 名（借用） */
   size_t len;
-  vec_t *fields; /* pc_field_name_t*（pass arena） */
-} pc_struct_def_t;
+  vec_t *fields; /* flowcheck_field_name_t*（pass arena） */
+} flowcheck_struct_def_t;
 
 typedef struct _pc_env_t {
   pipe_ctx_t *ctx;
@@ -148,125 +148,133 @@ typedef struct _pc_env_t {
   vec_t *module;       /* 模块帧条目（Phase 1 全序收集） */
   vec_t *entries;      /* 当前帧条目（模块 walk 期 == module） */
   vec_t *marks;        /* 水位栈（size_t*，pass_arena_alloc） */
-  vec_t *struct_defs;  /* pc_struct_def_t*（Phase 0 收集，层2 字段表） */
+  vec_t *struct_defs;  /* flowcheck_struct_def_t*（Phase 0 收集，层2 字段表） */
   int in_frame;        /* 1 = 函数/测试帧：模块表仅可见性，DFA 豁免 */
   int loop_depth;      /* while/do-while/for 深度（switch 不入栈） */
   int locate_exempt; /* #out(x) 名字叶操作数 DFA 豁免（5.17.1 规则12）：
                          1 = walk 中的 #out 名字叶实参不算读消费；实参
-                         walk 环置位、走完即清零（与 check-1 同构） */
+                         walk 环置位、走完即清零（与 typecheck 同构） */
   int failed;        /* 本 pass 已产诊断 */
   int oom;           /* 分配失败（出口统一报 OOM） */
-} pc_env_t;
+} flowcheck_env_t;
 
 /* out 通道宿主（帧级）：must-init 宿主（*out T 形参，entry 非空）与
    字段 TDZ 宿主（钩子帧 self / out *T 形参，prefix 匹配 FIELD 条目）。
    帧退出终态校验依据（规则5 全路径合流后态 / 规则10 全字段消除）。 */
 typedef struct {
-  pc_bind_t *entry;      /* must-init 宿主条目；字段宿主为 NULL */
-  const location_t *loc; /* 形参名字 loc（must-init 诊断指位） */
-  const char *prefix;    /* 字段宿主前缀文本（FIELD 条目匹配键） */
+  flowcheck_bind_t *entry; /* must-init 宿主条目；字段宿主为 NULL */
+  const location_t *loc;   /* 形参名字 loc（must-init 诊断指位） */
+  const char *prefix;      /* 字段宿主前缀文本（FIELD 条目匹配键） */
   size_t prefix_len;
   const char *label; /* 字段宿主诊断 label 文本 */
   size_t label_len;
-} pc_out_host_t;
+} flowcheck_out_host_t;
 
-bool pc_is_builtin_type(const char *text, size_t len);
-bool pc_text_eq(const pc_bind_t *entry, const char *text, size_t len);
-bool pc_text_has_dollar(const char *text, size_t len);
-bool pc_name_text(const location_t *loc,
-                  const char **out_text,
-                  size_t *out_len);
-bool pc_is_name_leaf(node_t *node);
-pc_bind_t *pc_find(vec_t *entries, const char *text, size_t len);
-pc_bind_t *pc_bind_name(pc_env_t *env,
-                        vec_t *entries,
-                        const char *text,
-                        size_t len,
-                        int is_type,
-                        int assigned,
-                        int chan,
-                        node_kind_t kind_tag,
-                        int declared_only);
-void pc_dup_or_complete(pc_env_t *env,
-                        pc_bind_t *hit,
-                        int chan,
-                        node_kind_t kind_tag,
-                        int cur_is_def,
-                        const location_t *loc,
-                        const char *text,
-                        size_t len);
-void pc_check_decl_name(pc_env_t *env, node_t *name_node);
-void pc_reference(pc_env_t *env, node_t *node);
-void pc_assign_target(pc_env_t *env, node_t *left);
-void pc_mark_push(pc_env_t *env);
-void pc_mark_pop(pc_env_t *env);
-int *pc_snapshot(pc_env_t *env, size_t *out_size);
-void pc_restore(pc_env_t *env, int *flags, size_t size);
-void pc_merge(pc_env_t *env, int *then_flags, size_t then_size);
-bool pc_fixpoint_has_func(pc_env_t *env, const char *text, size_t len);
-sema_fixpoint_func_t *
-pc_fixpoint_func_by_id(pc_env_t *env, const char *text, size_t len);
-pc_struct_def_t *pc_struct_find(pc_env_t *env, const char *text, size_t len);
-bool pc_text_is_dotted(const pc_bind_t *entry,
-                       const char *base,
-                       size_t base_len,
-                       const char *field,
-                       size_t field_len);
-pc_bind_t *pc_hook_field_find(pc_env_t *env,
+bool flowcheck_is_builtin_type(const char *text, size_t len);
+bool flowcheck_text_eq(const flowcheck_bind_t *entry,
+                       const char *text,
+                       size_t len);
+bool flowcheck_text_has_dollar(const char *text, size_t len);
+bool flowcheck_name_text(const location_t *loc,
+                         const char **out_text,
+                         size_t *out_len);
+bool flowcheck_is_name_leaf(node_t *node);
+flowcheck_bind_t *flowcheck_find(vec_t *entries, const char *text, size_t len);
+flowcheck_bind_t *flowcheck_bind_name(flowcheck_env_t *env,
+                                      vec_t *entries,
+                                      const char *text,
+                                      size_t len,
+                                      int is_type,
+                                      int assigned,
+                                      int chan,
+                                      node_kind_t kind_tag,
+                                      int declared_only);
+void flowcheck_dup_or_complete(flowcheck_env_t *env,
+                               flowcheck_bind_t *hit,
+                               int chan,
+                               node_kind_t kind_tag,
+                               int cur_is_def,
+                               const location_t *loc,
+                               const char *text,
+                               size_t len);
+void flowcheck_check_decl_name(flowcheck_env_t *env, node_t *name_node);
+void flowcheck_reference(flowcheck_env_t *env, node_t *node);
+void flowcheck_assign_target(flowcheck_env_t *env, node_t *left);
+void flowcheck_mark_push(flowcheck_env_t *env);
+void flowcheck_mark_pop(flowcheck_env_t *env);
+int *flowcheck_snapshot(flowcheck_env_t *env, size_t *out_size);
+void flowcheck_restore(flowcheck_env_t *env, int *flags, size_t size);
+void flowcheck_merge(flowcheck_env_t *env, int *then_flags, size_t then_size);
+bool flowcheck_fixpoint_has_func(flowcheck_env_t *env,
+                                 const char *text,
+                                 size_t len);
+sema_fixpoint_func_t *flowcheck_fixpoint_func_by_id(flowcheck_env_t *env,
+                                                    const char *text,
+                                                    size_t len);
+flowcheck_struct_def_t *
+flowcheck_struct_find(flowcheck_env_t *env, const char *text, size_t len);
+bool flowcheck_text_is_dotted(const flowcheck_bind_t *entry,
                               const char *base,
                               size_t base_len,
                               const char *field,
                               size_t field_len);
-void pc_hook_bind_fields(pc_env_t *env,
-                         pc_struct_def_t *def,
-                         const char *self_text,
-                         size_t self_len);
-int pc_field_member_split(node_t *node,
-                          const char **out_base,
-                          size_t *out_base_len,
-                          const char **out_field,
-                          size_t *out_field_len);
-void pc_hook_field_read(pc_env_t *env, node_t *node);
-void pc_hook_field_mark(pc_env_t *env, node_t *left);
-bool pc_type_prefix_is(node_t *node, const char *op);
-bool pc_param_type_is_out_ptr(node_t *ptype);
-bool pc_param_type_is_out_const_ptr(node_t *ptype);
-bool pc_param_type_is_ptr_out(node_t *ptype,
-                              const char **out_base,
-                              size_t *out_base_len);
-void pc_out_host_push(pc_env_t *env,
-                      vec_t *hosts,
-                      pc_bind_t *entry,
-                      const location_t *loc,
-                      const char *prefix,
-                      size_t prefix_len,
-                      const char *label,
-                      size_t label_len);
-void pc_out_deref_fulfill(pc_env_t *env, node_t *left);
-void pc_out_deref_read(pc_env_t *env, node_t *node);
-pc_struct_def_t *pc_hook_frame_info(pc_env_t *env,
-                                    node_t *decl,
-                                    const char **out_self,
-                                    size_t *out_self_len,
-                                    const char **out_method);
-bool pc_callee_def_name(node_t *callee, const char **text, size_t *len);
-node_t *pc_out_arg_target(node_t *arg, int *bare);
-bool pc_field_path_build(pc_env_t *env,
-                         node_t *node,
-                         char **out_text,
-                         size_t *out_len);
-void pc_out_ptr_target_clear(pc_env_t *env, node_t *arg);
-void pc_out_call_guard(pc_env_t *env, node_t *call);
-void pc_walk_value(pc_env_t *env, node_t *node);
-void pc_walk_params(pc_env_t *env, node_t *params);
-void pc_walk_capture_types(pc_env_t *env, node_t *captures);
-void pc_register_captures(pc_env_t *env, node_t *captures);
-void pc_walk_type(pc_env_t *env, node_t *node);
-void pc_walk_func_decl(pc_env_t *env, node_t *decl);
-void pc_walk_stmt(pc_env_t *env, node_t *stmt);
-bool pc_module_type_defined(pc_env_t *env, const char *text, size_t len);
-void pc_walk_module_stmt(pc_env_t *env, node_t *stmt);
-void pc_declare_module(pc_env_t *env, node_t *stmt);
-void pc_collect_struct_fields(pc_env_t *env, node_t *stmt);
+flowcheck_bind_t *flowcheck_hook_field_find(flowcheck_env_t *env,
+                                            const char *base,
+                                            size_t base_len,
+                                            const char *field,
+                                            size_t field_len);
+void flowcheck_hook_bind_fields(flowcheck_env_t *env,
+                                flowcheck_struct_def_t *def,
+                                const char *self_text,
+                                size_t self_len);
+int flowcheck_field_member_split(node_t *node,
+                                 const char **out_base,
+                                 size_t *out_base_len,
+                                 const char **out_field,
+                                 size_t *out_field_len);
+void flowcheck_hook_field_read(flowcheck_env_t *env, node_t *node);
+void flowcheck_hook_field_mark(flowcheck_env_t *env, node_t *left);
+bool flowcheck_type_prefix_is(node_t *node, const char *op);
+bool flowcheck_param_type_is_out_ptr(node_t *ptype);
+bool flowcheck_param_type_is_out_const_ptr(node_t *ptype);
+bool flowcheck_param_type_is_ptr_out(node_t *ptype,
+                                     const char **out_base,
+                                     size_t *out_base_len);
+void flowcheck_out_host_push(flowcheck_env_t *env,
+                             vec_t *hosts,
+                             flowcheck_bind_t *entry,
+                             const location_t *loc,
+                             const char *prefix,
+                             size_t prefix_len,
+                             const char *label,
+                             size_t label_len);
+void flowcheck_out_deref_fulfill(flowcheck_env_t *env, node_t *left);
+void flowcheck_out_deref_read(flowcheck_env_t *env, node_t *node);
+flowcheck_struct_def_t *flowcheck_hook_frame_info(flowcheck_env_t *env,
+                                                  node_t *decl,
+                                                  const char **out_self,
+                                                  size_t *out_self_len,
+                                                  const char **out_method);
+bool flowcheck_callee_def_name(node_t *callee, const char **text, size_t *len);
+node_t *flowcheck_out_arg_target(node_t *arg, int *bare);
+bool flowcheck_field_path_build(flowcheck_env_t *env,
+                                node_t *node,
+                                char **out_text,
+                                size_t *out_len);
+void flowcheck_out_ptr_target_clear(flowcheck_env_t *env, node_t *arg);
+void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call);
+void flowcheck_walk_value(flowcheck_env_t *env, node_t *node);
+void flowcheck_walk_params(flowcheck_env_t *env, node_t *params);
+void flowcheck_walk_capture_types(flowcheck_env_t *env, node_t *captures);
+void flowcheck_register_captures(flowcheck_env_t *env, node_t *captures);
+void flowcheck_walk_type(flowcheck_env_t *env, node_t *node);
+void flowcheck_walk_func_decl(flowcheck_env_t *env, node_t *decl);
+void flowcheck_walk_stmt(flowcheck_env_t *env, node_t *stmt);
+bool flowcheck_module_type_defined(flowcheck_env_t *env,
+                                   const char *text,
+                                   size_t len);
+void flowcheck_walk_module_stmt(flowcheck_env_t *env, node_t *stmt);
+void flowcheck_declare_module(flowcheck_env_t *env, node_t *stmt);
+void flowcheck_collect_struct_fields(flowcheck_env_t *env, node_t *stmt);
 
 #endif /* CLUX_FLOWCHECK_INTERNAL_H */

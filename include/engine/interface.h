@@ -120,7 +120,7 @@ typedef enum _clux_type_kind_t {
      （*out T）、OUT(PTR(T))=义务通道（out *T）。纯编译期状态标记：
      运行期值与 wrapped 同构，size/align/平凡性透传；vtable 仅类型判等
      （严格递归，OUT(T)≠T）。兼容四向（降级门/重写门/单向吸收）是
-     check-1 的显式门，不进类型层 extends 偏序。 */
+     typecheck 的显式门，不进类型层 extends 偏序。 */
   CLUX_TYPE_OUT,
 } clux_type_kind_t;
 typedef clux_value_t *(*clux_vt_binary_fn_t)(clux_context_t *,

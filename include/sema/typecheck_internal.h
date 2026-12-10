@@ -1,20 +1,20 @@
-/* typecheck_internal.h：check-1（typecheck 层）拆分文件的 TU 间共享
+/* typecheck_internal.h：typecheck（typecheck 层）拆分文件的 TU 间共享
    契约（T2.4，用户裁决 2026-12-09：拆文件不拆层、单遍 shadow 演算
-   语义不动）。拆分自原 check1.c 单 TU，static 函数跨文件共享升格为
-   external linkage，声明集中于此；check1_run 编排入口的契约声明仍
-   在 sema_internal.h（原名保持）。原 check1.c 头注释算法语义全述
+   语义不动）。拆分自原 typecheck.c 单 TU，static 函数跨文件共享升格为
+   external linkage，声明集中于此；typecheck_run 编排入口的契约声明仍
+   在 sema_internal.h（原名保持）。原 typecheck.c 头注释算法语义全述
    照旧生效：
-   check-1（delta-design 2.2 语义期值/表达式检查）：check.c 值/表达式
+   typecheck（delta-design 2.2 语义期值/表达式检查）：check.c 值/表达式
       半部的管线内副本——算法零改写搬运（check_expr/check_call_value/
       check_stmt/check_func_decl/check_module_register/check_decorator 家族
       原样复制，static 符号 TU 内隔离），差异仅编排入口：检查域从旧
-      旧 walk 期收集表检查域换为 phase_a
+      旧 walk 期收集表检查域换为 语义期
       交付的固化树顶层（T4 物化实例体已拼树尾，instance_bodies 恒空）。
       编排位置：T1.4 起为管线第 2 表位 typecheck 层（pass_typecheck，本
-      文件尾部）——phase_a ⑥ 深克隆产固化树后对之全树演算（用户裁决
-      2026-11-30：type_results 按节点指针记录，克隆后检查使 N2/N3 的
+      文件尾部）——语义期 ⑥ 深克隆产固化树后对之全树演算（用户裁决
+      2026-11-30：type_results 按节点指针记录，克隆后检查使 closure/lift 的
       sema_get_node_type 查询天然命中固化树节点；delta-design 2.2 的
-      「check-1 → 克隆」顺序描述随 T5 回写为「克隆 → check-1」），其后
+      「typecheck → 克隆」顺序描述随 T5 回写为「克隆 → typecheck」），其后
       紧随 T7a 收尾挂载（mount 消费 type_results，同层保序）。演算
       环境为主 engine（与旧管线同环境：名字登记进 module scope、diag
       直达、type_results/dfa 栈/return_type 共用主 sema 字段）。旧
@@ -111,7 +111,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* check_magic_walk 的钩子谓词（原 check1.c 单 TU 内 typedef，拆分升格）。 */
+/* check_magic_walk 的钩子谓词（原 typecheck.c 单 TU 内 typedef，拆分升格）。 */
 typedef int (*check_magic_accept_fn)(clux_type_t *, const char *);
 
 char *check_name_of(allocator_t *allocator, node_t *node);
