@@ -83,6 +83,17 @@ target_link_libraries(clux PRIVATE
 target_include_directories(clux PRIVATE include)
 
 # ---------------------------------------------------------------------------
+# cluxrt: fixed hand-written C runtime shipped with C-backend output
+# (runtime/, US202612100001 D6). Compiled as a standalone static library so
+# it is exercised by the project's strict warning set on every build; it is
+# intentionally NOT linked into clux/clux_test — it owns the C main of the
+# emitted output, real linking happens in the emitted build
+# (`cc -std=c11 -Iout out/src/*.c out/runtime/cluxrt.c -o app`).
+# ---------------------------------------------------------------------------
+add_library(cluxrt STATIC runtime/cluxrt.c)
+clux_target_warnings(cluxrt)
+
+# ---------------------------------------------------------------------------
 # Unit tests (GoogleTest, introduced as a git submodule at third_party/gtest)
 # ---------------------------------------------------------------------------
 option(BUILD_TESTS "Build the unit test suite" ON)

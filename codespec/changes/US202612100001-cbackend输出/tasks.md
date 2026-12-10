@@ -92,7 +92,7 @@
   - .c 顶层静态初始化器定义；含依赖链（a 引用 b）；无 init 包装函数（D7）
   - 无法静态表达 → cbe 显式报错（var 名+源位置，指明 sema 校验缺陷）
   - 验收：模块级 var 用例零运行期初始化代码；构造不可静态表达用例报错
-- [ ] **M2-5 cluxrt 实现**（可与 M2-1/2 并行启动）
+- [x] **M2-5 cluxrt 实现**（可与 M2-1/2 并行启动）
   - runtime/cluxrt.c + cluxrt.h：C main（argc/argv→[]str 包装、调
     `<prefix>_main`、退出码透传）、panic/assert（语义化消息+非零退出）、
     slice 越界检查、optional 判别（D6）

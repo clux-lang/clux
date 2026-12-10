@@ -164,19 +164,24 @@ static bool pr_slice_type(pr_t *pr, node_t *elem) {
           pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
       ok = pr_type(&sub, elem);
       if (ok) {
-        /* D4：const T* ptr——元素已带 const（str→const char *）不
-           重复，已带尾星直接贴 ptr，否则 " *" 分隔。 */
+        /* D4：const T* ptr。元素为指针类型（尾 '*'）时 const 修饰元素
+           本身须置于星后——[]str→const char *const *（保住元素指针层；
+           直接前缀 const 只会修饰最终 char，丢一层指针维度）；非指针
+           元素 const 前缀不变。 */
         string_t *td = pr->typedefs;
         const char *ctext = string_get_data(elem_c);
         size_t csize = string_get_size(elem_c);
         string_append_cstr(td, "typedef struct ");
         string_append_cstr(td, string_get_data(mangle));
         string_append_cstr(td, " {\n  ");
-        if (!(csize >= 6 && strncmp(ctext, "const ", 6) == 0)) {
-          string_append_cstr(td, "const ");
-        }
-        string_append(td, ctext, csize);
-        if (!(csize > 0 && ctext[csize - 1] == '*')) {
+        if (csize > 0 && ctext[csize - 1] == '*') {
+          string_append(td, ctext, csize);
+          string_append_cstr(td, "const *");
+        } else {
+          if (!(csize >= 6 && strncmp(ctext, "const ", 6) == 0)) {
+            string_append_cstr(td, "const ");
+          }
+          string_append(td, ctext, csize);
           string_append_cstr(td, " *");
         }
         string_append_cstr(td, "ptr;\n  size_t len;\n} ");

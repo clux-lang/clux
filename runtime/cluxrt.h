@@ -1,0 +1,51 @@
+/* cluxrt.h——C 后端产物随附运行时的接口契约头（US202612100001 D6）。
+   与 runtime/cluxrt.c 配套，构建期由源码树 runtime/ 逐字复制进
+   <out>/runtime/；生成代码与 cluxrt 之间的协议漂移在此显式暴露。
+
+   契约面（M2-5 定稿，M2-6/M2-7 接线时扩展）：
+   - cluxrt_entry：固定名模块入口跳板。cluxrt 的 C main 包装好
+     argc/argv 后调用它；生成代码在入口模块定义同名函数，转调模块
+     前缀 clux main（<prefix>_main）。跳板签名不依赖任何生成侧
+     typedef，仅用原始 C 形参——两个翻译单元各自的 struct 定义只要
+     布局一致即可（切片 = { 指针, size_t len } 胖指针）。
+   - panic/assert 通道：语义化消息 + 非零退出码（确定性失败非 UB）。
+   - slice 越界检查 / optional 判别辅助：越界访问在运行期确定性
+     报错退出，不进入未定义行为。 */
+#ifndef CLUXRT_H
+#define CLUXRT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 固定名模块入口跳板（由生成代码定义，M2-6 落地）：argc/argv 为
+   C main 的原始形参；返回值经 cluxrt 的 main 透传为进程退出码。 */
+int32_t cluxrt_entry(int32_t argc, const char *const *argv);
+
+/* panic 通道：向 stderr 打印 "clux panic: <msg>" 后以非零码退出
+   （确定性失败）。msg 为 NULL 时打印占位 "(null)"。 */
+void cluxrt_panic(const char *msg);
+
+/* assert 通道：cond 为假时以 msg 走 panic。 */
+void cluxrt_assert(bool cond, const char *msg);
+
+/* slice 下标越界检查：index 越界（index >= len）时携带 len/index
+   语义化消息走 panic；合法时原样返回 index（内联表达式友好）。 */
+size_t cluxrt_check_index(size_t len, size_t index);
+
+/* slice 区间越界检查：start > end 或 end > len 时携带语义化消息走
+   panic；合法时返回 start。 */
+size_t cluxrt_check_slice(size_t len, size_t start, size_t end);
+
+/* optional 判别辅助：has 为假（解包 none）时以 msg 走 panic。 */
+void cluxrt_check_opt(bool has, const char *msg);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* CLUXRT_H */

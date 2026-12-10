@@ -1111,7 +1111,7 @@ typedef struct clux_slice_i32 {
 } clux_slice_i32;
 
 typedef struct clux_slice_str {
-  const char *ptr;
+  const char *const *ptr;
   size_t len;
 } clux_slice_str;
 
