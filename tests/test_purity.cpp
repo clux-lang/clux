@@ -101,7 +101,7 @@ static void assert_language_subset(allocator_t *a, node_t *node) {
   EXPECT_NE(kind, CLUX_NODE_GENERIC_PARAM);
   if (kind == CLUX_NODE_STMT_VAR) {
     /* §2.8 推断显式化 + §8.5 类型表回填：emit 产物中 STMT_VAR 的 TYPE
-       槽非 NULL。唯一豁免：匿名构造具名化（N5 定稿契约）——初值是
+       槽非 NULL。唯一豁免：匿名构造具名化（raii 定稿契约）——初值是
        CONSTRUCT 时类型由 construct 的 TYPE 槽承载（nonamed$N），属主
        var 的 TYPE 槽不回填（下方 CONSTRUCT 断言覆盖该槽）。 */
     if (!stmt_var_node_get_type(node)) {
@@ -124,7 +124,7 @@ static void assert_language_subset(allocator_t *a, node_t *node) {
     if (callee && node_get_kind(callee) == CLUX_NODE_EXPR_BINARY) {
       char *symbol = node_text(a, binary_node_get_symbol(callee));
       if (symbol && strcmp(symbol, ".") == 0) {
-        /* N1/N2 定稿的 $callee 协议调用（$defer$1.$callee(...)）是
+        /* desugar/closure 定稿的 $callee 协议调用（$defer$1.$callee(...)）是
            "." member 形态的合法终态——右操作数文本为 "$callee" 放行。 */
         char *right = node_text(a, binary_node_get_right(callee));
         EXPECT_TRUE(right != NULL && strcmp(right, "$callee") == 0)

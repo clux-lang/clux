@@ -149,7 +149,7 @@ TEST(EraseOutTest, BuiltinCallRewrittenToAddressof) {
 
 /* 表位 16 截断树仍是输出前形态（$closure$ 协议名未消解），roundtrip
    须走完整链：管线全表（含擦除趟）→ pipeline_output → decls unparse
-   → 再解析幂等。函数经 N2 退化后产物保留 $closure$/$callee 协议名
+   → 再解析幂等。函数经 closure 退化后产物保留 $closure$/$callee 协议名
    （消解归后续批次），故 roundtrip 取模块级 var 源码。 */
 TEST(EraseOutTest, ErasedOutputRoundTrips) {
   golden_env_t env;

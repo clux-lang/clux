@@ -1,4 +1,4 @@
-/* 不动点表 + phase_a 收尾挂载器单测（US202611280001 T7a，delta-design
+/* 不动点表 + 语义期 收尾挂载器单测（US202611280001 T7a，delta-design
    2.11 / delta-spec 5.15）。覆盖：
    - 表直测：具名类型原名即 id、无名类型 $t$N 序号、同对象指针幂等、
      同键同 id、find/set_display/display、未命中路径；
@@ -47,7 +47,7 @@ TEST(FixpointTableTest, NamedTypeUsesNameAsId) {
   golden_env_destroy(&env);
 }
 
-/* 深块同名按序定夺（N3 通道，delta-spec 5.12.1 规则 2）：同 id 多条目
+/* 深块同名按序定夺（lift 通道，delta-spec 5.12.1 规则 2）：同 id 多条目
    时 set_display 只命中首个，set_type_display_nth 按表序第 nth 次出现
    定夺；越界/未命中返回 -1 不动表。 */
 TEST(FixpointTableTest, SetTypeDisplayNthDisambiguates) {
@@ -147,8 +147,8 @@ TEST(FixpointTableTest, FuncKeyStableAndFindDisplay) {
   golden_env_destroy(&env);
 }
 
-/* ---- 挂载面 golden（golden_pass，last_pass_id=7 即 check-1 收尾挂载：
-   T1.4 起 check-1 演算+挂载从 phase_a 出列为 typecheck 层（T2.2 起表位
+/* ---- 挂载面 golden（golden_pass，last_pass_id=7 即 typecheck 收尾挂载：
+   T1.4 起 typecheck 演算+挂载从 语义期 出列为 typecheck 层（T2.2 起表位
    7），旧 last_pass_id=1 行为 = T2.2 起 last_pass_id=7） ---- */
 
 /* 基础挂载：两函数先序取号 $f$1/$f$2，callee 命中函数绑定换 id 叶。
@@ -222,7 +222,7 @@ TEST(FixpointMountTest, ForwardDeclNotMounted) {
 }
 
 /* var 显式化四形态：布尔→bool、带后缀数值取后缀名、无后缀整数补
-   i32 后缀、显式类型 var 原样（后缀完整性不是 phase_a 不变量）。 */
+   i32 后缀、显式类型 var 原样（后缀完整性不是 语义期 不变量）。 */
 TEST(FixpointMountTest, VarExplicitFourForms) {
   golden_env_t env;
   golden_env_create(&env);
@@ -277,8 +277,8 @@ TEST(FixpointMountTest, IdempotentAcrossRuns) {
 }
 
 /* T12 修③：模块级 comptime 常量取址全链贯通——fold 对 .& 操作数豁免
-   保留名字叶 + const_defs 注册 + check-1 modvar 循环安装常量影子 +
-   phase_c 模块帧补收：0 diag，TYPE 槽显式化回填 *i32。 */
+   保留名字叶 + const_defs 注册 + typecheck modvar 循环安装常量影子 +
+   flowcheck 模块帧补收：0 diag，TYPE 槽显式化回填 *i32。 */
 TEST(FixpointMountTest, ModuleComptimeAddrOfIsExplicit) {
   golden_env_t env;
   golden_env_create(&env);
@@ -323,7 +323,7 @@ TEST(FixpointMountTest, ComptimeAddrOfInFuncBodyRejected) {
 /* ---- verify 出口契约（scan_var_unexplicit） ---- */
 
 /* 字面量初值 var 缺 TYPE 槽：裸解析树（未经挂载）在 pass 7 边界
-   （T1.4 起显式化谓词随 check-1 出列到 typecheck 出口，T2.2 起表位
+   （T1.4 起显式化谓词随 typecheck 出列到 typecheck 出口，T2.2 起表位
    7）被契约拒收。 */
 TEST(FixpointVerifyTest, RejectsUnexplicitLiteralVar) {
   allocator_t *a = create_allocator(malloc, free);

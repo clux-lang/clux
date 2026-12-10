@@ -123,8 +123,8 @@ static const char *error_message_of(clux_value_t *value) {
 static clux_type_t *test_create_struct_type(clux_context_t *ctx,
                                             const char *name,
                                             const clux_class_decl_t *decl) {
-  return clux_context_begin_struct_type(ctx, name, decl->fields,
-                                        decl->field_count);
+  return clux_context_begin_struct_type(
+      ctx, name, decl->fields, decl->field_count);
 }
 
 /* 从 type value 提取被描述的 clux_type_t*（raw 首槽位是类型指针）。 */
@@ -2795,7 +2795,7 @@ TEST(EngineTest, OutTypeMetaAndInterning) {
   delete_allocator(&a);
 }
 
-/* 批A-1：OUT 判等严格 + extends 保守（兼容四向是 check-1 显式门） */
+/* 批A-1：OUT 判等严格 + extends 保守（兼容四向是 typecheck 显式门） */
 TEST(EngineTest, OutTypeEqualAndExtends) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -2820,7 +2820,7 @@ TEST(EngineTest, OutTypeEqualAndExtends) {
   EXPECT_FALSE(clux_type_extends(out_i32, out_i64));
 
   /* 指针承载 OUT：*out i32 判等严格区分于 *i32；ptr 协变不越过 OUT
-     —— *out i32 不 extends *i32（降级门在 check-1，不走类型层偏序） */
+     —— *out i32 不 extends *i32（降级门在 typecheck，不走类型层偏序） */
   clux_type_t *ptr_out = clux_context_get_ptr_type(ctx, out_i32);
   clux_type_t *ptr_plain = clux_context_get_ptr_type(ctx, i32_type);
   ASSERT_NE(ptr_out, nullptr);
@@ -3485,8 +3485,7 @@ TEST(EngineTest, VoidPtrStructCovarianceInterplay) {
       {"b", i32_type},
   };
   clux_class_decl_t base_decl = {base_fields, 2, NULL, 0, NULL, 0, NULL, 0};
-  clux_type_t *base_type =
-      test_create_struct_type(ctx, "Base", &base_decl);
+  clux_type_t *base_type = test_create_struct_type(ctx, "Base", &base_decl);
   ASSERT_NE(base_type, nullptr);
   clux_struct_field_t derived_fields[] = {
       {"a", i32_type},
@@ -5900,8 +5899,7 @@ TEST(EngineTest, StructTypeFieldsAndEquality) {
       {"b", i64_type},
   };
   clux_class_decl_t decl = {fields, 2, NULL, 0, NULL, 0, NULL, 0};
-  clux_type_t *point_type =
-      test_create_struct_type(ctx, "Point", &decl);
+  clux_type_t *point_type = test_create_struct_type(ctx, "Point", &decl);
   ASSERT_NE(point_type, nullptr);
   EXPECT_EQ(clux_type_get_kind(point_type), CLUX_TYPE_STRUCT);
   EXPECT_STREQ(clux_type_get_name(point_type), "Point");
@@ -5921,8 +5919,7 @@ TEST(EngineTest, StructTypeFieldsAndEquality) {
       {"b", i64_type},
   };
   clux_class_decl_t same_decl = {same, 2, NULL, 0, NULL, 0, NULL, 0};
-  clux_type_t *other_type =
-      test_create_struct_type(ctx, "Other", &same_decl);
+  clux_type_t *other_type = test_create_struct_type(ctx, "Other", &same_decl);
   ASSERT_NE(other_type, nullptr);
   EXPECT_NE(other_type, point_type);
   clux_struct_field_t swapped[] = {
@@ -5939,8 +5936,7 @@ TEST(EngineTest, StructTypeFieldsAndEquality) {
   /* 非法入参：缺名、空声明体、字段缺类型、重名 */
   EXPECT_EQ(test_create_struct_type(ctx, NULL, &decl), nullptr);
   clux_class_decl_t empty_decl = {fields, 0, NULL, 0, NULL, 0, NULL, 0};
-  clux_type_t *empty_type =
-      test_create_struct_type(ctx, "E", &empty_decl);
+  clux_type_t *empty_type = test_create_struct_type(ctx, "E", &empty_decl);
   ASSERT_NE(empty_type, nullptr)
       << "a zero-field struct is a legal pure-behavior type";
   EXPECT_EQ(clux_type_get_kind(empty_type), CLUX_TYPE_STRUCT);
@@ -6119,7 +6115,8 @@ TEST(EngineTest, ClassAttributesMethodsSubtypes) {
   ASSERT_NE(bad_attr, nullptr);
   EXPECT_STREQ(error_message_of(bad_attr),
                "attribute access requires a class type, got 'i32'");
-  clux_value_t *tag_member = clux_context_get_member(ctx, box_type, "Tag", NULL);
+  clux_value_t *tag_member =
+      clux_context_get_member(ctx, box_type, "Tag", NULL);
   ASSERT_NE(tag_member, nullptr);
   EXPECT_EQ(type_described_by(tag_member), i32_type);
   clux_value_t *other_member =
@@ -6138,12 +6135,12 @@ TEST(EngineTest, ClassAttributesMethodsSubtypes) {
      真函数校验通过报无可执行环境（AST 执行由编译流水线后端接线） */
   clux_value_t *three = clux_context_create_i32(ctx, 3, NULL, NULL);
   clux_value_t *method_args[] = {three, three};
-  clux_value_t *called = clux_context_invoke(
-      ctx,
-      clux_context_class_attr(ctx, box_type, "scale", NULL),
-      2,
-      method_args,
-      NULL);
+  clux_value_t *called =
+      clux_context_invoke(ctx,
+                          clux_context_class_attr(ctx, box_type, "scale", NULL),
+                          2,
+                          method_args,
+                          NULL);
   ASSERT_NE(called, nullptr);
   EXPECT_STREQ(error_message_of(called),
                "function call has no executable environment attached");
@@ -6200,8 +6197,8 @@ TEST(EngineTest, ClassAttributesMethodsSubtypes) {
   clux_type_t *dup_attr =
       clux_context_begin_class_type(ctx, "DupAttr", fields, 1);
   ASSERT_NE(dup_attr, nullptr);
-  EXPECT_FALSE(clux_context_install_class_tables(
-      ctx, dup_attr, dup_attrs, 2, NULL, 0));
+  EXPECT_FALSE(
+      clux_context_install_class_tables(ctx, dup_attr, dup_attrs, 2, NULL, 0));
   const char *dup_methods[] = {"scale", "scale"};
   clux_type_t *dup_method =
       clux_context_begin_class_type(ctx, "DupMethod", fields, 1);
@@ -6210,9 +6207,11 @@ TEST(EngineTest, ClassAttributesMethodsSubtypes) {
       ctx, dup_method, attrs, 3, dup_methods, 2));
 
   /* 正向收尾：合法表安装成功，且再装拒绝（一次性） */
-  clux_type_t *inst = clux_context_begin_class_type(ctx, "Installed", fields, 1);
+  clux_type_t *inst =
+      clux_context_begin_class_type(ctx, "Installed", fields, 1);
   ASSERT_NE(inst, nullptr);
-  EXPECT_TRUE(clux_context_install_class_tables(ctx, inst, attrs, 3, methods, 1));
+  EXPECT_TRUE(
+      clux_context_install_class_tables(ctx, inst, attrs, 3, methods, 1));
   EXPECT_FALSE(
       clux_context_install_class_tables(ctx, inst, attrs, 3, methods, 1));
 
@@ -6236,8 +6235,7 @@ TEST(EngineTest, StructPointerCovariantImplicitCast) {
       {"b", i64_type},
   };
   clux_class_decl_t base_decl = {base_fields, 2, NULL, 0, NULL, 0, NULL, 0};
-  clux_type_t *base_type =
-      test_create_struct_type(ctx, "Base", &base_decl);
+  clux_type_t *base_type = test_create_struct_type(ctx, "Base", &base_decl);
   ASSERT_NE(base_type, nullptr);
   clux_struct_field_t derived_fields[] = {
       {"a", i32_type},
@@ -6856,8 +6854,7 @@ TEST(EngineTest, TrivialityEagerDerivationMatrix) {
       {"arr", deep_arr},
   };
   clux_class_decl_t deep_decl = {deep_fields, 1, NULL, 0, NULL, 0, NULL, 0};
-  clux_type_t *deep_type =
-      test_create_struct_type(ctx, "Deep", &deep_decl);
+  clux_type_t *deep_type = test_create_struct_type(ctx, "Deep", &deep_decl);
   ASSERT_NE(deep_type, nullptr);
   EXPECT_FALSE(clux_type_is_trivial(deep_type)) << "多深度容器嵌套自动非平凡";
 
@@ -7041,8 +7038,7 @@ TEST(EngineTest, TypeValueWrapsType) {
       {"b", i64_type},
   };
   clux_class_decl_t base_decl = {base_fields, 2, NULL, 0, NULL, 0, NULL, 0};
-  clux_type_t *base_type =
-      test_create_struct_type(ctx, "Base", &base_decl);
+  clux_type_t *base_type = test_create_struct_type(ctx, "Base", &base_decl);
   ASSERT_NE(base_type, nullptr);
   clux_struct_field_t derived_fields[] = {
       {"a", i32_type},
@@ -7335,8 +7331,7 @@ TEST(EngineTest, NoLeak) {
       {"a", clux_context_builtin_type(ctx, CLUX_TYPE_I32)},
       {"b", clux_context_builtin_type(ctx, CLUX_TYPE_I64)},
   };
-  clux_class_decl_t struct_decl = {
-      struct_fields, 2, NULL, 0, NULL, 0, NULL, 0};
+  clux_class_decl_t struct_decl = {struct_fields, 2, NULL, 0, NULL, 0, NULL, 0};
   clux_type_t *struct_type =
       test_create_struct_type(ctx, "Point", &struct_decl);
   ASSERT_NE(struct_type, nullptr);
@@ -7367,13 +7362,13 @@ TEST(EngineTest, NoLeak) {
   clux_class_subtype_t membered_subtypes[] = {
       {"T", clux_context_builtin_type(ctx, CLUX_TYPE_I32)}};
   clux_class_decl_t membered_decl = {struct_fields,
-                                      2,
-                                      membered_attrs,
-                                      1,
-                                      membered_methods,
-                                      1,
-                                      membered_subtypes,
-                                      1};
+                                     2,
+                                     membered_attrs,
+                                     1,
+                                     membered_methods,
+                                     1,
+                                     membered_subtypes,
+                                     1};
   clux_type_t *membered_type =
       create_clux_class_type(a, "Membered", &membered_decl);
   ASSERT_NE(membered_type, nullptr);
@@ -8857,8 +8852,7 @@ TEST(EngineTest, CompositeTypesSealOnConstruction) {
   /* struct */
   clux_struct_field_t fields[] = {{"a", i32_type}};
   clux_class_decl_t decl = {fields, 1, NULL, 0, NULL, 0, NULL, 0};
-  clux_type_t *struct_type =
-      test_create_struct_type(ctx, "SealedS", &decl);
+  clux_type_t *struct_type = test_create_struct_type(ctx, "SealedS", &decl);
   ASSERT_NE(struct_type, nullptr);
   EXPECT_TRUE(clux_type_is_seal(struct_type));
 
@@ -9451,7 +9445,8 @@ TEST(EngineTest, TypeEqualCoinductiveRecursiveMethodSignature) {
   ASSERT_NE(hook_1, nullptr);
   clux_class_attr_t attrs_1[] = {{"__deref__", hook_1}};
   const char *methods_1[] = {"__deref__"};
-  ASSERT_TRUE(clux_context_install_class_tables(ctx, t1, attrs_1, 1, methods_1, 1));
+  ASSERT_TRUE(
+      clux_context_install_class_tables(ctx, t1, attrs_1, 1, methods_1, 1));
 
   /* T2 同构：值本体不同（两个 func 值），签名同构回环 */
   clux_struct_field_t fields_2[] = {{"v", i32_type}};
@@ -9470,7 +9465,8 @@ TEST(EngineTest, TypeEqualCoinductiveRecursiveMethodSignature) {
       << "hook must be a real func value, not a silent error value";
   clux_class_attr_t attrs_2[] = {{"__deref__", hook_2}};
   const char *methods_2[] = {"__deref__"};
-  ASSERT_TRUE(clux_context_install_class_tables(ctx, t2, attrs_2, 1, methods_2, 1));
+  ASSERT_TRUE(
+      clux_context_install_class_tables(ctx, t2, attrs_2, 1, methods_2, 1));
 
   EXPECT_NE(t1, t2);
   EXPECT_NE(hook_1, hook_2) << "two distinct func values";

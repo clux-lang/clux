@@ -128,7 +128,7 @@ TEST(SemaCheckTest, ParamUndeclaredTypeIsReported) {
   node_t *ast = parse_clux(a, &p, "func f(x: Nope): void {\n}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
-  /* T12 新形态：形参类型在 phase_a 声明安装（exec-1）期解析，消息为
+  /* T12 新形态：形参类型在 语义期 声明安装（exec-1）期解析，消息为
      engine 侧 undeclared identifier（不再走 check 层 undeclared type）。 */
   expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'Nope'");
   sema_destroy(&sema);
@@ -352,7 +352,7 @@ TEST(SemaCheckTest, VarTypesAreRecorded) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   /* T12 新形态：类型结果表按语义期固化树节点指针记录（delta-design
-     2.2/2.11——N2/N3 消费同一棵树），N1 起归一期整树克隆后指针不再
+     2.2/2.11——closure/lift 消费同一棵树），desugar 起归一期整树克隆后指针不再
      命中；断言驱动改跑语义期（run_upto 1），在固化树上收集锚点。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[3];
@@ -710,7 +710,7 @@ TEST(SemaCheckTest, ModuleVarTypeIsRecorded) {
                            "var b = \"hi\";\n");
   ASSERT_NE(ast, nullptr);
   /* T12 新形态：类型结果表按语义期固化树节点指针记录（delta-design
-     2.2/2.11——N2/N3 消费同一棵树），N1 起归一期整树克隆后指针不再
+     2.2/2.11——closure/lift 消费同一棵树），desugar 起归一期整树克隆后指针不再
      命中；断言驱动改跑语义期（run_upto 1），在固化树上收集锚点。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[2];
@@ -743,7 +743,7 @@ TEST(SemaCheckTest, MemberCallTypeIsInferred) {
                            "{ return self.v; } }\n"
                            "func main(): void { var r = .Box{ 7 }.get(); }\n");
   ASSERT_NE(ast, nullptr);
-  /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录，desugar 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[1];
@@ -795,7 +795,7 @@ TEST(SemaCheckTest, ArrayParamForeachElemTypeIsRecorded) {
                            "  foreach (q of items) { var z = q; }\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录，desugar 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[2];
@@ -831,7 +831,7 @@ TEST(SemaCheckTest, CallAndConstructRootTypesAreRecorded) {
                  "  var w = v.get();\n"
                  "}\n");
   ASSERT_NE(ast, nullptr);
-  /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录，desugar 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   /* CALL 根：make() 与方法调用糖 v.get() 各登记返回类型。 */
@@ -871,11 +871,11 @@ TEST(SemaCheckTest, ModuleVarComptimeReferenceTypeIsInferred) {
                            "comptime var base = 1;\n"
                            "var c = base;\n");
   ASSERT_NE(ast, nullptr);
-  /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录，desugar 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   node_t *vars[1];
-  /* T12 新形态：phase_a 摘除 comptime var 定义（T2 迁移），base 已折成
+  /* T12 新形态：语义期 摘除 comptime var 定义（T2 迁移），base 已折成
      字面量——固化树上仅剩 var c 一个 STMT_VAR 锚点。 */
   node_t *final_tree = pipeline_run_upto(sema, ast, 7);
   ASSERT_NE(final_tree, nullptr);
@@ -1073,7 +1073,7 @@ TEST(SemaCheckTest, ModuleVarAddrOfAnnotatedSelfReferenceIsAccepted) {
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "var sa: *i32 = sa.&;\n");
   ASSERT_NE(ast, nullptr);
-  /* T12 新形态：类型结果表按语义期固化树节点指针记录，N1 起整树克隆
+  /* T12 新形态：类型结果表按语义期固化树节点指针记录，desugar 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
   node_t *vars[1];
   node_t *final_tree = pipeline_run_upto(sema, ast, 7);
@@ -1447,7 +1447,7 @@ TEST(SemaCheckTest, GenericStructMethodBodyIsChecked) {
 }
 
 /* 正测：干净的泛型 func + struct 实例化零诊断，emit 正常产出。
-   模块级 var 须定义化（phase_c Phase 3 never-defined 清扫拒绝
+   模块级 var 须定义化（flowcheck Phase 3 never-defined 清扫拒绝
    声明不定义形态，5.14 声明/定义分离收口）。 */
 TEST(SemaCheckTest, GenericInstancesCleanHaveNoDiag) {
   allocator_t *a = create_allocator(malloc, free);
@@ -1888,7 +1888,7 @@ TEST(SemaCheckTest, DecoratorMarkerValuesPassThroughWithNoDiag) {
 }
 
 /* TDZ（= undefined）与无初值 var：装饰器与 exec 同构跳过，零诊断。
-   （局部形态——模块级无初值 var 属声明不定义，phase_c Phase 3
+   （局部形态——模块级无初值 var 属声明不定义，flowcheck Phase 3
    never-defined 清扫拒绝，5.14 声明/定义分离收口。） */
 TEST(SemaCheckTest, DecoratorTdzAndUninitializedAreSkipped) {
   allocator_t *a = create_allocator(malloc, free);
@@ -2058,9 +2058,9 @@ TEST(SemaCheckTest, TypeStmtMarkerDecoratorHasNoDiag) {
   delete_allocator(&a);
 }
 
-/* 泛型实例体装饰器错误：实例体随物化固化后进 phase_a sweep，装饰器
+/* 泛型实例体装饰器错误：实例体随物化固化后进 语义期 sweep，装饰器
    表达式经 exec-1 求值——名字解析失败报 engine 侧 "use of undeclared
-   identifier"；phase_a fail-fast 首错即中止，单条诊断（T12 切换后
+   identifier"；语义期 fail-fast 首错即中止，单条诊断（T12 切换后
    形态，旧 walk 错误收集式的逐实例重复上报已废）。 */
 TEST(SemaCheckTest, GenericInstanceBodyDecoratorErrorPerInstance) {
   allocator_t *a = create_allocator(malloc, free);
@@ -2098,7 +2098,7 @@ TEST(SemaCheckTest, TypeAliasDecoratorUndefinedNameIsReported) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
-  /* phase_a fail-fast：模块级首错即中止，单条（T12 切换后形态）。 */
+  /* 语义期 fail-fast：模块级首错即中止，单条（T12 切换后形态）。 */
   expect_diag_count(ctx, 1u, 0, "use of undeclared identifier 'missing_dec'");
   sema_destroy(&sema);
   delete_parser(&p);
@@ -4530,14 +4530,14 @@ TEST(SemaCheckTest, MagicLenIntArgumentIsReported) {
 /* ---- 生命周期隐式构造退化（§3.15.5 批F-2）：异型源 + 单参 __init__ ---- */
 
 /* 四槽齐用异型名字叶源（var/实参/返回/字段）全部退化为隐式构造调用
-   后，全管线（N5 退化 + phase_c/check）零诊断——$f$N 钩子调用经
+   后，全管线（raii 退化 + flowcheck/check）零诊断——$f$N 钩子调用经
    fixpoint 尾段 {__init__, __init_copy__} 豁免 TDZ 层1，$tmp$init$N
    被 $ 前缀豁免，退化产物 check 干净。 */
 /* 批 3（2026-12-07）：宿主保持 struct——form 2 名字源隐式构造的四槽
    放行站共用 check_implicit_init_hit 谓词（目标 kind STRUCT 单宿主 +
-   clux_class_is_method 查表），且设计不变式「check 放行面 ⊆ N5 退化
-   面」要求 N5 n5_implicit_init_hook 同步双宿主；class 通道扩展属独立
-   能力批（engine class 三表 API + check1 谓词 + N5 INIT_SINGLE 退化
+   clux_class_is_method 查表），且设计不变式「check 放行面 ⊆ raii 退化
+   面」要求 raii raii_implicit_init_hook 同步双宿主；class 通道扩展属独立
+   能力批（engine class 三表 API + typecheck 谓词 + raii INIT_SINGLE 退化
    三处联动），struct 删除批（#420）前须裁决 class 是否保留 form 2
    能力。 */
 TEST(SemaCheckTest, LifecycleImplicitInitProgramChecksClean) {
@@ -4628,12 +4628,12 @@ TEST(SemaCheckTest, LifecycleImplicitInitConservativePassthroughChecksClean) {
   delete_allocator(&a);
 }
 
-/* ---- 批 #402（补F-3 欠账）：到位位置构造 check-1 三槽放行/拒绝 ---- */
+/* ---- 批 #402（补F-3 欠账）：到位位置构造 typecheck 三槽放行/拒绝 ---- */
 
 /* form 3 同型位置构造三槽齐用：var 初值构造（var 槽直捕获）、实参站
    构造（按形参判位）、return 构造（前置 return_type）、字段槽构造
-   （var VALUE 一层构造按字段名判位）——check-1 四放行站放行后 N5
-   退化产物经全管线零诊断（钩子形参交验由 phase_c 承接）。 */
+   （var VALUE 一层构造按字段名判位）——typecheck 四放行站放行后 raii
+   退化产物经全管线零诊断（钩子形参交验由 flowcheck 承接）。 */
 TEST(SemaCheckTest, LifecycleConstructThreeSlotProgramChecksClean) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -4704,7 +4704,7 @@ TEST(SemaCheckTest, LifecycleConstructNamedFieldsWithHookIsReported) {
 
 /* 非构造初值不继承 var 目标位（#402 真 bug 回归，批 3 #420 改写）：
    var o: Outer = g(.Outer{...}) 初值是调用而非构造——嵌套在调用实参
-   里的 .Res{ n } 在 struct 通道曾无到位目标位（修复前静默通过且 N5
+   里的 .Res{ n } 在 struct 通道曾无到位目标位（修复前静默通过且 raii
    fields plan 永不拆包）。批 3 struct 三表删除后宿主切 class：位置
    构造 ≡ __init__ 调用，实参天然携带形参目标位，「无到位目标」泄漏
    模式在 class 协议下结构性不存在——本例改写为 class 宿主下该源
@@ -4741,10 +4741,10 @@ TEST(SemaCheckTest, LifecycleConstructNonConstructInitNoTargetLeakIsReported) {
 }
 
 /* form 4 匿名字段源 check 层零诊断且不崩溃（#402 修复二回归）：
-   var o: Outer = .Outer{ .r = .{ .m = n }, .w = n }——check-1 字段槽
+   var o: Outer = .Outer{ .r = .{ .m = n }, .w = n }——typecheck 字段槽
    gap 判定对匿名构造源 values[idx] NULL 曾直接 clux_value_get_type(NULL)
    解引用 SEH 0xc0000005 崩溃；修复后 NULL 守卫维持历史 !value 静默
-   放行（check_safe_cast_gap 的 !value 早退，不扩大放行面），N5
+   放行（check_safe_cast_gap 的 !value 早退，不扩大放行面），raii
    退化面内全管线零诊断。批 3（2026-12-07）：宿主保持 struct——class
    按 §5.16.1-2 全面禁止具名字段构造，form 4 匿名源场景（具名字段槽
    + 匿名构造）在 class 协议下不可表达，本例属 struct 通道专属回归
@@ -5525,8 +5525,8 @@ TEST(SemaCheckTest, StructEmbedStructIsAllowed) {
    诊断（5.17.3 场景3）。双通道根基=擦除同构：out *T 与 *out T 擦除后
    都是 *T，#out(a) 擦除后就是 a.&——检查期分流、擦除后汇合。 */
 
-/* 场景3 负例（用例1）：TDZ 变量经 #out 委托传 plain *T 形参——check-1
-   四向表按类型放行（降级门 *out→*T），phase_c 状态驱动拦截：目标仍
+/* 场景3 负例（用例1）：TDZ 变量经 #out 委托传 plain *T 形参——typecheck
+   四向表按类型放行（降级门 *out→*T），flowcheck 状态驱动拦截：目标仍
    TDZ，地址进 plain 通道后 callee 侧无义务回写，TDZ 约束被绕过。 */
 TEST(SemaCheckTest, OutBuiltinTdzToPlainPtrRejected) {
   allocator_t *a = create_allocator(malloc, free);

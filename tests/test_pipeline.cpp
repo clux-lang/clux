@@ -20,7 +20,7 @@ static node_t *parse_clux(allocator_t *a, parser_t **p, const char *src) {
 
 /* ---- runner 协议 ---- */
 
-/* T2 起语义期实装契约：phase_a 深克隆产固化新树（out != ast），
+/* T2 起语义期实装契约：语义期 深克隆产固化新树（out != ast），
    输入树被链消耗（不可再释放）、产物归 final arena（不逐释）；
    零变换时 unparse 文本恒等。T7a 起挂载器改写函数名/显式化 var，
    故 fixture 取挂载中性形态（无函数 + 已显式 var）。 */
@@ -34,7 +34,7 @@ TEST(PipelineRunTest, PhaseAProducesFreshEquiformTree) {
   string_t *before = node_unparse(ast, a, nullptr);
   node_t *out = pipeline_run(sema, ast);
   ASSERT_NE(out, nullptr);
-  /* 不比较 out != ast：ast 已被 phase_a delete_node 释放，后续 pass
+  /* 不比较 out != ast：ast 已被 语义期 delete_node 释放，后续 pass
      克隆走同一 malloc 通道，产物根偶发复用 ast 原地址会造成已释放
      指针值的假失败（golden helper 同理，见 sema_golden.h 注释）。
      "产新树"由 runner 逐 pass 的 out != cur 分流保证。 */
@@ -52,7 +52,7 @@ TEST(PipelineRunTest, PhaseAProducesFreshEquiformTree) {
 
 /* run_upto 截断：T2.2 起表位 1..6 为语义期六线性层（comptime/
    decorate/classext/classhook/classflat/solidify），表位 7 typecheck
-   （check-1 出列），last_pass_id=9 只跑表位 1..9（首层产新树消耗输入，
+   （typecheck 出列），last_pass_id=9 只跑表位 1..9（首层产新树消耗输入，
    越界 id 全被拒并产生诊断——越界拒绝不消耗树）。 */
 TEST(PipelineRunTest, RunUptoBounds) {
   allocator_t *a = create_allocator(malloc, free);
@@ -63,11 +63,11 @@ TEST(PipelineRunTest, RunUptoBounds) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(pipeline_pass_count(), 16);
   EXPECT_STREQ(pipeline_pass_name(1), "comptime");
-  /* T2.3-c：12..14 = raii anon/lifecycle/hoist 三趟（旧 N5 拆层）。 */
-  EXPECT_STREQ(pipeline_pass_name(12), "raii anon");
-  EXPECT_STREQ(pipeline_pass_name(13), "raii lifecycle");
-  EXPECT_STREQ(pipeline_pass_name(14), "raii hoist");
-  EXPECT_STREQ(pipeline_pass_name(15), "phase_c");
+  /* T2.3-c：12..14 = raii anon/lifecycle/hoist 三趟（旧 raii 拆层）。 */
+  EXPECT_STREQ(pipeline_pass_name(12), "anon");
+  EXPECT_STREQ(pipeline_pass_name(13), "lifecycle");
+  EXPECT_STREQ(pipeline_pass_name(14), "hoist");
+  EXPECT_STREQ(pipeline_pass_name(15), "flowcheck");
   /* E-0（US202612080001）：OUT/#out 标注擦除趟，检查期后、输出前。 */
   EXPECT_STREQ(pipeline_pass_name(16), "erase_out");
   EXPECT_EQ(pipeline_pass_name(0), nullptr);
@@ -143,7 +143,7 @@ TEST(PipelineOutputTest, ClonesPlainTree) {
 TEST(PassVerifyTest, RootFormContract) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
-  /* T2.2 起字面量初值 var 全显式化契约随 check-1 出列到表位 7 typecheck
+  /* T2.2 起字面量初值 var 全显式化契约随 typecheck 出列到表位 7 typecheck
      出口——fixture 取已显式形态，全部 pass 边界均为 OK。 */
   node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
   ASSERT_NE(ast, nullptr);
@@ -204,7 +204,7 @@ TEST(LocationSyntheticTest, MarkPropagatesByValueCopy) {
 TEST(PipelineGoldenTest, PhaseAKeepShapeGoldenSmoke) {
   golden_env_t env;
   golden_env_create(&env);
-  /* T7 起取 N2 退化形态：模块级零捕获函数同退化（var + struct +
+  /* T7 起取 closure 退化形态：模块级零捕获函数同退化（var + struct +
      callee 三件套，$callee 首字段）；$ 合成名不可再解析，关
      roundtrip。 */
   golden_pass(&env,

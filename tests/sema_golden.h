@@ -4,11 +4,11 @@
    防 unparse fallback 掩盖漏分派 kind）。
 
    B0（identity 阶段）语义锚：S1..S8 占位 pass 直接移交输入树。
-   T2 起语义期 phase_a 实装：pass 消耗输入树（无论成败）并经
+   T2 起语义期 实装：pass 消耗输入树（无论成败）并经
    arena 门面产固化新树（返回树 != 输入树），产物生命周期归
    sema final arena 槽——调用方对输入树与产物树均不再负所有权
    责任，golden_pass 只做文本断言与 roundtrip；后续批实装的
-   N1..N5/检查期沿用同一所有权协议。 */
+   desugar..hoist/检查期沿用同一所有权协议。 */
 #ifndef CLUX_TESTS_SEMA_GOLDEN_H_
 #define CLUX_TESTS_SEMA_GOLDEN_H_
 
@@ -47,10 +47,10 @@ static void golden_env_destroy(golden_env_t *env) {
 }
 
 /* src → parse（强制零解析错误门禁）→ 跑管线至 S_last →
-   产物树断言（T2 起 phase_a 产新树：out != ast）→ unparse 精确
+   产物树断言（T2 起 语义期 产新树：out != ast）→ unparse 精确
    比对 expect → roundtrip=true 时再解析 + 幂等比对。失败路径
    附带首条管线 diag 文本定位。
-   所有权：phase_a 无论成败消耗输入树（ast 不可再释放），成功
+   所有权：语义期 无论成败消耗输入树（ast 不可再释放），成功
    产物归 sema final arena（out 不可逐节点释放）。
    [[maybe_unused]]：非全量复用（如 pass_output 用例只借 env helper）。 */
 [[maybe_unused]] static void golden_pass(golden_env_t *env,
@@ -74,9 +74,9 @@ static void golden_env_destroy(golden_env_t *env) {
     delete_parser(&p);
     return; /* 失败路径：输入树已被 pass 链消耗，不可再释放 */
   }
-  /* T2 起 phase_a ⑥ 深克隆产固化新树，"产新树"契约由 runner 逐 pass
+  /* T2 起 语义期 ⑥ 深克隆产固化新树，"产新树"契约由 runner 逐 pass
      的 out != cur 分流保证（pipeline.c arena 链交替）。这里不再比较
-     out != ast：ast 已被 phase_a 收尾 delete_node 真实释放，N1..N5
+     out != ast：ast 已被 语义期 收尾 delete_node 真实释放，desugar..hoist
      后续克隆走同一 malloc 通道，产物根偶发复用 ast 原地址会造成
      use-after-free 指针值的假失败（RerunKeepsSameText 第二轮复跑
      同一 env 时可复现）。产物正确性由下方精确文本 + roundtrip 承担。 */

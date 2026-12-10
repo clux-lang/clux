@@ -23246,7 +23246,7 @@ TEST_F(ExecLiteralTest, AssignDiscardBindingEvaluatesRhsOnly) {
 }
 
 /* 场景: '_' 复合赋值 '_ += 1'（隐含读取丢弃绑定）
-   预期: 与 check-1 同消息的 error 值 "cannot read discard binding '_'" */
+   预期: 与 typecheck 同消息的 error 值 "cannot read discard binding '_'" */
 TEST_F(ExecLiteralTest, AssignDiscardBindingCompoundAssignErrors) {
   node_t *node = make_assign(CLUX_NODE_LITERAL_NUMERIC, "+=", "_", "1");
   clux_value_t *result = exec_expr_assign(ctx, node);
@@ -27070,7 +27070,7 @@ TEST_F(ExecLiteralTest, MagicLenNonUsizeHookRejected) {
 
 /* ---- 生命周期隐式构造退化产物（§3.15.5 批F-2）运行期形态复刻 ---- */
 
-/* 场景: N5 退化产物 var w: WI1 = undefined; wi_init(w.&, wis) 的运行期
+/* 场景: raii 退化产物 var w: WI1 = undefined; wi_init(w.&, wis) 的运行期
         形态——self: *WI1 指针形参接受 TDZ class 变量的后缀 .&（
         §3.15.5a 运行期取址豁免 + TDZ 随取址清除），源名字叶直传（单参
         __init__ src_ptr=0，不加 .&）；钩子体副作用经模块级 sink 观测

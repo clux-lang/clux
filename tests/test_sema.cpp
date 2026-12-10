@@ -71,7 +71,7 @@ TEST(SemaTest, CleanProgramWalksAndEmits) {
 
 /* 模块级判重（5.14 规则 2 + 5.12 规则 1）：同通道（var 值通道）重复
    定义逐条报 "duplicate declaration"；跨通道同名（struct x over var x）
-   按种类分派共存不报。判重在检查期 phase_c Phase 1 模块表完成。 */
+   按种类分派共存不报。判重在检查期 flowcheck Phase 1 模块表完成。 */
 TEST(SemaTest, DuplicateDeclarationsAreAllCollected) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -914,18 +914,19 @@ TEST(SemaTest, RaiiFfiPointerChannelAllowsBorrowedNonTrivial) {
 /* §4.17.6 内部实现不禁止（#424 裁决）：FFI 只是公开签名门禁——clux 侧
    包装函数体内构造/析构非平凡对象合法。包装层收发走 *Res。 */
 TEST(SemaTest, RaiiFfiWrapperBodyAllowsNonTrivialOps) {
-  const char *src = "class Res {\n"
-                    "  v: i32;\n"
-                    "  func __init__(self: out *Res, n: i32): void { self.v = n; "
-                    "return; }\n"
-                    "  func __dispose__(self: *Res): void { return; }\n"
-                    "}\n"
-                    "extern cfunc m::register_c(g: *Res): void;\n"
-                    "func wrap(n: i32): void {\n"
-                    "  var r: Res = .Res{ n };\n"
-                    "  register_c(r.&);\n"
-                    "  return;\n"
-                    "}\n";
+  const char *src =
+      "class Res {\n"
+      "  v: i32;\n"
+      "  func __init__(self: out *Res, n: i32): void { self.v = n; "
+      "return; }\n"
+      "  func __dispose__(self: *Res): void { return; }\n"
+      "}\n"
+      "extern cfunc m::register_c(g: *Res): void;\n"
+      "func wrap(n: i32): void {\n"
+      "  var r: Res = .Res{ n };\n"
+      "  register_c(r.&);\n"
+      "  return;\n"
+      "}\n";
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
