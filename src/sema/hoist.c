@@ -1,13 +1,13 @@
-/* N5 raii hoist（US202612090001 T2.3-c 三趟表位 14，PASS_REBUILD，delta-
+/* raii raii hoist（US202612090001 T2.3-c 三趟表位 14，PASS_REBUILD，delta-
    design §2.7.4）：RAII 收口后半——lift 临时提升 / unwind 统一栈 /
    退出点展开 / 循环降维 / $dispose|$copy|$assign 三表合成收尾。输入是
    lifecycle 趟产物（$tmp$init$N 已物化、#dispose 已脱糖、鸭子 assign 已
-   改写、匿名 TYPE 槽已回填），克隆骨架 n5_clone/块通道由本文件持有并经
+   改写、匿名 TYPE 槽已回填），克隆骨架 raii_clone/块通道由本文件持有并经
    phase 字段供 lifecycle 趟（LIFECYCLE 裸克隆）共享复用。
    - 三表重发现（T2.3-c）：lifecycle 趟发射的 $dispose$T / $copy$T /
      $assign$D$S 调用在旧单趟与登记同点完成，拆趟后 hoist 对输入树逐语
      句位先序下钻预扫（跳过 STMT_BLOCK/STMT_FUNC/EXPR_FUNC_DECL——深层
-     块由块通道递归各自预扫）重放实参类型经 n5_life_register* 补登记
+     块由块通道递归各自预扫）重放实参类型经 raii_life_register* 补登记
      （register_impl 按引擎类型指针幂等去重，重放指针与发射点一致，重
      复登记零副作用）；hoist 自身发射的 unwind/exit 展开调用在发射点登
      记，不经预扫；类型重放失败防御跳过；
@@ -16,9 +16,9 @@
      出）→ 名字文本入 env->ret_exempt；var 通道登记局部 disposable 时
      命中即跳过 unwind ref（binds 保留供类型重放）。
    lift 提升/$ret 物化/循环降维/unwind 双水位语义同旧单趟（§4.17），详
-   docs/sema-design.md 与原 pass_n5_anon_raii.c 职责段（anon/lifecycle
+   docs/sema-design.md 与原 raii 组旧单趟 职责段（anon/lifecycle
    已随拆层迁出至 raii_anon.c/raii_lifecycle.c）。模块级（top_level）
-   var 不做 dispose 登记、无块尾 unwind；合成文本经 n5_text_node 投
+   var 不做 dispose 登记、无块尾 unwind；合成文本经 raii_text_node 投
    sema->mount_arena，瞬态 scratch 走 engine 主 allocator，块边界截
    断/收尾释放。 */
 #include "sema/pass_ctx.h"
@@ -81,22 +81,22 @@
 /* ---- unwind 统一栈 ---- */
 
 /* defer 重发：$defer$N.$callee($defer$N.&);——callee 为二元 "."，
-   left=var 名叶，right=$callee；实参为后缀 .&（N2 协议形态）。 */
-static node_t *n5_emit_defer_call(n5_env_t *env, const n5_ref_t *ref) {
-  node_t *name = n5_ident(env, ref->name, ref->loc);
-  node_t *field = n5_ident(env, "$callee", ref->loc);
+   left=var 名叶，right=$callee；实参为后缀 .&（closure 协议形态）。 */
+static node_t *hoist_emit_defer_call(raii_env_t *env, const raii_ref_t *ref) {
+  node_t *name = raii_ident(env, ref->name, ref->loc);
+  node_t *field = raii_ident(env, "$callee", ref->loc);
   if (!name || !field) {
     return NULL;
   }
-  node_t *callee = n5_binary(env, ".", name, field, ref->loc);
+  node_t *callee = raii_binary(env, ".", name, field, ref->loc);
   if (!callee) {
     return NULL;
   }
-  node_t *arg_base = n5_ident(env, ref->name, ref->loc);
+  node_t *arg_base = raii_ident(env, ref->name, ref->loc);
   if (!arg_base) {
     return NULL;
   }
-  node_t *arg = n5_wrap_postfix(env, arg_base, ".&");
+  node_t *arg = raii_wrap_postfix(env, arg_base, ".&");
   if (!arg) {
     return NULL;
   }
@@ -104,35 +104,35 @@ static node_t *n5_emit_defer_call(n5_env_t *env, const n5_ref_t *ref) {
   if (!call) {
     return NULL;
   }
-  n5_synth_loc(call, ref->loc);
+  raii_synth_loc(call, ref->loc);
   call_node_set_callee(call, callee);
   call_node_add_arg(call, arg);
   node_t *wrap = create_stmt_expr_node(env->facade);
   if (!wrap) {
     return NULL;
   }
-  n5_synth_loc(wrap, ref->loc);
+  raii_synth_loc(wrap, ref->loc);
   stmt_expr_node_set_expr(wrap, call);
   return wrap;
 }
 
 /* dispose 重发：$dispose$T(varname.&);。 */
-static node_t *n5_emit_dispose_call(n5_env_t *env, const n5_ref_t *ref) {
-  node_t *callee = n5_ident(env, ref->callee, ref->loc);
-  node_t *target = n5_ident(env, ref->name, ref->loc);
+static node_t *hoist_emit_dispose_call(raii_env_t *env, const raii_ref_t *ref) {
+  node_t *callee = raii_ident(env, ref->callee, ref->loc);
+  node_t *target = raii_ident(env, ref->name, ref->loc);
   if (!callee || !target) {
     return NULL;
   }
-  return n5_call_stmt_of(env, callee, target, 1, ref->loc);
+  return raii_call_stmt_of(env, callee, target, 1, ref->loc);
 }
 
 /* unwind 展开：栈顶到 bottom 逆序（登记序即执行逆序；defer 与
    dispose 同栈交错，defer 先声明→析构先执行后 defer 调用）。 */
-static int n5_emit_unwind(n5_env_t *env, node_t *into, size_t bottom) {
+static int hoist_emit_unwind(raii_env_t *env, node_t *into, size_t bottom) {
   for (size_t idx = vec_get_size(env->stack); idx > bottom; idx--) {
-    n5_ref_t *ref = (n5_ref_t *)vec_get(env->stack, idx - 1);
-    node_t *stmt = ref->is_defer ? n5_emit_defer_call(env, ref)
-                                 : n5_emit_dispose_call(env, ref);
+    raii_ref_t *ref = (raii_ref_t *)vec_get(env->stack, idx - 1);
+    node_t *stmt = ref->is_defer ? hoist_emit_defer_call(env, ref)
+                                 : hoist_emit_dispose_call(env, ref);
     if (!stmt) {
       return 0;
     }
@@ -141,23 +141,23 @@ static int n5_emit_unwind(n5_env_t *env, node_t *into, size_t bottom) {
   return 1;
 }
 
-static void n5_stack_truncate(n5_env_t *env, size_t base) {
+static void hoist_stack_truncate(raii_env_t *env, size_t base) {
   while (vec_get_size(env->stack) > base) {
-    n5_ref_t *ref =
-        (n5_ref_t *)vec_erase(env->stack, vec_get_size(env->stack) - 1);
+    raii_ref_t *ref =
+        (raii_ref_t *)vec_erase(env->stack, vec_get_size(env->stack) - 1);
     if (ref) {
       allocator_free(env->channel, (void **)&ref->name);
       allocator_free(env->channel, (void **)&ref);
     }
   }
 }
-node_t *n5_clone(n5_env_t *env, node_t *src);
-static int n5_process_stmt_children(n5_env_t *env,
-                                    vec_t *src_children,
-                                    node_t *out,
-                                    int top_level);
+node_t *raii_clone(raii_env_t *env, node_t *src);
+static int hoist_process_stmt_children(raii_env_t *env,
+                                       vec_t *src_children,
+                                       node_t *out,
+                                       int top_level);
 
-static int n5_is_exit_point(node_t *node) {
+static int hoist_is_exit_point(node_t *node) {
   node_kind_t kind = node_get_kind(node);
   return kind == CLUX_NODE_STMT_RETURN || kind == CLUX_NODE_STMT_BREAK ||
          kind == CLUX_NODE_STMT_CONTINUE;
@@ -165,7 +165,7 @@ static int n5_is_exit_point(node_t *node) {
 /* ---- lift 临时提升（T10b，§4.17 P3，lift.c 同构平移） ---- */
 
 /* 临时根判定：CALL/CONSTRUCT 且重放类型 disposable。 */
-int n5_lift_is_root(n5_env_t *env, node_t *node) {
+int hoist_is_root(raii_env_t *env, node_t *node) {
   if (!node) {
     return 0;
   }
@@ -173,12 +173,12 @@ int n5_lift_is_root(n5_env_t *env, node_t *node) {
   if (kind != CLUX_NODE_EXPR_CALL && kind != CLUX_NODE_EXPR_CONSTRUCT) {
     return 0;
   }
-  return n5_type_needs_dispose(env, n5_expr_type(env, node));
+  return raii_type_needs_dispose(env, raii_expr_type(env, node));
 }
 
 /* 惰性父（&&/||/?:）：子表达式条件求值，提升即提前求值破坏短路——
    克隆期整棵解除武装，扫描期同构跳过。 */
-static int n5_lift_is_lazy_parent(node_t *node) {
+static int hoist_is_lazy_parent(node_t *node) {
   if (!node) {
     return 0;
   }
@@ -189,23 +189,23 @@ static int n5_lift_is_lazy_parent(node_t *node) {
     return 0;
   }
   node_t *symbol = binary_node_get_symbol(node);
-  return n5_is_name_form(symbol) &&
+  return raii_is_name_form(symbol) &&
          (location_is(node_get_location(symbol), "&&") ||
           location_is(node_get_location(symbol), "||"));
 }
 
 /* $dispose$T(...) 调用（LIFECYCLE 趟脱糖产物，hoist 输入形态）：
    #dispose 语义即析构，实参直连克隆不捕获——提升实参再登记析构会是
-   双重 dispose。旧单趟中 EXPR_BUILTIN#dispose 经 n5_desugar_dispose
+   双重 dispose。旧单趟中 EXPR_BUILTIN#dispose 经 lifecycle_desugar_dispose
    入口裸克隆绕过 lift guard；拆趟后抑制键迁移为 callee 名叶 $dispose$
    前缀（$ 前缀保留合成名，文本匹配安全），克隆/扫描两通道镜像抑制。 */
-static int n5_lift_is_dispose_call(node_t *node) {
+static int hoist_is_dispose_call(node_t *node) {
   if (!node || node_get_kind(node) != CLUX_NODE_EXPR_CALL) {
     return 0;
   }
   node_t *callee = call_node_get_callee(node);
-  return callee && n5_is_name_form(callee) &&
-         n5_leaf_prefix(callee, "$dispose$");
+  return callee && raii_is_name_form(callee) &&
+         raii_leaf_prefix(callee, "$dispose$");
 }
 
 /* $tmp$init$ 物化对消费语句（LIFECYCLE 退化产物，§3.15.5）：STMT_EXPR
@@ -214,7 +214,7 @@ static int n5_lift_is_dispose_call(node_t *node) {
    callee 形参、由 callee 块尾 unwind 析构兜底，LIFECYCLE 源头对命
    中源内嵌套构造豁免不二次退化，旧单趟终态即内联存活）。HOIST 捕
    获改写会在物化对之间插语句打断邻接契约，保守直通。 */
-static int n5_lift_is_tmp_init_consumer(node_t *stmt) {
+static int hoist_is_tmp_init_consumer(node_t *stmt) {
   if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_EXPR) {
     return 0;
   }
@@ -232,13 +232,13 @@ static int n5_lift_is_tmp_init_consumer(node_t *stmt) {
     return 0;
   }
   node_t *lhs = binary_node_get_left(self_arg);
-  return lhs && n5_is_name_form(lhs) && n5_leaf_prefix(lhs, "$tmp$init$");
+  return lhs && raii_is_name_form(lhs) && raii_leaf_prefix(lhs, "$tmp$init$");
 }
 
 /* 子树根扫描（loop_applies 判定）：与捕获规则镜像——惰性上下文、
    函数定义子树、#dispose 实参（直连克隆不捕获；旧形态 builtin 与新
    形态脱糖调用双键）跳过。 */
-static int n5_lift_subtree_has_root(n5_env_t *env, node_t *node) {
+static int hoist_subtree_has_root(raii_env_t *env, node_t *node) {
   if (!node) {
     return 0;
   }
@@ -246,21 +246,21 @@ static int n5_lift_subtree_has_root(n5_env_t *env, node_t *node) {
   if (kind == CLUX_NODE_EXPR_FUNC_DECL || kind == CLUX_NODE_STMT_FUNC) {
     return 0;
   }
-  if (n5_lift_is_lazy_parent(node)) {
+  if (hoist_is_lazy_parent(node)) {
     return 0;
   }
-  if (kind == CLUX_NODE_EXPR_BUILTIN && n5_is_dispose_builtin(node)) {
+  if (kind == CLUX_NODE_EXPR_BUILTIN && raii_is_dispose_builtin(node)) {
     return 0;
   }
-  if (n5_lift_is_dispose_call(node)) {
+  if (hoist_is_dispose_call(node)) {
     return 0;
   }
-  if (n5_lift_is_root(env, node)) {
+  if (hoist_is_root(env, node)) {
     return 1;
   }
   vec_t *children = node_get_children(node);
   for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-    if (n5_lift_subtree_has_root(env, (node_t *)vec_get(children, idx))) {
+    if (hoist_subtree_has_root(env, (node_t *)vec_get(children, idx))) {
       return 1;
     }
   }
@@ -271,7 +271,7 @@ static int n5_lift_subtree_has_root(n5_env_t *env, node_t *node) {
    达式 + $dispose$T callee——渲染即验证，失败返回 NULL（调用方原样
    保留克隆体=pre-P3 行为，泄漏保守正确）；成功返回 $tmp$N 替身叶。 */
 static node_t *
-n5_lift_capture(n5_env_t *env, clux_type_t *type, node_t *cloned) {
+hoist_capture(raii_env_t *env, clux_type_t *type, node_t *cloned) {
   if (!type || !cloned) {
     return NULL;
   }
@@ -281,12 +281,12 @@ n5_lift_capture(n5_env_t *env, clux_type_t *type, node_t *cloned) {
   if (written <= 0 || (size_t)written >= sizeof(buf)) {
     return NULL;
   }
-  const char *callee = n5_dispose_register(env, type, loc);
-  node_t *type_node = n5_render_type(env, type, loc);
+  const char *callee = raii_dispose_register(env, type, loc);
+  node_t *type_node = raii_render_type(env, type, loc);
   if (!callee || !type_node) {
     return NULL;
   }
-  n5_lift_temp_t *entry = allocator_alloc(env->channel, sizeof(n5_lift_temp_t));
+  hoist_temp_t *entry = allocator_alloc(env->channel, sizeof(hoist_temp_t));
   if (!entry) {
     return NULL;
   }
@@ -307,29 +307,29 @@ n5_lift_capture(n5_env_t *env, clux_type_t *type, node_t *cloned) {
     return NULL;
   }
   env->lift_counter++;
-  return n5_ident(env, entry->name, loc);
+  return raii_ident(env, entry->name, loc);
 }
 
 /* var $tmp$N: T = <init> 逐条提升（TYPE 预渲染不经回填）；成功后
    type_node/value 置 NULL 标记所有权已移入提升 var。失败返回 0。
-   T2.3-c 拆层后统一转发 n5_lift_emit_vars_lc（raii_lifecycle.c）：
+   T2.3-c 拆层后统一转发 hoist_emit_vars_lc（raii_lifecycle.c）：
    hoist 趱成为捕获主体，class CONSTRUCT 条目须走 undefined + __init__
    到位物化（批F-3 统一钩子协议——VALUE 形态 var t: C = .C{...}
    绕过构造钩子被禁止），其余条目（CALL 源/struct 构造根）value
    形态不变。 */
-static int n5_lift_emit_vars(n5_env_t *env, node_t *block, size_t base) {
-  return n5_lift_emit_vars_lc(env, block, base);
+static int hoist_emit_vars(raii_env_t *env, node_t *block, size_t base) {
+  return hoist_emit_vars_lc(env, block, base);
 }
 
 /* $dispose$T($tmp.&) 逆序追加（捕获序 LIFO：后捕获的临时先析构；
    .& 与 var 出口析构同形态）。失败返回 0。 */
-static int n5_lift_emit_disposes(n5_env_t *env, node_t *block, size_t base) {
+static int hoist_emit_disposes(raii_env_t *env, node_t *block, size_t base) {
   for (size_t idx = vec_get_size(env->lift_temps); idx > base; idx--) {
-    n5_lift_temp_t *entry = (n5_lift_temp_t *)vec_get(env->lift_temps, idx - 1);
-    node_t *callee = n5_ident(env, entry->callee, entry->loc);
-    node_t *target = callee ? n5_ident(env, entry->name, entry->loc) : NULL;
+    hoist_temp_t *entry = (hoist_temp_t *)vec_get(env->lift_temps, idx - 1);
+    node_t *callee = raii_ident(env, entry->callee, entry->loc);
+    node_t *target = callee ? raii_ident(env, entry->name, entry->loc) : NULL;
     node_t *stmt =
-        target ? n5_call_stmt_of(env, callee, target, 1, entry->loc) : NULL;
+        target ? raii_call_stmt_of(env, callee, target, 1, entry->loc) : NULL;
     if (!stmt) {
       return 0;
     }
@@ -339,9 +339,9 @@ static int n5_lift_emit_disposes(n5_env_t *env, node_t *block, size_t base) {
 }
 
 /* 释放 pending 条目（flush 后 / 失败残留统一清理）。 */
-static void n5_lift_drain(n5_env_t *env, size_t base) {
+static void hoist_drain(raii_env_t *env, size_t base) {
   while (vec_get_size(env->lift_temps) > base) {
-    n5_lift_temp_t *entry = (n5_lift_temp_t *)vec_erase(
+    hoist_temp_t *entry = (hoist_temp_t *)vec_erase(
         env->lift_temps, vec_get_size(env->lift_temps) - 1);
     if (entry) {
       allocator_free(env->channel, (void **)&entry->name);
@@ -353,7 +353,7 @@ static void n5_lift_drain(n5_env_t *env, size_t base) {
 /* return 值子树引用判定（$ret 物化条件之二）：子树内任一名字叶命中
    func_mark..栈顶区间 dispose 条目名（保守文本匹配——内层同名遮蔽的
    误判只导致多余物化，copy 语义等价）。跳过嵌套函数体。 */
-static int n5_unwind_value_refs(n5_env_t *env, node_t *node) {
+static int hoist_unwind_value_refs(raii_env_t *env, node_t *node) {
   if (!node) {
     return 0;
   }
@@ -364,7 +364,7 @@ static int n5_unwind_value_refs(n5_env_t *env, node_t *node) {
   if (kind == CLUX_NODE_LITERAL_IDENTIFIER &&
       vec_get_size(env->stack) > env->func_mark) {
     for (size_t idx = vec_get_size(env->stack); idx > env->func_mark; idx--) {
-      n5_ref_t *ref = (n5_ref_t *)vec_get(env->stack, idx - 1);
+      raii_ref_t *ref = (raii_ref_t *)vec_get(env->stack, idx - 1);
       if (!ref->is_defer && ref->name &&
           location_is(node_get_location(node), ref->name)) {
         return 1;
@@ -374,28 +374,28 @@ static int n5_unwind_value_refs(n5_env_t *env, node_t *node) {
   }
   vec_t *children = node_get_children(node);
   for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-    if (n5_unwind_value_refs(env, (node_t *)vec_get(children, idx))) {
+    if (hoist_unwind_value_refs(env, (node_t *)vec_get(children, idx))) {
       return 1;
     }
   }
   return 0;
 }
 
-static int n5_unwind_return_captures(n5_env_t *env, node_t *ret_src) {
+static int hoist_unwind_return_captures(raii_env_t *env, node_t *ret_src) {
   if (vec_get_size(env->stack) <= env->func_mark) {
     return 0;
   }
-  return n5_unwind_value_refs(env, stmt_return_node_get_value(ret_src));
+  return hoist_unwind_value_refs(env, stmt_return_node_get_value(ret_src));
 }
 
 /* unwind 条目类型反查：栈顶向下首命中名（内层遮蔽优先，与 scope
    语义对齐）——return 值根重放缺失时的物化类型回退。 */
-static clux_type_t *n5_unwind_lookup_type(n5_env_t *env, node_t *value) {
+static clux_type_t *hoist_unwind_lookup_type(raii_env_t *env, node_t *value) {
   if (!value || node_get_kind(value) != CLUX_NODE_LITERAL_IDENTIFIER) {
     return NULL;
   }
   for (size_t idx = vec_get_size(env->stack); idx > env->func_mark; idx--) {
-    n5_ref_t *ref = (n5_ref_t *)vec_get(env->stack, idx - 1);
+    raii_ref_t *ref = (raii_ref_t *)vec_get(env->stack, idx - 1);
     if (!ref->is_defer && ref->type && ref->name &&
         location_is(node_get_location(value), ref->name)) {
       return ref->type;
@@ -408,18 +408,18 @@ static clux_type_t *n5_unwind_lookup_type(n5_env_t *env, node_t *value) {
    （匿名值 move 具名化）→ return 槽改指 $ret$N（$ret 不析构，所有权
    流出）。类型取值根重放，缺失退 unwind 条目登记类型，皆无返回 0
    （调用方跳过析构保语义——泄漏保守正确）。 */
-static int n5_lift_materialize_return(n5_env_t *env,
-                                      node_t *block,
-                                      node_t *src_ret,
-                                      node_t *ret_clone) {
+static int hoist_materialize_return(raii_env_t *env,
+                                    node_t *block,
+                                    node_t *src_ret,
+                                    node_t *ret_clone) {
   node_t *src_value = stmt_return_node_get_value(src_ret);
   node_t *value_clone = stmt_return_node_get_value(ret_clone);
   if (!src_value || !value_clone) {
     return 0;
   }
-  clux_type_t *type = n5_expr_type(env, src_value);
+  clux_type_t *type = raii_expr_type(env, src_value);
   if (!type) {
-    type = n5_unwind_lookup_type(env, src_value);
+    type = hoist_unwind_lookup_type(env, src_value);
   }
   if (!type) {
     return 0;
@@ -430,14 +430,14 @@ static int n5_lift_materialize_return(n5_env_t *env,
   if (written <= 0 || (size_t)written >= sizeof(buf)) {
     return 0;
   }
-  node_t *type_node = n5_render_type(env, type, loc);
+  node_t *type_node = raii_render_type(env, type, loc);
   node_t *var = type_node ? create_stmt_var_node(env->facade) : NULL;
-  node_t *kw = var ? n5_symbol(env, "var", loc) : NULL;
-  node_t *name = kw ? n5_ident(env, buf, loc) : NULL;
+  node_t *kw = var ? raii_symbol(env, "var", loc) : NULL;
+  node_t *name = kw ? raii_ident(env, buf, loc) : NULL;
   if (!var || !kw || !name) {
     return 0;
   }
-  n5_synth_loc(var, loc);
+  raii_synth_loc(var, loc);
   stmt_var_node_set_keyword(var, kw);
   stmt_var_node_set_name(var, name);
   stmt_var_node_set_type(var, type_node);
@@ -446,7 +446,7 @@ static int n5_lift_materialize_return(n5_env_t *env,
   stmt_var_node_set_comptime(var, NULL);
   node_add_child(block, var);
   env->lift_counter++;
-  node_t *ret_ref = n5_ident(env, buf, loc);
+  node_t *ret_ref = raii_ident(env, buf, loc);
   if (!ret_ref) {
     return 0;
   }
@@ -455,8 +455,8 @@ static int n5_lift_materialize_return(n5_env_t *env,
 }
 
 /* 语句槽武装白名单：表达式槽可能含临时根的语句形态（return/var 已
-   由专属分支接管，foreach 为 N1 降维前防御保留）。 */
-static int n5_lift_slot_applies(node_t *stmt) {
+   由专属分支接管，foreach 为 desugar 降维前防御保留）。 */
+static int hoist_slot_applies(node_t *stmt) {
   if (!stmt) {
     return 0;
   }
@@ -480,26 +480,26 @@ static int n5_lift_slot_applies(node_t *stmt) {
    ——空 then 块；假臂先析构再 break，真臂尾析构，两分支互斥。cond
    武装克隆（捕获临时的 var 与析构全落 gate 块内，每轮随块重建作用
    域，求值次数与原语义一致）。失败返回 NULL。 */
-static node_t *n5_lift_cond_gate(n5_env_t *env, node_t *cond_src) {
+static node_t *hoist_cond_gate(raii_env_t *env, node_t *cond_src) {
   const location_t *loc = node_get_location(cond_src);
   node_t *gate = create_stmt_block_node(env->facade);
   if (!gate) {
     return NULL;
   }
-  n5_synth_loc(gate, loc);
+  raii_synth_loc(gate, loc);
   size_t base = vec_get_size(env->lift_temps);
   int saved_active = env->lift_active;
   int saved_skip = env->lift_skip_top;
   env->lift_active = 1;
   env->lift_skip_top = 0;
-  node_t *cond_clone = n5_clone(env, cond_src);
+  node_t *cond_clone = raii_clone(env, cond_src);
   env->lift_active = saved_active;
   env->lift_skip_top = saved_skip;
   if (!cond_clone) {
     return NULL;
   }
   int captured = vec_get_size(env->lift_temps) > base;
-  if (captured && !n5_lift_emit_vars(env, gate, base)) {
+  if (captured && !hoist_emit_vars(env, gate, base)) {
     return NULL;
   }
   node_t *then_block = create_stmt_block_node(env->facade);
@@ -507,31 +507,31 @@ static node_t *n5_lift_cond_gate(n5_env_t *env, node_t *cond_src) {
   if (!then_block || !else_block) {
     return NULL;
   }
-  n5_synth_loc(then_block, loc);
-  n5_synth_loc(else_block, loc);
-  if (captured && !n5_lift_emit_disposes(env, else_block, base)) {
+  raii_synth_loc(then_block, loc);
+  raii_synth_loc(else_block, loc);
+  if (captured && !hoist_emit_disposes(env, else_block, base)) {
     return NULL;
   }
   node_t *brk = create_stmt_break_node(env->facade);
   if (!brk) {
     return NULL;
   }
-  n5_synth_loc(brk, loc);
+  raii_synth_loc(brk, loc);
   node_add_child(else_block, brk);
   node_t *if_stmt = create_stmt_if_node(env->facade);
   if (!if_stmt) {
     return NULL;
   }
-  n5_synth_loc(if_stmt, loc);
+  raii_synth_loc(if_stmt, loc);
   stmt_if_node_set_condition(if_stmt, cond_clone);
   stmt_if_node_set_then(if_stmt, then_block);
   stmt_if_node_set_else(if_stmt, else_block);
   node_add_child(gate, if_stmt);
   if (captured) {
-    if (!n5_lift_emit_disposes(env, gate, base)) {
+    if (!hoist_emit_disposes(env, gate, base)) {
       return NULL;
     }
-    n5_lift_drain(env, base);
+    hoist_drain(env, base);
   }
   return gate;
 }
@@ -539,58 +539,58 @@ static node_t *n5_lift_cond_gate(n5_env_t *env, node_t *cond_src) {
 /* update gate 块（for UPDATE 槽，STMT_BLOCK 形态）：{ [vars];
    <update>'; [析构]; }——无 break（退出由 body 首的 cond gate 决定），
    continue 经 for 出口协议先走 update 再走 cond，与原语义对齐。 */
-static node_t *n5_lift_update_gate(n5_env_t *env, node_t *update_src) {
+static node_t *hoist_update_gate(raii_env_t *env, node_t *update_src) {
   const location_t *loc = node_get_location(update_src);
   node_t *gate = create_stmt_block_node(env->facade);
   if (!gate) {
     return NULL;
   }
-  n5_synth_loc(gate, loc);
+  raii_synth_loc(gate, loc);
   size_t base = vec_get_size(env->lift_temps);
   int saved_active = env->lift_active;
   int saved_skip = env->lift_skip_top;
   env->lift_active = 1;
   env->lift_skip_top = 0;
-  node_t *update_clone = n5_clone(env, update_src);
+  node_t *update_clone = raii_clone(env, update_src);
   env->lift_active = saved_active;
   env->lift_skip_top = saved_skip;
   if (!update_clone) {
     return NULL;
   }
   int captured = vec_get_size(env->lift_temps) > base;
-  if (captured && !n5_lift_emit_vars(env, gate, base)) {
+  if (captured && !hoist_emit_vars(env, gate, base)) {
     return NULL;
   }
   node_t *wrap = create_stmt_expr_node(env->facade);
   if (!wrap) {
     return NULL;
   }
-  n5_synth_loc(wrap, loc);
+  raii_synth_loc(wrap, loc);
   stmt_expr_node_set_expr(wrap, update_clone);
   node_add_child(gate, wrap);
   if (captured) {
-    if (!n5_lift_emit_disposes(env, gate, base)) {
+    if (!hoist_emit_disposes(env, gate, base)) {
       return NULL;
     }
-    n5_lift_drain(env, base);
+    hoist_drain(env, base);
   }
   return gate;
 }
 
 /* 循环降维判定：while/do-while 查 cond，for 查 init/cond/update 三
    槽（输入树上判定）。 */
-static int n5_lift_loop_applies(n5_env_t *env, node_t *stmt) {
+static int hoist_loop_applies(raii_env_t *env, node_t *stmt) {
   node_kind_t kind = node_get_kind(stmt);
   if (kind == CLUX_NODE_STMT_WHILE || kind == CLUX_NODE_STMT_DO_WHILE) {
     node_t *cond = kind == CLUX_NODE_STMT_WHILE
                        ? stmt_while_node_get_condition(stmt)
                        : stmt_do_while_node_get_condition(stmt);
-    return n5_lift_subtree_has_root(env, cond);
+    return hoist_subtree_has_root(env, cond);
   }
   if (kind == CLUX_NODE_STMT_FOR) {
-    return n5_lift_subtree_has_root(env, stmt_for_node_get_init(stmt)) ||
-           n5_lift_subtree_has_root(env, stmt_for_node_get_condition(stmt)) ||
-           n5_lift_subtree_has_root(env, stmt_for_node_get_update(stmt));
+    return hoist_subtree_has_root(env, stmt_for_node_get_init(stmt)) ||
+           hoist_subtree_has_root(env, stmt_for_node_get_condition(stmt)) ||
+           hoist_subtree_has_root(env, stmt_for_node_get_update(stmt));
   }
   return 0;
 }
@@ -601,12 +601,12 @@ static int n5_lift_loop_applies(n5_env_t *env, node_t *stmt) {
 typedef struct {
   node_t *parent;
   size_t idx;
-} n5_exit_hit_t;
+} hoist_exit_hit_t;
 
-static void n5_collect_exit_hits(n5_env_t *env,
-                                 node_t *block,
-                                 vec_t *hits,
-                                 int continue_only) {
+static void hoist_collect_exit_hits(raii_env_t *env,
+                                    node_t *block,
+                                    vec_t *hits,
+                                    int continue_only) {
   if (!block) {
     return;
   }
@@ -623,7 +623,8 @@ static void n5_collect_exit_hits(n5_env_t *env,
       if (continue_only && node_get_kind(child) != CLUX_NODE_STMT_CONTINUE) {
         break;
       }
-      n5_exit_hit_t *hit = allocator_alloc(env->channel, sizeof(n5_exit_hit_t));
+      hoist_exit_hit_t *hit =
+          allocator_alloc(env->channel, sizeof(hoist_exit_hit_t));
       if (hit) {
         hit->parent = block;
         hit->idx = idx;
@@ -632,19 +633,19 @@ static void n5_collect_exit_hits(n5_env_t *env,
       break;
     }
     case CLUX_NODE_STMT_BLOCK:
-      n5_collect_exit_hits(env, child, hits, continue_only);
+      hoist_collect_exit_hits(env, child, hits, continue_only);
       break;
     case CLUX_NODE_STMT_IF:
-      n5_collect_exit_hits(
+      hoist_collect_exit_hits(
           env, stmt_if_node_get_then(child), hits, continue_only);
-      n5_collect_exit_hits(
+      hoist_collect_exit_hits(
           env, stmt_if_node_get_else(child), hits, continue_only);
       break;
     case CLUX_NODE_STMT_SWITCH: {
       node_t *branches = stmt_switch_node_get_body(child);
       vec_t *brs = branches ? node_get_children(branches) : NULL;
       for (size_t b = 0; brs && b < vec_get_size(brs); b++) {
-        n5_collect_exit_hits(
+        hoist_collect_exit_hits(
             env,
             switch_branch_node_get_body((node_t *)vec_get(brs, b)),
             hits,
@@ -661,15 +662,15 @@ static void n5_collect_exit_hits(n5_env_t *env,
 /* while (C) B → for(;;) { gate(C); B'; }（B' 保持源块嵌套，break/
    continue 仍绑最近循环=for）。降维体是手工构造不经循环节点通道，
    body 克隆前手动设 loop_mark 水位（体内退出点 unwind 底）。 */
-static int n5_lift_lower_while(n5_env_t *env, node_t *src, node_t *block_out) {
+static int hoist_lower_while(raii_env_t *env, node_t *src, node_t *block_out) {
   const location_t *loc = node_get_location(src);
-  node_t *gate = n5_lift_cond_gate(env, stmt_while_node_get_condition(src));
+  node_t *gate = hoist_cond_gate(env, stmt_while_node_get_condition(src));
   if (!gate) {
     return 0;
   }
   size_t saved_loop_mark = env->loop_mark;
   env->loop_mark = vec_get_size(env->stack);
-  node_t *body_clone = n5_clone(env, stmt_while_node_get_body(src));
+  node_t *body_clone = raii_clone(env, stmt_while_node_get_body(src));
   env->loop_mark = saved_loop_mark;
   if (!body_clone) {
     return 0;
@@ -678,14 +679,14 @@ static int n5_lift_lower_while(n5_env_t *env, node_t *src, node_t *block_out) {
   if (!for_body) {
     return 0;
   }
-  n5_synth_loc(for_body, loc);
+  raii_synth_loc(for_body, loc);
   node_add_child(for_body, gate);
   node_add_child(for_body, body_clone);
   node_t *loop = create_stmt_for_node(env->facade);
   if (!loop) {
     return 0;
   }
-  n5_synth_loc(loop, loc);
+  raii_synth_loc(loop, loc);
   stmt_for_node_set_init(loop, NULL);
   stmt_for_node_set_condition(loop, NULL); /* NULL=恒真（gate 接管 cond） */
   stmt_for_node_set_update(loop, NULL);
@@ -701,12 +702,12 @@ static int n5_lift_lower_while(n5_env_t *env, node_t *src, node_t *block_out) {
    （跳出循环不再求值 cond）。gate 不能放 UPDATE 槽（exec for-update
    不消费 break 信号会被吞掉导致死循环）。 */
 static int
-n5_lift_lower_do_while(n5_env_t *env, node_t *src, node_t *block_out) {
+hoist_lower_do_while(raii_env_t *env, node_t *src, node_t *block_out) {
   const location_t *loc = node_get_location(src);
   node_t *cond_src = stmt_do_while_node_get_condition(src);
   size_t saved_loop_mark = env->loop_mark;
   env->loop_mark = vec_get_size(env->stack);
-  node_t *body_clone = n5_clone(env, stmt_do_while_node_get_body(src));
+  node_t *body_clone = raii_clone(env, stmt_do_while_node_get_body(src));
   env->loop_mark = saved_loop_mark;
   if (!body_clone) {
     return 0;
@@ -714,12 +715,12 @@ n5_lift_lower_do_while(n5_env_t *env, node_t *src, node_t *block_out) {
   vec_t *hits = create_vec(env->channel);
   int ok = hits != NULL;
   if (ok) {
-    n5_collect_exit_hits(env, body_clone, hits, 1);
+    hoist_collect_exit_hits(env, body_clone, hits, 1);
   }
   /* 逆序前插：后端 hit 先处理，vec_insert 才不改变未处理 hit 的下标。 */
   for (size_t h = vec_get_size(hits); ok && h > 0; h--) {
-    n5_exit_hit_t *hit = (n5_exit_hit_t *)vec_get(hits, h - 1);
-    node_t *cont_gate = hit ? n5_lift_cond_gate(env, cond_src) : NULL;
+    hoist_exit_hit_t *hit = (hoist_exit_hit_t *)vec_get(hits, h - 1);
+    node_t *cont_gate = hit ? hoist_cond_gate(env, cond_src) : NULL;
     if (!cont_gate) {
       ok = 0;
       break;
@@ -730,14 +731,14 @@ n5_lift_lower_do_while(n5_env_t *env, node_t *src, node_t *block_out) {
        free 会对同一指针双重释放）。 */
   }
   while (vec_get_size(hits) > 0) {
-    n5_exit_hit_t *hit =
-        (n5_exit_hit_t *)vec_erase(hits, vec_get_size(hits) - 1);
+    hoist_exit_hit_t *hit =
+        (hoist_exit_hit_t *)vec_erase(hits, vec_get_size(hits) - 1);
     if (hit) {
       allocator_free(env->channel, (void **)&hit);
     }
   }
   delete_vec(&hits);
-  node_t *gate = ok ? n5_lift_cond_gate(env, cond_src) : NULL;
+  node_t *gate = ok ? hoist_cond_gate(env, cond_src) : NULL;
   if (!gate) {
     return 0;
   }
@@ -745,14 +746,14 @@ n5_lift_lower_do_while(n5_env_t *env, node_t *src, node_t *block_out) {
   if (!for_body) {
     return 0;
   }
-  n5_synth_loc(for_body, loc);
+  raii_synth_loc(for_body, loc);
   node_add_child(for_body, body_clone);
   node_add_child(for_body, gate);
   node_t *loop = create_stmt_for_node(env->facade);
   if (!loop) {
     return 0;
   }
-  n5_synth_loc(loop, loc);
+  raii_synth_loc(loop, loc);
   stmt_for_node_set_init(loop, NULL);
   stmt_for_node_set_condition(loop, NULL);
   stmt_for_node_set_update(loop, NULL);
@@ -767,7 +768,7 @@ n5_lift_lower_do_while(n5_env_t *env, node_t *src, node_t *block_out) {
    - C 含根：gate 入 body 首，COND 槽置空（NULL=恒真）；
    - U 含根：gate 块入 UPDATE 槽；
    - 无根段位保持原槽原样克隆。 */
-static int n5_lift_lower_for(n5_env_t *env, node_t *src, node_t *block_out) {
+static int hoist_lower_for(raii_env_t *env, node_t *src, node_t *block_out) {
   const location_t *loc = node_get_location(src);
   /* init：var 形态顶层直通（bind 免 __init_copy__ 二次拷贝），表达式
      形态照常捕获。 */
@@ -779,7 +780,7 @@ static int n5_lift_lower_for(n5_env_t *env, node_t *src, node_t *block_out) {
     int saved_skip = env->lift_skip_top;
     env->lift_active = 1;
     env->lift_skip_top = node_get_kind(init_src) == CLUX_NODE_STMT_VAR ? 1 : 0;
-    init_clone = n5_clone(env, init_src);
+    init_clone = raii_clone(env, init_src);
     env->lift_active = saved_active;
     env->lift_skip_top = saved_skip;
     if (!init_clone) {
@@ -789,13 +790,13 @@ static int n5_lift_lower_for(n5_env_t *env, node_t *src, node_t *block_out) {
   node_t *cond_src = stmt_for_node_get_condition(src);
   node_t *cond_gate = NULL;
   node_t *cond_clone = NULL;
-  if (cond_src && n5_lift_subtree_has_root(env, cond_src)) {
-    cond_gate = n5_lift_cond_gate(env, cond_src);
+  if (cond_src && hoist_subtree_has_root(env, cond_src)) {
+    cond_gate = hoist_cond_gate(env, cond_src);
     if (!cond_gate) {
       return 0;
     }
   } else if (cond_src) {
-    cond_clone = n5_clone(env, cond_src);
+    cond_clone = raii_clone(env, cond_src);
     if (!cond_clone) {
       return 0;
     }
@@ -803,20 +804,20 @@ static int n5_lift_lower_for(n5_env_t *env, node_t *src, node_t *block_out) {
   node_t *update_src = stmt_for_node_get_update(src);
   node_t *update_gate = NULL;
   node_t *update_clone = NULL;
-  if (update_src && n5_lift_subtree_has_root(env, update_src)) {
-    update_gate = n5_lift_update_gate(env, update_src);
+  if (update_src && hoist_subtree_has_root(env, update_src)) {
+    update_gate = hoist_update_gate(env, update_src);
     if (!update_gate) {
       return 0;
     }
   } else if (update_src) {
-    update_clone = n5_clone(env, update_src);
+    update_clone = raii_clone(env, update_src);
     if (!update_clone) {
       return 0;
     }
   }
   size_t saved_loop_mark = env->loop_mark;
   env->loop_mark = vec_get_size(env->stack);
-  node_t *body_clone = n5_clone(env, stmt_for_node_get_body(src));
+  node_t *body_clone = raii_clone(env, stmt_for_node_get_body(src));
   env->loop_mark = saved_loop_mark;
   if (!body_clone) {
     return 0;
@@ -825,7 +826,7 @@ static int n5_lift_lower_for(n5_env_t *env, node_t *src, node_t *block_out) {
   if (!for_body) {
     return 0;
   }
-  n5_synth_loc(for_body, loc);
+  raii_synth_loc(for_body, loc);
   if (cond_gate) {
     node_add_child(for_body, cond_gate);
   }
@@ -834,35 +835,35 @@ static int n5_lift_lower_for(n5_env_t *env, node_t *src, node_t *block_out) {
   if (!loop) {
     return 0;
   }
-  n5_synth_loc(loop, loc);
+  raii_synth_loc(loop, loc);
   stmt_for_node_set_init(loop, init_clone);
   stmt_for_node_set_condition(loop, cond_clone);
   stmt_for_node_set_update(loop, update_gate ? update_gate : update_clone);
   stmt_for_node_set_body(loop, for_body);
   int init_captured = vec_get_size(env->lift_temps) > init_base;
-  if (init_captured && !n5_lift_emit_vars(env, block_out, init_base)) {
+  if (init_captured && !hoist_emit_vars(env, block_out, init_base)) {
     return 0;
   }
   node_add_child(block_out, loop);
   if (init_captured) {
-    if (!n5_lift_emit_disposes(env, block_out, init_base)) {
+    if (!hoist_emit_disposes(env, block_out, init_base)) {
       return 0;
     }
-    n5_lift_drain(env, init_base);
+    hoist_drain(env, init_base);
   }
   return 1;
 }
 
-static int n5_lift_lower_loop(n5_env_t *env, node_t *src, node_t *block_out) {
+static int hoist_lower_loop(raii_env_t *env, node_t *src, node_t *block_out) {
   node_kind_t kind = node_get_kind(src);
   if (kind == CLUX_NODE_STMT_WHILE) {
-    return n5_lift_lower_while(env, src, block_out);
+    return hoist_lower_while(env, src, block_out);
   }
   if (kind == CLUX_NODE_STMT_DO_WHILE) {
-    return n5_lift_lower_do_while(env, src, block_out);
+    return hoist_lower_do_while(env, src, block_out);
   }
   if (kind == CLUX_NODE_STMT_FOR) {
-    return n5_lift_lower_for(env, src, block_out);
+    return hoist_lower_for(env, src, block_out);
   }
   return 0;
 }
@@ -872,27 +873,27 @@ static int n5_lift_lower_loop(n5_env_t *env, node_t *src, node_t *block_out) {
    用后捕获的 $tmpM 的 use-before-declare）再捕获为 $tmp$N 替身；捕获
    失败（类型不可渲染/分配失败）原样保留克隆体（pre-P3 行为）。非武
    装上下文与命中失败退化为通用克隆。 */
-static node_t *n5_lift_guard(n5_env_t *env, node_t *src) {
+static node_t *hoist_guard(raii_env_t *env, node_t *src) {
   /* 捕获单点门（T2.3-c）：LIFECYCLE 趟恒裸克隆（提升归 HOIST 趟）。 */
-  if (env->phase != N5_PHASE_HOIST || !env->lift_active ||
-      !n5_lift_is_root(env, src)) {
-    return n5_clone(env, src);
+  if (env->phase != RAII_PHASE_HOIST || !env->lift_active ||
+      !hoist_is_root(env, src)) {
+    return raii_clone(env, src);
   }
-  clux_type_t *type = n5_expr_type(env, src);
+  clux_type_t *type = raii_expr_type(env, src);
   int saved_active = env->lift_active;
   env->lift_active = 0;
-  node_t *cloned = n5_clone(env, src);
+  node_t *cloned = raii_clone(env, src);
   env->lift_active = saved_active;
   if (!cloned) {
     return NULL;
   }
-  node_t *subst = type ? n5_lift_capture(env, type, cloned) : NULL;
+  node_t *subst = type ? hoist_capture(env, type, cloned) : NULL;
   return subst ? subst : cloned;
 }
 
 /* ---- 克隆主体 ---- */
 
-node_t *n5_clone(n5_env_t *env, node_t *src) {
+node_t *raii_clone(raii_env_t *env, node_t *src) {
   if (!src) {
     return NULL;
   }
@@ -900,9 +901,9 @@ node_t *n5_clone(n5_env_t *env, node_t *src) {
   /* #dispose 脱糖（表达式槽整体替换；非 dispose builtin 走通用克隆）。
      phase 门（T2.3-c）：归 LIFECYCLE 趟——HOIST 输入已零 #dispose 残
      留，走通用克隆。 */
-  if (env->phase == N5_PHASE_LIFECYCLE && kind == CLUX_NODE_EXPR_BUILTIN &&
-      n5_is_dispose_builtin(src)) {
-    return n5_desugar_dispose(env, src);
+  if (env->phase == RAII_PHASE_LIFECYCLE && kind == CLUX_NODE_EXPR_BUILTIN &&
+      raii_is_dispose_builtin(src)) {
+    return lifecycle_desugar_dispose(env, src);
   }
   size_t saved_loop_mark = env->loop_mark;
   size_t saved_func_mark = env->func_mark;
@@ -929,12 +930,12 @@ node_t *n5_clone(n5_env_t *env, node_t *src) {
     for (size_t idx = 0; idx < count; idx++) {
       node_t *param = func_params_node_get_param(params, idx);
       node_t *name = param ? func_param_node_get_name(param) : NULL;
-      if (!n5_is_name_form(name)) {
+      if (!raii_is_name_form(name)) {
         continue;
       }
-      char *text = n5_leaf_text(env, name);
-      clux_type_t *type = n5_type_eval(env, func_param_node_get_type(param));
-      int ok = text ? n5_bind_push(env, text, type) : 1;
+      char *text = raii_leaf_text(env, name);
+      clux_type_t *type = raii_type_eval(env, func_param_node_get_type(param));
+      int ok = text ? raii_bind_push(env, text, type) : 1;
       if (text) {
         allocator_free(env->channel, (void **)&text);
       }
@@ -956,9 +957,9 @@ node_t *n5_clone(n5_env_t *env, node_t *src) {
   node_set_location(out, node_get_location(src));
   int ok = 1;
   if (kind == CLUX_NODE_PROGRAM) {
-    ok = n5_process_stmt_children(env, node_get_children(src), out, 1);
+    ok = hoist_process_stmt_children(env, node_get_children(src), out, 1);
   } else if (kind == CLUX_NODE_STMT_BLOCK) {
-    ok = n5_process_stmt_children(env, node_get_children(src), out, 0);
+    ok = hoist_process_stmt_children(env, node_get_children(src), out, 0);
   } else {
     /* §4.17 P3 槽位克隆通道（children 级 guard dispatch，clone.c 同构）：
        武装上下文下——惰性父（&&/||/?:）整棵解除（提升即提前求值破坏
@@ -971,13 +972,13 @@ node_t *n5_clone(n5_env_t *env, node_t *src) {
     vec_t *children = node_get_children(src);
     int saved_lift_active = env->lift_active;
     if (env->lift_active &&
-        (n5_lift_is_lazy_parent(src) || n5_lift_is_dispose_call(src))) {
+        (hoist_is_lazy_parent(src) || hoist_is_dispose_call(src))) {
       env->lift_active = 0;
     }
     for (size_t idx = 0; ok && idx < vec_get_size(children); idx++) {
       node_t *child = (node_t *)vec_get(children, idx);
       if (!child) {
-        node_add_child(out, NULL); /* NULL 槽保留下标（同 N1 协议） */
+        node_add_child(out, NULL); /* NULL 槽保留下标（同 desugar 协议） */
         continue;
       }
       if (env->lift_active && env->lift_skip_top &&
@@ -985,7 +986,7 @@ node_t *n5_clone(n5_env_t *env, node_t *src) {
            (kind == CLUX_NODE_STMT_RETURN &&
             idx == (size_t)CLUX_STMT_RETURN_VALUE))) {
         env->lift_skip_top = 0;
-        node_t *clone = n5_clone(env, child);
+        node_t *clone = raii_clone(env, child);
         if (!clone) {
           ok = 0;
           continue;
@@ -998,7 +999,7 @@ node_t *n5_clone(n5_env_t *env, node_t *src) {
            node_get_kind(child) == CLUX_NODE_STMT_FUNC)) {
         int fn_saved_active = env->lift_active;
         env->lift_active = 0;
-        node_t *clone = n5_clone(env, child);
+        node_t *clone = raii_clone(env, child);
         env->lift_active = fn_saved_active;
         if (!clone) {
           ok = 0;
@@ -1007,7 +1008,7 @@ node_t *n5_clone(n5_env_t *env, node_t *src) {
         node_add_child(out, clone);
         continue;
       }
-      node_t *clone = n5_lift_guard(env, child);
+      node_t *clone = hoist_guard(env, child);
       if (!clone) {
         ok = 0;
         continue;
@@ -1016,7 +1017,7 @@ node_t *n5_clone(n5_env_t *env, node_t *src) {
     }
     env->lift_active = saved_lift_active;
   }
-  n5_binds_truncate(env, binds_base);
+  raii_binds_truncate(env, binds_base);
   env->loop_mark = saved_loop_mark;
   env->func_mark = saved_func_mark;
   env->cur_ret_expr = saved_ret_expr;
@@ -1024,11 +1025,11 @@ node_t *n5_clone(n5_env_t *env, node_t *src) {
 }
 /* ---- 块通道：defer/dipose 登记 / 调用摘除 / 退出点展开 / 块尾 ---- */
 
-/* N1 已插 defer 退出点调用识别：STMT_EXPR(EXPR_CALL(callee=binary
+/* desugar 已插 defer 退出点调用识别：STMT_EXPR(EXPR_CALL(callee=binary
    "."，left 叶 $defer$ 前缀，right 叶 "$callee"))——识别即整体摘除，
    展开点由 unwind 统一重发（与 dispose 交错 LIFO）。用户闭包调用
    left 非 $defer$ 前缀不受影响。 */
-static int n5_is_defer_exit_call(node_t *stmt) {
+static int hoist_is_defer_exit_call(node_t *stmt) {
   if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_EXPR) {
     return 0;
   }
@@ -1042,14 +1043,15 @@ static int n5_is_defer_exit_call(node_t *stmt) {
   }
   node_t *left = binary_node_get_left(callee);
   node_t *right = binary_node_get_right(callee);
-  return n5_leaf_prefix(left, "$defer$") && right && n5_is_name_form(right) &&
+  return raii_leaf_prefix(left, "$defer$") && right &&
+         raii_is_name_form(right) &&
          location_is(node_get_location(right), "$callee");
 }
 
 /* ---- T2.3-c hoist 前置：ret_exempt 与三表重发现 ---- */
 
 /* ret_exempt 命中判定（R2，字符串全等）。 */
-static int n5_ret_exempt_hit(n5_env_t *env, const char *name) {
+static int hoist_ret_exempt_hit(raii_env_t *env, const char *name) {
   for (size_t idx = 0; idx < vec_get_size(env->ret_exempt); idx++) {
     if (strcmp((const char *)vec_get(env->ret_exempt, idx), name) == 0) {
       return 1;
@@ -1060,14 +1062,14 @@ static int n5_ret_exempt_hit(n5_env_t *env, const char *name) {
 
 /* ret_exempt 预扫（先序全树）：STMT_RETURN 值恰为 $ 前缀名字叶（
    lifecycle 退化产物）→ 名字文本复制入表。失败返回 -1。 */
-static int n5_ret_exempt_scan(n5_env_t *env, node_t *node) {
+static int hoist_ret_exempt_scan(raii_env_t *env, node_t *node) {
   if (!node) {
     return 0;
   }
   if (node_get_kind(node) == CLUX_NODE_STMT_RETURN) {
     node_t *value = stmt_return_node_get_value(node);
-    if (value && n5_is_name_form(value) && n5_leaf_prefix(value, "$")) {
-      char *text = n5_leaf_text(env, value);
+    if (value && raii_is_name_form(value) && raii_leaf_prefix(value, "$")) {
+      char *text = raii_leaf_text(env, value);
       if (!text) {
         return -1;
       }
@@ -1079,7 +1081,7 @@ static int n5_ret_exempt_scan(n5_env_t *env, node_t *node) {
   }
   vec_t *children = node_get_children(node);
   for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-    if (n5_ret_exempt_scan(env, (node_t *)vec_get(children, idx)) != 0) {
+    if (hoist_ret_exempt_scan(env, (node_t *)vec_get(children, idx)) != 0) {
       return -1;
     }
   }
@@ -1087,8 +1089,8 @@ static int n5_ret_exempt_scan(n5_env_t *env, node_t *node) {
 }
 
 /* 三表重发现实参类型重放：PTR 解基类型直传，其余原样。失败 NULL。 */
-static clux_type_t *n5_life_replay_type(n5_env_t *env, node_t *arg) {
-  clux_type_t *type = n5_expr_type(env, arg);
+static clux_type_t *raii_life_replay_type(raii_env_t *env, node_t *arg) {
+  clux_type_t *type = raii_expr_type(env, arg);
   if (!type) {
     return NULL;
   }
@@ -1103,7 +1105,7 @@ static clux_type_t *n5_life_replay_type(n5_env_t *env, node_t *arg) {
    参 register2（同型退化 register、跨型经 impl 登记 mangle2）。深层
    STMT_BLOCK/STMT_FUNC/EXPR_FUNC_DECL 不下钻（递归通道各自预扫）；类
    型重放失败防御跳过。 */
-static void n5_life_rediscover(n5_env_t *env, node_t *node) {
+static void raii_life_rediscover(raii_env_t *env, node_t *node) {
   if (!node) {
     return;
   }
@@ -1114,33 +1116,36 @@ static void n5_life_rediscover(n5_env_t *env, node_t *node) {
   }
   if (kind == CLUX_NODE_EXPR_CALL) {
     node_t *callee = call_node_get_callee(node);
-    if (callee && n5_is_name_form(callee)) {
-      n5_life_mode_t mode =
-          n5_leaf_prefix(callee, "$dispose$")
-              ? N5_LIFE_DISPOSE
-              : (n5_leaf_prefix(callee, "$copy$") ? N5_LIFE_COPY
-                                                  : N5_LIFE_ASSIGN);
-      if (mode != N5_LIFE_ASSIGN) {
+    if (callee && raii_is_name_form(callee)) {
+      raii_life_mode_t mode =
+          raii_leaf_prefix(callee, "$dispose$")
+              ? RAII_LIFE_DISPOSE
+              : (raii_leaf_prefix(callee, "$copy$") ? RAII_LIFE_COPY
+                                                    : RAII_LIFE_ASSIGN);
+      if (mode != RAII_LIFE_ASSIGN) {
         node_t *arg = call_node_get_arg(node, 0);
-        clux_type_t *type = arg ? n5_life_replay_type(env, arg) : NULL;
+        clux_type_t *type = arg ? raii_life_replay_type(env, arg) : NULL;
         if (type) {
-          n5_life_register(env, type, node_get_location(node), mode);
+          raii_life_register(env, type, node_get_location(node), mode);
         }
-      } else if (n5_leaf_prefix(callee, "$assign$")) {
+      } else if (raii_leaf_prefix(callee, "$assign$")) {
         node_t *dst = call_node_get_arg(node, 0);
         node_t *src = call_node_get_arg(node, 1);
-        clux_type_t *dst_type = dst ? n5_life_replay_type(env, dst) : NULL;
-        clux_type_t *src_type = src ? n5_life_replay_type(env, src) : NULL;
+        clux_type_t *dst_type = dst ? raii_life_replay_type(env, dst) : NULL;
+        clux_type_t *src_type = src ? raii_life_replay_type(env, src) : NULL;
         if (dst_type) {
-          n5_life_register2(
-              env, dst_type, src_type, node_get_location(node), N5_LIFE_ASSIGN);
+          raii_life_register2(env,
+                              dst_type,
+                              src_type,
+                              node_get_location(node),
+                              RAII_LIFE_ASSIGN);
         }
       }
     }
   }
   vec_t *children = node_get_children(node);
   for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-    n5_life_rediscover(env, (node_t *)vec_get(children, idx));
+    raii_life_rediscover(env, (node_t *)vec_get(children, idx));
   }
 }
 
@@ -1148,7 +1153,7 @@ static void n5_life_rediscover(n5_env_t *env, node_t *node) {
 
 /* 值子树单名引用判定：子树内任一名字叶文本等于 name（跳过嵌套函数
    体）。$tmp$init$ 消费者 var 识别用。 */
-static int n5_value_refs_name(node_t *node, const char *name) {
+static int hoist_value_refs_name(node_t *node, const char *name) {
   if (!node || !name) {
     return 0;
   }
@@ -1161,7 +1166,7 @@ static int n5_value_refs_name(node_t *node, const char *name) {
   }
   vec_t *children = node_get_children(node);
   for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-    if (n5_value_refs_name((node_t *)vec_get(children, idx), name)) {
+    if (hoist_value_refs_name((node_t *)vec_get(children, idx), name)) {
       return 1;
     }
   }
@@ -1169,9 +1174,9 @@ static int n5_value_refs_name(node_t *node, const char *name) {
 }
 
 /* pending 全量归栈（FIFO 保序）。失败返回 0。 */
-static int n5_pending_flush(n5_env_t *env, vec_t *pending) {
+static int hoist_pending_flush(raii_env_t *env, vec_t *pending) {
   while (vec_get_size(pending) > 0) {
-    n5_ref_t *ref = (n5_ref_t *)vec_erase(pending, 0);
+    raii_ref_t *ref = (raii_ref_t *)vec_erase(pending, 0);
     if (!vec_push(env->stack, ref)) {
       allocator_free(env->channel, (void **)&ref->name);
       allocator_free(env->channel, (void **)&ref);
@@ -1184,14 +1189,15 @@ static int n5_pending_flush(n5_env_t *env, vec_t *pending) {
 /* pending 分区归栈（var 消费者识别）：值子树未引用的条目先于本 var
    归栈（其消费语句已处理完，旧单趟在消费点登记）；引用条目（本 var
    为退化宿主——字段退化/var 初值调用退化产物）滞留队首，待本 var 自
-   身 ref 归栈后由 n5_pending_flush 补齐（镜像旧序：宿主 ref 先、退化
+   身 ref 归栈后由 hoist_pending_flush 补齐（镜像旧序：宿主 ref 先、退化
    tmp ref 后）。组内 FIFO 保序。失败返回 0。 */
-static int n5_pending_partition(n5_env_t *env, vec_t *pending, node_t *value) {
+static int
+hoist_pending_partition(raii_env_t *env, vec_t *pending, node_t *value) {
   size_t count = vec_get_size(pending);
   size_t keep = 0;
   for (size_t idx = 0; idx < count; idx++) {
-    n5_ref_t *ref = (n5_ref_t *)vec_get(pending, idx);
-    if (ref->name && n5_value_refs_name(value, ref->name)) {
+    raii_ref_t *ref = (raii_ref_t *)vec_get(pending, idx);
+    if (ref->name && hoist_value_refs_name(value, ref->name)) {
       vec_set(pending, keep, ref);
       keep++;
       continue;
@@ -1209,9 +1215,10 @@ static int n5_pending_partition(n5_env_t *env, vec_t *pending, node_t *value) {
 }
 
 /* pending 残留释放（失败/块尾截断路径）。 */
-static void n5_pending_free(n5_env_t *env, vec_t *pending) {
+static void hoist_pending_free(raii_env_t *env, vec_t *pending) {
   while (vec_get_size(pending) > 0) {
-    n5_ref_t *ref = (n5_ref_t *)vec_erase(pending, vec_get_size(pending) - 1);
+    raii_ref_t *ref =
+        (raii_ref_t *)vec_erase(pending, vec_get_size(pending) - 1);
     if (ref) {
       allocator_free(env->channel, (void **)&ref->name);
       allocator_free(env->channel, (void **)&ref);
@@ -1229,7 +1236,7 @@ static void n5_pending_free(n5_env_t *env, vec_t *pending) {
      （臂块/闭包体等表达式上下文内嵌块不自外层继承捕获权——armed
      上下文里臂未走分支语句的临时若气泡到外层槽，会在分支条件求值
      前构造，破坏条件求值语义），逐子语句由槽驱动重臂，退出恢复；
-   - defer 调用摘除：识别 N1 已插调用，语句整体跳过（unwind 重发）；
+   - defer 调用摘除：识别 desugar 已插调用，语句整体跳过（unwind 重发）；
    - STMT_VAR：defer 条目（名字叶 $defer$ 前缀）→ push defer ref；
      否则 TYPE 槽求值入 binds，模块级外 disposable → push dispose
      ref + 合成函数登记；非 defer 非模块级 var 值槽武装克隆
@@ -1248,17 +1255,17 @@ static void n5_pending_free(n5_env_t *env, vec_t *pending) {
    成功返回 1；分配失败返回 0。top_level：模块级 var 不登记
    dispose、不武装 lift、无块尾 unwind（模块级 disposable var 由
    检查期拒绝）。 */
-static int n5_process_stmt_children(n5_env_t *env,
-                                    vec_t *src_children,
-                                    node_t *out,
-                                    int top_level) {
+static int hoist_process_stmt_children(raii_env_t *env,
+                                       vec_t *src_children,
+                                       node_t *out,
+                                       int top_level) {
   size_t base = vec_get_size(env->stack);
   size_t binds_base = vec_get_size(env->binds);
   size_t count = vec_get_size(src_children);
   int ends_in_exit = 0;
   int saved_lift_active = env->lift_active;
   int result = 1;
-  int hoist = env->phase == N5_PHASE_HOIST;
+  int hoist = env->phase == RAII_PHASE_HOIST;
   env->lift_active = 0;
   /* $tmp$init$ 延迟登记队列（T2.3-c 行为保持，本块局部）：旧单趟中
      退化 tmp 的 unwind ref 在消费语句处理点登记（宿主 var 自身 ref
@@ -1272,34 +1279,34 @@ static int n5_process_stmt_children(n5_env_t *env,
   for (size_t idx = 0; idx < count; idx++) {
     node_t *child = (node_t *)vec_get(src_children, idx);
     if (!child) {
-      node_add_child(out, NULL); /* NULL 槽保留下标（同 N1 协议） */
+      node_add_child(out, NULL); /* NULL 槽保留下标（同 desugar 协议） */
       continue;
     }
-    if (hoist && n5_is_defer_exit_call(child)) {
+    if (hoist && hoist_is_defer_exit_call(child)) {
       continue; /* 摘除：展开点统一重发 */
     }
     /* 三表重发现（T2.3-c，HOIST-only）：每语句位下钻预扫（深层块由
-       递归通道各自预扫，跳过点在 n5_life_rediscover 内）。 */
+       递归通道各自预扫，跳过点在 raii_life_rediscover 内）。 */
     if (hoist) {
-      n5_life_rediscover(env, child);
+      raii_life_rediscover(env, child);
     }
     node_kind_t kind = node_get_kind(child);
     if (kind == CLUX_NODE_STMT_VAR) {
       node_t *name = stmt_var_node_get_name(child);
-      int is_defer = n5_leaf_prefix(name, "$defer$");
+      int is_defer = raii_leaf_prefix(name, "$defer$");
       int is_tmp_init = hoist && !is_defer && !top_level &&
-                        n5_leaf_prefix(name, "$tmp$init$");
-      n5_ref_t *ref = NULL;
+                        raii_leaf_prefix(name, "$tmp$init$");
+      raii_ref_t *ref = NULL;
       if (hoist && is_defer) {
-        /* defer 条目（HOIST-only）：N2 产物原位 var $defer$N: $closure$M。
+        /* defer 条目（HOIST-only）：closure 产物原位 var $defer$N: $closure$M。
            LIFECYCLE 趟 defer 语句下落到局部分支仅维护 binds。 */
-        ref = allocator_alloc(env->channel, sizeof(n5_ref_t));
+        ref = allocator_alloc(env->channel, sizeof(raii_ref_t));
         if (ref) {
           ref->is_defer = 1;
           ref->type = NULL;
           ref->loc = node_get_location(child);
           ref->callee = NULL;
-          ref->name = n5_leaf_text(env, name);
+          ref->name = raii_leaf_text(env, name);
         }
         if (!ref || !ref->name) {
           if (ref) {
@@ -1311,12 +1318,12 @@ static int n5_process_stmt_children(n5_env_t *env,
       } else if (!top_level) {
         /* disposable 局部 var：TYPE 槽树上求值（克隆链后类型锚点已
            失效，只能走 TYPE 槽 → engine scope）。 */
-        char *text = n5_leaf_text(env, name);
-        clux_type_t *type = n5_type_eval(env, stmt_var_node_get_type(child));
-        int ok = text ? n5_bind_push(env, text, type) : 1;
-        if (ok && hoist && text && type && n5_type_needs_dispose(env, type) &&
-            !n5_ret_exempt_hit(env, text)) {
-          ref = allocator_alloc(env->channel, sizeof(n5_ref_t));
+        char *text = raii_leaf_text(env, name);
+        clux_type_t *type = raii_type_eval(env, stmt_var_node_get_type(child));
+        int ok = text ? raii_bind_push(env, text, type) : 1;
+        if (ok && hoist && text && type && raii_type_needs_dispose(env, type) &&
+            !hoist_ret_exempt_hit(env, text)) {
+          ref = allocator_alloc(env->channel, sizeof(raii_ref_t));
           if (ref) {
             ref->is_defer = 0;
             ref->type = type;
@@ -1326,7 +1333,7 @@ static int n5_process_stmt_children(n5_env_t *env,
               memcpy(ref->name, text, strlen(text) + 1);
             }
             ref->callee =
-                ref->name ? n5_dispose_register(env, type, ref->loc) : NULL;
+                ref->name ? raii_dispose_register(env, type, ref->loc) : NULL;
             if (!ref->name || !ref->callee) {
               allocator_free(env->channel, (void **)&ref->name);
               allocator_free(env->channel, (void **)&ref);
@@ -1347,9 +1354,9 @@ static int n5_process_stmt_children(n5_env_t *env,
       } else {
         /* 模块级 var：binds 登记（#dispose 模块级边缘），不登记
            dispose、不 unwind。 */
-        char *text = n5_leaf_text(env, name);
-        clux_type_t *type = n5_type_eval(env, stmt_var_node_get_type(child));
-        int ok = text ? n5_bind_push(env, text, type) : 1;
+        char *text = raii_leaf_text(env, name);
+        clux_type_t *type = raii_type_eval(env, stmt_var_node_get_type(child));
+        int ok = text ? raii_bind_push(env, text, type) : 1;
         if (text) {
           allocator_free(env->channel, (void **)&text);
         }
@@ -1364,11 +1371,11 @@ static int n5_process_stmt_children(n5_env_t *env,
          齐（镜像旧单趟宿主 ref 先、退化 tmp ref 后的登记序）。 */
       if (!is_tmp_init && vec_get_size(pending) > 0) {
         if (is_defer) {
-          if (!n5_pending_flush(env, pending)) {
+          if (!hoist_pending_flush(env, pending)) {
             result = 0;
             goto done;
           }
-        } else if (!n5_pending_partition(
+        } else if (!hoist_pending_partition(
                        env, pending, stmt_var_node_get_value(child))) {
           result = 0;
           goto done;
@@ -1390,7 +1397,7 @@ static int n5_process_stmt_children(n5_env_t *env,
             result = 0;
             goto done;
           }
-          if (vec_get_size(pending) > 0 && !n5_pending_flush(env, pending)) {
+          if (vec_get_size(pending) > 0 && !hoist_pending_flush(env, pending)) {
             result = 0;
             goto done;
           }
@@ -1400,19 +1407,19 @@ static int n5_process_stmt_children(n5_env_t *env,
          位构造/复制构造两路径改写（VALUE → undefined + 钩子调用）；
          lifted 临时（构造字段内嵌套临时根）提升 var 前、析构追加
          钩子调用后（临时值已被钩子实参消费）。 */
-      n5_lc_plan_t lc;
+      lifecycle_plan_t lc;
       if (!hoist && !top_level && !is_defer) {
-        n5_lc_plan(env, child, &lc);
+        lifecycle_plan(env, child, &lc);
       } else {
-        lc.kind = N5_LC_NONE;
+        lc.kind = LIFECYCLE_NONE;
       }
-      if (lc.kind != N5_LC_NONE) {
+      if (lc.kind != LIFECYCLE_NONE) {
         size_t lift_base = vec_get_size(env->lift_temps);
         int saved_active = env->lift_active;
         int saved_skip = env->lift_skip_top;
         env->lift_active = 1;
         env->lift_skip_top = 1; /* VALUE 顶层直通：构造根不捕获 */
-        node_t *clone = n5_clone(env, child);
+        node_t *clone = raii_clone(env, child);
         env->lift_active = saved_active;
         env->lift_skip_top = saved_skip;
         if (!clone) {
@@ -1420,15 +1427,15 @@ static int n5_process_stmt_children(n5_env_t *env,
           goto done;
         }
         /* #444 批次2：class 构造临时须经 __init__ 到位物化（不走 VALUE
-           形态绕过钩子）。T2.3-c 后 n5_lift_emit_vars 统一转发 _lc，
+           形态绕过钩子）。T2.3-c 后 hoist_emit_vars 统一转发 _lc，
            ANON_FIELDS 三元合并。 */
         if (vec_get_size(env->lift_temps) > lift_base &&
-            !n5_lift_emit_vars_lc(env, out, lift_base)) {
+            !hoist_emit_vars_lc(env, out, lift_base)) {
           result = 0;
           goto done;
         }
         vec_t *lc_posts = create_vec(env->channel);
-        if (!lc_posts || !n5_lc_emit(env, out, clone, &lc, lc_posts)) {
+        if (!lc_posts || !lifecycle_emit(env, out, clone, &lc, lc_posts)) {
           delete_vec(&lc_posts);
           result = 0;
           goto done;
@@ -1444,11 +1451,11 @@ static int n5_process_stmt_children(n5_env_t *env,
         }
         delete_vec(&lc_posts);
         if (vec_get_size(env->lift_temps) > lift_base) {
-          if (!n5_lift_emit_disposes(env, out, lift_base)) {
+          if (!hoist_emit_disposes(env, out, lift_base)) {
             result = 0;
             goto done;
           }
-          n5_lift_drain(env, lift_base);
+          hoist_drain(env, lift_base);
         }
         continue;
       }
@@ -1456,9 +1463,9 @@ static int n5_process_stmt_children(n5_env_t *env,
          退化字段值 → $tmp$init$N 复制构造（var 语句前）+ 字段值替换
          为 $tmp 名字叶；$tmp 析构经 unwind 登记活到块尾。规划零命中
          （含分配失败）保守直通下落。 */
-      n5_lc_fields_plan_t fplan;
-      if (!hoist && lc.kind == N5_LC_NONE && !top_level && !is_defer) {
-        n5_lc_fields_plan(env, child, &fplan);
+      lifecycle_fields_plan_t fplan;
+      if (!hoist && lc.kind == LIFECYCLE_NONE && !top_level && !is_defer) {
+        lifecycle_fields_plan(env, child, &fplan);
       } else {
         fplan.hits = NULL;
         fplan.count = 0;
@@ -1469,39 +1476,39 @@ static int n5_process_stmt_children(n5_env_t *env,
         int saved_skip = env->lift_skip_top;
         env->lift_active = 1;
         env->lift_skip_top = 1; /* VALUE 顶层直通：构造根不捕获 */
-        node_t *clone = n5_clone(env, child);
+        node_t *clone = raii_clone(env, child);
         env->lift_active = saved_active;
         env->lift_skip_top = saved_skip;
         int ok = clone != NULL;
         /* 构造源消费预处理（#402 Case II）：须在 lift vars 移交前把
            提升条目 value 换成目标位 var。 */
-        if (ok && !n5_lc_fields_consume(env, clone, &fplan, lift_base)) {
+        if (ok && !lifecycle_fields_consume(env, clone, &fplan, lift_base)) {
           ok = 0;
         }
         if (ok && vec_get_size(env->lift_temps) > lift_base &&
-            !n5_lift_emit_vars(env, out, lift_base)) {
+            !hoist_emit_vars(env, out, lift_base)) {
           ok = 0;
         }
-        if (ok && !n5_lc_fields_emit(env, out, clone, &fplan)) {
+        if (ok && !lifecycle_fields_emit(env, out, clone, &fplan)) {
           ok = 0;
         }
         if (ok) {
           node_add_child(out, clone);
         }
         if (ok && vec_get_size(env->lift_temps) > lift_base) {
-          if (!n5_lift_emit_disposes(env, out, lift_base)) {
+          if (!hoist_emit_disposes(env, out, lift_base)) {
             ok = 0;
           }
-          n5_lift_drain(env, lift_base);
+          hoist_drain(env, lift_base);
         }
-        n5_lc_fields_plan_free(env, &fplan);
+        lifecycle_fields_plan_free(env, &fplan);
         if (!ok) {
           result = 0; /* $tmp ref 已归栈，goto done 统一截断释放 */
           goto done;
         }
         continue;
       }
-      n5_lc_fields_plan_free(env, &fplan);
+      lifecycle_fields_plan_free(env, &fplan);
       /* var 初值槽嵌套调用退化（#404，#403 协议扩展）：VALUE 根是
          CALL 时不套钩子——目标位由调用返回值直接填充（NRVO），只退化
          实参深处的命中源（form 1/2 名字源 + form 3/4 构造源 + 嵌套
@@ -1510,15 +1517,15 @@ static int n5_process_stmt_children(n5_env_t *env,
       if (!hoist && !top_level && !is_defer) {
         node_t *init_call = stmt_var_node_get_value(child);
         if (init_call && node_get_kind(init_call) == CLUX_NODE_EXPR_CALL) {
-          n5_lc_args_plan_t aplan;
-          n5_lc_args_plan_call(env, init_call, &aplan);
+          lifecycle_args_plan_t aplan;
+          lifecycle_args_plan_call(env, init_call, &aplan);
           if (aplan.count > 0) {
             size_t lift_base = vec_get_size(env->lift_temps);
             int saved_active = env->lift_active;
             int saved_skip = env->lift_skip_top;
             env->lift_active = 1;
             env->lift_skip_top = 1; /* VALUE 顶层调用根直通不提升 */
-            node_t *clone = n5_clone(env, child);
+            node_t *clone = raii_clone(env, child);
             env->lift_active = saved_active;
             env->lift_skip_top = saved_skip;
             int ok = clone != NULL;
@@ -1530,15 +1537,15 @@ static int n5_process_stmt_children(n5_env_t *env,
                 ok = 0; /* skip_top=1 保证根原位——防御失败 */
               }
             }
-            if (ok && !n5_lc_args_emit_pre(
+            if (ok && !lifecycle_args_emit_pre(
                           env, out, clone, call_clone, 0, &aplan, lift_base)) {
               ok = 0;
             }
             if (ok && vec_get_size(env->lift_temps) > lift_base &&
-                !n5_lift_emit_vars(env, out, lift_base)) {
+                !hoist_emit_vars(env, out, lift_base)) {
               ok = 0;
             }
-            if (ok && !n5_lc_args_emit_post(
+            if (ok && !lifecycle_args_emit_post(
                           env, out, &aplan, call_clone, lift_base)) {
               ok = 0;
             }
@@ -1546,19 +1553,19 @@ static int n5_process_stmt_children(n5_env_t *env,
               node_add_child(out, clone);
             }
             if (ok && vec_get_size(env->lift_temps) > lift_base) {
-              if (!n5_lift_emit_disposes(env, out, lift_base)) {
+              if (!hoist_emit_disposes(env, out, lift_base)) {
                 ok = 0;
               }
-              n5_lift_drain(env, lift_base);
+              hoist_drain(env, lift_base);
             }
-            n5_lc_args_plan_free(env, &aplan);
+            lifecycle_args_plan_free(env, &aplan);
             if (!ok) {
               result = 0; /* $tmp ref 已归栈，goto done 统一截断释放 */
               goto done;
             }
             continue;
           }
-          n5_lc_args_plan_free(env, &aplan);
+          lifecycle_args_plan_free(env, &aplan);
         }
       }
       /* 值槽武装克隆（非 defer 非模块级）：skip_top 直通顶层单一
@@ -1570,32 +1577,32 @@ static int n5_process_stmt_children(n5_env_t *env,
         int saved_skip = env->lift_skip_top;
         env->lift_active = 1;
         env->lift_skip_top = 1;
-        node_t *clone = n5_clone(env, child);
+        node_t *clone = raii_clone(env, child);
         env->lift_active = saved_active;
         env->lift_skip_top = saved_skip;
         if (!clone) {
-          result = 0; /* ref 已归栈，驱动器收尾 n5_lift_drain 兜底 */
+          result = 0; /* ref 已归栈，驱动器收尾 hoist_drain 兜底 */
           goto done;
         }
         if (vec_get_size(env->lift_temps) > lift_base) {
-          if (!n5_lift_emit_vars(env, out, lift_base)) {
+          if (!hoist_emit_vars(env, out, lift_base)) {
             result = 0;
             goto done;
           }
           node_add_child(out, clone);
-          if (!n5_lift_emit_disposes(env, out, lift_base)) {
+          if (!hoist_emit_disposes(env, out, lift_base)) {
             result = 0;
             goto done;
           }
-          n5_lift_drain(env, lift_base);
+          hoist_drain(env, lift_base);
         } else {
           node_add_child(out, clone);
         }
         continue;
       }
-      node_t *clone = n5_clone(env, child);
+      node_t *clone = raii_clone(env, child);
       if (!clone) {
-        result = 0; /* ref 已归栈，驱动器收尾 n5_stack_truncate 统一释放 */
+        result = 0; /* ref 已归栈，驱动器收尾 hoist_stack_truncate 统一释放 */
         goto done;
       }
       node_add_child(out, clone);
@@ -1606,15 +1613,15 @@ static int n5_process_stmt_children(n5_env_t *env,
        __init_copy__ 调用、克隆实参替换为 $tmp 名字叶；$tmp 析构经
        unwind 登记活到块尾。规划零命中（含分配失败）保守直通下落。 */
     if (!hoist && !top_level && kind == CLUX_NODE_STMT_EXPR) {
-      n5_lc_args_plan_t plan;
-      n5_lc_args_plan(env, child, &plan);
+      lifecycle_args_plan_t plan;
+      lifecycle_args_plan(env, child, &plan);
       if (plan.count > 0) {
         size_t lift_base = vec_get_size(env->lift_temps);
         int saved_active = env->lift_active;
         int saved_skip = env->lift_skip_top;
         env->lift_active = 1;
         env->lift_skip_top = 0;
-        node_t *clone = n5_clone(env, child);
+        node_t *clone = raii_clone(env, child);
         env->lift_active = saved_active;
         env->lift_skip_top = saved_skip;
         int ok = clone != NULL;
@@ -1625,50 +1632,50 @@ static int n5_process_stmt_children(n5_env_t *env,
         node_t *call_clone = NULL;
         int from_lift = 0;
         if (ok) {
-          call_clone =
-              n5_lc_args_locate_stmt_expr(env, clone, lift_base, &from_lift);
+          call_clone = lifecycle_args_locate_stmt_expr(
+              env, clone, lift_base, &from_lift);
           if (!call_clone) {
             ok = 0;
           }
         }
         if (ok &&
-            !n5_lc_args_emit_pre(
+            !lifecycle_args_emit_pre(
                 env, out, clone, call_clone, from_lift, &plan, lift_base)) {
           ok = 0;
         }
         if (ok && vec_get_size(env->lift_temps) > lift_base &&
-            !n5_lift_emit_vars(env, out, lift_base)) {
+            !hoist_emit_vars(env, out, lift_base)) {
           ok = 0;
         }
         /* 构造源后段发射（#402/#403）：Case II 提升消费的 init 调用与
            原位构造退化引用 lift vars 声明的叶，须在调用语句之前；嵌套
            命中按路径在本语句 lift 段内重定位。 */
         if (ok &&
-            !n5_lc_args_emit_post(env, out, &plan, call_clone, lift_base)) {
+            !lifecycle_args_emit_post(env, out, &plan, call_clone, lift_base)) {
           ok = 0;
         }
         if (ok) {
           node_add_child(out, clone);
         }
         if (ok && vec_get_size(env->lift_temps) > lift_base) {
-          if (!n5_lift_emit_disposes(env, out, lift_base)) {
+          if (!hoist_emit_disposes(env, out, lift_base)) {
             ok = 0;
           }
-          n5_lift_drain(env, lift_base);
+          hoist_drain(env, lift_base);
         }
-        n5_lc_args_plan_free(env, &plan);
+        lifecycle_args_plan_free(env, &plan);
         if (!ok) {
           result = 0; /* $tmp ref 已归栈，goto done 统一截断释放 */
           goto done;
         }
         continue;
       }
-      n5_lc_args_plan_free(env, &plan);
+      lifecycle_args_plan_free(env, &plan);
     }
     /* 赋值槽改写（#438 裁决②）：实参退化未接手的 STMT_EXPR 顶层
        纯 '='（命中即改写，不命中保守直通下落）。 */
     if (!hoist && !top_level && kind == CLUX_NODE_STMT_EXPR) {
-      int rewritten = n5_assign_rewrite(env, out, child);
+      int rewritten = lifecycle_assign_rewrite(env, out, child);
       if (rewritten < 0) {
         result = 0;
         goto done;
@@ -1677,10 +1684,10 @@ static int n5_process_stmt_children(n5_env_t *env,
         continue;
       }
     }
-    if (n5_is_exit_point(child)) {
+    if (hoist_is_exit_point(child)) {
       /* pending 先行归栈：退出点 unwind 展开须涵盖 $tmp$init$（旧单趟
        在消费语句处理点登记后随 unwind 析构）。 */
-      if (vec_get_size(pending) > 0 && !n5_pending_flush(env, pending)) {
+      if (vec_get_size(pending) > 0 && !hoist_pending_flush(env, pending)) {
         result = 0;
         goto done;
       }
@@ -1693,12 +1700,12 @@ static int n5_process_stmt_children(n5_env_t *env,
          套钩子），仅退化实参深处命中源。HOIST 趟退化产物已就位：$tmp 引
          用经捕获扫描触发物化（own 所有权随 return 流出的 $tmp 名字叶由
          ret_exempt 豁免 unwind 登记）。 */
-      n5_lc_args_plan_t aplan;
+      lifecycle_args_plan_t aplan;
       int has_aplan = 0;
       if (!hoist && is_return) {
         node_t *ret_call = stmt_return_node_get_value(child);
         if (ret_call && node_get_kind(ret_call) == CLUX_NODE_EXPR_CALL) {
-          n5_lc_args_plan_call(env, ret_call, &aplan);
+          lifecycle_args_plan_call(env, ret_call, &aplan);
           has_aplan = aplan.count > 0;
         }
       }
@@ -1712,14 +1719,14 @@ static int n5_process_stmt_children(n5_env_t *env,
         int saved_skip = env->lift_skip_top;
         env->lift_active = 1;
         env->lift_skip_top = is_return ? 1 : 0;
-        exit_clone = n5_clone(env, child);
+        exit_clone = raii_clone(env, child);
         env->lift_active = saved_active;
         env->lift_skip_top = saved_skip;
       } else {
-        exit_clone = n5_clone(env, child); /* LIFECYCLE 裸克隆 */
+        exit_clone = raii_clone(env, child); /* LIFECYCLE 裸克隆 */
       }
       if (!exit_clone) {
-        n5_lc_args_plan_free(env, &aplan);
+        lifecycle_args_plan_free(env, &aplan);
         result = 0;
         goto done;
       }
@@ -1730,37 +1737,37 @@ static int n5_process_stmt_children(n5_env_t *env,
         ret_call_clone = stmt_return_node_get_value(exit_clone);
         if (!ret_call_clone ||
             node_get_kind(ret_call_clone) != CLUX_NODE_EXPR_CALL) {
-          n5_lc_args_plan_free(env, &aplan);
+          lifecycle_args_plan_free(env, &aplan);
           result = 0; /* skip_top=1 保证根原位——防御失败 */
           goto done;
         }
-        if (!n5_lc_args_emit_pre(
+        if (!lifecycle_args_emit_pre(
                 env, out, exit_clone, ret_call_clone, 0, &aplan, lift_base)) {
-          n5_lc_args_plan_free(env, &aplan);
+          lifecycle_args_plan_free(env, &aplan);
           result = 0; /* $tmp ref 已归栈，goto done 统一截断释放 */
           goto done;
         }
       }
       int lifted = vec_get_size(env->lift_temps) > lift_base;
-      if (lifted && !n5_lift_emit_vars(env, out, lift_base)) {
-        n5_lc_args_plan_free(env, &aplan);
+      if (lifted && !hoist_emit_vars(env, out, lift_base)) {
+        lifecycle_args_plan_free(env, &aplan);
         result = 0;
         goto done;
       }
       /* #404 post 段：Case II 提升消费的 init 调用与原位构造退化
          （先于 $ret 物化对调用值的求值）。 */
-      if (has_aplan &&
-          !n5_lc_args_emit_post(env, out, &aplan, ret_call_clone, lift_base)) {
-        n5_lc_args_plan_free(env, &aplan);
+      if (has_aplan && !lifecycle_args_emit_post(
+                           env, out, &aplan, ret_call_clone, lift_base)) {
+        lifecycle_args_plan_free(env, &aplan);
         result = 0;
         goto done;
       }
       /* return 槽退化（§3.15.5：返回值 = 调用方隐藏目标位）：退化
          优先于 $ret 物化——钩子调用在 unwind 前完成拷贝（即物化），
          $tmp 所有权随 return 流出不登记 unwind。 */
-      n5_lc_ret_plan_t rplan;
+      lifecycle_ret_plan_t rplan;
       if (!hoist && is_return) {
-        n5_lc_ret_plan(env, child, &rplan);
+        lifecycle_ret_plan(env, child, &rplan);
       } else {
         rplan.type = NULL;
         rplan.hook = NULL;
@@ -1768,7 +1775,7 @@ static int n5_process_stmt_children(n5_env_t *env,
         rplan.param_type = NULL;
       }
       if (rplan.hook) {
-        if (!n5_lc_ret_emit(env, out, exit_clone, &rplan)) {
+        if (!lifecycle_ret_emit(env, out, exit_clone, &rplan)) {
           result = 0;
           goto done;
         }
@@ -1783,32 +1790,31 @@ static int n5_process_stmt_children(n5_env_t *env,
          驱动器 ret_exempt 通道在 HOIST 趟豁免）。 */
       int materialized = 0;
       if (hoist && is_return &&
-          (lifted || n5_unwind_return_captures(env, child))) {
-        materialized = n5_lift_materialize_return(env, out, child, exit_clone);
+          (lifted || hoist_unwind_return_captures(env, child))) {
+        materialized = hoist_materialize_return(env, out, child, exit_clone);
       }
-      if (lifted && materialized &&
-          !n5_lift_emit_disposes(env, out, lift_base)) {
-        n5_lc_args_plan_free(env, &aplan);
+      if (lifted && materialized && !hoist_emit_disposes(env, out, lift_base)) {
+        lifecycle_args_plan_free(env, &aplan);
         result = 0;
         goto done;
       }
-      if (hoist && !n5_emit_unwind(env, out, bottom)) {
-        n5_lc_args_plan_free(env, &aplan);
+      if (hoist && !hoist_emit_unwind(env, out, bottom)) {
+        lifecycle_args_plan_free(env, &aplan);
         result = 0;
         goto done;
       }
       node_add_child(out, exit_clone);
       if (lifted) {
-        n5_lift_drain(env, lift_base);
+        hoist_drain(env, lift_base);
       }
-      n5_lc_args_plan_free(env, &aplan);
+      lifecycle_args_plan_free(env, &aplan);
       continue;
     }
     /* 循环降维（零 flag 方案）：cond/update（for 另含 init）含临时根
        的循环统一降为 for(;;) + 段内 gate 块，降维体自持武装（gate 内
        临时每轮声明每轮析构）。 */
-    if (hoist && !top_level && n5_lift_loop_applies(env, child)) {
-      if (!n5_lift_lower_loop(env, child, out)) {
+    if (hoist && !top_level && hoist_loop_applies(env, child)) {
+      if (!hoist_lower_loop(env, child, out)) {
         result = 0;
         goto done;
       }
@@ -1818,8 +1824,8 @@ static int n5_process_stmt_children(n5_env_t *env,
        保守直通（裸克隆不捕获）——实参析构由退化编排兜底（裸构造实
        参经 callee 形参、$tmp$init$ 经 pending 归栈），捕获发射会在
        物化对之间插语句打断 verify scan_lifecycle 邻接。 */
-    if (hoist && !top_level && n5_lift_is_tmp_init_consumer(child)) {
-      node_t *clone = n5_clone(env, child);
+    if (hoist && !top_level && hoist_is_tmp_init_consumer(child)) {
+      node_t *clone = raii_clone(env, child);
       if (!clone) {
         result = 0;
         goto done;
@@ -1829,15 +1835,15 @@ static int n5_process_stmt_children(n5_env_t *env,
     }
     /* 语句槽驱动：armed 克隆——捕获的临时 var 提升到语句前、
        $dispose 逆序追加语句后。foreach 槽 skip_top 置位（iterable
-       由 N1 脱糖直连 $iter）；var/return 槽已由上方专属分支接管。 */
-    if (hoist && !top_level && n5_lift_slot_applies(child)) {
+       由 desugar 脱糖直连 $iter）；var/return 槽已由上方专属分支接管。 */
+    if (hoist && !top_level && hoist_slot_applies(child)) {
       size_t lift_base = vec_get_size(env->lift_temps);
       int saved_active = env->lift_active;
       int saved_skip = env->lift_skip_top;
       env->lift_active = 1;
       env->lift_skip_top =
           node_get_kind(child) == CLUX_NODE_STMT_FOREACH ? 1 : 0;
-      node_t *slot_clone = n5_clone(env, child);
+      node_t *slot_clone = raii_clone(env, child);
       env->lift_active = saved_active;
       env->lift_skip_top = saved_skip;
       if (!slot_clone) {
@@ -1845,22 +1851,22 @@ static int n5_process_stmt_children(n5_env_t *env,
         goto done;
       }
       if (vec_get_size(env->lift_temps) > lift_base) {
-        if (!n5_lift_emit_vars(env, out, lift_base)) {
+        if (!hoist_emit_vars(env, out, lift_base)) {
           result = 0;
           goto done;
         }
         node_add_child(out, slot_clone);
-        if (!n5_lift_emit_disposes(env, out, lift_base)) {
+        if (!hoist_emit_disposes(env, out, lift_base)) {
           result = 0;
           goto done;
         }
-        n5_lift_drain(env, lift_base);
+        hoist_drain(env, lift_base);
       } else {
         node_add_child(out, slot_clone);
       }
       continue;
     }
-    node_t *clone = n5_clone(env, child);
+    node_t *clone = raii_clone(env, child);
     if (!clone) {
       result = 0;
       goto done;
@@ -1868,15 +1874,15 @@ static int n5_process_stmt_children(n5_env_t *env,
     node_add_child(out, clone);
   }
   if (hoist && !top_level && !ends_in_exit &&
-      ((vec_get_size(pending) > 0 && !n5_pending_flush(env, pending)) ||
-       !n5_emit_unwind(env, out, base))) {
+      ((vec_get_size(pending) > 0 && !hoist_pending_flush(env, pending)) ||
+       !hoist_emit_unwind(env, out, base))) {
     result = 0;
   }
 done:
-  n5_pending_free(env, pending);
+  hoist_pending_free(env, pending);
   delete_vec(&pending);
-  n5_stack_truncate(env, base);
-  n5_binds_truncate(env, binds_base);
+  hoist_stack_truncate(env, base);
+  raii_binds_truncate(env, binds_base);
   env->lift_active = saved_lift_active;
   return result;
 }
@@ -1886,23 +1892,23 @@ done:
 /* hoist 趟（T2.3-c）：输入为 lifecycle 趟产物（#dispose 已脱糖为
    $dispose$ 调用、lc/assign 退化已发射）。驱动器先做 R2 ret_exempt
    全树预扫（return 值恰为 $ 名字叶——lifecycle 退化产物，own 所有权
-   随 return 流出，var 通道跳过其 unwind ref 登记），再 n5_clone 全树
+   随 return 流出，var 通道跳过其 unwind ref 登记），再 raii_clone 全树
    武装克隆（块通道 phase=HOIST 侧：defer 摘除/ref 登记/binds/lift
    武装/循环降维/exit 展开/块尾 unwind + 逐语句位三表重发现）。收尾
    三表合成（disposes 登记序 + copies/assigns 两趟）追加 PROGRAM 末尾
    （anon 空壳合成归表位 12，本趟不再合成）。 */
-node_t *pass_raii_hoist(pipe_ctx_t *ctx, node_t *tree_in) {
+node_t *pass_hoist(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine || !ctx->sema || !tree_in) {
     return NULL;
   }
-  n5_env_t env;
+  raii_env_t env;
   memset(&env, 0, sizeof(env));
   env.ctx = ctx;
   env.facade = pass_arena_facade(ctx->arena);
   env.channel = clux_context_get_allocator(ctx->engine);
   env.sema = ctx->sema;
   env.fp = &ctx->sema->fixpoint;
-  env.phase = N5_PHASE_HOIST;
+  env.phase = RAII_PHASE_HOIST;
   env.lift_counter = 0;
   if (!env.facade || !env.channel) {
     clux_context_diag(
@@ -1928,21 +1934,22 @@ node_t *pass_raii_hoist(pipe_ctx_t *ctx, node_t *tree_in) {
     return NULL;
   }
   node_t *out = NULL;
-  if (n5_scan_hooks(&env, tree_in) != 0 || n5_scan_known(&env, tree_in) != 0 ||
-      n5_scan_funcs(&env, tree_in) != 0 || n5_scan_anons(&env, tree_in) != 0 ||
-      n5_ret_exempt_scan(&env, tree_in) != 0) {
+  if (raii_scan_hooks(&env, tree_in) != 0 ||
+      raii_scan_known(&env, tree_in) != 0 ||
+      raii_scan_funcs(&env, tree_in) != 0 || anon_scan(&env, tree_in) != 0 ||
+      hoist_ret_exempt_scan(&env, tree_in) != 0) {
     clux_context_diag(
         ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
     out = NULL;
   } else {
-    out = n5_clone(&env, tree_in);
+    out = raii_clone(&env, tree_in);
   }
   if (out) {
     /* 三表合成收尾：dispose 函数（登记序）追加输出 PROGRAM 末尾。 */
     for (size_t idx = 0; idx < vec_get_size(env.disposes); idx++) {
-      n5_dispose_entry_t *entry =
-          (n5_dispose_entry_t *)vec_get(env.disposes, idx);
-      node_t *synth = n5_synth_dispose(&env, entry);
+      raii_dispose_entry_t *entry =
+          (raii_dispose_entry_t *)vec_get(env.disposes, idx);
+      node_t *synth = raii_synth_dispose(&env, entry);
       if (!synth) {
         out = NULL;
         break;
@@ -1954,10 +1961,11 @@ node_t *pass_raii_hoist(pipe_ctx_t *ctx, node_t *tree_in) {
     /* copy/assign 合成循环（登记序，dispose 之后）。 */
     for (size_t pass = 0; pass < 2; pass++) {
       vec_t *table = pass == 0 ? env.copies : env.assigns;
-      n5_life_mode_t mode = pass == 0 ? N5_LIFE_COPY : N5_LIFE_ASSIGN;
+      raii_life_mode_t mode = pass == 0 ? RAII_LIFE_COPY : RAII_LIFE_ASSIGN;
       for (size_t idx = 0; idx < vec_get_size(table); idx++) {
-        n5_dispose_entry_t *entry = (n5_dispose_entry_t *)vec_get(table, idx);
-        node_t *synth = n5_synth_copy_assign(&env, entry, mode);
+        raii_dispose_entry_t *entry =
+            (raii_dispose_entry_t *)vec_get(table, idx);
+        node_t *synth = raii_synth_copy_assign(&env, entry, mode);
         if (!synth) {
           out = NULL;
           break;
@@ -1971,20 +1979,20 @@ node_t *pass_raii_hoist(pipe_ctx_t *ctx, node_t *tree_in) {
   }
   /* scratch 清理（结构体/文本均归 channel；mount_arena 文本不释放——
      树上 loc 引用随 sema 销毁批量释放）。 */
-  n5_stack_truncate(&env, 0);
-  n5_binds_truncate(&env, 0);
-  n5_lift_drain(&env, 0);
+  hoist_stack_truncate(&env, 0);
+  raii_binds_truncate(&env, 0);
+  hoist_drain(&env, 0);
   while (vec_get_size(env.funcs) > 0) {
-    n5_func_t *fn =
-        (n5_func_t *)vec_erase(env.funcs, vec_get_size(env.funcs) - 1);
+    raii_func_t *fn =
+        (raii_func_t *)vec_erase(env.funcs, vec_get_size(env.funcs) - 1);
     if (fn) {
       allocator_free(env.channel, (void **)&fn->id_text);
       allocator_free(env.channel, (void **)&fn);
     }
   }
   while (vec_get_size(env.hooks) > 0) {
-    n5_hook_t *hook =
-        (n5_hook_t *)vec_erase(env.hooks, vec_get_size(env.hooks) - 1);
+    raii_hook_t *hook =
+        (raii_hook_t *)vec_erase(env.hooks, vec_get_size(env.hooks) - 1);
     if (hook) {
       allocator_free(env.channel, (void **)&hook->struct_name);
       allocator_free(env.channel, (void **)&hook->method);
@@ -1993,8 +2001,8 @@ node_t *pass_raii_hoist(pipe_ctx_t *ctx, node_t *tree_in) {
     }
   }
   while (vec_get_size(env.anons) > 0) {
-    n5_anon_t *anon =
-        (n5_anon_t *)vec_erase(env.anons, vec_get_size(env.anons) - 1);
+    anon_entry_t *anon =
+        (anon_entry_t *)vec_erase(env.anons, vec_get_size(env.anons) - 1);
     if (anon) {
       allocator_free(env.channel, (void **)&anon->name);
       allocator_free(env.channel, (void **)&anon);
@@ -2002,21 +2010,21 @@ node_t *pass_raii_hoist(pipe_ctx_t *ctx, node_t *tree_in) {
   }
   while (vec_get_size(env.disposes) > 0) {
     /* callee 是 mount_arena 借用，不释放；条目本体归 channel。 */
-    n5_dispose_entry_t *entry = (n5_dispose_entry_t *)vec_erase(
+    raii_dispose_entry_t *entry = (raii_dispose_entry_t *)vec_erase(
         env.disposes, vec_get_size(env.disposes) - 1);
     if (entry) {
       allocator_free(env.channel, (void **)&entry);
     }
   }
   while (vec_get_size(env.copies) > 0) {
-    n5_dispose_entry_t *entry = (n5_dispose_entry_t *)vec_erase(
+    raii_dispose_entry_t *entry = (raii_dispose_entry_t *)vec_erase(
         env.copies, vec_get_size(env.copies) - 1);
     if (entry) {
       allocator_free(env.channel, (void **)&entry);
     }
   }
   while (vec_get_size(env.assigns) > 0) {
-    n5_dispose_entry_t *entry = (n5_dispose_entry_t *)vec_erase(
+    raii_dispose_entry_t *entry = (raii_dispose_entry_t *)vec_erase(
         env.assigns, vec_get_size(env.assigns) - 1);
     if (entry) {
       allocator_free(env.channel, (void **)&entry);

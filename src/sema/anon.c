@@ -32,7 +32,7 @@
 /* 匿名构造预扫描（先序全树，双判定）：TYPE 槽 NULL（anon 趟命中）→
    nonamed$N（1 起计数，收集序）；TYPE 槽为 nonamed$ 前缀名字叶
    （lifecycle 趟命中，anon 趟已回填）→ 名字取叶文本。失败返回 -1。 */
-int n5_scan_anons(n5_env_t *env, node_t *node) {
+int anon_scan(raii_env_t *env, node_t *node) {
   if (!node) {
     return 0;
   }
@@ -50,11 +50,11 @@ int n5_scan_anons(n5_env_t *env, node_t *node) {
       if (name) {
         memcpy(name, buf, (size_t)written + 1);
       }
-    } else if (n5_leaf_prefix(type_slot, "nonamed$")) {
-      name = n5_leaf_text(env, type_slot);
+    } else if (raii_leaf_prefix(type_slot, "nonamed$")) {
+      name = raii_leaf_text(env, type_slot);
     }
     if (name) {
-      n5_anon_t *anon = allocator_alloc(env->channel, sizeof(n5_anon_t));
+      anon_entry_t *anon = allocator_alloc(env->channel, sizeof(anon_entry_t));
       if (!anon) {
         allocator_free(env->channel, (void **)&name);
         return -1;
@@ -74,7 +74,7 @@ int n5_scan_anons(n5_env_t *env, node_t *node) {
   }
   vec_t *children = node_get_children(node);
   for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-    if (n5_scan_anons(env, (node_t *)vec_get(children, idx)) != 0) {
+    if (anon_scan(env, (node_t *)vec_get(children, idx)) != 0) {
       return -1;
     }
   }
@@ -82,9 +82,9 @@ int n5_scan_anons(n5_env_t *env, node_t *node) {
 }
 
 /* 输入树 anon 表反查（克隆期 TYPE 槽回填 / ANON_FIELDS 整槽消费）。 */
-n5_anon_t *n5_anon_find(n5_env_t *env, node_t *src) {
+anon_entry_t *anon_find(raii_env_t *env, node_t *src) {
   for (size_t idx = 0; idx < vec_get_size(env->anons); idx++) {
-    n5_anon_t *anon = (n5_anon_t *)vec_get(env->anons, idx);
+    anon_entry_t *anon = (anon_entry_t *)vec_get(env->anons, idx);
     if (anon->node == src) {
       return anon;
     }
@@ -96,7 +96,7 @@ n5_anon_t *n5_anon_find(n5_env_t *env, node_t *src) {
    identifier，TYPE 按 VALUE 字面量推断：bool / 带后缀数值以后缀定
    类型 / 无后缀整数默认 i32，非字面量置 NULL 等检查期分期）；位置
    元素与 rest 不进 struct 形态。失败返回 NULL。 */
-node_t *n5_synth_anon(n5_env_t *env, const n5_anon_t *anon) {
+node_t *anon_synth(raii_env_t *env, const anon_entry_t *anon) {
   const location_t *loc = node_get_location(anon->node);
   node_t *members = create_struct_members_node(env->facade);
   if (!members) {
@@ -117,10 +117,10 @@ node_t *n5_synth_anon(n5_env_t *env, const n5_anon_t *anon) {
       return NULL;
     }
     node_set_location(field, node_get_location(elem));
-    if (n5_is_name_form(name_src)) {
-      char *text = n5_leaf_text(env, name_src);
+    if (raii_is_name_form(name_src)) {
+      char *text = raii_leaf_text(env, name_src);
       node_t *name =
-          text ? n5_ident(env, text, node_get_location(name_src)) : NULL;
+          text ? raii_ident(env, text, node_get_location(name_src)) : NULL;
       if (text) {
         allocator_free(env->channel, (void **)&text);
       }
@@ -156,7 +156,7 @@ node_t *n5_synth_anon(n5_env_t *env, const n5_anon_t *anon) {
     }
     if (type_name) {
       node_t *type =
-          n5_ident(env, type_name, value ? node_get_location(value) : loc);
+          raii_ident(env, type_name, value ? node_get_location(value) : loc);
       if (!type) {
         allocator_free(env->channel, (void **)&suffix_src);
         return NULL;
@@ -172,13 +172,13 @@ node_t *n5_synth_anon(n5_env_t *env, const n5_anon_t *anon) {
   if (!decl) {
     return NULL;
   }
-  n5_synth_loc(decl, loc);
-  node_t *keyword = n5_symbol(env, "struct", loc);
+  raii_synth_loc(decl, loc);
+  node_t *keyword = raii_symbol(env, "struct", loc);
   if (!keyword) {
     return NULL;
   }
   struct_decl_node_set_keyword(decl, keyword);
-  node_t *name = n5_ident(env, anon->name, loc);
+  node_t *name = raii_ident(env, anon->name, loc);
   if (!name) {
     return NULL;
   }
@@ -190,7 +190,7 @@ node_t *n5_synth_anon(n5_env_t *env, const n5_anon_t *anon) {
   if (!stmt) {
     return NULL;
   }
-  n5_synth_loc(stmt, loc);
+  raii_synth_loc(stmt, loc);
   stmt_struct_node_set_struct_decl(stmt, decl);
   stmt_struct_node_set_export(stmt, NULL);
   return stmt;
@@ -198,11 +198,11 @@ node_t *n5_synth_anon(n5_env_t *env, const n5_anon_t *anon) {
 
 /* ---- 驱动器（表位 12，PASS_IN_PLACE：out == in.ast） ---- */
 
-node_t *pass_raii_anon(pipe_ctx_t *ctx, node_t *tree_in) {
+node_t *pass_anon(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine || !ctx->sema || !tree_in) {
     return NULL;
   }
-  n5_env_t env;
+  raii_env_t env;
   memset(&env, 0, sizeof(env));
   env.ctx = ctx;
   env.facade = pass_arena_facade(ctx->arena);
@@ -221,7 +221,7 @@ node_t *pass_raii_anon(pipe_ctx_t *ctx, node_t *tree_in) {
     return NULL;
   }
   node_t *out = NULL;
-  if (n5_scan_anons(&env, tree_in) != 0) {
+  if (anon_scan(&env, tree_in) != 0) {
     clux_context_diag(
         ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
     out = NULL;
@@ -229,8 +229,9 @@ node_t *pass_raii_anon(pipe_ctx_t *ctx, node_t *tree_in) {
     out = tree_in;
     /* 原位回填 TYPE 槽（收集序；anon->node 指向输入树构造节点）。 */
     for (size_t idx = 0; idx < vec_get_size(env.anons); idx++) {
-      n5_anon_t *anon = (n5_anon_t *)vec_get(env.anons, idx);
-      node_t *type = n5_ident(&env, anon->name, node_get_location(anon->node));
+      anon_entry_t *anon = (anon_entry_t *)vec_get(env.anons, idx);
+      node_t *type =
+          raii_ident(&env, anon->name, node_get_location(anon->node));
       if (!type) {
         out = NULL;
         break;
@@ -241,8 +242,8 @@ node_t *pass_raii_anon(pipe_ctx_t *ctx, node_t *tree_in) {
   if (out) {
     /* 合成收尾：全部 anon struct（收集序）追加 PROGRAM 末尾。 */
     for (size_t idx = 0; idx < vec_get_size(env.anons); idx++) {
-      n5_anon_t *anon = (n5_anon_t *)vec_get(env.anons, idx);
-      node_t *synth = n5_synth_anon(&env, anon);
+      anon_entry_t *anon = (anon_entry_t *)vec_get(env.anons, idx);
+      node_t *synth = anon_synth(&env, anon);
       if (!synth) {
         out = NULL;
         break;
@@ -252,8 +253,8 @@ node_t *pass_raii_anon(pipe_ctx_t *ctx, node_t *tree_in) {
   }
   /* scratch 清理（条目/name 归 channel；树上节点归包 arena）。 */
   while (vec_get_size(env.anons) > 0) {
-    n5_anon_t *anon =
-        (n5_anon_t *)vec_erase(env.anons, vec_get_size(env.anons) - 1);
+    anon_entry_t *anon =
+        (anon_entry_t *)vec_erase(env.anons, vec_get_size(env.anons) - 1);
     if (anon) {
       allocator_free(env.channel, (void **)&anon->name);
       allocator_free(env.channel, (void **)&anon);
