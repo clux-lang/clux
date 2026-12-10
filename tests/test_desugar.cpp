@@ -31,7 +31,7 @@ TEST(PassN1GoldenTest, DeferDesugarsToNamedFunc) {
               "  }\n"
               "  $defer$1();\n"
               "}\n",
-              8,
+              "desugar",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -54,7 +54,7 @@ TEST(PassN1GoldenTest, DeferLifoAtBlockTail) {
               "  $defer$2();\n"
               "  $defer$1();\n"
               "}\n",
-              8,
+              "desugar",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -74,7 +74,7 @@ TEST(PassN1GoldenTest, DeferUnwindsBeforeReturn) {
               "  $defer$1();\n"
               "  return;\n"
               "}\n",
-              8,
+              "desugar",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -108,7 +108,7 @@ TEST(PassN1GoldenTest, DeferBreakContinuesAtLoopBoundary) {
               "  }\n"
               "  $defer$1();\n"
               "}\n",
-              8,
+              "desugar",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -142,7 +142,7 @@ TEST(PassN1GoldenTest, LoopBodyDeferUnwindsBeforeBreakContinue) {
               "    continue;\n"
               "  }\n"
               "}\n",
-              8,
+              "desugar",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -169,7 +169,7 @@ TEST(PassN1GoldenTest, NestedBlockDeferScopes) {
               "  }\n"
               "  $defer$1();\n"
               "}\n",
-              8,
+              "desugar",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -198,7 +198,7 @@ TEST(PassN1GoldenTest, DeferBodyExitStaysInside) {
               "  $defer$1();\n"
               "  return;\n"
               "}\n",
-              8,
+              "desugar",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -224,7 +224,7 @@ TEST(PassN1GoldenTest, ForeachVarFormDesugars) {
               "    }\n"
               "  }\n"
               "}\n",
-              8,
+              "desugar",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -250,7 +250,7 @@ TEST(PassN1GoldenTest, ForeachBareNameFormDesugars) {
               "    }\n"
               "  }\n"
               "}\n",
-              8,
+              "desugar",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -282,7 +282,7 @@ TEST(PassN1GoldenTest, ForeachBodyDeferUnwindsAtLoopWater) {
               "    }\n"
               "  }\n"
               "}\n",
-              8,
+              "desugar",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }

@@ -21,10 +21,11 @@
 #include <string.h>
 #include <gtest/gtest.h>
 
-/* 跑管线至 last_pass_id 并对产物 unparse；失败（产物 NULL 或解析
-   失败）返回 NULL。parser/text 在 helper 内闭合释放。 */
-static string_t *
-flowcheck_run_unparse(golden_env_t *env, const char *src, int last_pass_id) {
+/* 跑管线至 last_layer（层名截断，T3.2 #478）并对产物 unparse；失败
+   （产物 NULL 或解析失败）返回 NULL。parser/text 在 helper 内闭合释放。 */
+static string_t *flowcheck_run_unparse(golden_env_t *env,
+                                       const char *src,
+                                       const char *last_layer) {
   parser_t *p = create_parser(env->a, "flowcheck.clux", src);
   EXPECT_NE(p, nullptr);
   if (!p) {
@@ -37,7 +38,7 @@ flowcheck_run_unparse(golden_env_t *env, const char *src, int last_pass_id) {
     return nullptr;
   }
   EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  node_t *out = pipeline_run_upto(env->sema, ast, last_pass_id);
+  node_t *out = pipeline_onion_run(env->sema, ast, last_layer);
   string_t *text = out ? node_unparse(out, env->a, nullptr) : nullptr;
   delete_parser(&p); /* ast 被链消耗、out 归 final arena，均不释放 */
   return text;
@@ -45,7 +46,7 @@ flowcheck_run_unparse(golden_env_t *env, const char *src, int last_pass_id) {
 
 /* 干净路径：管线跑通、零诊断、产物文本可产出。 */
 static void flowcheck_expect_clean(golden_env_t *env, const char *src) {
-  string_t *text = flowcheck_run_unparse(env, src, 15);
+  string_t *text = flowcheck_run_unparse(env, src, "flowcheck");
   EXPECT_NE(text, nullptr) << "src=" << src;
   EXPECT_FALSE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
   if (text) {
@@ -65,7 +66,8 @@ static void flowcheck_expect_diag(golden_env_t *env,
   node_t *ast = parser_read_program(env->a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  EXPECT_EQ(pipeline_run_upto(env->sema, ast, 15), nullptr) << "src=" << src;
+  EXPECT_EQ(pipeline_onion_run(env->sema, ast, "flowcheck"), nullptr)
+      << "src=" << src;
   ASSERT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
   EXPECT_EQ(clux_context_diag_count(env->ctx), flowcheck_count)
       << "src=" << src;
@@ -92,12 +94,12 @@ TEST(PhaseCGoldenTest, CheckPassLeavesTreeUnchanged) {
   const char *src = "var x = 1;\nfunc f(): void { return; }\n";
   golden_env_t raii_env;
   golden_env_create(&raii_env);
-  string_t *raii_text = flowcheck_run_unparse(&raii_env, src, 14);
+  string_t *raii_text = flowcheck_run_unparse(&raii_env, src, "hoist");
   ASSERT_NE(raii_text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(raii_env.ctx));
   golden_env_t c_env;
   golden_env_create(&c_env);
-  string_t *c_text = flowcheck_run_unparse(&c_env, src, 15);
+  string_t *c_text = flowcheck_run_unparse(&c_env, src, "flowcheck");
   ASSERT_NE(c_text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(c_env.ctx));
   if (raii_text && c_text) {
@@ -115,7 +117,7 @@ TEST(PhaseCGoldenTest, CheckPassLeavesTreeUnchanged) {
 TEST(PhaseCGoldenTest, ModuleVarExplicitFormSurvivesCheck) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", 14);
+  golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", "hoist");
   golden_env_destroy(&env);
 }
 
@@ -130,7 +132,7 @@ TEST(PhaseCGoldenTest, DeferredSugarCheckedWithoutSpecialCase) {
                                          "  var x = 2;\n"
                                          "  return;\n"
                                          "}\n",
-                                         15);
+                                         "flowcheck");
   ASSERT_NE(text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
   if (text) {
@@ -326,7 +328,7 @@ TEST(PhaseCClassMethodTest, TwoClassesSameNameMethodsAndHooksAreClean) {
                             "class B {\n"
                             "  func m(self: *B): i32 { return 2; }\n"
                             "}\n",
-                            15);
+                            "flowcheck");
   EXPECT_NE(text, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
   if (text) {

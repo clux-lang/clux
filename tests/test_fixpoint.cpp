@@ -161,7 +161,7 @@ TEST(FixpointMountTest, MountsFuncIdsAndRewritesCallee) {
               "func f(): i32 { return 1; }\nfunc g(): i32 { return f(); }\n",
               "func $f$1(): i32 {\n  return 1;\n}\n"
               "func $f$2(): i32 {\n  return $f$1();\n}\n",
-              7,
+              "typecheck",
               false);
   golden_env_destroy(&env);
 }
@@ -180,7 +180,7 @@ TEST(FixpointMountTest, MountsNestedFunc) {
               "  func $f$2(): i32 {\n    return 1;\n  }\n"
               "  return $f$2();\n"
               "}\n",
-              7,
+              "typecheck",
               false);
   golden_env_destroy(&env);
 }
@@ -201,7 +201,7 @@ TEST(FixpointMountTest, ShadowedCalleeNotRewritten) {
               "  var f: i32 = 2i32;\n"
               "  return f();\n"
               "}\n",
-              7,
+              "typecheck",
               false);
   golden_env_destroy(&env);
 }
@@ -216,7 +216,7 @@ TEST(FixpointMountTest, ForwardDeclNotMounted) {
               "func run(): i32 { return cb(); }\n",
               "func cb(): i32;\n"
               "func $f$1(): i32 {\n  return cb();\n}\n",
-              7,
+              "typecheck",
               false);
   golden_env_destroy(&env);
 }
@@ -232,7 +232,7 @@ TEST(FixpointMountTest, VarExplicitFourForms) {
               "var b: bool = true;\n"
               "var c: u8 = 2u8;\n"
               "var d: i64 = 3;\n",
-              7);
+              "typecheck");
   golden_env_destroy(&env);
 }
 
@@ -257,7 +257,7 @@ TEST(FixpointMountTest, ValuePositionFuncRefRewritten) {
               "  var q: i32 = h;\n"
               "  return fp();\n"
               "}\n",
-              7,
+              "typecheck",
               false);
   golden_env_destroy(&env);
 }
@@ -271,8 +271,8 @@ TEST(FixpointMountTest, IdempotentAcrossRuns) {
                     "func g(): i32 { return f(); }\n";
   const char *expect = "func $f$1(): i32 {\n  return 1;\n}\n"
                        "func $f$2(): i32 {\n  return $f$1();\n}\n";
-  golden_pass(&env, src, expect, 7, false);
-  golden_pass(&env, src, expect, 7, false);
+  golden_pass(&env, src, expect, "typecheck", false);
+  golden_pass(&env, src, expect, "typecheck", false);
   golden_env_destroy(&env);
 }
 
@@ -282,8 +282,10 @@ TEST(FixpointMountTest, IdempotentAcrossRuns) {
 TEST(FixpointMountTest, ModuleComptimeAddrOfIsExplicit) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(
-      &env, "comptime var K = 3;\nvar pk = K.&;\n", "var pk: *i32 = K.&;\n", 7);
+  golden_pass(&env,
+              "comptime var K = 3;\nvar pk = K.&;\n",
+              "var pk: *i32 = K.&;\n",
+              "typecheck");
   golden_env_destroy(&env);
 }
 
@@ -301,7 +303,7 @@ TEST(FixpointMountTest, ComptimeAddrOfInFuncBodyRejected) {
   node_t *ast = parser_read_program(env.a, p);
   ASSERT_NE(ast, nullptr);
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
-  node_t *out = pipeline_run_upto(env.sema, ast, 7);
+  node_t *out = pipeline_onion_run(env.sema, ast, "typecheck");
   EXPECT_EQ(out, nullptr);
   EXPECT_GE(clux_context_diag_count(env.ctx), 1u);
   int hit = 0;

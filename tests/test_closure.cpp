@@ -32,7 +32,7 @@ TEST(PassN2GoldenTest, ModuleZeroCaptureDegrades) {
               "func $f$1($env: *$closure$1, a: i32, b: i32): i32 {\n"
               "  return a + b;\n"
               "}\n",
-              9,
+              "closure",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -64,7 +64,7 @@ TEST(PassN2GoldenTest, BlockTypedCaptureDegrades) {
               "func $f$2($env: *$closure$2, a: i32): i32 {\n"
               "  return a + $env.c;\n"
               "}\n",
-              9,
+              "closure",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -90,7 +90,7 @@ TEST(PassN2GoldenTest, DeferFuncDegrades) {
               "func $defer$1($env: *$closure$2): void {\n"
               "  var a: i32 = 1i32;\n"
               "}\n",
-              9,
+              "closure",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -121,7 +121,7 @@ TEST(PassN2GoldenTest, NestedBlockFuncDegrades) {
               "func $f$2($env: *$closure$2): void {\n"
               "  var a: i32 = 1i32;\n"
               "}\n",
-              9,
+              "closure",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -165,7 +165,7 @@ TEST(PassN2GoldenTest, NestedCrossLevelViaEnv) {
               "func $f$3($env: *$closure$3): void {\n"
               "  var t: i32 = $env.c;\n"
               "}\n",
-              9,
+              "closure",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -207,7 +207,7 @@ TEST(PassN2GoldenTest, StructMethodBodyClosureDegrades) {
               "func $f$2($env: *$closure$1): i32 {\n"
               "  return $env.k;\n"
               "}\n",
-              9,
+              "closure",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -245,7 +245,7 @@ TEST(PassN2GoldenTest, SelfRecursiveCallPassesEnv) {
               "  }\n"
               "  return $env.$callee($env);\n"
               "}\n",
-              9,
+              "closure",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -265,7 +265,7 @@ TEST(PassN2IdempotentTest, RerunKeepsStableSynthSeq) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 9, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, "closure", /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }
@@ -284,7 +284,7 @@ TEST(PassN2ErrorTest, RejectsBareCapture) {
                               "}\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_run_upto(env.sema, ast, 9), nullptr);
+  EXPECT_EQ(pipeline_onion_run(env.sema, ast, "closure"), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
   string_t *diag =
       clux_diag_to_string((clux_diag_t *)clux_context_get_diag(env.ctx, 0), a);

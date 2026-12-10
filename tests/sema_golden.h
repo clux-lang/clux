@@ -1,6 +1,8 @@
 /* sema 归一化管线 per-pass golden 测试 helper（US202611280001 B0）。
-   T11 前管线未接线 sema_walk/emit，golden 用例经 pipeline_run_upto
-   截断驱动到 S_last，unparse 双快照精确断言（EXPECT_STREQ 纪律：
+   T11 前管线未接线 sema_walk/emit，golden 用例经管线层名截断入口
+   （T3.2 起为 pipeline_onion_run，sema_internal.h 收编——表位族
+   pipeline_run_upto/pass_count/pass_name 已退役）驱动到 S_last，
+   unparse 双快照精确断言（EXPECT_STREQ 纪律：
    防 unparse fallback 掩盖漏分派 kind）。
 
    B0（identity 阶段）语义锚：S1..S8 占位 pass 直接移交输入树。
@@ -23,6 +25,7 @@
 #include "parser/unparse.h"
 #include "sema/pipeline.h"
 #include "sema/sema.h"
+#include "sema/sema_internal.h"
 #include <stdlib.h>
 #include <string.h>
 #include <gtest/gtest.h>
@@ -56,14 +59,14 @@ static void golden_env_destroy(golden_env_t *env) {
 [[maybe_unused]] static void golden_pass(golden_env_t *env,
                                          const char *src,
                                          const char *expect,
-                                         int last_pass_id,
+                                         const char *last_layer,
                                          bool roundtrip = true) {
   allocator_t *a = env->a;
   parser_t *p = create_parser(a, "golden.clux", src);
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr) << "src=" << src;
   ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u) << "src=" << src;
-  node_t *out = pipeline_run_upto(env->sema, ast, last_pass_id);
+  node_t *out = pipeline_onion_run(env->sema, ast, last_layer);
   if (!out) {
     ASSERT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
     string_t *diag = clux_diag_to_string(

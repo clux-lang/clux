@@ -58,20 +58,10 @@ typedef node_t *(*pass_fn)(pipe_ctx_t *ctx, node_t *tree_in);
    检查期；输出期经 pipeline_output。 */
 node_t *pipeline_run(clux_sema_t *sema, node_t *program);
 
-/* golden seam：跑到 last_pass_id 为止（1..9，表位见上方 T1.4 注）——
-   per-pass golden 测试（tests/test_pass_*.cpp）经此驱动。T1.6 起内部
-   经表位→层名映射走 onion_run_upto 点名截断（层表恒全量安装，截断
-   移到运行期）；表位签名语义保留至批3（命名迁移后评估直暴露）。 */
-node_t *pipeline_run_upto(clux_sema_t *sema, node_t *program, int last_pass_id);
-
 /* 输出期入口：final 树纯克隆输出 program_t（out_allocator）；错误未清
    返回 NULL（同 sema_emit 现状）。占位（实装批随 T11 落地纯克隆并
    在此处销毁管线最终 arena）。 */
 program_t *pipeline_output(clux_sema_t *sema, node_t *final);
-
-/* pass 元信息（诊断文本 / 测试断言用）。 */
-int pipeline_pass_count(void);
-const char *pipeline_pass_name(int pass_id); /* 未知 id 返回 NULL */
 
 /* 各段入口：逐批实装（各段语义锚见 delta-design 2.2-2.10 与
    delta-spec 6.7 契约表），未实装段落 identity 移交（不产树、不消耗

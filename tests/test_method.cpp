@@ -100,7 +100,7 @@ TEST(PassN4GoldenTest, ValueReceiverCallFixedAndMethodsLifted) {
               "}\n"
               "func $f$11(self: *T): void {\n"
               "}\n",
-              11,
+              "method",
               /*roundtrip=*/false);
   /* 固化+定夺证据：跨 struct 同名方法 m 经结构化键 "S.m"/"T.m" 各自
      独立取号；树上 id 叶零改写，消歧证据在不动点条目 key/display。
@@ -161,7 +161,7 @@ TEST(PassN4GoldenTest, PointerReceiverPassesRaw) {
               "}\n"
               "func $f$6(self: *S): void {\n"
               "}\n",
-              11,
+              "method",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -207,7 +207,7 @@ TEST(PassN4GoldenTest, MethodWithExtraArgsKeepsArgOrder) {
               "}\n"
               "func $f$6(self: *S): void {\n"
               "}\n",
-              11,
+              "method",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -239,7 +239,7 @@ TEST(PassN4GoldenTest, BodylessMethodShellLifts) {
               "}\n"
               "func $f$4(self: *S): void {\n"
               "}\n",
-              11,
+              "method",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -288,7 +288,7 @@ TEST(PassN4IdempotentTest, RerunKeepsSameText) {
                        "}\n";
   for (int round = 0; round < 2; round++) {
     SCOPED_TRACE(round);
-    golden_pass(&env, src, expect, 11, /*roundtrip=*/false);
+    golden_pass(&env, src, expect, "method", /*roundtrip=*/false);
   }
   golden_env_destroy(&env);
 }

@@ -156,8 +156,9 @@ pkg_t onion_run(onion_t *onion, pipe_ctx_t *ctx, pkg_t in);
 
 /* 点名截断运行（调试 golden seam，US202612090001 delta-design §2.9/
    §4.2）：快照层表前 count 截到层名 layer_name 所在层（含该层），
-   截断位之后安装的层不执行；批1-3 过渡期供 pipeline_run_upto 按
-   表位→层名映射接入（批3 命名迁移后评估是否直暴露给测试侧）。
+   截断位之后安装的层不执行。T3.2 起 pipeline_run_upto 表位族已退役
+   ——管线装配点（pipeline_onion_run，sema_internal.h）以层名直调本
+   接口；测试侧经其收编（onion 装配私有，不直暴露本接口给测试）。
    layer_name 缺失（未知名/NULL 参数）= 拒绝：返回 PKG_NULL 且
    不消费输入包（所有权仍在调用方，须自行销毁）。 */
 pkg_t onion_run_upto(onion_t *onion,

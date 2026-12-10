@@ -31,7 +31,7 @@ static string_t *eo_run(golden_env_t *env, const char *src) {
   if (!ast) {
     return nullptr;
   }
-  node_t *out = pipeline_run_upto(env->sema, ast, 16);
+  node_t *out = pipeline_onion_run(env->sema, ast, "erase_out");
   if (!out) {
     EXPECT_TRUE(clux_context_diag_has_error(env->ctx)) << "src=" << src;
     string_t *diag = clux_diag_to_string(

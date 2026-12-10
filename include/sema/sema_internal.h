@@ -693,4 +693,23 @@ int lifecycle_assign_rewrite(raii_env_t *env, node_t *out, node_t *stmt);
 node_t *raii_clone(raii_env_t *env, node_t *src);
 int hoist_is_root(raii_env_t *env, node_t *node);
 
+/* pipeline.c（T3.2，US202612090001 delta-design §4.2/§7）：层名截断
+   运行入口——golden seam 收编（onion 装配 + fixpoint 段 + 入口承载
+   arena + final_arena 收尾是管线私有状态机，测试无法直调
+   onion_run_upto，双份装配拒绝）。last_layer = 层名（§2.6 十九层表
+   之一，含该层截断）；NULL = 全量（onion_run）。未知名：诊断
+   "unknown pipeline layer %s" + 拒绝（不消耗输入树）。表位族
+   pipeline_run_upto/pass_count/pass_name 已从产品头 pipeline.h 退役
+   （delta-spec REMOVED #1 归档达成）。本头不对外安装且整体无
+   extern "C" 包装——该声明是唯一被 C++ 测试直调的符号，按符号级
+   条件 extern "C" 处理（产品头惯例是整头包装，此处收窄到单声明）。 */
+#ifdef __cplusplus
+extern "C" {
+#endif
+node_t *
+pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer);
+#ifdef __cplusplus
+}
+#endif
+
 #endif

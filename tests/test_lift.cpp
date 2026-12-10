@@ -42,7 +42,7 @@ TEST(PassN3GoldenTest, LocalStructLiftsToModuleEnd) {
               "struct S {\n"
               "  v: i32;\n"
               "}\n",
-              10,
+              "lift",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -78,7 +78,7 @@ TEST(PassN3GoldenTest, MethodBodyLocalStructLifts) {
               "struct T {\n"
               "  w: i32;\n"
               "}\n",
-              10,
+              "lift",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -124,7 +124,7 @@ TEST(PassN3GoldenTest, DeepBlockSameNameStructsMangleByNth) {
                        "struct S {\n"
                        "  c: bool;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 10, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, "lift", /*roundtrip=*/false);
   /* mangling 证据：var s2 = s1 / t2 = t1 的 TYPE 槽回填兜底把两个块
      内 S 对象登记进不动点表（登记序 = 使用序 = 块序）；两处提升项均
      撞模块级既有名 S，按出现序定夺 S$1 / S$2（5.12.1 规则 2）。 */
@@ -161,7 +161,7 @@ TEST(PassN3GoldenTest, BodylessNestedFuncLifts) {
               "func $f$1($env: *$closure$1): void {\n"
               "}\n"
               "func inner(): void;\n",
-              10,
+              "lift",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
@@ -185,8 +185,8 @@ TEST(PassN3IdempotentTest, RerunKeepsSameText) {
                        "struct S {\n"
                        "  v: i32;\n"
                        "}\n";
-  golden_pass(&env, src, expect, 10, /*roundtrip=*/false);
-  golden_pass(&env, src, expect, 10, /*roundtrip=*/false);
+  golden_pass(&env, src, expect, "lift", /*roundtrip=*/false);
+  golden_pass(&env, src, expect, "lift", /*roundtrip=*/false);
   golden_env_destroy(&env);
 }
 

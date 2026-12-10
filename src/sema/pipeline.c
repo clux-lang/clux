@@ -187,20 +187,6 @@ static const pass_slot_t g_pipeline[] = {
     {16, "erase_out", PASS_REBUILD, pass_erase_out, shell_erase_out},
 };
 
-int pipeline_pass_count(void) {
-  return (int)(sizeof(g_pipeline) / sizeof(g_pipeline[0]));
-}
-
-const char *pipeline_pass_name(int pass_id) {
-  for (size_t idx = 0; idx < sizeof(g_pipeline) / sizeof(g_pipeline[0]);
-       idx++) {
-    if (g_pipeline[idx].id == pass_id) {
-      return g_pipeline[idx].name;
-    }
-  }
-  return NULL;
-}
-
 /* ---- 洋葱装配（T1.3，delta-design §2.9） ----
    pipeline_run/run_upto 内部重接线为洋葱管线：诸 pass 经薄壳层装入
    onion（安装序 = 四段序），执行序与逐 pass 协议逐字保持旧 runner
@@ -412,9 +398,15 @@ pass_layer_boundary_noop(pipe_ctx_t *ctx, const char *layer_name, pkg_t out) {
      非空 arena 检查（块表恒空，详见下方 T2.2 注记）；输入树无论
      成败由 solidify 层消耗（同旧 runner 首轮 语义期 契约）；
    - 失败不触 sema->final_arena（旧值保留，同旧 runner）；
-   - 成功：末 arena 挂 final_arena 槽（重复 run 先释放旧槽防泄漏）。 */
-static node_t *
-pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
+   - 成功：末 arena 挂 final_arena 槽（重复 run 先释放旧槽防泄漏）。
+   T3.2（US202612090001 §4.2/§7）：签名表位→层名——last_layer 为
+   g_pipeline 层名（含该层截断，经 onion_run_upto 点名），NULL = 全量
+   （onion_run）；未知名在装配前对层表校验拒绝（不消耗树，诊断
+   "unknown pipeline layer %s"）。golden seam 由此收编：声明在
+   sema_internal.h（不对外安装），表位族 pipeline_run_upto/
+   pass_count/pass_name 自产品头 pipeline.h 退役。 */
+node_t *
+pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
   if (!sema || !sema->ctx) {
     return NULL;
   }
@@ -439,12 +431,31 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
   clux_context_set_current_module(engine, module);
   sema_clear_type_results(sema);
   allocator_t *channel = clux_context_get_allocator(engine);
+  /* T3.2：层名截断在装配前校验（层域 = g_pipeline 十六编排层，同旧
+     表位 1..16 合法域）——未知名拒绝不消耗树；NULL = 全量。 */
+  if (last_layer) {
+    bool known = false;
+    for (size_t idx = 0; idx < sizeof(g_pipeline) / sizeof(g_pipeline[0]);
+         idx++) {
+      if (strcmp(g_pipeline[idx].name, last_layer) == 0) {
+        known = true;
+        break;
+      }
+    }
+    if (!known) {
+      clux_context_diag(engine,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(program),
+                        "unknown pipeline layer %s",
+                        last_layer);
+      return NULL;
+    }
+  }
   onion_t *onion = onion_create(channel);
   if (!onion) {
     clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
     return NULL;
   }
-  const char *upto = NULL;
   for (size_t idx = 0; idx < sizeof(g_pipeline) / sizeof(g_pipeline[0]);
        idx++) {
     if (g_pipeline[idx].id == 1) {
@@ -469,9 +480,6 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
     onion_install(onion, g_pipeline[idx].name, g_pipeline[idx].shell);
     onion_layer_set_verify(
         onion, g_pipeline[idx].name, pass_layer_boundary_noop);
-    if (g_pipeline[idx].id == last_pass_id) {
-      upto = g_pipeline[idx].name; /* 表位→层名映射（批3 命名迁移随表走） */
-    }
   }
   pipe_ctx_t ctx;
   memset(&ctx, 0, sizeof(ctx));
@@ -499,10 +507,11 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
     onion_destroy(&onion);
     return NULL;
   }
-  /* T1.6：截断从安装期裁表移到运行期点名（onion_run_upto）——层表恒
-     全量安装，golden 截断位即表位；last_pass_id 范围在门面入口校验
-     过，层名必命中。 */
-  pkg_t out = onion_run_upto(onion, &ctx, in, upto);
+  /* T1.6→T3.2：截断从安装期裁表移到运行期点名——层表恒全量安装，
+     last_layer 已对层表校验必命中（onion_run_upto 点名含该层）；
+     NULL = 全量（onion_run）。 */
+  pkg_t out = last_layer ? onion_run_upto(onion, &ctx, in, last_layer)
+                         : onion_run(onion, &ctx, in);
   onion_destroy(&onion);
   if (pkg_is_null(out)) {
     /* T2.1：fixpoint 段跨轮状态（genv/comptime 名表/exec-1）失败单点
@@ -517,23 +526,8 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, int last_pass_id) {
   return out.ast;
 }
 
-node_t *
-pipeline_run_upto(clux_sema_t *sema, node_t *program, int last_pass_id) {
-  if (last_pass_id < 1 || last_pass_id > pipeline_pass_count()) {
-    if (sema && sema->ctx) {
-      clux_context_diag(sema->ctx,
-                        CLUX_DIAG_ERROR,
-                        NULL,
-                        "pipeline pass id %d out of range",
-                        last_pass_id);
-    }
-    return NULL;
-  }
-  return pipeline_onion_run(sema, program, last_pass_id);
-}
-
 node_t *pipeline_run(clux_sema_t *sema, node_t *program) {
-  return pipeline_run_upto(sema, program, pipeline_pass_count());
+  return pipeline_onion_run(sema, program, NULL);
 }
 
 program_t *pipeline_output(clux_sema_t *sema, node_t *final) {

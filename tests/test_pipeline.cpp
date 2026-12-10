@@ -1,5 +1,6 @@
 /* sema 归一化管线 B0 骨架批单测（US202611280001 delta-design 2.2）。
-   覆盖：identity 链恒等移交 / run_upto 截断与越界 / pass_verify 契约
+   覆盖：identity 链恒等移交 / 层名截断与未知名拒绝（T3.2 #478：
+   pipeline_onion_run + onion_run_upto 点名）/ pass_verify 契约
    表框架 / pipeline_output 纯克隆（T11 实装）/ location synthetic
    来源标记传播。T1.5 起 per-pass 编排协议（快速失败/arena 链交替/
    synth 域隔离）内化进洋葱薄壳层 pass_shell——原 run_seq 骨架用例
@@ -50,38 +51,28 @@ TEST(PipelineRunTest, PhaseAProducesFreshEquiformTree) {
   delete_allocator(&a);
 }
 
-/* run_upto 截断：T2.2 起表位 1..6 为语义期六线性层（comptime/
-   decorate/classext/classhook/classflat/solidify），表位 7 typecheck
-   （typecheck 出列），last_pass_id=9 只跑表位 1..9（首层产新树消耗输入，
-   越界 id 全被拒并产生诊断——越界拒绝不消耗树）。 */
-TEST(PipelineRunTest, RunUptoBounds) {
+/* 层名截断（T3.2 #478）：pipeline_onion_run(sema, ast, last_layer)
+   ——last_layer = §2.6 十九层表位层名（含该层截断），NULL = 全量。
+   层名点名到 "closure" 只跑该层及之前；未知名拒绝并产生诊断
+   （不消耗输入树——所有权仍在调用方）。原表位族
+   pipeline_run_upto/pass_count/pass_name 已从产品头退役
+   （delta-spec REMOVED #1）。 */
+TEST(PipelineRunTest, RunUptoLayerName) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
   node_t *ast = parse_clux(a, &p, "var x = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(pipeline_pass_count(), 16);
-  EXPECT_STREQ(pipeline_pass_name(1), "comptime");
-  /* T2.3-c：12..14 = raii anon/lifecycle/hoist 三趟（旧 raii 拆层）。 */
-  EXPECT_STREQ(pipeline_pass_name(12), "anon");
-  EXPECT_STREQ(pipeline_pass_name(13), "lifecycle");
-  EXPECT_STREQ(pipeline_pass_name(14), "hoist");
-  EXPECT_STREQ(pipeline_pass_name(15), "flowcheck");
-  /* E-0（US202612080001）：OUT/#out 标注擦除趟，检查期后、输出前。 */
-  EXPECT_STREQ(pipeline_pass_name(16), "erase_out");
-  EXPECT_EQ(pipeline_pass_name(0), nullptr);
-  EXPECT_EQ(pipeline_pass_name(17), nullptr);
-  node_t *out = pipeline_run_upto(sema, ast, 9);
+  node_t *out = pipeline_onion_run(sema, ast, "closure");
   ASSERT_NE(out, nullptr);
   /* ast 已被链消耗释放，out != ast 指针比较无语义（同上注释）。 */
   EXPECT_FALSE(clux_context_diag_has_error(ctx));
-  /* ast 所有权已转移进管线；越界用例用新树（被拒不消耗）。 */
+  /* ast 所有权已转移进管线；未知名用例用新树（被拒不消耗）。 */
   parser_t *p2;
   node_t *ast2 = parse_clux(a, &p2, "var x = 1;\n");
   ASSERT_NE(ast2, nullptr);
-  EXPECT_EQ(pipeline_run_upto(sema, ast2, 0), nullptr);
-  EXPECT_EQ(pipeline_run_upto(sema, ast2, pipeline_pass_count() + 1), nullptr);
+  EXPECT_EQ(pipeline_onion_run(sema, ast2, "no_such_layer"), nullptr);
   EXPECT_TRUE(clux_context_diag_has_error(ctx));
   delete_node(&ast2);
   delete_parser(&p2);
@@ -143,13 +134,15 @@ TEST(PipelineOutputTest, ClonesPlainTree) {
 TEST(PassVerifyTest, RootFormContract) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
-  /* T2.2 起字面量初值 var 全显式化契约随 typecheck 出列到表位 7 typecheck
-     出口——fixture 取已显式形态，全部 pass 边界均为 OK。 */
+  /* T2.2 起字面量初值 var 全显式化契约随 typecheck 出列到 typecheck
+     出口——fixture 取已显式形态，全部 pass 边界均为 OK。循环上界
+     16 = 洋葱编排层数（§2.6 g_pipeline 表位 1..16；T3.2 起
+     pipeline_pass_count 表位计数已退役，与契约表行数 17 分立）。 */
   node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
   ASSERT_NE(ast, nullptr);
   node_t *child = (node_t *)vec_get(node_get_children(ast), 0);
   ASSERT_NE(child, nullptr);
-  for (int pass_id = 1; pass_id <= pipeline_pass_count(); pass_id++) {
+  for (int pass_id = 1; pass_id <= 16; pass_id++) {
     EXPECT_EQ(pass_verify(pass_id, ast), PASS_VERIFY_OK);
     EXPECT_EQ(pass_verify(pass_id, NULL), PASS_VERIFY_NULL_TREE);
     EXPECT_EQ(pass_verify(pass_id, child), PASS_VERIFY_BAD_ROOT);
@@ -157,7 +150,7 @@ TEST(PassVerifyTest, RootFormContract) {
   EXPECT_EQ(pass_verify(0, ast), PASS_VERIFY_BAD_ID);
   /* 输出期在契约表有表位（产物形态在 pipeline_output 内校验），合法
      id 上限是表行数 17（含语义期六层细分、typecheck、raii 三趟细分
-     与 E-0 擦除趟），非 runner 编排数 16。 */
+     与 E-0 擦除趟），非洋葱编排层数 16。 */
   EXPECT_EQ(pass_verify(17, ast), PASS_VERIFY_OK);
   EXPECT_EQ(pass_verify(18, ast), PASS_VERIFY_BAD_ID);
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_OK), "ok");
@@ -216,8 +209,8 @@ TEST(PipelineGoldenTest, PhaseAKeepShapeGoldenSmoke) {
               "func $f$1($env: *$closure$1): void {\n"
               "  var x: i32 = 1i32;\n"
               "}\n",
-              15,
+              "flowcheck",
               /*roundtrip=*/false);
-  golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", 8);
+  golden_pass(&env, "var x = 1;\n", "var x: i32 = 1i32;\n", "desugar");
   golden_env_destroy(&env);
 }
