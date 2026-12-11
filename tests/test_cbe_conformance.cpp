@@ -79,8 +79,11 @@ bool probe_file(const std::string &rel) {
                   << " === OUTPUT FAIL (pipeline_output NULL)\n";
       } else {
         cbe_result_t result;
-        std::string out_dir =
-            std::string(CLUX_TEST_TMP_DIR) + "/cbe_conf_probe";
+        /* 按语料名分目录落盘：编译验证批（M2-7b）逐语料取产物做
+           cc -std=c11 -Wall -Wextra 门禁。 */
+        std::string out_dir = std::string(CLUX_TEST_TMP_DIR) +
+                              "/cbe_conf_probe/" +
+                              rel.substr(0, rel.rfind('.'));
         bool ok = cbe_emit_program(program, out_dir.c_str(), a, &result);
         std::cout << "=== " << rel
                   << " === " << (ok ? "CBE OK: " : "CBE FAIL (M2-7b face):\n");
@@ -91,7 +94,11 @@ bool probe_file(const std::string &rel) {
           size_t n = result.errors ? vec_get_size(result.errors) : 0;
           for (size_t i = 0; i < n; i++) {
             clux_error_t *e = (clux_error_t *)vec_get(result.errors, i);
-            std::cout << "  err[" << i << "]: " << error_get_message(e) << "\n";
+            string_t *d = error_to_string(e, a);
+            std::cout << "  err[" << i << "]:\n"
+                      << (d ? string_get_data(d) : error_get_message(e))
+                      << "\n";
+            delete_string(&d);
           }
         }
         cbe_result_destroy(&result);

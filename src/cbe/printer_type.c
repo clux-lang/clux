@@ -13,8 +13,14 @@
 #include "parser/node_binary.h"
 #include "parser/node_class_decl.h"
 #include "parser/node_class_member.h"
+#include "parser/node_enum_decl.h"
+#include "parser/node_enum_variant.h"
 #include "parser/node_field.h"
+#include "parser/node_func_param.h"
+#include "parser/node_func_type.h"
 #include "parser/node_stmt_class.h"
+#include "parser/node_stmt_enum.h"
+#include "parser/node_stmt_type.h"
 #include "parser/node_stmt_struct.h"
 #include "parser/node_stmt_union.h"
 #include "parser/node_struct_decl.h"
@@ -113,8 +119,24 @@ static bool pr_elem_mangle(pr_t *pr, node_t *elem, string_t *mangle) {
       string_append_cstr(mangle, "clux_slice_");
       return pr_elem_mangle(pr, right, mangle);
     }
+    if (left && right && symbol && pr_loc_is_brackets(symbol) &&
+        node_get_kind(left) == CLUX_NODE_LITERAL_NUMERIC) {
+      /* [N]T 定长数组（M2-7b）：嵌套入名 clux_arr_<N>_<...>。 */
+      string_append_cstr(mangle, "clux_arr_");
+      if (!pr_append_loc_text(mangle, left)) {
+        return false;
+      }
+      string_push(mangle, '_');
+      return pr_elem_mangle(pr, right, mangle);
+    }
     if (!left && right && symbol && pr_loc_is(symbol, "?")) {
       string_append_cstr(mangle, "clux_opt_");
+      return pr_elem_mangle(pr, right, mangle);
+    }
+    if (!left && right && symbol && pr_loc_is(symbol, "*")) {
+      /* 前缀 *T 指针（closure.c 合成 $callee 签名的 env 首参）：
+         ptr_ 前缀入名（mangle 须为合法 C 标识符）。 */
+      string_append_cstr(mangle, "ptr_");
       return pr_elem_mangle(pr, right, mangle);
     }
     return cbe_fail_unsupported(pr->ctx, elem, "slice 元素复合类型");
@@ -125,6 +147,11 @@ static bool pr_elem_mangle(pr_t *pr, node_t *elem, string_t *mangle) {
         return pr_append_loc_text(mangle, elem);
       }
     }
+    /* void（函数类型返回槽字面标识符形态）：clux 名与 C 名同形，
+       直接入名（M2-7b 批 11——clux_fn_ mangle 通道 ret void 命中）。 */
+    if (pr_loc_is(elem, "void")) {
+      return string_append_cstr(mangle, "void") != (size_t)-1;
+    }
     /* 非内置标量：用户类型元素经消解表换模块前缀名（M2-2）。 */
     cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, elem);
     if (!entry) {
@@ -133,6 +160,42 @@ static bool pr_elem_mangle(pr_t *pr, node_t *elem, string_t *mangle) {
     return string_append_cstr(mangle, string_get_data(entry->c_symbol)) !=
            (size_t)-1;
   }
+  if (node_get_kind(elem) == CLUX_NODE_EXPR_FUNC_TYPE) {
+    /* 函数类型（M2-7b）：嵌套入名 clux_fn_<ret>[_<p1>...]，
+       ret NULL=void。 */
+    string_append_cstr(mangle, "clux_fn_");
+    node_t *ret = func_type_node_get_return(elem);
+    if (ret) {
+      if (!pr_elem_mangle(pr, ret, mangle)) {
+        return false;
+      }
+    } else {
+      string_append_cstr(mangle, "void");
+    }
+    node_t *params = func_type_node_get_params(elem);
+    if (params) {
+      vec_t *children = node_get_children(params);
+      size_t count = vec_get_size(children);
+      for (size_t i = 0; i < count; i++) {
+        /* 双形态：裸类型表达式 / closure.c 合成的 FUNC_PARAM 包装
+           （transform_type.c 同款解包）。 */
+        node_t *child = (node_t *)vec_get(children, i);
+        if (node_get_kind(child) == CLUX_NODE_FUNC_PARAM) {
+          child = func_param_node_get_type(child);
+        }
+        if (!child) {
+          return cbe_fail_unsupported(pr->ctx,
+                                      (node_t *)vec_get(children, i),
+                                      "function type parameter without type");
+        }
+        string_push(mangle, '_');
+        if (!pr_elem_mangle(pr, child, mangle)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
   return cbe_fail_unsupported(pr->ctx, elem, "slice 元素类型");
 }
 
@@ -140,8 +203,9 @@ static bool pr_elem_mangle(pr_t *pr, node_t *elem, string_t *mangle) {
 
 /* []T 渲染 clux_slice_<elem> typedef 名：首次遇到注册 typedef 文本到
    pr->typedefs（.h 组装期前插；嵌套元素先注册保证依赖序），重复遇到
-   去重直出。 */
-static bool pr_slice_type(pr_t *pr, node_t *elem) {
+   去重直出。M2-7b 批 15 去 static 升格：printer_expr.c 切片复合字面量
+   渲染复用（元素类型 leaf → typedef 名）。 */
+bool pr_slice_type(pr_t *pr, node_t *elem) {
   string_t *mangle = create_string(pr->ctx->a);
   if (!mangle) {
     return false;
@@ -190,6 +254,150 @@ static bool pr_slice_type(pr_t *pr, node_t *elem) {
       }
       delete_string(&elem_c);
     }
+  }
+  if (ok) {
+    /* 名归 typedef_names 表持有（cbe_printer 收尾统一释放）。 */
+    vec_push(pr->typedef_names, mangle);
+    ok = string_append_cstr(pr->out, string_get_data(mangle)) != (size_t)-1;
+  } else {
+    delete_string(&mangle);
+  }
+  return ok;
+}
+
+/* ---- [N]T 定长数组 typedef（M2-7b：typedef <elem> name[N];） ---- */
+
+/* [N]T 渲染 clux_arr_<N>_<elem> typedef 名：首次遇到注册 typedef 文本
+   到 pr->typedefs（同 slice 通道——首遇注册/去重/typedef_names 持有），
+   重复遇到去重直出。N 为数字字面量（transform 已收口），原文入名与
+   长度槽。 */
+static bool pr_array_type(pr_t *pr, node_t *len, node_t *elem) {
+  string_t *mangle = create_string(pr->ctx->a);
+  string_t *len_text = create_string(pr->ctx->a);
+  if (!mangle || !len_text) {
+    delete_string(&mangle);
+    delete_string(&len_text);
+    return false;
+  }
+  bool ok = pr_append_loc_text(len_text, len);
+  if (ok) {
+    string_append_cstr(mangle, "clux_arr_");
+    string_append(mangle, string_get_data(len_text), string_get_size(len_text));
+    string_push(mangle, '_');
+    ok = pr_elem_mangle(pr, elem, mangle);
+  }
+  if (ok && pr_typedef_known(pr, string_get_data(mangle))) {
+    ok = string_append_cstr(pr->out, string_get_data(mangle)) != (size_t)-1;
+    delete_string(&mangle);
+    delete_string(&len_text);
+    return ok;
+  }
+  if (ok) {
+    string_t *elem_c = create_string(pr->ctx->a);
+    ok = elem_c != NULL;
+    if (ok) {
+      pr_t sub = {
+          pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
+      ok = pr_type(&sub, elem);
+      if (ok) {
+        string_t *td = pr->typedefs;
+        string_append_cstr(td, "typedef ");
+        string_append(td, string_get_data(elem_c), string_get_size(elem_c));
+        string_append_cstr(td, " ");
+        string_append_cstr(td, string_get_data(mangle));
+        string_append_cstr(td, "[");
+        string_append(td, string_get_data(len_text), string_get_size(len_text));
+        string_append_cstr(td, "];\n\n");
+      }
+      delete_string(&elem_c);
+    }
+  }
+  if (ok) {
+    vec_push(pr->typedef_names, mangle);
+    ok = string_append_cstr(pr->out, string_get_data(mangle)) != (size_t)-1;
+  } else {
+    delete_string(&mangle);
+  }
+  delete_string(&len_text);
+  return ok;
+}
+
+/* ---- 函数类型 typedef（M2-7b：typedef <ret> (*name)(<params>);） ---- */
+
+/* func(i32) -> i32 渲 clux_fn_<ret>_<p1>_<...> typedef 名（同 slice
+   通道——首遇注册/去重/typedef_names 持有）；ret NULL=void，零参渲
+   (void)（C 空参列表=未定形参，须显式 void）。 */
+static bool pr_func_type(pr_t *pr, node_t *type) {
+  string_t *mangle = create_string(pr->ctx->a);
+  if (!mangle) {
+    return false;
+  }
+  bool ok = pr_elem_mangle(pr, type, mangle);
+  if (ok && pr_typedef_known(pr, string_get_data(mangle))) {
+    ok = string_append_cstr(pr->out, string_get_data(mangle)) != (size_t)-1;
+    delete_string(&mangle);
+    return ok;
+  }
+  if (ok) {
+    string_t *ret_c = create_string(pr->ctx->a);
+    ok = ret_c != NULL;
+    if (ok) {
+      node_t *ret = func_type_node_get_return(type);
+      if (ret) {
+        pr_t sub = {
+            pr->ctx, ret_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
+        ok = pr_type(&sub, ret);
+      } else {
+        ok = string_append_cstr(ret_c, "void") != (size_t)-1;
+      }
+    }
+    if (ok) {
+      string_t *params_c = create_string(pr->ctx->a);
+      ok = params_c != NULL;
+      if (ok) {
+        node_t *params = func_type_node_get_params(type);
+        vec_t *children = params ? node_get_children(params) : NULL;
+        size_t count = children ? vec_get_size(children) : 0;
+        if (count == 0) {
+          string_append_cstr(params_c, "void");
+        }
+        for (size_t i = 0; ok && i < count; i++) {
+          /* 双形态：裸类型表达式 / closure.c 合成的 FUNC_PARAM 包装
+             （transform_type.c 同款解包）。 */
+          node_t *child = (node_t *)vec_get(children, i);
+          if (node_get_kind(child) == CLUX_NODE_FUNC_PARAM) {
+            child = func_param_node_get_type(child);
+          }
+          if (!child) {
+            ok = false;
+            break;
+          }
+          if (i > 0) {
+            string_append_cstr(params_c, ", ");
+          }
+          pr_t sub = {pr->ctx,
+                      params_c,
+                      0,
+                      pr->typedefs,
+                      pr->typedef_names,
+                      pr->in_header};
+          ok = pr_type(&sub, child);
+        }
+        if (ok) {
+          string_t *td = pr->typedefs;
+          string_append_cstr(td, "typedef ");
+          string_append(td, string_get_data(ret_c), string_get_size(ret_c));
+          string_append_cstr(td, " (*");
+          string_append_cstr(td, string_get_data(mangle));
+          string_append_cstr(td, ")(");
+          string_append(
+              td, string_get_data(params_c), string_get_size(params_c));
+          string_append_cstr(td, ");\n\n");
+        }
+        delete_string(&params_c);
+      }
+    }
+    delete_string(&ret_c);
   }
   if (ok) {
     /* 名归 typedef_names 表持有（cbe_printer 收尾统一释放）。 */
@@ -279,6 +487,8 @@ static bool pr_pointer_type(pr_t *pr, node_t *right) {
 
 bool pr_type(pr_t *pr, node_t *type) {
   switch (node_get_kind(type)) {
+  case CLUX_NODE_EXPR_FUNC_TYPE:
+    return pr_func_type(pr, type);
   case CLUX_NODE_LITERAL_IDENTIFIER: {
     for (size_t i = 0; i < sizeof(PR_MAP) / sizeof(PR_MAP[0]); i++) {
       if (pr_loc_is(type, PR_MAP[i].clux)) {
@@ -315,6 +525,9 @@ bool pr_type(pr_t *pr, node_t *type) {
     }
     if (!left && right && symbol && pr_loc_is_brackets(symbol)) {
       return pr_slice_type(pr, right);
+    }
+    if (left && right && symbol && pr_loc_is_brackets(symbol)) {
+      return pr_array_type(pr, left, right);
     }
     return cbe_fail_unsupported(pr->ctx, type, "复合类型");
   }
@@ -416,9 +629,12 @@ static bool pr_struct_def(pr_t *pr, node_t *stmt, bool is_class) {
          pr_out_str(pr, ";\n\n");
 }
 
-/* tag union 定义：typedef struct <前缀名> { uint32_t tag; union {
-   变体按 tag 命名 } as; } <前缀名>；tag_t 用 uint32_t 直写（cluxrt
-   M2-5 定稿后切换）。零变体渲染期拒绝（C union 至少一员）。 */
+/* union 定义双形态：tag union（keyword `union`）渲 typedef struct
+   <前缀名> { uint32_t tag; union { 变体按 tag 命名 } as; } <前缀名>；
+   cunion（keyword `cunion`，M2-7b 批 5）渲 typedef union <前缀名>
+   { 成员平铺 } <前缀名>;（裸 C union 布局，无判别）。tag_t 用
+   uint32_t 直写（cluxrt M2-5 定稿后切换）。零成员渲染期拒绝
+   （C union 至少一员）。 */
 static bool pr_union_def(pr_t *pr, node_t *stmt) {
   node_t *decl = stmt_union_node_get_union_decl(stmt);
   if (!decl) {
@@ -428,11 +644,31 @@ static bool pr_union_def(pr_t *pr, node_t *stmt) {
   if (!name) {
     return cbe_fail_unsupported(pr->ctx, stmt, "anonymous type declaration");
   }
+  node_t *keyword = union_node_get_keyword(decl);
+  bool is_cunion = keyword && pr_loc_is(keyword, "cunion");
   node_t *body = union_node_get_body(decl);
   vec_t *children = body ? node_get_children(body) : NULL;
   size_t count = children ? vec_get_size(children) : 0;
   if (count == 0) {
-    return cbe_fail_unsupported(pr->ctx, stmt, "tag union without variants");
+    return cbe_fail_unsupported(pr->ctx, stmt, "union without members");
+  }
+  if (is_cunion) {
+    /* cunion：裸 C union——成员平铺，无判别字段。 */
+    if (!pr_out_str(pr, "typedef union ") || !pr_append_type_symbol(pr, name) ||
+        !pr_out_str(pr, " {\n")) {
+      return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+      node_t *field = (node_t *)vec_get(children, i);
+      if (node_get_kind(field) != CLUX_NODE_FIELD) {
+        return cbe_fail_unsupported(pr->ctx, field, cbe_kind_desc(field));
+      }
+      if (!pr_out_str(pr, "  ") || !pr_append_field_body(pr, field)) {
+        return false;
+      }
+    }
+    return pr_out_str(pr, "} ") && pr_append_type_symbol(pr, name) &&
+           pr_out_str(pr, ";\n\n");
   }
   if (!pr_out_str(pr, "typedef struct ") || !pr_append_type_symbol(pr, name) ||
       !pr_out_str(pr, " {\n  uint32_t tag;\n  union {\n")) {
@@ -451,6 +687,56 @@ static bool pr_union_def(pr_t *pr, node_t *stmt) {
          pr_out_str(pr, ";\n\n");
 }
 
+/* enum 定义（M2-7b 批 4）：typedef <underlying> <前缀名>; + 匿名
+   enum { <前缀名>_<Variant> = <值>, ... };——C 枚举底层型实现定义，
+   值域契约走显式 underlying 整型 typedef（变量/字段用 typedef 名）；
+   常量名拼 <前缀名>_<Variant>（表达式 Color::Green 消解同型）。
+   VALUE 数字字面量原文直出（transform 已收口）；缺值 variant 省
+   初始化器（C 枚举自动延续前值+1，首个缺值 = 0——与 clux 默认一致）。 */
+static bool pr_enum_def(pr_t *pr, node_t *stmt) {
+  node_t *decl = stmt_enum_node_get_enum_decl(stmt);
+  if (!decl) {
+    return cbe_fail_unsupported(pr->ctx, stmt, cbe_kind_desc(stmt));
+  }
+  node_t *name = enum_decl_node_get_name(decl);
+  node_t *underlying = enum_decl_node_get_underlying(decl);
+  node_t *body = enum_decl_node_get_body(decl);
+  if (!name || !underlying || !body) {
+    return cbe_fail_unsupported(pr->ctx, stmt, cbe_kind_desc(stmt));
+  }
+  /* typedef 行：underlying 在整型标量白名单内（transform 已收口），
+     pr_type 走 PR_MAP 映射；尾非星补空格。 */
+  if (!pr_out_str(pr, "typedef ") || !pr_type(pr, underlying)) {
+    return false;
+  }
+  if (string_get(pr->out, string_get_size(pr->out) - 1) != '*') {
+    string_push(pr->out, ' ');
+  }
+  if (!pr_append_type_symbol(pr, name) || !pr_out_str(pr, ";\n")) {
+    return false;
+  }
+  if (!pr_out_str(pr, "enum {\n")) {
+    return false;
+  }
+  size_t count = enum_variants_node_get_variant_count(body);
+  for (size_t i = 0; i < count; i++) {
+    node_t *variant = enum_variants_node_get_variant(body, i);
+    node_t *vname = enum_variant_node_get_name(variant);
+    node_t *value = enum_variant_node_get_value(variant);
+    if (!pr_out_str(pr, "  ") || !pr_append_type_symbol(pr, name) ||
+        !pr_out_str(pr, "_") || !pr_append_loc(pr, vname)) {
+      return false;
+    }
+    if (value && (!pr_out_str(pr, " = ") || !pr_append_loc(pr, value))) {
+      return false;
+    }
+    if (!pr_out_str(pr, ",\n")) {
+      return false;
+    }
+  }
+  return pr_out_str(pr, "};\n\n");
+}
+
 bool pr_type_def(pr_t *pr, node_t *stmt) {
   switch (node_get_kind(stmt)) {
   case CLUX_NODE_STMT_STRUCT:
@@ -459,6 +745,27 @@ bool pr_type_def(pr_t *pr, node_t *stmt) {
     return pr_struct_def(pr, stmt, true);
   case CLUX_NODE_STMT_UNION:
     return pr_union_def(pr, stmt);
+  case CLUX_NODE_STMT_ENUM:
+    return pr_enum_def(pr, stmt);
+  case CLUX_NODE_STMT_TYPE: {
+    /* 类型别名（M2-7b）：typedef <value> <name>;——value 走 pr_type
+       typedef 通道（嵌套 slice/fn 先注册），名字用消解表前缀名，
+       尾星空格规则与 pr_type_then_name 一致。 */
+    node_t *value = stmt_type_node_get_value(stmt);
+    node_t *name = stmt_type_node_get_name(stmt);
+    if (!value || !name) {
+      return cbe_fail_unsupported(
+          pr->ctx, stmt, "type alias missing name or value");
+    }
+    if (!pr_out_str(pr, "typedef ") || !pr_type(pr, value)) {
+      return false;
+    }
+    size_t after = string_get_size(pr->out);
+    if (after == 0 || string_get(pr->out, after - 1) != '*') {
+      string_push(pr->out, ' ');
+    }
+    return pr_append_type_symbol(pr, name) && pr_out_str(pr, ";\n\n");
+  }
   default:
     return cbe_fail_unsupported(pr->ctx, stmt, cbe_kind_desc(stmt));
   }

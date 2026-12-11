@@ -3,15 +3,21 @@
    （transform_internal.h 转录），本文件为类型段搬移：M1 标量叶子 +
    *T 指针前缀放行；M2-1 增 []T 切片（左子缺失形态）；M2-2 增 ?T
    optional 前缀与顶层类型声明验证（struct/class 字段平铺、tag union
-   变体按 tag 命名，cunion 显式拒绝）；[N]T 定长数组显式拒绝；未覆盖
-   kind 显式报错，禁止静默跳过。 */
+   变体按 tag 命名，cunion 显式拒绝）；M2-7b 增 [N]T 定长数组（N 数字
+   字面量）；未覆盖 kind 显式报错，禁止静默跳过。 */
 #include "cbe/transform_internal.h"
 #include "parser/node_binary.h"
 #include "parser/node_class_decl.h"
+#include "parser/node_enum_decl.h"
+#include "parser/node_enum_variant.h"
 #include "parser/node_class_member.h"
 #include "parser/node_field.h"
+#include "parser/node_func_param.h"
+#include "parser/node_func_type.h"
 #include "parser/node_stmt_class.h"
+#include "parser/node_stmt_enum.h"
 #include "parser/node_stmt_struct.h"
+#include "parser/node_stmt_type.h"
 #include "parser/node_stmt_union.h"
 #include "parser/node_struct_decl.h"
 #include "parser/node_union.h"
@@ -20,6 +26,38 @@ bool tr_type(cbe_ctx_t *ctx, node_t *type) {
   switch (node_get_kind(type)) {
   case CLUX_NODE_LITERAL_IDENTIFIER:
     return true; /* 标量/用户类型名，printer 负责标量映射与前缀消解 */
+  case CLUX_NODE_EXPR_FUNC_TYPE: {
+    /* 函数类型（M2-7b）：无捕获形态放行（C 函数指针 typedef），带
+       捕获的闭包类型无 C 表示显式拒绝。形参双形态：parser 产裸类型
+       表达式；closure.c 合成 $callee 字段类型时包成 FUNC_PARAM——
+       cbe 是 sema 产物边界消费者，两形态均解包到 TYPE 槽。 */
+    node_t *captures = func_type_node_get_captures(type);
+    if (captures && vec_get_size(node_get_children(captures)) > 0) {
+      return cbe_fail_unsupported(
+          ctx, type, "capture-carrying function type");
+    }
+    node_t *params = func_type_node_get_params(type);
+    if (params) {
+      vec_t *children = node_get_children(params);
+      size_t count = vec_get_size(children);
+      for (size_t i = 0; i < count; i++) {
+        node_t *child = (node_t *)vec_get(children, i);
+        if (node_get_kind(child) == CLUX_NODE_FUNC_PARAM) {
+          child = func_param_node_get_type(child);
+          if (!child) {
+            return cbe_fail_unsupported(
+                ctx, (node_t *)vec_get(children, i),
+                "function type parameter without type");
+          }
+        }
+        if (!tr_type(ctx, child)) {
+          return false;
+        }
+      }
+    }
+    node_t *ret = func_type_node_get_return(type);
+    return !ret || tr_type(ctx, ret);
+  }
   case CLUX_NODE_EXPR_BINARY: {
     /* 放行前缀类型形态（均左子空）：*T 指针、[]T 切片、?T optional
         （M2-2，D4 双表示由 printer 按元素 C 表示静态选定）。 */
@@ -34,7 +72,16 @@ bool tr_type(cbe_ctx_t *ctx, node_t *type) {
     }
     if (symbol && loc_text_is_brackets(symbol)) {
       if (left) {
-        return cbe_fail_unsupported(ctx, type, "定长数组类型");
+        /* [N]T 定长数组（M2-7b）：N 须数字字面量（C 数组长度编译期
+           常量），printer 渲 clux_arr_<N>_<elem> typedef。 */
+        if (node_get_kind(left) != CLUX_NODE_LITERAL_NUMERIC) {
+          return cbe_fail_unsupported(
+              ctx, type, "fixed-length array with non-numeric size");
+        }
+        if (!right) {
+          return cbe_fail_unsupported(ctx, type, "复合类型");
+        }
+        return tr_type(ctx, right);
       }
       if (!right) {
         return cbe_fail_unsupported(ctx, type, "复合类型");
@@ -104,6 +151,28 @@ static bool tr_decl_gate(cbe_ctx_t *ctx,
     return cbe_fail_unsupported(ctx, stmt, what);
   }
   return true;
+}
+
+/* 泛型类型声明模板原式判据（M2-7b 批 10）：与泛型函数同语义——
+   solidify 已物化具体实例，模板原式零 C 足迹，双层（transform/printer
+   pass1）同判据跳过。 */
+bool tr_is_generic_type_decl(node_t *stmt) {
+  switch (node_get_kind(stmt)) {
+  case CLUX_NODE_STMT_STRUCT:
+    return stmt_struct_node_get_struct_decl(stmt) &&
+           struct_decl_node_get_generics(
+               stmt_struct_node_get_struct_decl(stmt)) != NULL;
+  case CLUX_NODE_STMT_CLASS:
+    return stmt_class_node_get_class_decl(stmt) &&
+           class_decl_node_get_generics(stmt_class_node_get_class_decl(stmt)) !=
+               NULL;
+  case CLUX_NODE_STMT_UNION:
+    return stmt_union_node_get_union_decl(stmt) &&
+           union_node_get_generics(stmt_union_node_get_union_decl(stmt)) !=
+               NULL;
+  default:
+    return false;
+  }
 }
 
 /* struct：非泛型、无装饰器；成员仅 FIELD（方法已全局化——method pass
@@ -212,8 +281,30 @@ bool tr_class(cbe_ctx_t *ctx, node_t *stmt) {
   return true;
 }
 
-/* union：tag union（keyword `union`）放行，cunion 显式拒绝（D4 表无
-   C 表示行——具名成员复合理 C union 布局归后续批次，不静默放行）。 */
+/* 类型别名（M2-7b）：type Name = T; 非 generic、无装饰器；rhs 走
+   tr_type 白名单（含函数类型），printer 渲 typedef 行。 */
+bool tr_type_alias(cbe_ctx_t *ctx, node_t *stmt) {
+  node_t *name = stmt_type_node_get_name(stmt);
+  node_t *value = stmt_type_node_get_value(stmt);
+  if (!name || !value) {
+    return cbe_fail_unsupported(ctx, stmt, "type alias missing name or value");
+  }
+  if (stmt_type_node_get_decorator_count(stmt) > 0) {
+    return cbe_fail_unsupported(ctx, stmt, "decorated type alias");
+  }
+  if (stmt_type_node_get_generics(stmt)) {
+    return cbe_fail_unsupported(ctx, stmt, "generic type alias");
+  }
+  if (!tr_register_type_name(ctx, name, stmt_type_node_get_export(stmt))) {
+    return false;
+  }
+  return tr_type(ctx, value);
+}
+
+/* union：tag union（keyword `union`）与 cunion（keyword `cunion`，M2-7b
+   批 5 放行——具名成员直接映射 C union）双形态放行；成员仅 FIELD，
+   形态区分由 printer 按关键字渲染（tag union 带 tag 判别、cunion 裸
+   union 布局）。 */
 bool tr_union(cbe_ctx_t *ctx, node_t *stmt) {
   if (!tr_decl_gate(ctx,
                     stmt,
@@ -223,10 +314,6 @@ bool tr_union(cbe_ctx_t *ctx, node_t *stmt) {
     return false;
   }
   node_t *decl = stmt_union_node_get_union_decl(stmt);
-  node_t *keyword = union_node_get_keyword(decl);
-  if (keyword && loc_text_is(keyword, "cunion")) {
-    return cbe_fail_unsupported(ctx, stmt, "cunion declaration");
-  }
   node_t *name = union_node_get_name(decl);
   if (!name) {
     return cbe_fail_unsupported(ctx, stmt, "anonymous union declaration");
@@ -250,6 +337,72 @@ bool tr_union(cbe_ctx_t *ctx, node_t *stmt) {
     }
     if (!tr_field(ctx, field)) {
       return false;
+    }
+  }
+  return true;
+}
+
+/* enum（M2-7b 批 4）：具名、显式整型 underlying、variant 有名、VALUE
+   须数字字面量（C 枚举常量初始化器编译期常量）或缺省（枚举自动延续）。
+   C 表示由 printer 定夺：typedef <underlying> <前缀名>; + 匿名 enum
+   常量 <前缀名>_<Variant>——C 枚举底层型实现定义，显式 underlying 走
+   整型 typedef 保值域契约（变量/字段用 typedef 名）。underlying 限
+   整型标量白名单（bool 放行——C _Bool 兼容；str/浮点显式拒绝）。 */
+bool tr_enum(cbe_ctx_t *ctx, node_t *stmt) {
+  if (!tr_decl_gate(ctx,
+                    stmt,
+                    stmt_enum_node_get_enum_decl(stmt),
+                    stmt_enum_node_get_decorator_count,
+                    "decorated type declaration")) {
+    return false;
+  }
+  node_t *decl = stmt_enum_node_get_enum_decl(stmt);
+  node_t *name = enum_decl_node_get_name(decl);
+  if (!name) {
+    return cbe_fail_unsupported(ctx, stmt, "anonymous enum declaration");
+  }
+  node_t *underlying = enum_decl_node_get_underlying(decl);
+  if (!underlying) {
+    return cbe_fail_unsupported(ctx, stmt, "enum without underlying type");
+  }
+  static const char *const kIntTypes[] = {
+      "i8", "u8", "i16", "u16", "i32", "u32", "i64",
+      "u64", "isize", "usize", "bool"};
+  bool is_int = false;
+  for (size_t i = 0; i < sizeof(kIntTypes) / sizeof(kIntTypes[0]); i++) {
+    if (loc_text_is(underlying, kIntTypes[i])) {
+      is_int = true;
+      break;
+    }
+  }
+  if (!is_int) {
+    return cbe_fail_unsupported(
+        ctx, underlying, "enum with non-integer underlying type");
+  }
+  if (!tr_register_type_name(ctx, name, stmt_enum_node_get_export(stmt))) {
+    return false;
+  }
+  node_t *body = enum_decl_node_get_body(decl);
+  if (!body) {
+    return cbe_fail_unsupported(ctx, stmt, "enum without variants");
+  }
+  size_t count = enum_variants_node_get_variant_count(body);
+  if (count == 0) {
+    return cbe_fail_unsupported(ctx, stmt, "enum without variants");
+  }
+  for (size_t i = 0; i < count; i++) {
+    node_t *variant = enum_variants_node_get_variant(body, i);
+    if (!variant || node_get_kind(variant) != CLUX_NODE_ENUM_VARIANT) {
+      return cbe_fail_unsupported(
+          ctx, variant ? variant : stmt, cbe_kind_desc(variant ? variant : stmt));
+    }
+    if (!enum_variant_node_get_name(variant)) {
+      return cbe_fail_unsupported(ctx, variant, "enum variant without name");
+    }
+    node_t *value = enum_variant_node_get_value(variant);
+    if (value && node_get_kind(value) != CLUX_NODE_LITERAL_NUMERIC) {
+      return cbe_fail_unsupported(
+          ctx, value, "enum variant with non-numeric value");
     }
   }
   return true;

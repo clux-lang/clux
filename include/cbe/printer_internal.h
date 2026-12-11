@@ -34,6 +34,7 @@ typedef struct {
 #define PR_PREC_ATOM 100     /* 字面量/标识符/调用/括号组 */
 #define PR_PREC_AS 95        /* binary-as 转型 */
 #define PR_PREC_UNARY 90     /* 一元前缀 */
+#define PR_PREC_SUBSCRIPT 92 /* 下标后缀 a[i]（M2-7b 批 10） */
 #define PR_PREC_ASSIGN 1     /* 赋值（右结合） */
 #define PR_PREC_POSTFIX (-2) /* 后缀形态：M1 无后缀运算符 */
 #define PR_PREC_UNKNOWN (-1) /* 未收录运算符/构造 */
@@ -56,6 +57,10 @@ bool pr_loc_is_brackets(node_t *node);
 
 bool pr_type(pr_t *pr, node_t *type);
 bool pr_type_then_name(pr_t *pr, node_t *type, node_t *name);
+
+/* []T 元素 leaf → clux_slice_<elem> typedef 名（首遇注册，去重直出；
+   M2-7b 批 15：表达式侧切片复合字面量渲染复用）。 */
+bool pr_slice_type(pr_t *pr, node_t *elem);
 
 /* 顶层类型声明渲染（M2-2）：struct/class 字段平铺、tag union 变体按 tag
    命名（struct{tag,union{...}} as 形态）；渲到 pr->out（主流程切独立串，

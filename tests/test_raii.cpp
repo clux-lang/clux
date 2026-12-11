@@ -314,17 +314,17 @@ TEST(PassN5VerifyTest, RejectsAnonymousConstructResidue) {
    与 scan_dispose_residue 镜像）。 */
 static node_t *
 n5v_builtin(allocator_t *a, const char *text, size_t len, size_t argc) {
-  node_t *builtin = create_node(a, CLUX_NODE_EXPR_BUILTIN);
+  node_t *builtin = create_builtin_node(a);
   node_t *name = create_node(a, CLUX_NODE_SYMBOL);
   location_t loc;
   memset(&loc, 0, sizeof(loc));
   loc.begin.offset = text;
   loc.end.offset = text + len;
   node_set_location(name, &loc);
-  node_add_child(builtin, name); /* NAME 槽（下标 0） */
+  builtin_node_set_name(builtin, name); /* NAME 槽（协议下标 0） */
   for (size_t idx = 0; idx < argc; idx++) {
     node_t *arg = create_node(a, CLUX_NODE_SYMBOL);
-    node_add_child(builtin, arg); /* FIRST_ARG 起 */
+    builtin_node_add_arg(builtin, arg); /* FIRST_ARG 起（TYPE 槽后） */
   }
   return builtin;
 }

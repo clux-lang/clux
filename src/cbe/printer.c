@@ -13,10 +13,13 @@
    cbe_naming_lookup 换模块前缀名；export→.h 原型+外部链接、
    非 export→static 前置声明+static 定义。 */
 #include "cbe/printer_internal.h"
+#include "cbe/transform_internal.h" /* tr_is_func_value_mount（M2-7b） */
 #include "parser/node_binary.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_group.h"
 #include "parser/node_stmt_class.h"
+#include "parser/node_stmt_enum.h"
+#include "parser/node_stmt_type.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_struct.h"
 #include "parser/node_stmt_union.h"
@@ -295,7 +298,11 @@ static bool pr_module_var_line(pr_t *pr, node_t *stmt) {
 static bool pr_module_vars(pr_t *pr, vec_t *decls, size_t count) {
   size_t var_count = 0;
   for (size_t i = 0; i < count; i++) {
-    if (node_get_kind((node_t *)vec_get(decls, i)) == CLUX_NODE_STMT_VAR) {
+    node_t *stmt = (node_t *)vec_get(decls, i);
+    /* M2-7b：函数值挂载条目（闭包退化产物）零 C 代码足迹，与
+       transform 主循环同判据跳过（双层跳过原则）。 */
+    if (node_get_kind(stmt) == CLUX_NODE_STMT_VAR &&
+        !tr_is_func_value_mount(stmt) && !stmt_var_node_get_comptime(stmt)) {
       var_count++;
     }
   }
@@ -312,7 +319,8 @@ static bool pr_module_vars(pr_t *pr, vec_t *decls, size_t count) {
     size_t n = 0;
     for (size_t i = 0; i < count; i++) {
       node_t *stmt = (node_t *)vec_get(decls, i);
-      if (node_get_kind(stmt) == CLUX_NODE_STMT_VAR) {
+      if (node_get_kind(stmt) == CLUX_NODE_STMT_VAR &&
+          !tr_is_func_value_mount(stmt) && !stmt_var_node_get_comptime(stmt)) {
         vars[n] = stmt;
         done[n] = false;
         n++;
@@ -376,6 +384,10 @@ static node_t *pr_type_export(node_t *stmt) {
     return stmt_class_node_get_export(stmt);
   case CLUX_NODE_STMT_UNION:
     return stmt_union_node_get_export(stmt);
+  case CLUX_NODE_STMT_ENUM:
+    return stmt_enum_node_get_export(stmt);
+  case CLUX_NODE_STMT_TYPE:
+    return stmt_type_node_get_export(stmt);
   default:
     return NULL;
   }
@@ -420,6 +432,13 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
     for (size_t i = 0; i < count && ok; i++) {
       node_t *stmt = (node_t *)vec_get(decls, i);
       if (node_get_kind(stmt) == CLUX_NODE_STMT_FUNC) {
+        /* M2-7b 批 7/8：comptime/泛型原式函数零 C 足迹，与 transform
+           主循环同判据跳过（双层跳过原则）。 */
+        if (stmt_func_node_get_comptime(stmt) ||
+            func_decl_node_get_generics(
+                stmt_func_node_get_func_decl(stmt))) {
+          continue;
+        }
         if (!stmt_func_node_get_export(stmt)) {
           continue;
         }
@@ -431,6 +450,16 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
       }
       if (node_get_kind(stmt) == CLUX_NODE_STMT_VAR) {
         continue; /* 模块级 var 由 vars 段渲染（D7），非 pass1 原型/类型定义通道 */
+      }
+      if (node_get_kind(stmt) == CLUX_NODE_STMT_TEST) {
+        continue; /* M2-7b：test 块 build 输出完全无视，不产 C 代码。 */
+      }
+      if (node_get_kind(stmt) == CLUX_NODE_STMT_INTERFACE) {
+        continue; /* M2-7b 批 8：约束位置实体，C 输出零足迹。 */
+      }
+      if (tr_is_generic_type_decl(stmt)) {
+        continue; /* M2-7b 批 10：泛型类型模板原式，实例已物化，
+                     与 transform 主循环同判据跳过（双层）。 */
       }
       node_t *export = pr_type_export(stmt);
       if (export) {
@@ -477,6 +506,9 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
       for (size_t i = 0; i < count && ok; i++) {
         node_t *stmt = (node_t *)vec_get(decls, i);
         if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC ||
+            stmt_func_node_get_comptime(stmt) ||
+            func_decl_node_get_generics(
+                stmt_func_node_get_func_decl(stmt)) ||
             stmt_func_node_get_export(stmt)) {
           continue;
         }
@@ -492,7 +524,10 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
       bool first = true;
       for (size_t i = 0; i < count && ok; i++) {
         node_t *stmt = (node_t *)vec_get(decls, i);
-        if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC) {
+        if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC ||
+            stmt_func_node_get_comptime(stmt) ||
+            func_decl_node_get_generics(
+                stmt_func_node_get_func_decl(stmt))) {
           continue;
         }
         node_t *body =

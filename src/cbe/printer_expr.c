@@ -8,8 +8,14 @@
 #include "cbe/printer_internal.h"
 #include "parser/node_assign.h"
 #include "parser/node_binary.h"
+#include "parser/node_builtin.h"
 #include "parser/node_call.h"
+#include "parser/node_construct.h"
+#include "parser/node_construct_field.h"
 #include "parser/node_group.h"
+#include "parser/node_slice.h"
+#include "parser/node_subscript.h"
+#include "parser/node_ternary.h"
 #include <string.h>
 
 /* ---- 运算符白名单表 ---- */
@@ -72,9 +78,21 @@ static int pr_expr_prec(node_t *node) {
   case CLUX_NODE_LITERAL_IDENTIFIER:
   case CLUX_NODE_EXPR_GROUP:
   case CLUX_NODE_EXPR_CALL:
+  case CLUX_NODE_EXPR_CONSTRUCT:
     return PR_PREC_ATOM;
+  case CLUX_NODE_LITERAL_UNDEFINED:
+    return PR_PREC_ATOM; /* undefined → C 零初始化器 {0}（M2-7b 批 13） */
+  case CLUX_NODE_EXPR_SUBSCRIPT:
+    return PR_PREC_SUBSCRIPT;
+  case CLUX_NODE_EXPR_SLICE:
+    return PR_PREC_ATOM; /* C 复合字面量是 primary（M2-7b 批 15） */
   case CLUX_NODE_EXPR_ASSIGN:
     return PR_PREC_ASSIGN;
+  case CLUX_NODE_EXPR_BUILTIN:
+    /* is_none 判别式/sizeof/_Alignof 整体原子（M2-7b 批 16）。 */
+    return PR_PREC_ATOM;
+  case CLUX_NODE_EXPR_TERNARY:
+    return 5; /* C ?: 低于 ||（10）高于赋值（1）（M2-7b 批 14） */
   case CLUX_NODE_EXPR_BINARY: {
     node_t *left = binary_node_get_left(node);
     node_t *right = binary_node_get_right(node);
@@ -90,6 +108,9 @@ static int pr_expr_prec(node_t *node) {
     }
     if (left && right && pr_loc_is(symbol, "as")) {
       return PR_PREC_AS;
+    }
+    if (left && right && pr_loc_is(symbol, ".")) {
+      return PR_PREC_SUBSCRIPT; /* member 后缀与下标同级（M2-7b 批 12） */
     }
     int prec = PR_PREC_UNKNOWN;
     return pr_find_binop(symbol, &prec) ? prec : PR_PREC_UNKNOWN;
@@ -149,6 +170,13 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
       return false;
     }
     break;
+  case CLUX_NODE_LITERAL_UNDEFINED:
+    /* undefined 字面量 → C 零初始化器 {0}（N5 生命周期合成的
+       var <tmp>: T = undefined 中转 var；标量/聚合 C11 均合法）。 */
+    if (!pr_out_str(pr, "{0}")) {
+      return false;
+    }
+    break;
   case CLUX_NODE_LITERAL_IDENTIFIER: {
     /* 标识符消解（M2-4）：模块级名（函数/模块 var）换模块前缀名；
        未命中原文放行（局部 var/形参名不经 transform 注册）。 */
@@ -172,6 +200,107 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     string_push(pr->out, ')');
     break;
   }
+  case CLUX_NODE_EXPR_SUBSCRIPT: {
+    /* M2-7b 批 10：下标后缀 base[args]（语义期后表达式位置的下标是纯
+       索引；base 渲染需保住后缀结合——min 取 SUBSCRIPT+1）。 */
+    node_t *base = subscript_node_get_base(node);
+    if (!base) {
+      return cbe_fail_unsupported(pr->ctx, node, "subscript without base");
+    }
+    if (!pr_expr_min(pr, base, PR_PREC_SUBSCRIPT + 1)) {
+      return false;
+    }
+    string_push(pr->out, '[');
+    size_t argc = subscript_node_get_arg_count(node);
+    for (size_t i = 0; i < argc; i++) {
+      if (i > 0) {
+        string_append_cstr(pr->out, ", ");
+      }
+      if (!pr_expr_min(
+              pr, subscript_node_get_arg(node, i), PR_PREC_ASSIGN + 1)) {
+        return false;
+      }
+    }
+    string_push(pr->out, ']');
+    break;
+  }
+  case CLUX_NODE_EXPR_CONSTRUCT: {
+    /* M2-7b 批 9：构造初始化器 → C 聚合字面量 { ... }（初始化器语境；
+       TYPE 槽由 var 声明承担，不重复渲）。具名字段渲 C11 具名初始化器
+       .name = value，位置元素直渲。 */
+    string_push(pr->out, '{');
+    size_t count = construct_node_get_elem_count(node);
+    for (size_t i = 0; i < count; i++) {
+      if (i > 0) {
+        string_append_cstr(pr->out, ", ");
+      }
+      node_t *elem = construct_node_get_elem(node, i);
+      if (!elem) {
+        return cbe_fail_unsupported(pr->ctx, node, "null construct element");
+      }
+      if (node_get_kind(elem) == CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
+        node_t *fname = construct_field_node_get_name(elem);
+        node_t *fvalue = construct_field_node_get_value(elem);
+        if (!fname || !fvalue) {
+          return cbe_fail_unsupported(
+              pr->ctx, elem, "unnamed or valueless construct field");
+        }
+        string_push(pr->out, '.');
+        if (!pr_append_loc(pr, fname)) {
+          return false;
+        }
+        if (!pr_out_str(pr, " = ") ||
+            !pr_expr_min(pr, fvalue, PR_PREC_ASSIGN + 1)) {
+          return false;
+        }
+      } else if (!pr_expr_min(pr, elem, PR_PREC_ASSIGN + 1)) {
+        return false;
+      }
+    }
+    string_push(pr->out, '}');
+    break;
+  }
+  case CLUX_NODE_EXPR_SLICE: {
+    /* M2-7b 批 15：切片表达式 → C 复合字面量
+       (clux_slice_<elem>){ base + lo, (size_t)(hi - lo) }。TYPE 槽为
+       mount 回填的元素类型 leaf（T7b 显式化协议），经 pr_slice_type 注
+       册/去重 typedef 名；四槽全非 NULL 才渲染（缺省边界/未回填元素
+       类型显式拒绝，与 transform 同判据——双层跳过原则）。 */
+    node_t *base = slice_node_get_base(node);
+    node_t *lo = slice_node_get_lo(node);
+    node_t *hi = slice_node_get_hi(node);
+    node_t *type = slice_node_get_type(node);
+    if (!base || !lo || !hi || !type) {
+      return cbe_fail_unsupported(
+          pr->ctx, node, "slice without explicit bounds or element type");
+    }
+    if (!pr_out_str(pr, "(") || !pr_slice_type(pr, type) ||
+        !pr_out_str(pr, "){ ") || !pr_expr_min(pr, base, PR_PREC_UNARY) ||
+        !pr_out_str(pr, " + ") || !pr_expr_min(pr, lo, PR_PREC_UNARY) ||
+        !pr_out_str(pr, ", (size_t)(") || !pr_expr_min(pr, hi, 0) ||
+        !pr_out_str(pr, " - ") || !pr_expr_min(pr, lo, 0) ||
+        !pr_out_str(pr, ") }")) {
+      return false;
+    }
+    break;
+  }
+  case CLUX_NODE_EXPR_TERNARY: {
+    /* M2-7b 批 14：三元 cond ? a : b 与 C 同形（右结合）。cond 为
+       C conditional-expression 位任意式免括；then/else 同级嵌套
+       三元均合法免括。 */
+    node_t *cond = ternary_node_get_condition(node);
+    node_t *then = ternary_node_get_then(node);
+    node_t *els = ternary_node_get_else(node);
+    if (!cond || !then || !els) {
+      return cbe_fail_unsupported(pr->ctx, node, cbe_kind_desc(node));
+    }
+    if (!pr_expr_min(pr, cond, 0) || !pr_out_str(pr, " ? ") ||
+        !pr_expr_min(pr, then, 5) || !pr_out_str(pr, " : ") ||
+        !pr_expr_min(pr, els, 5)) {
+      return false;
+    }
+    break;
+  }
   case CLUX_NODE_EXPR_ASSIGN: {
     node_t *left = assign_node_get_left(node);
     node_t *value = assign_node_get_value(node);
@@ -190,6 +319,7 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     if (!callee) {
       return cbe_fail_unsupported(pr->ctx, node, cbe_kind_desc(node));
     }
+    size_t arg_base = 0;
     if (node_get_kind(callee) == CLUX_NODE_LITERAL_IDENTIFIER) {
       /* 调用点消解：本模块函数名换模块前缀名；未命中原文放行
          （M2 cluxrt/跨模块消费收敛）。 */
@@ -199,12 +329,41 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
       } else if (!pr_append_loc(pr, callee)) {
         return false;
       }
+    } else if (node_get_kind(callee) == CLUX_NODE_EXPR_BINARY) {
+      /* 闭包协议调用形态 X.$callee(X.&, args...)（N2 退化改写产物，
+         M2-7b）：X 命中消解表=模块级函数挂载条目——挂载条目零 C
+         足迹，调用塌缩为对 C 函数符号的直接调用，丢弃接收者取址
+         首参（首参与 callee 左操作数同条目校验）；其余闭包值形态
+         （env 参闭包）显式拒绝。 */
+      node_t *bl = binary_node_get_left(callee);
+      node_t *br = binary_node_get_right(callee);
+      node_t *bs = binary_node_get_symbol(callee);
+      node_t *first = call_node_get_arg(node, 0);
+      node_t *fl = first ? binary_node_get_left(first) : NULL;
+      if (!(bl && br && bs &&
+            node_get_kind(bl) == CLUX_NODE_LITERAL_IDENTIFIER &&
+            pr_loc_is(bs, ".") && pr_loc_is(br, "$callee") && first &&
+            node_get_kind(first) == CLUX_NODE_EXPR_BINARY &&
+            binary_node_get_right(first) == NULL && fl &&
+            node_get_kind(fl) == CLUX_NODE_LITERAL_IDENTIFIER &&
+            pr_loc_is(binary_node_get_symbol(first), ".&"))) {
+        return cbe_fail_unsupported(
+            pr->ctx, node, "malformed closure protocol call");
+      }
+      cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, bl);
+      if (!entry || pr_lookup_loc(pr->ctx, fl) != entry) {
+        return cbe_fail_unsupported(
+            pr->ctx, node, "closure call receiver is not a module function");
+      }
+      pr_out_str(pr, string_get_data(entry->c_symbol));
+      arg_base = 1;
     } else {
-      return cbe_fail_unsupported(pr->ctx, node, "非标识符被调函数");
+      return cbe_fail_unsupported(
+          pr->ctx, node, "non-identifier callee is not a closure call");
     }
     string_push(pr->out, '(');
     size_t argc = call_node_get_arg_count(node);
-    for (size_t i = 0; i < argc; i++) {
+    for (size_t i = arg_base; i < argc; i++) {
       if (i > 0) {
         string_append_cstr(pr->out, ", ");
       }
@@ -241,6 +400,17 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
       string_push(pr->out, ')');
       break;
     }
+    if (left && right && pr_loc_is(symbol, ".")) {
+      /* member 访问（M2-7b 批 12）：left.right 与 C 同形。接收者保住
+         postfix 结合（min 取 SUBSCRIPT+1）；字段名须为标识符原文。
+         指针接收者的 -> 形态留给编译验证批归因。 */
+      if (node_get_kind(right) != CLUX_NODE_LITERAL_IDENTIFIER ||
+          !pr_expr_min(pr, left, PR_PREC_SUBSCRIPT + 1) ||
+          !pr_out_str(pr, ".") || !pr_append_loc(pr, right)) {
+        return pr_fail_bad_expr(pr, node);
+      }
+      break;
+    }
     int op_prec = PR_PREC_UNKNOWN;
     if (!left || !right || !pr_find_binop(symbol, &op_prec)) {
       return pr_fail_bad_expr(pr, node);
@@ -253,6 +423,58 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
       return false;
     }
     break;
+  }
+  case CLUX_NODE_EXPR_BUILTIN: {
+    /* M2-7b 批 16：内建第一片。#is_none 按 TYPE 槽判别通道分化
+       （$ptr=尾星零开销表示 → 指针比 NULL；$opt → 判 has 位）；
+       #sizeof/#alignof 实参是类型表达式，渲 sizeof(T)/_Alignof(T)
+       （binary-as 右子同通道 pr_type）。其余内建显式拒绝（后续批次），
+       与 transform 同判据——双层跳过原则。 */
+    node_t *name = builtin_node_get_name(node);
+    if (!name) {
+      return cbe_fail_unsupported(pr->ctx, node, cbe_kind_desc(node));
+    }
+    if (pr_loc_is(name, "is_none")) {
+      node_t *channel = builtin_node_get_type(node);
+      if (!channel) {
+        return cbe_fail_unsupported(
+            pr->ctx, node, "is_none without a discriminator channel");
+      }
+      if (builtin_node_get_arg_count(node) != 1) {
+        return cbe_fail_unsupported(
+            pr->ctx, node, "is_none expects one argument");
+      }
+      const char *open;
+      const char *close;
+      if (pr_loc_is(channel, "$ptr")) {
+        open = "((";
+        close = ") == NULL)";
+      } else if (pr_loc_is(channel, "$opt")) {
+        open = "(!(";
+        close = ").has)";
+      } else {
+        return cbe_fail_unsupported(pr->ctx, node, "unknown is_none channel");
+      }
+      if (!pr_out_str(pr, open) ||
+          !pr_expr_min(pr, builtin_node_get_arg(node, 0), 0) ||
+          !pr_out_str(pr, close)) {
+        return false;
+      }
+      break;
+    }
+    if (pr_loc_is(name, "sizeof") || pr_loc_is(name, "alignof")) {
+      if (builtin_node_get_arg_count(node) != 1) {
+        return cbe_fail_unsupported(
+            pr->ctx, node, "sizeof/alignof expects one type");
+      }
+      if (!pr_out_str(pr,
+                      pr_loc_is(name, "alignof") ? "_Alignof(" : "sizeof(") ||
+          !pr_type(pr, builtin_node_get_arg(node, 0)) || !pr_out_str(pr, ")")) {
+        return false;
+      }
+      break;
+    }
+    return cbe_fail_unsupported(pr->ctx, node, cbe_kind_desc(node));
   }
   default:
     return pr_fail_bad_expr(pr, node);

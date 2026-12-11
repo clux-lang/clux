@@ -12,6 +12,8 @@
    unparse 前车之鉴）。 */
 #include "cbe/transform_internal.h"
 #include "parser/node_binary.h"
+#include "parser/node_construct.h"
+#include "parser/node_construct_field.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
 #include "parser/node_group.h"
@@ -238,6 +240,31 @@ tr_module_var_init(cbe_ctx_t *ctx, node_t *node, const char *var_name) {
     return tr_module_var_init(ctx, left, var_name) &&
            tr_module_var_init(ctx, right, var_name);
   }
+  case CLUX_NODE_EXPR_CONSTRUCT: {
+    /* M2-7b 批 9：构造初始化器 → C 聚合字面量（静态初始化器语义）。
+       TYPE 槽与 var 声明类型同源（tr_module_var 已单独验 tr_type），
+       不重复验；元素递归白名单，具名字段须有名有值。 */
+    size_t count = construct_node_get_elem_count(node);
+    for (size_t i = 0; i < count; i++) {
+      node_t *elem = construct_node_get_elem(node, i);
+      if (!elem) {
+        return tr_var_init_fail(
+            ctx, node, var_name, "null construct element");
+      }
+      if (node_get_kind(elem) == CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
+        if (!construct_field_node_get_name(elem) ||
+            !construct_field_node_get_value(elem)) {
+          return tr_var_init_fail(
+              ctx, elem, var_name, "unnamed or valueless construct field");
+        }
+        elem = construct_field_node_get_value(elem);
+      }
+      if (!tr_module_var_init(ctx, elem, var_name)) {
+        return false;
+      }
+    }
+    return true;
+  }
   case CLUX_NODE_LITERAL_IDENTIFIER:
     return tr_var_init_fail(
         ctx, node, var_name, "value reference is not a C constant expression");
@@ -250,6 +277,30 @@ tr_module_var_init(cbe_ctx_t *ctx, node_t *node, const char *var_name) {
   default:
     return tr_var_init_fail(ctx, node, var_name, cbe_kind_desc(node));
   }
+}
+
+/* 函数值挂载条目判据（M2-7b）：闭包退化通道把模块级函数物化为一等值
+   挂载条目——顶层 STMT_VAR，value 为 EXPR_CONSTRUCT 且构造类型叶文本
+   以 "$closure$" 开头。C 中函数即符号，挂载条目不产任何 C 代码，直接
+   跳过；"$" 是 lexer 保留字符，用户源码写不出该前缀，判据可靠。 */
+bool tr_is_func_value_mount(node_t *stmt) {
+  node_t *value = stmt_var_node_get_value(stmt);
+  if (!value || node_get_kind(value) != CLUX_NODE_EXPR_CONSTRUCT) {
+    return false;
+  }
+  node_t *ctype = construct_node_get_type(value);
+  if (!ctype) {
+    return false;
+  }
+  const location_t *loc = node_get_location(ctype);
+  if (!loc || !loc->begin.offset || !loc->end.offset ||
+      loc->end.offset < loc->begin.offset) {
+    return false;
+  }
+  static const char kPrefix[] = "$closure$";
+  const size_t plen = sizeof(kPrefix) - 1;
+  return (size_t)(loc->end.offset - loc->begin.offset) >= plen &&
+         memcmp(loc->begin.offset, kPrefix, plen) == 0;
 }
 
 /* 模块级 var 验证（D7）：直接转写为 .c 顶层 C 静态初始化器定义，
@@ -357,7 +408,8 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
      名字须先进消解表（幂等），主循环再逐项验证。 */
   for (size_t i = 0; i < count; i++) {
     node_t *stmt = (node_t *)vec_get(children, i);
-    if (node_get_kind(stmt) != CLUX_NODE_STMT_VAR) {
+    if (node_get_kind(stmt) != CLUX_NODE_STMT_VAR ||
+        tr_is_func_value_mount(stmt) || stmt_var_node_get_comptime(stmt)) {
       continue;
     }
     char *name_text = loc_text_dup(ctx, stmt_var_node_get_name(stmt));
@@ -374,6 +426,17 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
     node_t *stmt = (node_t *)vec_get(children, i);
     switch (node_get_kind(stmt)) {
     case CLUX_NODE_STMT_FUNC:
+      /* M2-7b 批 7：comptime 函数是编译期实体，C 输出零运行期足迹
+         （调用点已在管线语义期消解），跳过不产 C 代码。 */
+      if (stmt_func_node_get_comptime(stmt)) {
+        break;
+      }
+      /* M2-7b 批 8：泛型函数是模板原式——单态化实例已物化为具体函数，
+         原式零 C 足迹，跳过。 */
+      if (func_decl_node_get_generics(
+              stmt_func_node_get_func_decl(stmt))) {
+        break;
+      }
       if (!tr_func(ctx, stmt)) {
         return false;
       }
@@ -390,24 +453,62 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
       }
       break;
     case CLUX_NODE_STMT_STRUCT:
-      if (!tr_struct(ctx, stmt)) {
-        return false;
-      }
-      break;
     case CLUX_NODE_STMT_CLASS:
-      if (!tr_class(ctx, stmt)) {
+    case CLUX_NODE_STMT_UNION:
+      /* M2-7b 批 10：泛型类型声明是模板原式——solidify 已物化具体
+         实例，原式零 C 足迹，跳过（printer pass1 同判据）。 */
+      if (tr_is_generic_type_decl(stmt)) {
+        break;
+      }
+      switch (node_get_kind(stmt)) {
+      case CLUX_NODE_STMT_STRUCT:
+        if (!tr_struct(ctx, stmt)) {
+          return false;
+        }
+        break;
+      case CLUX_NODE_STMT_CLASS:
+        if (!tr_class(ctx, stmt)) {
+          return false;
+        }
+        break;
+      default:
+        if (!tr_union(ctx, stmt)) {
+          return false;
+        }
+        break;
+      }
+      break;
+    case CLUX_NODE_STMT_ENUM:
+      /* M2-7b 批 4：枚举——整型 typedef + 匿名 enum 常量。 */
+      if (!tr_enum(ctx, stmt)) {
         return false;
       }
       break;
-    case CLUX_NODE_STMT_UNION:
-      if (!tr_union(ctx, stmt)) {
+    case CLUX_NODE_STMT_TYPE:
+      /* M2-7b：类型别名 type Name = T;——typedef 行。 */
+      if (!tr_type_alias(ctx, stmt)) {
         return false;
       }
       break;
     case CLUX_NODE_STMT_VAR:
+      /* M2-7b：函数值挂载条目（闭包退化产物）跳过，走 tr_module_var
+         的仅是真实模块级 var。 */
+      if (tr_is_func_value_mount(stmt) || stmt_var_node_get_comptime(stmt)) {
+        /* M2-7b 批 7：comptime var 与 mount 条目同语义——编译期实体，
+           零 C 代码足迹，跳过（值已在管线语义期消费）。 */
+        break;
+      }
       if (!tr_module_var(ctx, stmt)) {
         return false;
       }
+      break;
+    case CLUX_NODE_STMT_TEST:
+      /* M2-7b：test 块归 clux test 体系（后续单独立项），build 输出
+         完全无视，不产 C 代码。 */
+      break;
+    case CLUX_NODE_STMT_INTERFACE:
+      /* M2-7b 批 8：interface 是约束位置实体（仅 T: I 槽消费），
+         约束在管线语义期已判定，C 输出零足迹。 */
       break;
     default:
       return cbe_fail_unsupported(ctx, stmt, cbe_kind_desc(stmt));

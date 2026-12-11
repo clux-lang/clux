@@ -31,6 +31,14 @@ node_t *slice_node_get_hi(node_t *self) {
   return node_get_child(self, CLUX_EXPR_SLICE_HI);
 }
 
+void slice_node_set_type(node_t *self, node_t *type) {
+  node_set_child(self, CLUX_EXPR_SLICE_TYPE, type);
+}
+
+node_t *slice_node_get_type(node_t *self) {
+  return node_get_child(self, CLUX_EXPR_SLICE_TYPE);
+}
+
 void slice_node_to_json(json_writer_t *writer, node_t *self) {
   node_json_begin(writer, self, "ExprSlice");
   node_json_field(writer, "base", slice_node_get_base(self), expr_to_json);

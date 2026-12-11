@@ -16,6 +16,14 @@ node_t *builtin_node_get_name(node_t *self) {
   return node_get_child(self, CLUX_EXPR_BUILTIN_NAME);
 }
 
+void builtin_node_set_type(node_t *self, node_t *type) {
+  node_set_child(self, CLUX_EXPR_BUILTIN_TYPE, type);
+}
+
+node_t *builtin_node_get_type(node_t *self) {
+  return node_get_child(self, CLUX_EXPR_BUILTIN_TYPE);
+}
+
 void builtin_node_add_arg(node_t *self, node_t *arg) {
   node_add_child(self, arg);
 }

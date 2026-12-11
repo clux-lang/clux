@@ -33,12 +33,15 @@
    随 arena destroy 批量释放。 */
 #include "sema/sema_internal.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "engine/class.h"
+#include "engine/optional.h"
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
+#include "engine/slice.h"
 #include "engine/struct.h"
 #include "engine/class.h"
 #include "engine/type.h"
@@ -422,11 +425,40 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
       }
     }
     return NULL;
-  case CLUX_NODE_EXPR_SLICE:
+  case CLUX_NODE_EXPR_SLICE: {
+    /* M2-7b 批 15：TYPE 槽回填（T7b 显式化协议扩展，mnt_var_fixup 同
+       规则）——typecheck 对切片节点登记了产出类型（[]T 形态），取元素
+       类型 T 的具名标量名造 id 叶回填；T 自身登记进不动点表；复合
+       元素（嵌套 slice/指针等）/无名/func 不强填（首字符非字母即跳过），
+       cbe 按缺槽显式拒绝。类型位置零改写（下方 mnt_type 只注册遍历）。
+       */
+    if (!node_get_child(node, CLUX_EXPR_SLICE_TYPE)) {
+      clux_type_t *slice_type = sema_get_node_type(m->sema, node);
+      clux_type_t *elem =
+          slice_type && clux_type_get_kind(slice_type) == CLUX_TYPE_SLICE
+              ? clux_slice_get_base(slice_type)
+              : NULL;
+      const char *elem_name = elem ? clux_type_get_name(elem) : NULL;
+      if (elem_name && elem_name[0] && isalpha((unsigned char)elem_name[0])) {
+        if (!sema_fixpoint_type_id(m->fp, elem)) {
+          m->failed = 1;
+          return NULL;
+        }
+        node_t *leaf = sema_ident_leaf(
+            m->ctx, m->channel, elem_name, node_get_location(node));
+        if (!leaf) {
+          m->failed = 1;
+          return NULL;
+        }
+        node_set_child(node, CLUX_EXPR_SLICE_TYPE, leaf);
+      }
+    }
+    mnt_type(m, node_get_child(node, CLUX_EXPR_SLICE_TYPE));
     mnt_value_slot(m, node, CLUX_EXPR_SLICE_BASE);
     mnt_value_slot(m, node, CLUX_EXPR_SLICE_LO);
     mnt_value_slot(m, node, CLUX_EXPR_SLICE_HI);
     return NULL;
+  }
   case CLUX_NODE_EXPR_GROUP:
     mnt_value_slot(m, node, CLUX_EXPR_GROUP_EXPR);
     return NULL;
@@ -464,6 +496,44 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
   case CLUX_NODE_EXPR_BUILTIN:
     /* NAME 是内建指令名（#typeof 等），非引用。 */
     {
+      /* M2-7b 批 16：is_none/take 判别通道 TYPE 槽回填（slice TYPE 槽
+         同协议）——typecheck 对实参 0 登记了 ?T 类型（type_results 键
+         是原节点指针，故必须先于下方 mnt_value 替换取类型）。指针/
+         str 元素（尾星零开销表示）回填 $ptr 合成叶，其余回填 $opt；
+         $ 前缀合成名用户不可达，cbe printer 只作 location_is 判据，
+         永不渲出。非 optional 实参/无类型不强填，cbe 按缺槽显式拒绝。 */
+      if (!node_get_child(node, CLUX_EXPR_BUILTIN_TYPE)) {
+        node_t *bname = builtin_node_get_name(node);
+        char *name = bname ? mnt_leaf_text(m, bname) : NULL;
+        int channel_builtins =
+            name && (strcmp(name, "is_none") == 0 || strcmp(name, "take") == 0);
+        allocator_free(m->scratch, (void **)&name);
+        if (channel_builtins) {
+          clux_type_t *arg_type =
+              builtin_node_get_arg_count(node) >= 1
+                  ? sema_get_node_type(m->sema, builtin_node_get_arg(node, 0))
+                  : NULL;
+          clux_type_t *base =
+              arg_type && clux_type_get_kind(arg_type) == CLUX_TYPE_OPTIONAL
+                  ? clux_type_get_optional_base(arg_type)
+                  : NULL;
+          clux_type_kind_t base_kind =
+              base ? clux_type_get_kind(base) : CLUX_TYPE_ERROR;
+          if (base) {
+            const char *channel =
+                (base_kind == CLUX_TYPE_PTR || base_kind == CLUX_TYPE_STR)
+                    ? "$ptr"
+                    : "$opt";
+            node_t *leaf = sema_ident_leaf(
+                m->ctx, m->channel, channel, node_get_location(node));
+            if (!leaf) {
+              m->failed = 1;
+              return NULL;
+            }
+            node_set_child(node, CLUX_EXPR_BUILTIN_TYPE, leaf);
+          }
+        }
+      }
       size_t count = builtin_node_get_arg_count(node);
       for (size_t idx = 0; idx < count; idx++) {
         node_t *rep = mnt_value(m, builtin_node_get_arg(node, idx));

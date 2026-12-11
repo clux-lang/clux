@@ -40,6 +40,19 @@ bool tr_type(cbe_ctx_t *ctx, node_t *type);
 bool tr_struct(cbe_ctx_t *ctx, node_t *stmt);
 bool tr_class(cbe_ctx_t *ctx, node_t *stmt);
 bool tr_union(cbe_ctx_t *ctx, node_t *stmt);
+bool tr_enum(cbe_ctx_t *ctx, node_t *stmt);
+bool tr_type_alias(cbe_ctx_t *ctx, node_t *stmt);
+
+/* 泛型类型声明模板原式判据（M2-7b 批 10）：struct/class/union 带
+   generics 槽即模板——solidify 已物化具体实例，原式零 C 足迹；
+   transform 主循环与 printer pass1 须同判据跳过（双层跳过原则）。 */
+bool tr_is_generic_type_decl(node_t *stmt);
+
+/* 函数值挂载条目判据（M2-7b）：顶层 STMT_VAR 且 value 为 EXPR_CONSTRUCT、
+   构造类型叶文本以 "$closure$" 开头（闭包退化物化的函数一等值挂载）。
+   C 中函数即符号，挂载条目零 C 代码足迹；transform 主循环/预扫描与
+   printer vars 段须同判据跳过（双层跳过原则）。 */
+bool tr_is_func_value_mount(node_t *stmt);
 
 /* ---- transform_expr.c：表达式（M1 白名单） ---- */
 

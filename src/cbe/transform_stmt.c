@@ -90,6 +90,10 @@ bool tr_stmt(cbe_ctx_t *ctx, node_t *node) {
   case CLUX_NODE_STMT_BREAK:
   case CLUX_NODE_STMT_CONTINUE:
     return true;
+  case CLUX_NODE_STMT_TEST:
+    /* M2-7b：test 块归 clux test 体系（后续单独立项），build 输出
+       完全无视，不产 C 代码。 */
+    return true;
   default:
     return cbe_fail_unsupported(ctx, node, cbe_kind_desc(node));
   }
