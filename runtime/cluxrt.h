@@ -44,6 +44,10 @@ size_t cluxrt_check_slice(size_t len, size_t start, size_t end);
 /* optional 判别辅助：has 为假（解包 none）时以 msg 走 panic。 */
 void cluxrt_check_opt(bool has, const char *msg);
 
+/* str 长度辅助：#len(str) 通道（M2-7b 批 19），NULL 归 0。str 的
+   C 表示是 const char* 零长约定，长度按原始字节串 strlen 计算。 */
+size_t cluxrt_str_len(const char *s);
+
 #ifdef __cplusplus
 }
 #endif

@@ -157,7 +157,11 @@ bool tr_expr(cbe_ctx_t *ctx, node_t *node) {
        同判据）；其余内建显式拒绝（进后续批次）。
        M2-7b 批 18：#some(T,v)/#none(T) optional 构造对——arg0 天生是
        类型表达式节点（无需 mount 回填），走 tr_type；some 的 arg1 值
-       走 tr_expr。实参数不符显式拒绝，与 printer 同判据。 */
+       走 tr_expr。实参数不符显式拒绝，与 printer 同判据。
+       M2-7b 批 19：#len(v) 判别通道 TYPE 槽由 mount 回填（$slice/
+       $str 合成叶或 class __len__ 方法全局 id），缺槽显式拒绝（array/
+       无钩子/未回填均不进 C 通道）；arg0 值递归走 tr_expr，TYPE 槽是
+       判别叶/方法 id 而非类型表达式，不走 tr_type。 */
     node_t *name = builtin_node_get_name(node);
     if (!name) {
       return cbe_fail_unsupported(ctx, node, cbe_kind_desc(node));
@@ -174,6 +178,16 @@ bool tr_expr(cbe_ctx_t *ctx, node_t *node) {
         }
       }
       return true;
+    }
+    if (loc_text_is(name, "len")) {
+      if (builtin_node_get_arg_count(node) != 1) {
+        return cbe_fail_unsupported(ctx, node, "len expects one argument");
+      }
+      if (!builtin_node_get_type(node)) {
+        return cbe_fail_unsupported(
+            ctx, node, "len without a discriminator channel");
+      }
+      return tr_expr(ctx, builtin_node_get_arg(node, 0));
     }
     if (loc_text_is(name, "some")) {
       if (builtin_node_get_arg_count(node) != 2) {

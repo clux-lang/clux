@@ -12,6 +12,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* panic 退出码：70（EX_SOFTWARE，非零）。 */
 #define CLUXRT_PANIC_EXIT 70
@@ -55,6 +56,8 @@ void cluxrt_check_opt(bool has, const char *msg) {
     cluxrt_panic(msg);
   }
 }
+
+size_t cluxrt_str_len(const char *s) { return s ? strlen(s) : 0; }
 
 int main(int argc, char **argv) {
   return (int)cluxrt_entry((int32_t)argc, (const char *const *)argv);

@@ -1581,6 +1581,11 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     /* M2-7b 批 16：is_none/take 实参 0 类型登记（dispose 同先例）——
        mount 据此回填 EXPR_BUILTIN TYPE 槽判别通道合成叶（$ptr/$opt）。 */
     int is_channel_builtin = 0;
+    /* M2-7b 批 19：#len 实参 0 类型登记（is_none/take 同模式）——mount
+       据此回填 EXPR_BUILTIN TYPE 槽判别通道（$slice/$str/类 __len__ 方法
+       id）。成员访问等实参节点自身无锚点（binary "." 分支不登记），必须
+       在 builtin 检查点显式记录。 */
+    int is_len_builtin = 0;
     clux_value_t *first = NULL;
     if (builtin_node_get_arg_count(node) == 1) {
       char *bname = check_name_of(allocator, builtin_node_get_name(node));
@@ -1588,6 +1593,7 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       is_out_builtin = bname && strcmp(bname, "out") == 0;
       is_channel_builtin = bname && (strcmp(bname, "is_none") == 0 ||
                                      strcmp(bname, "take") == 0);
+      is_len_builtin = bname && strcmp(bname, "len") == 0;
       allocator_free(allocator, (void **)&bname);
     }
     for (size_t idx = 0; idx < builtin_node_get_arg_count(node); idx++) {
@@ -1609,7 +1615,7 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       if (idx == 0) {
         first = arg;
       }
-      if ((is_dispose || is_channel_builtin) && idx == 0) {
+      if ((is_dispose || is_channel_builtin || is_len_builtin) && idx == 0) {
         sema_record_node_type(
             sema, builtin_node_get_arg(node, 0), check_value_bind_type(arg));
       }

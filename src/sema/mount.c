@@ -214,6 +214,8 @@ static const char *mnt_resolve(mnt_env_t *m, const char *name) {
 static int mnt_visit(mnt_env_t *m, node_t *node);
 static void mnt_fix_member_call(mnt_env_t *m, node_t *node);
 static node_t *mnt_value(mnt_env_t *m, node_t *node);
+static node_t *
+mnt_symbol_leaf(mnt_env_t *m, const char *text, const location_t *ref);
 static void mnt_type(mnt_env_t *m, node_t *node);
 static int mnt_stmt(mnt_env_t *m, node_t *node);
 static int mnt_register_shadow(mnt_env_t *m, node_t *captures, node_t *params);
@@ -507,7 +509,82 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
         char *name = bname ? mnt_leaf_text(m, bname) : NULL;
         int channel_builtins =
             name && (strcmp(name, "is_none") == 0 || strcmp(name, "take") == 0);
+        int len_builtin = name && strcmp(name, "len") == 0;
         allocator_free(m->scratch, (void **)&name);
+        if (len_builtin) {
+          /* M2-7b 批 19：#len 判别通道回填，与 exec len 分支同构
+             （语义优先级 slice → str → class __len__；array 归定长
+             数组批次，未命中均不强填，cbe 按缺槽显式拒绝）。slice/
+             str 回填 $slice/$str 合成叶（$ 前缀用户不可达，cbe 只作
+             location_is 判据永不渲出）；class 本体命中 __len__ 方法
+             回填方法全局 id 叶（键 "C.__len__" 与 mnt_fix_member_call
+             同源，sema_fixpoint_func_id 幂等——先遇调用点后遇本体
+             同号），值接收者包 .& 后缀（__len__ 签名 (self: *const T)
+             指针接收，与 exec_member_call 值形态取址同构）。类型取
+             于 mnt_value 替换前（type_results 键是原节点指针）。 */
+          clux_type_t *arg_type =
+              builtin_node_get_arg_count(node) >= 1
+                  ? sema_get_node_type(m->sema, builtin_node_get_arg(node, 0))
+                  : NULL;
+          clux_type_t *type = arg_type ? clux_type_unwrap(arg_type) : NULL;
+          clux_type_kind_t kind =
+              type ? clux_type_get_kind(type) : CLUX_TYPE_VOID;
+          node_t *leaf = NULL;
+          int hit = 0;
+          if (kind == CLUX_TYPE_SLICE || kind == CLUX_TYPE_STR) {
+            hit = 1;
+            leaf = sema_ident_leaf(m->ctx,
+                                   m->channel,
+                                   kind == CLUX_TYPE_SLICE ? "$slice" : "$str",
+                                   node_get_location(node));
+          } else if (kind == CLUX_TYPE_CLASS &&
+                     clux_class_is_method(type, "__len__")) {
+            hit = 1;
+            const char *class_name = clux_type_get_name(type);
+            char *key =
+                class_name ? mnt_join_key(m, class_name, "__len__") : NULL;
+            const char *id = key ? sema_fixpoint_func_id(m->fp, key) : NULL;
+            /* key 借用 pass arena（mnt_join_key 分配自 ctx->arena，与
+               mnt_fix_member_call 同协议），跨 pass 存活不释放。 */
+            if (id) {
+              leaf = sema_ident_leaf(
+                  m->ctx, m->channel, id, node_get_location(node));
+              /* 值接收者取址：后缀形态复用 binary（无右叶），符号
+                 ".&"（mnt_fix_member_call 同构）。指针接收者按 exec
+                 魔法严格本体规则不派发，保持缺槽。 */
+              node_t *arg0 = builtin_node_get_arg(node, 0);
+              if (leaf && clux_type_get_kind(arg_type) != CLUX_TYPE_PTR) {
+                node_t *addr = create_binary_node(m->channel);
+                node_t *sym = mnt_symbol_leaf(m, ".&", node_get_location(arg0));
+                if (addr && sym) {
+                  node_set_location(addr, node_get_location(arg0));
+                  binary_node_set_left(addr, arg0);
+                  binary_node_set_symbol(addr, sym);
+                  node_set_child(node, CLUX_EXPR_BUILTIN_FIRST_ARG, addr);
+                } else {
+                  if (addr) {
+                    delete_node(&addr);
+                  }
+                  if (sym) {
+                    delete_node(&sym);
+                  }
+                  delete_node(&leaf);
+                  leaf = NULL;
+                }
+              }
+            }
+          }
+          /* 未命中（array/无钩子/不可演算）不强填不打挂管线——cbe 按
+             缺槽显式拒绝（array 归定长数组批次）；命中后构造失败
+             （OOM）才是 mount 内部错误。 */
+          if (hit) {
+            if (!leaf) {
+              m->failed = 1;
+              return NULL;
+            }
+            node_set_child(node, CLUX_EXPR_BUILTIN_TYPE, leaf);
+          }
+        }
         if (channel_builtins) {
           clux_type_t *arg_type =
               builtin_node_get_arg_count(node) >= 1

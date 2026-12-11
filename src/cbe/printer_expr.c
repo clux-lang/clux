@@ -435,7 +435,12 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
        M2-7b 批 18：#some(T,v)/#none(T) optional 构造对——arg0 类型
        表达式经 pr_optional_construct 分通道渲染（零开销直渲值/NULL，
        非零开销 C11 复合字面量）。min 下界透传：零开销 some 直渲值
-       须继承结合性语境（parens 包装外层免双重加括）。 */
+       须继承结合性语境（parens 包装外层免双重加括）。
+       M2-7b 批 19：#len(v) 按 TYPE 槽判别通道分化——$slice 渲
+       (v).len（恒括号，字段名与 slice 胖指针 typedef 对齐）；$str 渲
+       cluxrt_str_len(v)（走 cluxrt 通道，不改产物 include 面）；其余
+       文本=class __len__ 方法全局 id，渲 id(v)（实参 min=ASSIGN+1 与
+       call 同款；经消解表换模块前缀名，未命中原文放行）。 */
     node_t *name = builtin_node_get_name(node);
     if (!name) {
       return cbe_fail_unsupported(pr->ctx, node, cbe_kind_desc(node));
@@ -465,6 +470,42 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
           !pr_expr_min(pr, builtin_node_get_arg(node, 0), 0) ||
           !pr_out_str(pr, close)) {
         return false;
+      }
+      break;
+    }
+    if (pr_loc_is(name, "len")) {
+      node_t *channel = builtin_node_get_type(node);
+      if (!channel) {
+        return cbe_fail_unsupported(
+            pr->ctx, node, "len without a discriminator channel");
+      }
+      if (builtin_node_get_arg_count(node) != 1) {
+        return cbe_fail_unsupported(pr->ctx, node, "len expects one argument");
+      }
+      node_t *arg = builtin_node_get_arg(node, 0);
+      if (!arg) {
+        return cbe_fail_unsupported(pr->ctx, node, "len without an argument");
+      }
+      if (pr_loc_is(channel, "$slice")) {
+        if (!pr_out_str(pr, "(") || !pr_expr_min(pr, arg, 0) ||
+            !pr_out_str(pr, ").len")) {
+          return false;
+        }
+      } else if (pr_loc_is(channel, "$str")) {
+        if (!pr_out_str(pr, "cluxrt_str_len(") || !pr_expr_min(pr, arg, 0) ||
+            !pr_out_str(pr, ")")) {
+          return false;
+        }
+      } else {
+        cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, channel);
+        if (entry ? !pr_out_str(pr, string_get_data(entry->c_symbol))
+                  : !pr_append_loc(pr, channel)) {
+          return false;
+        }
+        if (!pr_out_str(pr, "(") || !pr_expr_min(pr, arg, PR_PREC_ASSIGN + 1) ||
+            !pr_out_str(pr, ")")) {
+          return false;
+        }
       }
       break;
     }

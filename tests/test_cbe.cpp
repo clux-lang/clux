@@ -1599,6 +1599,45 @@ TEST(CbeEmitTest, BuiltinRejectedForms) {
     expect_single_unsupported_error(&result, "none expects one type");
     delete_program(&program);
   }
+  /* 形态七：#len 缺 TYPE 槽（array 实参/无钩子/未回填不进 C 通道）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *builtin = make_builtin(a, "len");
+    builtin_node_add_arg(builtin, make_ident(a, "v"));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(a,
+                       "f",
+                       nullptr,
+                       make_ident(a, "usize"),
+                       make_block(a, make_stmt_return(a, builtin), nullptr),
+                       true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result,
+                                    "len without a discriminator channel");
+    delete_program(&program);
+  }
+  /* 形态八：#len 实参数≠1（TYPE 槽在，transform 收口）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *builtin = make_builtin(a, "len");
+    builtin_node_set_type(builtin, make_ident(a, "$slice"));
+    builtin_node_add_arg(builtin, make_ident(a, "v"));
+    builtin_node_add_arg(builtin, make_ident(a, "v"));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(a,
+                       "f",
+                       nullptr,
+                       make_ident(a, "usize"),
+                       make_block(a, make_stmt_return(a, builtin), nullptr),
+                       true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "len expects one argument");
+    delete_program(&program);
+  }
   delete_allocator(&a);
 }
 
@@ -1708,6 +1747,128 @@ int32_t *m3f9a2c1d_sp(int32_t *p);
 int32_t *m3f9a2c1d_np(void);
 clux_opt_i32 m3f9a2c1d_oi(int32_t v);
 clux_opt_i32 m3f9a2c1d_on(void);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* ---- M2-7b 批 19：#len 内建三判别通道 ---- */
+
+/* #len 黄金语料：TYPE 槽判别通道（真实管线 mount 回填，手工 AST 模拟
+   回填态）——$slice 渲 (v).len（恒括号，与 slice 胖指针 typedef 字段
+   名对齐）；$str 渲 cluxrt_str_len(s)（cluxrt 通道，不改产物 include
+   面）；其余文本=class __len__ 方法全局 id，经消解表换模块前缀名渲
+   id(b)（实参 min=ASSIGN+1 与 call 同款）。 */
+TEST(CbeEmitTest, BuiltinLenGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  /* export sl(v: []i32): usize { return #len(v); }——$slice 通道。 */
+  node_t *sl_builtin = make_builtin(a, "len");
+  builtin_node_set_type(sl_builtin, make_ident(a, "$slice"));
+  builtin_node_add_arg(sl_builtin, make_ident(a, "v"));
+  node_t *sl_params = create_func_params_node(a);
+  func_params_node_add_param(
+      sl_params,
+      make_param_of_type(
+          a, "v", make_binary(a, "[]", nullptr, make_ident(a, "i32"))));
+  node_t *sl =
+      make_stmt_func(a,
+                     "sl",
+                     sl_params,
+                     make_ident(a, "usize"),
+                     make_block(a, make_stmt_return(a, sl_builtin), nullptr),
+                     true);
+  /* export ls(s: str): usize { return #len(s); }——$str 通道。 */
+  node_t *ls_builtin = make_builtin(a, "len");
+  builtin_node_set_type(ls_builtin, make_ident(a, "$str"));
+  builtin_node_add_arg(ls_builtin, make_ident(a, "s"));
+  node_t *ls_params = create_func_params_node(a);
+  func_params_node_add_param(ls_params, make_param(a, "s", "str"));
+  node_t *ls =
+      make_stmt_func(a,
+                     "ls",
+                     ls_params,
+                     make_ident(a, "usize"),
+                     make_block(a, make_stmt_return(a, ls_builtin), nullptr),
+                     true);
+  /* export len_of(p: *i32): usize { return 0; }——被引用的 __len__
+     方法体（真实管线 TYPE 槽为 mount 回填的全局 fixpoint id，手工
+     AST 用同名函数模拟消解表命中）。 */
+  node_t *len_of_params = create_func_params_node(a);
+  func_params_node_add_param(
+      len_of_params,
+      make_param_of_type(a, "p", make_unary(a, "*", make_ident(a, "i32"))));
+  node_t *len_of = make_stmt_func(
+      a,
+      "len_of",
+      len_of_params,
+      make_ident(a, "usize"),
+      make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+      true);
+  /* export bl(b: *i32): usize { return #len(b); }——class __len__
+     通道（值接收者真实管线由 mount 包 .& 取址成指针实参，此处直接
+     给指针形参形态）。 */
+  node_t *bl_builtin = make_builtin(a, "len");
+  builtin_node_set_type(bl_builtin, make_ident(a, "len_of"));
+  builtin_node_add_arg(bl_builtin, make_ident(a, "b"));
+  node_t *bl_params = create_func_params_node(a);
+  func_params_node_add_param(
+      bl_params,
+      make_param_of_type(a, "b", make_unary(a, "*", make_ident(a, "i32"))));
+  node_t *bl =
+      make_stmt_func(a,
+                     "bl",
+                     bl_params,
+                     make_ident(a, "usize"),
+                     make_block(a, make_stmt_return(a, bl_builtin), nullptr),
+                     true);
+  node_add_child(program_get_decls(program), sl);
+  node_add_child(program_get_decls(program), ls);
+  node_add_child(program_get_decls(program), len_of);
+  node_add_child(program_get_decls(program), bl);
+
+  cbe_result_t result;
+  ASSERT_TRUE(
+      cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_len", a, &result));
+  ASSERT_NE(result.c_path, nullptr);
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_len/src/main.c"),
+            R"CBE(#include "main.h"
+size_t m3f9a2c1d_sl(clux_slice_i32 v) {
+  return (v).len;
+}
+
+size_t m3f9a2c1d_ls(const char *s) {
+  return cluxrt_str_len(s);
+}
+
+size_t m3f9a2c1d_len_of(int32_t *p) {
+  return 0;
+}
+
+size_t m3f9a2c1d_bl(int32_t *b) {
+  return m3f9a2c1d_len_of(b);
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_len/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct clux_slice_i32 {
+  const int32_t *ptr;
+  size_t len;
+} clux_slice_i32;
+
+size_t m3f9a2c1d_sl(clux_slice_i32 v);
+size_t m3f9a2c1d_ls(const char *s);
+size_t m3f9a2c1d_len_of(int32_t *p);
+size_t m3f9a2c1d_bl(int32_t *b);
 
 #endif /* _MAIN_H */
 )CBE");
