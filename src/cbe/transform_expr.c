@@ -179,6 +179,19 @@ bool tr_expr(cbe_ctx_t *ctx, node_t *node) {
       }
       return true;
     }
+    if (loc_text_is(name, "take")) {
+      /* M2-7b 批 20：#take 断言取载荷——源码形态与 `.!` 后缀糖（mount
+         改写而来）同通道，TYPE 槽判别叶非类型表达式不走 tr_type，缺槽
+         显式拒绝与 printer 同判据（双层跳过原则）。 */
+      if (builtin_node_get_arg_count(node) != 1) {
+        return cbe_fail_unsupported(ctx, node, "take expects one argument");
+      }
+      if (!builtin_node_get_type(node)) {
+        return cbe_fail_unsupported(
+            ctx, node, "take without a discriminator channel");
+      }
+      return tr_expr(ctx, builtin_node_get_arg(node, 0));
+    }
     if (loc_text_is(name, "len")) {
       if (builtin_node_get_arg_count(node) != 1) {
         return cbe_fail_unsupported(ctx, node, "len expects one argument");

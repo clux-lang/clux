@@ -106,6 +106,12 @@ static int pr_expr_prec(node_t *node) {
       return PR_PREC_UNARY;
     }
     if (left && !right) {
+      /* M2-7b 批 20：.&/.∗ 同形映射 C 一元前缀（&(x)/(*p)），按
+         UNARY 优先级参与最小加括号；其余后缀形态维持 POSTFIX 拒绝位
+         （pr_expr_min 入口 prec<0 走 pr_fail_bad_expr 收口）。 */
+      if (pr_loc_is(symbol, ".&") || pr_loc_is(symbol, ".*")) {
+        return PR_PREC_UNARY;
+      }
       return PR_PREC_POSTFIX;
     }
     if (left && right && pr_loc_is(symbol, "as")) {
@@ -413,6 +419,28 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
       }
       break;
     }
+    if (left && !right) {
+      /* M2-7b 批 20：后缀一元 .&/.∗：取址/解引用直接同形映射 C。恒括
+         号包操作数——`.&` 的 & 与 `.*` 的 * 都是 C 一元前缀，括号隔断
+         与外层/内层运算符的黏连（含 "--"/"&&" 类 C 拼接运算符风险）。
+         `.!` 已由 mount 改写为 #take 内建（批 20），到达此处即判别通道
+         未回填（非 optional/无类型），pr_fail_bad_expr 显式拒绝。 */
+      if (pr_loc_is(symbol, ".&")) {
+        if (!pr_out_str(pr, "&(") || !pr_expr_min(pr, left, 0) ||
+            !pr_out_str(pr, ")")) {
+          return false;
+        }
+        break;
+      }
+      if (pr_loc_is(symbol, ".*")) {
+        if (!pr_out_str(pr, "(*") || !pr_expr_min(pr, left, 0) ||
+            !pr_out_str(pr, ")")) {
+          return false;
+        }
+        break;
+      }
+      return pr_fail_bad_expr(pr, node);
+    }
     int op_prec = PR_PREC_UNKNOWN;
     if (!left || !right || !pr_find_binop(symbol, &op_prec)) {
       return pr_fail_bad_expr(pr, node);
@@ -470,6 +498,43 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
           !pr_expr_min(pr, builtin_node_get_arg(node, 0), 0) ||
           !pr_out_str(pr, close)) {
         return false;
+      }
+      break;
+    }
+    if (pr_loc_is(name, "take")) {
+      /* M2-7b 批 20：#take 断言取载荷（`.!` 后缀糖的 mount 改写形态，
+         exec 同走 clux_context_take）。$ptr 通道（?*T/?str 尾星零开销）
+         判 x != NULL；$opt 通道判 (x).has 取 (x).val。检查用逗号表达式
+         承载——保证表达式语境（return/实参/初始化器）合法，none 即经
+         cluxrt_check_opt panic（与 VM `.!` none 报错语义一致）。 */
+      node_t *channel = builtin_node_get_type(node);
+      if (!channel) {
+        return cbe_fail_unsupported(
+            pr->ctx, node, "take without a discriminator channel");
+      }
+      if (builtin_node_get_arg_count(node) != 1) {
+        return cbe_fail_unsupported(pr->ctx, node, "take expects one argument");
+      }
+      node_t *arg = builtin_node_get_arg(node, 0);
+      if (!arg) {
+        return cbe_fail_unsupported(pr->ctx, node, "take without an argument");
+      }
+      if (pr_loc_is(channel, "$ptr")) {
+        if (!pr_out_str(pr, "(cluxrt_check_opt((") ||
+            !pr_expr_min(pr, arg, 0) ||
+            !pr_out_str(pr, ") != NULL, \"optional take on none\"), (") ||
+            !pr_expr_min(pr, arg, 0) || !pr_out_str(pr, "))")) {
+          return false;
+        }
+      } else if (pr_loc_is(channel, "$opt")) {
+        if (!pr_out_str(pr, "(cluxrt_check_opt((") ||
+            !pr_expr_min(pr, arg, 0) ||
+            !pr_out_str(pr, ").has, \"optional take on none\"), (") ||
+            !pr_expr_min(pr, arg, 0) || !pr_out_str(pr, ").val)")) {
+          return false;
+        }
+      } else {
+        return cbe_fail_unsupported(pr->ctx, node, "unknown take channel");
       }
       break;
     }

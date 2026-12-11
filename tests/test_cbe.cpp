@@ -1546,7 +1546,8 @@ TEST(CbeEmitTest, BuiltinRejectedForms) {
     expect_single_unsupported_error(&result, "sizeof/alignof expects one type");
     delete_program(&program);
   }
-  /* 形态四：其余内建名（#take 归后续批次）——构造名统一报错。 */
+  /* 形态四（批 20 改写）：#take 缺 TYPE 槽（mount 对非 optional 操作数
+     /无类型不回填）——transform 收口英文文案。 */
   {
     program_t *program = make_program(a, "m3f9a2c1d");
     node_t *builtin = make_builtin(a, "take");
@@ -1561,7 +1562,8 @@ TEST(CbeEmitTest, BuiltinRejectedForms) {
                        true));
     cbe_result_t result;
     EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_unsupported_error(&result, "内建调用");
+    expect_single_unsupported_error(
+        &result, "take without a discriminator channel");
     delete_program(&program);
   }
   /* 形态五：#some 实参数≠2（transform 收口，英文文案）。 */
@@ -2875,4 +2877,195 @@ TEST(CbeNamingTest, TableDestroyIsSafe) {
   cbe_ctx_t empty = {};
   cbe_naming_table_destroy(&empty);
   SUCCEED();
+}
+
+/* ---- M2-7b 批 20：后缀 .&/.∗ 渲染 + #take 双通道（.! 改写形态） ---- */
+
+/* 后缀一元黄金语料：x.& 渲 &(x)、p.* 渲 (*p)（操作数恒括号，隔断与
+   C 运算符黏连）；#take $ptr 通道（?*i32 尾星零开销）渲逗号表达式
+   判 NULL 后取原值，$opt 通道（?i32）判 has 后取 .val——none 即经
+   cluxrt_check_opt panic，与 VM `.!` none 语义一致。手工 AST 模拟
+   mount 改写回填态（真实管线由 conformance 探针覆盖）。 */
+TEST(CbeEmitTest, PostfixAndTakeGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  /* export ta(o: ?i32): i32 { return o.!; }——$opt 通道（改写形态）。 */
+  node_t *ta_params = create_func_params_node(a);
+  func_params_node_add_param(
+      ta_params,
+      make_param_of_type(a, "o", make_binary(a, "?", nullptr, make_ident(a, "i32"))));
+  node_t *ta_builtin = make_builtin(a, "take");
+  builtin_node_set_type(ta_builtin, make_ident(a, "$opt"));
+  builtin_node_add_arg(ta_builtin, make_ident(a, "o"));
+  node_t *ta = make_stmt_func(a,
+                              "ta",
+                              ta_params,
+                              make_ident(a, "i32"),
+                              make_block(a, make_stmt_return(a, ta_builtin), nullptr),
+                              true);
+  /* export tp(p: ?*i32): *i32 { return p.!; }——$ptr 通道。 */
+  node_t *tp_params = create_func_params_node(a);
+  func_params_node_add_param(
+      tp_params,
+      make_param_of_type(
+          a, "p", make_binary(a, "?", nullptr, make_unary(a, "*", make_ident(a, "i32")))));
+  node_t *tp_builtin = make_builtin(a, "take");
+  builtin_node_set_type(tp_builtin, make_ident(a, "$ptr"));
+  builtin_node_add_arg(tp_builtin, make_ident(a, "p"));
+  node_t *tp = make_stmt_func(
+      a,
+      "tp",
+      tp_params,
+      make_unary(a, "*", make_ident(a, "i32")),
+      make_block(a, make_stmt_return(a, tp_builtin), nullptr),
+      true);
+  /* export ad(x: i32): *i32 { return x.&; }——后缀取址。 */
+  node_t *ad_params = create_func_params_node(a);
+  func_params_node_add_param(
+      ad_params, make_param_of_type(a, "x", make_ident(a, "i32")));
+  node_t *ad = make_stmt_func(
+      a,
+      "ad",
+      ad_params,
+      make_unary(a, "*", make_ident(a, "i32")),
+      make_block(a,
+                 make_stmt_return(
+                     a, make_binary(a, ".&", make_ident(a, "x"), nullptr)),
+                 nullptr),
+      true);
+  /* export de(p: *i32): i32 { return p.*; }——后缀解引用。 */
+  node_t *de_params = create_func_params_node(a);
+  func_params_node_add_param(
+      de_params,
+      make_param_of_type(a, "p", make_unary(a, "*", make_ident(a, "i32"))));
+  node_t *de = make_stmt_func(
+      a,
+      "de",
+      de_params,
+      make_ident(a, "i32"),
+      make_block(a,
+                 make_stmt_return(
+                     a, make_binary(a, ".*", make_ident(a, "p"), nullptr)),
+                 nullptr),
+      true);
+  node_add_child(program_get_decls(program), ta);
+  node_add_child(program_get_decls(program), tp);
+  node_add_child(program_get_decls(program), ad);
+  node_add_child(program_get_decls(program), de);
+
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m2_postfix", a, &result));
+  ASSERT_NE(result.c_path, nullptr);
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_postfix/src/main.c"),
+            R"CBE(#include "main.h"
+int32_t m3f9a2c1d_ta(clux_opt_i32 o) {
+  return (cluxrt_check_opt((o).has, "optional take on none"), (o).val);
+}
+
+int32_t *m3f9a2c1d_tp(int32_t *p) {
+  return (cluxrt_check_opt((p) != NULL, "optional take on none"), (p));
+}
+
+int32_t *m3f9a2c1d_ad(int32_t x) {
+  return &(x);
+}
+
+int32_t m3f9a2c1d_de(int32_t *p) {
+  return (*p);
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_postfix/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct clux_opt_i32 {
+  int32_t val;
+  bool has;
+} clux_opt_i32;
+
+int32_t m3f9a2c1d_ta(clux_opt_i32 o);
+int32_t *m3f9a2c1d_tp(int32_t *p);
+int32_t *m3f9a2c1d_ad(int32_t x);
+int32_t m3f9a2c1d_de(int32_t *p);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* 批 20 拒绝面：#take 实参数≠1（transform 收口）；TYPE 槽判别叶不在
+   $ptr/$opt 二通道（printer 收口）；`.!` 后缀未经 mount 改写到达
+   printer（非 optional 操作数/无类型不回填）——后缀运算符报错。 */
+TEST(CbeEmitTest, TakeRejectedForms) {
+  allocator_t *a = create_allocator(malloc, free);
+  const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";
+  /* 形态一：#take 实参数≠1。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *builtin = make_builtin(a, "take");
+    builtin_node_set_type(builtin, make_ident(a, "$opt"));
+    builtin_node_add_arg(builtin, make_ident(a, "o"));
+    builtin_node_add_arg(builtin, make_ident(a, "o"));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(a,
+                       "f",
+                       nullptr,
+                       make_ident(a, "i32"),
+                       make_block(a, make_stmt_return(a, builtin), nullptr),
+                       true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "take expects one argument");
+    delete_program(&program);
+  }
+  /* 形态二：TYPE 槽判别叶未知（$ptr/$opt 之外不进 C 通道）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *builtin = make_builtin(a, "take");
+    builtin_node_set_type(builtin, make_ident(a, "$bogus"));
+    builtin_node_add_arg(builtin, make_ident(a, "o"));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(a,
+                       "f",
+                       nullptr,
+                       make_ident(a, "i32"),
+                       make_block(a, make_stmt_return(a, builtin), nullptr),
+                       true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "unknown take channel");
+    delete_program(&program);
+  }
+  /* 形态三：`.!` 后缀未改写形态（binary 无右叶）到达 printer。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(a,
+                       "f",
+                       nullptr,
+                       make_ident(a, "i32"),
+                       make_block(a,
+                                  make_stmt_return(a,
+                                                   make_binary(a,
+                                                               ".!",
+                                                               make_ident(a, "o"),
+                                                               nullptr)),
+                                  nullptr),
+                       true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "后缀运算符");
+    delete_program(&program);
+  }
+  delete_allocator(&a);
 }

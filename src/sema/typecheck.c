@@ -1250,6 +1250,11 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
           }
         }
       } else {
+        /* M2-7b 批 20：`.!` 操作数类型登记（#len/#take 同模式）——
+           mount 据此把后缀糖改写为 #take 内建并回填 TYPE 槽判别通道
+           （?T base 尾星零开销 $ptr / 其余 $opt）。操作数可能是无锚点
+           形态（binary "." 成员访问分支不登记），必须在检查点显式记录。 */
+        sema_record_node_type(sema, left, check_value_bind_type(value));
         result = clux_context_take(ctx, value, node_get_location(node));
       }
     } else if (strcmp(op, "&&") == 0 || strcmp(op, "||") == 0) {

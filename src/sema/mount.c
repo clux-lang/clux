@@ -387,10 +387,58 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
       return NULL;
     }
     int member = op && (strcmp(op, ".") == 0 || strcmp(op, "::") == 0);
+    /* M2-7b 批 20：`.!` 后缀断言取载荷糖改写为 #take 内建（exec/check
+       两侧同走 clux_context_take，语义同构）。EXPR_BINARY 无 TYPE 槽
+       （3 槽固定形状），判别通道借 EXPR_BUILTIN TYPE 槽复用批 16 的
+       is_none/take 通道回填逻辑。类型取于 mnt_value 替换前（type_results
+       键是原节点指针，typecheck 检查点已对 left 登记）；?T base 为
+       PTR/STR（尾星零开销表示）填 $ptr，其余填 $opt（channel_builtins
+       同判据）。非 optional/无类型不强改写，cbe 按缺槽显式拒绝。 */
+    node_t *take_left = node_get_child(node, CLUX_EXPR_BINARY_LEFT);
+    int take_sugar = op && strcmp(op, ".!") == 0 &&
+                     !node_get_child(node, CLUX_EXPR_BINARY_RIGHT) && take_left;
+    clux_type_t *take_type =
+        take_sugar ? sema_get_node_type(m->sema, take_left) : NULL;
+    clux_type_t *take_base =
+        take_type && clux_type_get_kind(take_type) == CLUX_TYPE_OPTIONAL
+            ? clux_type_get_optional_base(take_type)
+            : NULL;
     allocator_free(m->scratch, (void **)&op);
     mnt_value_slot(m, node, CLUX_EXPR_BINARY_LEFT);
     if (!member) {
       mnt_value_slot(m, node, CLUX_EXPR_BINARY_RIGHT);
+    }
+    if (take_sugar && take_base && !m->failed) {
+      clux_type_kind_t base_kind = clux_type_get_kind(take_base);
+      node_t *builtin = create_builtin_node(m->channel);
+      node_t *name =
+          builtin ? sema_ident_leaf(
+                        m->ctx, m->channel, "take", node_get_location(node))
+                  : NULL;
+      node_t *channel = builtin ? sema_ident_leaf(m->ctx,
+                                                  m->channel,
+                                                  (base_kind == CLUX_TYPE_PTR ||
+                                                   base_kind == CLUX_TYPE_STR)
+                                                      ? "$ptr"
+                                                      : "$opt",
+                                                  node_get_location(node))
+                                : NULL;
+      if (!builtin || !name || !channel) {
+        delete_node(&builtin);
+        delete_node(&name);
+        delete_node(&channel);
+        m->failed = 1;
+        return NULL;
+      }
+      builtin_node_set_name(builtin, name);
+      builtin_node_set_type(builtin, channel);
+      builtin_node_add_arg(builtin,
+                           node_get_child(node, CLUX_EXPR_BINARY_LEFT));
+      node_set_location(builtin, node_get_location(node));
+      /* left 移交 builtin 单一所有，原 binary 成孤儿归 pass arena
+         （mnt_value 替换协议：返回节点顶替本槽位）。 */
+      node_set_child(node, CLUX_EXPR_BINARY_LEFT, NULL);
+      return builtin;
     }
     return NULL;
   }
