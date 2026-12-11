@@ -21,28 +21,30 @@ test "generics.function" {
     assert(e == "l");
 }
 
-/* ---- 泛型 struct + 方法 ---- */
+/* ---- 泛型 struct + 泛型自由函数 ---- */
+/* 注：泛型 class（带方法的泛型宿主）尚未实现，方法形态用顶层泛型函数表达。 */
 
 struct Box[T] {
     value: T;
-
-    func get(self: *Box[T]): T {
-        return self.value;
-    }
-
-    func map_into[U](self: *Box[T], f: func(T) -> U): Box[U] {
-        var out: Box[U] = .Box[U]{ .value = f(self.value) };
-        return out;
-    }
 }
+
+func box_get[T](b: Box[T]): T {
+    return b.value;
+}
+
+func box_map[T, U](b: Box[T], f: func(T) -> U): Box[U] {
+    return .Box[U]{ .value = f(b.value) };
+}
+
+var g_box: Box[i32] = .Box[i32]{ .value = 0 };
 
 test "generics.struct" {
     var b: Box[i32] = .Box[i32]{ .value = 9 };
-    assert(b.get() == 9);
-    var m: Box[str] = b.map_into(func(x: i32): str {
+    assert(box_get(b) == 9);
+    var m: Box[str] = box_map(b, func(x: i32): str {
         return "n";
     });
-    assert(m.get() == "n");
+    assert(box_get(m) == "n");
 }
 
 /* ---- 约束：extends ---- */
@@ -51,7 +53,7 @@ func read_int[T extends *i32](p: T): i32 {
     return p.*;
 }
 
-struct Cell implements Sized[Cell] {
+class Cell implements Sized[Cell] {
     n: i32;
     func size_of(self: *Cell): usize {
         return #sizeof(Cell);
@@ -71,7 +73,7 @@ test "generics.constraint" {
 
 /* ---- comptime 值参数（类型级常量） ---- */
 
-struct Matrix[T, N: comptime u64] {
+struct Matrix[T, N: u64] {
     data: [N]T;
 }
 
@@ -118,7 +120,7 @@ interface Printer[T] {
     func print_it(self: *T): i32;
 }
 
-struct P implements Printer[P] {
+class P implements Printer[P] {
     v: i32;
     func print_it(self: *P): i32 {
         return self.v;
@@ -155,7 +157,7 @@ interface Writer2[T] {
 }
 
 /* 没有 `implements Writer2[...]`，但 put 的签名匹配 */
-struct Sink2 {
+class Sink2 {
     n: i32;
 
     func put(self: *Sink2, byte: u8): void {

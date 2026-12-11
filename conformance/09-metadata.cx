@@ -22,13 +22,15 @@ comptime func add100(f: func(i32) -> i32): func |f: func(i32) -> i32| (i32) -> i
     return x;
 }
 
-comptime func add100m(f: func(*Decorated) -> i32): func |f: func(*Decorated) -> i32| (*Decorated) -> i32 {
-    return func |f| w(self: *Decorated): i32 {
+/* 方法装饰器签名引用宿主类型，与类体装饰器引用装饰器互相先行——
+   用泛型参数表达宿主类型打破循环（实例化时 T = Decorated）。 */
+comptime func add100m[T](f: func(*T) -> i32): func |f: func(*T) -> i32| (*T) -> i32 {
+    return func |f| w(self: *T): i32 {
         return f(self) + 100;
     };
 }
 
-struct Decorated {
+class Decorated {
     x: i32;
     [[add100m]] func get(self: *Decorated): i32 {
         return self.x;
@@ -54,7 +56,7 @@ test "metadata.decoratorMethod" {
 
 /* ---- 反射：类型值成员的编译期折叠 ---- */
 
-struct Meta {
+class Meta {
     a: i32;
     b: str;
 

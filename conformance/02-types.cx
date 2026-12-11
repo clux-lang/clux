@@ -107,16 +107,16 @@ test "types.pointer" {
 }
 
 test "types.optional" {
-    var some: ?i32 = 5;
-    var none: ?i32 = nil;
-    assert(some != nil);
-    assert(none == nil);
+    var some: ?i32 = #some(i32, 5);
+    var empty: ?i32 = #none(i32);
+    assert(!#is_none(some));
+    assert(#is_none(empty));
     assert(some.! == 5);
-    var taken: i32 = #take_opt(some);
+    var taken: i32 = #take(some);
     assert(taken == 5);
-    assert(some == nil);
-    var o: ?str = nil;
-    o = "x";
+    assert(#is_none(some));
+    var o: ?str = #none(str);
+    o = #some(str, "x");
     assert(o.! == "x");
 }
 
@@ -135,8 +135,8 @@ struct Point {
     y: i64;
 }
 enum Color: i32 {Red = 1, Green = 2}
-union Shape { radius: f32; side: i32 }
-cunion Bits { i: i32; f: f32 }
+union Shape { radius: f32; side: i32; }
+cunion Bits { i: i32; f: f32; }
 
 test "types.aggregates" {
     var p: Point = .Point{
@@ -205,14 +205,14 @@ test "types.sizeofTypeExpressions" {
 }
 
 test "types.optionalValueConstruction" {
-    // ?T 直接接受 T 值与 nil（所有初始化位置），不需要写 .?T{...}
-    var a: ?i32 = 123;
-    var b: ?i32 = nil;
+    // ?T 经 #none/#some 构造（所有初始化位置），不需要写 .?T{...}
+    var a: ?i32 = #some(i32, 123);
+    var b: ?i32 = #none(i32);
     assert(a.! == 123);
-    assert(b == nil);
-    assert(take_opt_i32(7) == 7);
-    assert(take_opt_i32(nil) == -1);
-    var s: OptHolder = .OptHolder{ .o = 5 };
+    assert(#is_none(b));
+    assert(take_opt_i32(#some(i32, 7)) == 7);
+    assert(take_opt_i32(#none(i32)) == -1);
+    var s: OptHolder = .OptHolder{ .o = #some(i32, 5) };
     assert(s.o.! == 5);
     var f: ?i32 = give_opt(9);
     assert(f.! == 9);
@@ -223,12 +223,12 @@ struct OptHolder {
 }
 
 func take_opt_i32(o: ?i32): i32 {
-    if (o == nil) {
+    if (#is_none(o)) {
         return -1;
     }
     return o.!;
 }
 
 func give_opt(v: i32): ?i32 {
-    return v;
+    return #some(i32, v);
 }

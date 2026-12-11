@@ -182,13 +182,12 @@ test "expressions.addrAndDeref" {
 
 test "expressions.optional" {
     var o: ?i32 = 5;
-    assert(o != nil);
+    assert(!#is_none(o));
     assert(o.! == 5);
-    var n: ?i32 = nil;
-    assert(n == nil);
-    assert(!(n != nil));
-    if (n == nil) {
-        n = 1;
+    var n: ?i32 = #none(i32);
+    assert(#is_none(n));
+    if (#is_none(n)) {
+        n = #some(i32, 1);
     }
     assert(n.! == 1);
 }
@@ -202,7 +201,7 @@ test "expressions.isUnionTag" {
     assert(!(s is radius));
 }
 
-union Shape { radius: f32; side: i32 }
+union Shape { radius: f32; side: i32; }
 
 func plain(x: i32): i32 {
     return x + 1;

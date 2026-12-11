@@ -13,9 +13,9 @@ test "declarations.func" {
     assert(f(4, 5) == 9);
 }
 
-/* ---- 结构体：字段 / 方法 / 静态属性 ---- */
+/* ---- class：字段 / 方法 / 静态属性 ---- */
 
-struct Counter {
+class Counter {
     var total: i32 = 0; // 静态属性（类型级）
     value: i32;
 
@@ -28,7 +28,7 @@ struct Counter {
     }
 
     // 魔法方法：具名构造被禁用，`.Counter{ start }` = 零初始化 + __init__
-    func __init__(self: *Counter, start: i32): void {
+    func __init__(self: out *Counter, start: i32): void {
         self.value = start;
     }
 }
@@ -74,15 +74,12 @@ test "declarations.enum" {
 
 /* ---- 运算符魔法方法 ---- */
 
-struct Vec2 {
+class Vec2 {
     x: i32;
     y: i32;
 
     func __add__(self: *Vec2, rhs: *Vec2): Vec2 {
-        return .Vec2{
-            .x = self.x + rhs.x,
-            .y = self.y + rhs.y
-        };
+        return .Vec2{ self.x + rhs.x, self.y + rhs.y };
     }
     func __eq__(self: *Vec2, rhs: *Vec2): bool {
         return self.x == rhs.x && self.y == rhs.y;
@@ -115,7 +112,7 @@ test "declarations.magicOperators" {
 
 /* ---- 切片魔法方法 __slice__ ---- */
 
-struct Window {
+class Window {
     data: [4]i32;
 
     func __len__(self: *Window): usize {
@@ -151,7 +148,7 @@ interface Sized[T] {
     func size_of(self: *T): usize;
 }
 
-struct Box implements Sized[Box] {
+class Box implements Sized[Box] {
     n: i32;
     func size_of(self: *Box): usize {
         return #sizeof(Box);
@@ -163,9 +160,9 @@ test "declarations.interface" {
     assert(b.size_of() == #sizeof(Box));
 }
 
-/* ---- using + __dispose__ ---- */
+/* ---- 自动析构（RAII）+ __dispose__ ---- */
 
-struct Guard {
+class Guard {
     id: i32;
     func __dispose__(self: *Guard): void {
         Guard::disposed = Guard::disposed + 1;
@@ -173,10 +170,10 @@ struct Guard {
     var disposed: i32 = 0;
 }
 
-test "declarations.using" {
+test "declarations.autoDispose" {
     var before: i32 = Guard::disposed;
      {
-        using g = .Guard{ .id = 1 };
+        var g: Guard = .Guard{ .id = 1 };
         assert(g.id == 1);
     }
     assert(Guard::disposed == before + 1);

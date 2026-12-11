@@ -57,23 +57,23 @@ test "statements.if" {
 /* ---- switch ---- */
 
 test "statements.switch" {
-    var out: i32 = 0;
+    var result: i32 = 0;
     var v: i32 = 2;
     switch (v) {(1) ->  {
-        out = 10;
+        result = 10;
     } (2, 3) ->  {
-        out = 20;
+        result = 20;
     } default ->  {
-        out = 30;
+        result = 30;
     }}
-    assert(out == 20);
+    assert(result == 20);
     v = 9;
     switch (v) {(1) ->  {
-        out = 1;
+        result = 1;
     } default ->  {
-        out = 99;
+        result = 99;
     }}
-    assert(out == 99);
+    assert(result == 99);
 }
 
 /* ---- while / do-while / for ---- */
@@ -190,7 +190,7 @@ test "statements.defer.capture" {
     reset_trace();
     var captured: i32 = 42;
      {
-        defer |captured| {
+        defer |(captured: i32)| {
             push(captured);
         }
         captured = 0; // 值捕获：defer 看到的是登记时的值
@@ -215,9 +215,9 @@ func with_defer(x: i32): i32 {
     return x;
 }
 
-/* ---- using 与 defer 共用退出顺序 ---- */
+/* ---- 自动析构（RAII）与 defer 共用退出顺序 ---- */
 
-struct Guard {
+class Guard {
     var disposed: i32 = 0;
     id: i32;
     func __dispose__(self: *Guard): void {
@@ -225,11 +225,11 @@ struct Guard {
     }
 }
 
-test "statements.using" {
+test "statements.autoDisposeWithDefer" {
     reset_trace();
     var before: i32 = Guard::disposed;
      {
-        using g = .Guard{ .id = 1 };
+        var g: Guard = .Guard{ .id = 1 };
         defer {
             push(1);
         }

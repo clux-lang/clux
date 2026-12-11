@@ -98,9 +98,9 @@ test "lexical.string.escapes" {
     assert(hs[1] == 66u8);
 }
 
-test "lexical.nilAndUndefined" {
-    var o: ?i32 = nil;
-    assert(o == nil);
+test "lexical.optionalNoneAndUndefined" {
+    var o: ?i32 = #none(i32);
+    assert(#is_none(o));
     var u: i32 = undefined;
     u = 5;
     assert(u == 5);
