@@ -1277,6 +1277,16 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       if (check_binary_op_text(op, &bop)) {
         clux_value_t *lvalue = check_expr(sema, left);
         clux_value_t *rvalue = check_expr(sema, right);
+        /* 类型结果表锚点：==/!= 左操作数（M2-7b 批 22 str 内容比较
+           通道回填依据——left unwrap 为 STR 时填 $str）。操作数可能是
+           无锚点形态（成员访问等），必须在检查点显式记录（.! 先例）。 */
+        if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
+          sema_record_node_type(sema,
+                                left,
+                                lvalue && !check_is_real_error(lvalue)
+                                    ? check_value_bind_type(lvalue)
+                                    : NULL);
+        }
         if (check_is_real_error(lvalue)) {
           result = lvalue;
         } else if (check_is_real_error(rvalue)) {
@@ -1426,6 +1436,15 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
         }
       }
     }
+    /* 类型结果表锚点：base 节点（M2-7b 批 22 mount 下标判别通道回填
+       依据——ARRAY 填 $arr / SLICE 填 $slice）。成员访问等 base 节点
+       自身无锚点（binary "." 分支不登记），必须在检查点显式记录
+       （.! / #len 同先例）。 */
+    sema_record_node_type(sema,
+                          subscript_node_get_base(node),
+                          base && !check_is_real_error(base)
+                              ? check_value_bind_type(base)
+                              : NULL);
     if (!result && base && count == 1 && args[0] &&
         !check_is_opaque_value(base) && !check_is_opaque_value(args[0])) {
       /* 单实参值形态：数组/切片下标（引擎 index 槽位，shadow 演算）；

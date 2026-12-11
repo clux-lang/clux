@@ -413,13 +413,16 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
   string_t *typedefs = create_string(ctx->a);
   string_t *h_types = create_string(ctx->a);
   string_t *c_types = create_string(ctx->a);
+  string_t *fwd_h = create_string(ctx->a);
+  string_t *fwd_c = create_string(ctx->a);
   string_t *vars_buf = create_string(ctx->a);
   vec_t *typedef_names = create_vec(ctx->a);
   string_t *src_dir = create_string(ctx->a);
   string_t *hpath = create_string(ctx->a);
   string_t *cpath = create_string(ctx->a);
   bool ok = hbuf && cbuf && guard && proto && typedefs && h_types && c_types &&
-            vars_buf && typedef_names && src_dir && hpath && cpath;
+            fwd_h && fwd_c && vars_buf && typedef_names && src_dir && hpath &&
+            cpath;
   if (ok) {
     /* 值 typedef（slice/opt）收集与去重状态跨 .h/.c 渲染共享
        （M2-1）；类型定义渲到独立串（h_types/c_types），字段嵌套
@@ -427,6 +430,22 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
        标 .h 段渲染（proto/h_types），printer_type 用户类型引用
        门禁按它判可见性（M2-3）。 */
     pr_t pr = {ctx, proto, 0, typedefs, typedef_names, false};
+    /* ---- pass0 聚合类型前置声明（批 22 修复 1）：声明先于一切使用
+         （值 typedef 前置引用用户类型/递归指针字段）——export→.h
+         前置块（typedefs 之前）、非 export→.c 前置块（c_types 之前）。
+         消解表由 transform 预扫描注册，与 pass1 渲染序无关。 ---- */
+    for (size_t i = 0; i < count && ok; i++) {
+      node_t *stmt = (node_t *)vec_get(decls, i);
+      if (tr_is_generic_type_decl(stmt)) {
+        continue; /* 泛型类型模板原式零足迹（与 pass1 同判据跳过）。 */
+      }
+      node_t *export = pr_type_export(stmt);
+      pr.out = export ? fwd_h : fwd_c;
+      pr.in_header = export != NULL;
+      ok = pr_type_forward_decl(&pr, stmt);
+    }
+    pr.out = proto;
+    pr.in_header = false;
     /* ---- pass1 export 段：函数原型（proto）+ 类型定义（h_types），
        值 typedef 渲染期收集（typedefs） ---- */
     for (size_t i = 0; i < count && ok; i++) {
@@ -435,8 +454,7 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
         /* M2-7b 批 7/8：comptime/泛型原式函数零 C 足迹，与 transform
            主循环同判据跳过（双层跳过原则）。 */
         if (stmt_func_node_get_comptime(stmt) ||
-            func_decl_node_get_generics(
-                stmt_func_node_get_func_decl(stmt))) {
+            func_decl_node_get_generics(stmt_func_node_get_func_decl(stmt))) {
           continue;
         }
         if (!stmt_func_node_get_export(stmt)) {
@@ -480,6 +498,13 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
       pr_out_str(&pr, "#include \"");
       pr_out_str(&pr, ctx->module_name);
       pr_out_str(&pr, ".h\"\n");
+      /* 非 export 聚合类型前置声明（修复 1）：先于 c_types 定义与
+         值 typedef 使用点。 */
+      if (ok && string_get_size(fwd_c) > 0) {
+        ok = string_append(cbuf,
+                           string_get_data(fwd_c),
+                           string_get_size(fwd_c)) != (size_t)-1;
+      }
       if (string_get_size(c_types) > 0) {
         ok = string_append(cbuf,
                            string_get_data(c_types),
@@ -507,8 +532,7 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
         node_t *stmt = (node_t *)vec_get(decls, i);
         if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC ||
             stmt_func_node_get_comptime(stmt) ||
-            func_decl_node_get_generics(
-                stmt_func_node_get_func_decl(stmt)) ||
+            func_decl_node_get_generics(stmt_func_node_get_func_decl(stmt)) ||
             stmt_func_node_get_export(stmt)) {
           continue;
         }
@@ -526,8 +550,7 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
         node_t *stmt = (node_t *)vec_get(decls, i);
         if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC ||
             stmt_func_node_get_comptime(stmt) ||
-            func_decl_node_get_generics(
-                stmt_func_node_get_func_decl(stmt))) {
+            func_decl_node_get_generics(stmt_func_node_get_func_decl(stmt))) {
           continue;
         }
         node_t *body =
@@ -568,8 +591,10 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
         }
       }
     }
-    /* ---- .h 组装：guard + includes + 值 typedef（收集串）+ 类型定义
-       （export）+ 原型——组装序保证 C 编译序 ---- */
+    /* ---- .h 组装：guard + includes + 聚合类型前置声明 + 值 typedef
+       （收集串）+ 类型定义（export）+ 原型——组装序保证 C 编译序
+       （前置声明块先于 typedefs：值 typedef 引用用户类型时名已声明；
+       tag/typedef 分离使递归指针字段合法） ---- */
     if (ok) {
       pr_append_guard(guard, ctx->module_name);
       pr.out = hbuf;
@@ -581,6 +606,11 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
           pr_out_str(&pr,
                      "\n\n#include <stdbool.h>\n#include <stddef.h>\n#include "
                      "<stdint.h>\n\n") &&
+          (string_get_size(fwd_h) == 0 ||
+           string_append(hbuf,
+                         string_get_data(fwd_h),
+                         string_get_size(fwd_h)) != (size_t)-1) &&
+          (string_get_size(fwd_h) == 0 || pr_out_str(&pr, "\n")) &&
           (string_get_size(typedefs) == 0 ||
            string_append(hbuf,
                          string_get_data(typedefs),
@@ -624,6 +654,8 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
   delete_string(&typedefs);
   delete_string(&h_types);
   delete_string(&c_types);
+  delete_string(&fwd_h);
+  delete_string(&fwd_c);
   delete_string(&vars_buf);
   for (size_t i = 0; i < vec_get_size(typedef_names); i++) {
     string_t *name = (string_t *)vec_get(typedef_names, i);

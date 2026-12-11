@@ -1098,7 +1098,9 @@ static int generic_instant_register(generic_env_t *env,
   }
   size_t positional = pack_pos != (size_t)-1 ? pack_pos : param_count;
   vec_t *children = node_get_children(use);
-  size_t arg_count = vec_get_size(children) - 1;
+  /* 批 22 协议：SUBSCRIPT children = [BASE, TYPE, arg...]，实参自
+     FIRST_ARG 起（TYPE 槽语义期恒 NULL，mount 才回填）。 */
+  size_t arg_count = vec_get_size(children) - CLUX_EXPR_SUBSCRIPT_FIRST_ARG;
   if (arg_count > positional && pack_pos == (size_t)-1) {
     clux_context_diag(ctx->engine,
                       CLUX_DIAG_ERROR,
@@ -1139,12 +1141,15 @@ static int generic_instant_register(generic_env_t *env,
   for (size_t idx = 0; idx < positional; idx++) {
     node_t *arg =
         idx < arg_count
-            ? (node_t *)vec_get(children, idx + 1)
+            ? (node_t *)vec_get(children, CLUX_EXPR_SUBSCRIPT_FIRST_ARG + idx)
             : generic_param_node_get_default((node_t *)vec_get(params, idx));
     append_arg_name(joined, env->channel, arg);
   }
   for (size_t idx = positional; idx < arg_count; idx++) {
-    append_arg_name(joined, env->channel, (node_t *)vec_get(children, idx + 1));
+    append_arg_name(
+        joined,
+        env->channel,
+        (node_t *)vec_get(children, CLUX_EXPR_SUBSCRIPT_FIRST_ARG + idx));
   }
   generic_instance_t *inst =
       generic_instance_find(env, string_get_data(joined));
@@ -1170,8 +1175,10 @@ static int generic_instant_register(generic_env_t *env,
         node_t *param = (node_t *)vec_get(params, idx);
         vec_push(inst->param_names, generic_param_name(env->channel, param));
         vec_push(inst->args,
-                 idx < arg_count ? (node_t *)vec_get(children, idx + 1)
-                                 : generic_param_node_get_default(param));
+                 idx < arg_count
+                     ? (node_t *)vec_get(children,
+                                         CLUX_EXPR_SUBSCRIPT_FIRST_ARG + idx)
+                     : generic_param_node_get_default(param));
       }
       if (pack_pos != (size_t)-1) {
         vec_push(inst->param_names,
@@ -1183,7 +1190,8 @@ static int generic_instant_register(generic_env_t *env,
             /* 实参收口为名字形态叶子（收集期已验证）：按 kind+location
                复制新叶挂入 TUPLE——delete_node 递归释放子节点，不可借
                原树（旧 sema_instant_register 同协议）。 */
-            node_t *arg = (node_t *)vec_get(children, idx + 1);
+            node_t *arg = (node_t *)vec_get(
+                children, CLUX_EXPR_SUBSCRIPT_FIRST_ARG + idx);
             node_t *elem = create_node(env->channel, node_get_kind(arg));
             if (elem) {
               node_set_location(elem, node_get_location(arg));
@@ -1233,8 +1241,11 @@ static int collect_subscript(generic_env_t *env, node_t *node) {
             ? location_get(node_get_location(sub_base), env->channel)
             : NULL;
     if (base_name && generic_def_find(env, base_name)) {
+      /* 批 22 协议：实参自 FIRST_ARG 起（children[1] 是 TYPE 槽，语义期
+         恒 NULL——按旧 idx=1 起读会把 TYPE 槽误判为非名字形态，使用点
+         漏登记 → 裸名存活到 check 报 undefined name）。 */
       size_t count = vec_get_size(children);
-      size_t idx = 1;
+      size_t idx = CLUX_EXPR_SUBSCRIPT_FIRST_ARG;
       for (; idx < count; idx++) {
         if (!sema_is_name_form((node_t *)vec_get(children, idx))) {
           break;
@@ -1549,7 +1560,10 @@ static node_t *inst_self_instant(inst_env_t *menv, node_t *node) {
     return NULL;
   }
   string_append_cstr(joined, menv->base_name);
-  for (size_t idx = 1; idx < vec_get_size(children); idx++) {
+  /* 批 22 协议：实参自 FIRST_ARG 起（children[1] 是 TYPE 槽，恒 NULL，
+     按 idx=1 起读会静默 bail 掉递归泛型的自引用折叠）。 */
+  for (size_t idx = CLUX_EXPR_SUBSCRIPT_FIRST_ARG; idx < vec_get_size(children);
+       idx++) {
     node_t *arg = (node_t *)vec_get(children, idx);
     if (!arg || node_get_kind(arg) != CLUX_NODE_LITERAL_IDENTIFIER ||
         vec_get_size(node_get_children(arg)) != 0) {

@@ -143,9 +143,10 @@ clux_type_t *check_type_eval(clux_sema_t *sema, node_t *node, int report) {
       return NULL;
     }
     vec_t *params = node_get_children(generics);
-    vec_t *children = node_get_children(node);
-    /* 下标实参自槽 1 起（槽 0 为 base），与 walk 实例化收集同构。 */
-    size_t arg_count = vec_get_size(children) - 1;
+    /* 批 22 协议：实参自 FIRST_ARG 起（children[1] 是 TYPE 槽，语义期
+       恒 NULL——按旧 idx=1 起读会把 TYPE 槽吃进实参，约束/类型位置的
+       泛型 interface 实例求值恒失败）。 */
+    size_t arg_count = subscript_node_get_arg_count(node);
     size_t param_count = vec_get_size(params);
     if (!param_count || arg_count != param_count) {
       return NULL; /* 默认值省略槽由物化/实例化通道对齐，不在此补齐 */
@@ -161,7 +162,7 @@ clux_type_t *check_type_eval(clux_sema_t *sema, node_t *node, int report) {
         break;
       }
       clux_type_t *arg =
-          check_type_eval(sema, (node_t *)vec_get(children, idx + 1), report);
+          check_type_eval(sema, subscript_node_get_arg(node, idx), report);
       check_define_type_name(sema, generic_param_node_get_name(param), arg, 0);
       if (!arg) {
         ok = 0;

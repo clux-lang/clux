@@ -59,6 +59,16 @@ void cluxrt_check_opt(bool has, const char *msg) {
 
 size_t cluxrt_str_len(const char *s) { return s ? strlen(s) : 0; }
 
+bool cluxrt_str_eq(const char *a, const char *b) {
+  if (!a) {
+    a = "";
+  }
+  if (!b) {
+    b = "";
+  }
+  return strcmp(a, b) == 0;
+}
+
 int main(int argc, char **argv) {
   return (int)cluxrt_entry((int32_t)argc, (const char *const *)argv);
 }

@@ -48,6 +48,11 @@ void cluxrt_check_opt(bool has, const char *msg);
    C 表示是 const char* 零长约定，长度按原始字节串 strlen 计算。 */
 size_t cluxrt_str_len(const char *s);
 
+/* str 内容相等辅助：==/!= 通道（M2-7b 批 22）——str 的 C 表示是
+   const char* 指针，判等是内容比较语义（str_eq 归一 strcmp == 0）。
+   NULL 归一空串语义与 cluxrt_str_len 一致（NULL 当 "" 比较）。 */
+bool cluxrt_str_eq(const char *a, const char *b);
+
 #ifdef __cplusplus
 }
 #endif

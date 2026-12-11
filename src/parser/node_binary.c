@@ -45,6 +45,14 @@ node_t *binary_node_get_right(node_t *self) {
   return node_get_child(self, CLUX_EXPR_BINARY_RIGHT);
 }
 
+void binary_node_set_type(node_t *self, node_t *type) {
+  node_set_child(self, CLUX_EXPR_BINARY_TYPE, type);
+}
+
+node_t *binary_node_get_type(node_t *self) {
+  return node_get_child(self, CLUX_EXPR_BINARY_TYPE);
+}
+
 void binary_node_to_json(json_writer_t *writer, node_t *self) {
   node_json_begin(writer, self, "ExprBinary");
   node_json_field(writer, "left", binary_node_get_left(self), expr_to_json);

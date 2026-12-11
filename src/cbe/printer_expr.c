@@ -209,27 +209,49 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     break;
   }
   case CLUX_NODE_EXPR_SUBSCRIPT: {
-    /* M2-7b 批 10：下标后缀 base[args]（语义期后表达式位置的下标是纯
-       索引；base 渲染需保住后缀结合——min 取 SUBSCRIPT+1）。 */
+    /* M2-7b 批 22：下标按 TYPE 槽判别通道分化。clux 数组是值类型
+       （传递即 copy），C 表示为 struct 包裹（typedef struct { <elem>
+       data[N]; } <mangle>;），$arr 通道渲 base.data[index]（保后缀
+       结合，min=SUBSCRIPT+1）；$slice 通道渲
+       (base).ptr[cluxrt_check_index((base).len, (size_t)(index))]——
+       base 双次渲染沿 #take 逗号表达式先例，越界走 cluxrt 确定性
+       报错（与 VM 语义一致）。TYPE 槽为 mount 回填的合成叶（$
+       前缀用户不可达，只作判据永不渲出）；缺槽（真实管线必经
+       mount 回填，缺槽即异常 AST）/argc≠1/未知通道显式拒绝，
+       与 transform 同判据——双层跳过原则。 */
+    node_t *channel = subscript_node_get_type(node);
     node_t *base = subscript_node_get_base(node);
     if (!base) {
       return cbe_fail_unsupported(pr->ctx, node, "subscript without base");
     }
-    if (!pr_expr_min(pr, base, PR_PREC_SUBSCRIPT + 1)) {
-      return false;
+    if (!channel) {
+      return cbe_fail_unsupported(
+          pr->ctx, node, "subscript without a discriminator channel");
     }
-    string_push(pr->out, '[');
-    size_t argc = subscript_node_get_arg_count(node);
-    for (size_t i = 0; i < argc; i++) {
-      if (i > 0) {
-        string_append_cstr(pr->out, ", ");
-      }
-      if (!pr_expr_min(
-              pr, subscript_node_get_arg(node, i), PR_PREC_ASSIGN + 1)) {
+    if (subscript_node_get_arg_count(node) != 1) {
+      return cbe_fail_unsupported(
+          pr->ctx, node, "subscript expects one index argument");
+    }
+    node_t *idx = subscript_node_get_arg(node, 0);
+    if (!idx) {
+      return cbe_fail_unsupported(pr->ctx, node, "subscript without an index");
+    }
+    if (pr_loc_is(channel, "$arr")) {
+      if (!pr_expr_min(pr, base, PR_PREC_SUBSCRIPT + 1) ||
+          !pr_out_str(pr, ".data[") ||
+          !pr_expr_min(pr, idx, PR_PREC_ASSIGN + 1) || !pr_out_str(pr, "]")) {
         return false;
       }
+    } else if (pr_loc_is(channel, "$slice")) {
+      if (!pr_out_str(pr, "(") || !pr_expr_min(pr, base, 0) ||
+          !pr_out_str(pr, ").ptr[cluxrt_check_index((") ||
+          !pr_expr_min(pr, base, 0) || !pr_out_str(pr, ").len, (size_t)(") ||
+          !pr_expr_min(pr, idx, 0) || !pr_out_str(pr, "))]")) {
+        return false;
+      }
+    } else {
+      return cbe_fail_unsupported(pr->ctx, node, "unknown subscript channel");
     }
-    string_push(pr->out, ']');
     break;
   }
   case CLUX_NODE_EXPR_CONSTRUCT: {
@@ -440,6 +462,28 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
         break;
       }
       return pr_fail_bad_expr(pr, node);
+    }
+    if (left && right && (pr_loc_is(symbol, "==") || pr_loc_is(symbol, "!="))) {
+      /* M2-7b 批 22：str 内容相等——TYPE 槽为 mount 回填的 $str 判别叶
+         时分派 cluxrt_str_eq（strcmp 判等语义；str 的 C 表示是
+         const char*，指针判等不等价），!= 加 ! 前缀。call 后缀形态最高
+         结合，实参免括（min=0 与 #len $str 通道同款）；缺槽保持原生
+         binop 渲染（序数比较不受影响），未知通道显式拒绝。 */
+      node_t *channel = binary_node_get_type(node);
+      if (channel) {
+        if (!pr_loc_is(channel, "$str")) {
+          return cbe_fail_unsupported(pr->ctx, node, "unknown eq channel");
+        }
+        if (pr_loc_is(symbol, "!=") && !pr_out_str(pr, "!")) {
+          return false;
+        }
+        if (!pr_out_str(pr, "cluxrt_str_eq(") || !pr_expr_min(pr, left, 0) ||
+            !pr_out_str(pr, ", ") || !pr_expr_min(pr, right, 0) ||
+            !pr_out_str(pr, ")")) {
+          return false;
+        }
+        break;
+      }
     }
     int op_prec = PR_PREC_UNKNOWN;
     if (!left || !right || !pr_find_binop(symbol, &op_prec)) {

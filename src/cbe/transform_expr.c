@@ -59,7 +59,14 @@ bool tr_expr(cbe_ctx_t *ctx, node_t *node) {
   }
   case CLUX_NODE_EXPR_SUBSCRIPT: {
     /* M2-7b 批 10：下标表达式（[N]T 数组/切片取元素；语义期之后表达式
-       位置的下标是纯索引，泛型实例化只在类型位置）。base + 逐 arg 递归。 */
+       位置的下标是纯索引，泛型实例化只在类型位置）。base + 逐 arg 递归。
+       M2-7b 批 22：TYPE 槽为 mount 回填的判别叶（$arr/$slice 合成叶，
+       阶段数组值语义/越界检查分派），非类型表达式不走 tr_type；缺槽
+       显式拒绝，与 printer 同判据——双层跳过原则。 */
+    if (!subscript_node_get_type(node)) {
+      return cbe_fail_unsupported(
+          ctx, node, "subscript without a discriminator channel");
+    }
     node_t *base = subscript_node_get_base(node);
     if (!base) {
       return cbe_fail_unsupported(ctx, node, "subscript without base");

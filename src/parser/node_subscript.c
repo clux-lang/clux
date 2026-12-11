@@ -16,6 +16,14 @@ node_t *subscript_node_get_base(node_t *self) {
   return node_get_child(self, CLUX_EXPR_SUBSCRIPT_BASE);
 }
 
+void subscript_node_set_type(node_t *self, node_t *type) {
+  node_set_child(self, CLUX_EXPR_SUBSCRIPT_TYPE, type);
+}
+
+node_t *subscript_node_get_type(node_t *self) {
+  return node_get_child(self, CLUX_EXPR_SUBSCRIPT_TYPE);
+}
+
 void subscript_node_add_arg(node_t *self, node_t *arg) {
   node_add_child(self, arg);
 }

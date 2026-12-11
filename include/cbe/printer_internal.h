@@ -75,6 +75,11 @@ bool pr_slice_type(pr_t *pr, node_t *elem);
    与 typedefs 收集隔离——字段嵌套 ?T/[]T 注册不得撕裂类型定义文本）。 */
 bool pr_type_def(pr_t *pr, node_t *stmt);
 
+/* 聚合类型前置声明（批 22 修复 1）：typedef struct/union <前缀名>
+   <前缀名>;——声明与定义分离，递归指针字段与值 typedef 前置引用用户
+   类型均依赖之；enum/type 别名零足迹直通。 */
+bool pr_type_forward_decl(pr_t *pr, node_t *stmt);
+
 /* ---- printer_expr.c：表达式最小加括号渲染 ---- */
 
 bool pr_expr_min(pr_t *pr, node_t *node, int min);

@@ -673,8 +673,13 @@ TEST(CbeEmitTest, TrivialSubsetGolden) {
   node_t *call_r = make_call(a, "helper");
   call_node_add_arg(call_r, make_ident(a, "r"));
   node_t *if_go = create_stmt_if_node(a);
-  stmt_if_node_set_condition(
-      if_go, make_binary(a, "==", make_ident(a, "s"), make_ident(a, "t")));
+  node_t *str_eq_cond =
+      make_binary(a, "==", make_ident(a, "s"), make_ident(a, "t"));
+  /* M2-7b 批 22：str 判别通道手工回填——真实管线由 mount 按 left 类型
+     回填 $str 合成叶（cbe 渲 cluxrt_str_eq 内容比较），手工 AST 不经
+     mount 故模拟回填（builtin TYPE 槽先例同款）。 */
+  binary_node_set_type(str_eq_cond, make_ident(a, "$str"));
+  stmt_if_node_set_condition(if_go, str_eq_cond);
   stmt_if_node_set_then(
       if_go,
       make_block(a,
@@ -718,7 +723,7 @@ int32_t m3f9a2c1d_start(void) {
   int32_t r = m3f9a2c1d_helper(15);
   const char *s = "hi";
   const char *t = "go";
-  if (s == t) {
+  if (cluxrt_str_eq(s, t)) {
     r = m3f9a2c1d_helper(r);
   }
   return r;
@@ -1184,7 +1189,9 @@ int32_t m3f9a2c1d_f(void) {
 #include <stddef.h>
 #include <stdint.h>
 
-typedef int32_t clux_arr_2_i32[2];
+typedef struct clux_arr_2_i32 {
+  int32_t data[2];
+} clux_arr_2_i32;
 
 int32_t m3f9a2c1d_f(void);
 
@@ -1970,14 +1977,16 @@ int32_t m3f9a2c1d_count(clux_slice_const_u8 s) {
 #include <stddef.h>
 #include <stdint.h>
 
+typedef struct m3f9a2c1d_Num m3f9a2c1d_Num;
+
 typedef struct clux_slice_const_u8 {
   const uint8_t *ptr;
   size_t len;
 } clux_slice_const_u8;
 
-typedef struct m3f9a2c1d_Num {
+struct m3f9a2c1d_Num {
   int32_t v;
-} m3f9a2c1d_Num;
+};
 
 int32_t m3f9a2c1d_get(const m3f9a2c1d_Num *self);
 int32_t m3f9a2c1d_probe(volatile int32_t *p);
@@ -2074,10 +2083,11 @@ TEST(CbeEmitTest, StructClassDefGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_struct/src/main.c"),
             R"CBE(#include "main.h"
-typedef struct m3f9a2c1d_Inner {
+typedef struct m3f9a2c1d_Inner m3f9a2c1d_Inner;
+struct m3f9a2c1d_Inner {
   int64_t n;
   clux_slice_i32 c;
-} m3f9a2c1d_Inner;
+};
 
 int32_t m3f9a2c1d_make(void) {
   int32_t v = 1;
@@ -2092,19 +2102,22 @@ int32_t m3f9a2c1d_make(void) {
 #include <stddef.h>
 #include <stdint.h>
 
+typedef struct m3f9a2c1d_Point m3f9a2c1d_Point;
+typedef struct m3f9a2c1d_Unit m3f9a2c1d_Unit;
+
 typedef struct clux_slice_i32 {
   const int32_t *ptr;
   size_t len;
 } clux_slice_i32;
 
-typedef struct m3f9a2c1d_Point {
+struct m3f9a2c1d_Point {
   int32_t x;
   m3f9a2c1d_Point *y;
-} m3f9a2c1d_Point;
+};
 
-typedef struct m3f9a2c1d_Unit {
+struct m3f9a2c1d_Unit {
   char _clux_placeholder;
-} m3f9a2c1d_Unit;
+};
 
 int32_t m3f9a2c1d_make(void);
 
@@ -2160,19 +2173,21 @@ m3f9a2c1d_Shape m3f9a2c1d_use(m3f9a2c1d_Shape s) {
 #include <stddef.h>
 #include <stdint.h>
 
+typedef struct m3f9a2c1d_Shape m3f9a2c1d_Shape;
+
 typedef struct clux_slice_u8 {
   const uint8_t *ptr;
   size_t len;
 } clux_slice_u8;
 
-typedef struct m3f9a2c1d_Shape {
+struct m3f9a2c1d_Shape {
   uint32_t tag;
   union {
     int32_t circle;
     const char *label;
     clux_slice_u8 wide;
   } as;
-} m3f9a2c1d_Shape;
+};
 
 m3f9a2c1d_Shape m3f9a2c1d_use(m3f9a2c1d_Shape s);
 
@@ -2253,9 +2268,11 @@ int32_t m3f9a2c1d_get(m3f9a2c1d_Pair p) {
 #include <stddef.h>
 #include <stdint.h>
 
-typedef struct m3f9a2c1d_Pair {
+typedef struct m3f9a2c1d_Pair m3f9a2c1d_Pair;
+
+struct m3f9a2c1d_Pair {
   int32_t a;
-} m3f9a2c1d_Pair;
+};
 
 int32_t m3f9a2c1d_get(m3f9a2c1d_Pair p);
 
@@ -2438,9 +2455,11 @@ TEST(CbeEmitTest, CunionDeclEmitted) {
 #include <stddef.h>
 #include <stdint.h>
 
-typedef union m3f9a2c1d_Raw {
+typedef union m3f9a2c1d_Raw m3f9a2c1d_Raw;
+
+union m3f9a2c1d_Raw {
   int32_t x;
-} m3f9a2c1d_Raw;
+};
 
 
 #endif /* _MAIN_H */

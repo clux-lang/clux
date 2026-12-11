@@ -248,8 +248,7 @@ tr_module_var_init(cbe_ctx_t *ctx, node_t *node, const char *var_name) {
     for (size_t i = 0; i < count; i++) {
       node_t *elem = construct_node_get_elem(node, i);
       if (!elem) {
-        return tr_var_init_fail(
-            ctx, node, var_name, "null construct element");
+        return tr_var_init_fail(ctx, node, var_name, "null construct element");
       }
       if (node_get_kind(elem) == CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
         if (!construct_field_node_get_name(elem) ||
@@ -433,8 +432,7 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
       }
       /* M2-7b 批 8：泛型函数是模板原式——单态化实例已物化为具体函数，
          原式零 C 足迹，跳过。 */
-      if (func_decl_node_get_generics(
-              stmt_func_node_get_func_decl(stmt))) {
+      if (func_decl_node_get_generics(stmt_func_node_get_func_decl(stmt))) {
         break;
       }
       if (!tr_func(ctx, stmt)) {

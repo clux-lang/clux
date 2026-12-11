@@ -388,12 +388,17 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     }
     int member = op && (strcmp(op, ".") == 0 || strcmp(op, "::") == 0);
     /* M2-7b 批 20：`.!` 后缀断言取载荷糖改写为 #take 内建（exec/check
-       两侧同走 clux_context_take，语义同构）。EXPR_BINARY 无 TYPE 槽
-       （3 槽固定形状），判别通道借 EXPR_BUILTIN TYPE 槽复用批 16 的
-       is_none/take 通道回填逻辑。类型取于 mnt_value 替换前（type_results
-       键是原节点指针，typecheck 检查点已对 left 登记）；?T base 为
-       PTR/STR（尾星零开销表示）填 $ptr，其余填 $opt（channel_builtins
-       同判据）。非 optional/无类型不强改写，cbe 按缺槽显式拒绝。 */
+       两侧同走 clux_context_take，语义同构）。判别通道借 EXPR_BUILTIN
+       TYPE 槽复用批 16 的 is_none/take 通道回填逻辑。类型取于
+       mnt_value 替换前（type_results 键是原节点指针，typecheck 检查点
+       已对 left 登记）；?T base 为 PTR/STR（尾星零开销表示）填 $ptr，
+       其余填 $opt（channel_builtins 同判据）。非 optional/无类型不强
+       改写，cbe 按缺槽显式拒绝。
+       M2-7b 批 22：EXPR_BINARY 扩 TYPE 槽（4 槽，TYPE=3）——str 的
+       ==/!= 是内容比较语义（strcmp 判等，C 表示 const char* 指针判等
+       不等价），left 类型 unwrap 后为 STR 时回填 $str 合成叶（$
+       前缀用户不可达，cbe printer 只作 location_is 判据永不渲出）。
+       类型同样取于替换前；非 str/无类型不强填，cbe 缺槽渲原生比较。 */
     node_t *take_left = node_get_child(node, CLUX_EXPR_BINARY_LEFT);
     int take_sugar = op && strcmp(op, ".!") == 0 &&
                      !node_get_child(node, CLUX_EXPR_BINARY_RIGHT) && take_left;
@@ -403,10 +408,28 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
         take_type && clux_type_get_kind(take_type) == CLUX_TYPE_OPTIONAL
             ? clux_type_get_optional_base(take_type)
             : NULL;
+    node_t *eq_right = node_get_child(node, CLUX_EXPR_BINARY_RIGHT);
+    int str_eq = op && (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) &&
+                 take_left && eq_right;
+    clux_type_t *str_eq_type =
+        str_eq ? sema_get_node_type(m->sema, take_left) : NULL;
+    clux_type_t *str_eq_base =
+        str_eq_type ? clux_type_unwrap(str_eq_type) : NULL;
     allocator_free(m->scratch, (void **)&op);
     mnt_value_slot(m, node, CLUX_EXPR_BINARY_LEFT);
     if (!member) {
       mnt_value_slot(m, node, CLUX_EXPR_BINARY_RIGHT);
+    }
+    if (str_eq && str_eq_base &&
+        clux_type_get_kind(str_eq_base) == CLUX_TYPE_STR && !m->failed &&
+        !node_get_child(node, CLUX_EXPR_BINARY_TYPE)) {
+      node_t *leaf = sema_ident_leaf(m->ctx, m->channel, "$str",
+                                     node_get_location(node));
+      if (!leaf) {
+        m->failed = 1;
+        return NULL;
+      }
+      binary_node_set_type(node, leaf);
     }
     if (take_sugar && take_base && !m->failed) {
       clux_type_kind_t base_kind = clux_type_get_kind(take_base);
@@ -464,6 +487,33 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     }
     return NULL;
   case CLUX_NODE_EXPR_SUBSCRIPT:
+    /* M2-7b 批 22：下标判别通道 TYPE 槽回填（TYPE=1、FIRST_ARG=2）——
+       clux 数组是值类型（传递即 copy），C 表示为 struct 包裹，base
+       类型 unwrap 后为 ARRAY 填 $arr（cbe 渲 .data[i] 零开销）、为
+       SLICE 填 $slice（渲 .ptr[cluxrt_check_index]，越界走确定性报错）。
+       类型取于 mnt_value 替换前（type_results 键是原节点指针）。
+       其余（含类型位置的实例化糖）不强填，cbe 按缺槽显式拒绝。 */
+    if (!subscript_node_get_type(node)) {
+      node_t *sub_base = subscript_node_get_base(node);
+      clux_type_t *sub_type =
+          sub_base ? sema_get_node_type(m->sema, sub_base) : NULL;
+      clux_type_t *sub_unwrapped =
+          sub_type ? clux_type_unwrap(sub_type) : NULL;
+      if (sub_unwrapped) {
+        clux_type_kind_t sub_kind = clux_type_get_kind(sub_unwrapped);
+        if (sub_kind == CLUX_TYPE_ARRAY || sub_kind == CLUX_TYPE_SLICE) {
+          node_t *leaf =
+              sema_ident_leaf(m->ctx, m->channel,
+                              sub_kind == CLUX_TYPE_ARRAY ? "$arr" : "$slice",
+                              node_get_location(node));
+          if (!leaf) {
+            m->failed = 1;
+            return NULL;
+          }
+          subscript_node_set_type(node, leaf);
+        }
+      }
+    }
     mnt_value_slot(m, node, CLUX_EXPR_SUBSCRIPT_BASE);
     {
       size_t count = subscript_node_get_arg_count(node);

@@ -278,12 +278,16 @@ bool pr_slice_type(pr_t *pr, node_t *elem) {
   return ok;
 }
 
-/* ---- [N]T 定长数组 typedef（M2-7b：typedef <elem> name[N];） ---- */
+/* ---- [N]T 定长数组 typedef（M2-7b 批 22：struct 包裹值语义） ---- */
 
-/* [N]T 渲染 clux_arr_<N>_<elem> typedef 名：首次遇到注册 typedef 文本
-   到 pr->typedefs（同 slice 通道——首遇注册/去重/typedef_names 持有），
-   重复遇到去重直出。N 为数字字面量（transform 已收口），原文入名与
-   长度槽。 */
+/* [N]T 渲染 clux_arr_<N>_<elem> typedef 名。M2-7b 批 22：clux 数组是
+   值类型（传递即 copy），直译 C 数组在传参处退化为指针丢长度，改为
+   struct 包一层——typedef struct <mangle> { <elem> data[<N>]; }
+   <mangle>;。struct 赋值=元素级 copy、传参不退化，语义等价；构造
+   初始化器 {1,2} 靠 C 聚合扁平化天然落入 data 成员，var 初始化器
+   渲染保持 AST 原样。首遇注册 typedef 文本到 pr->typedefs（同 slice
+   通道——首遇注册/去重/typedef_names 持有），重复遇到去重直出。
+   N 为数字字面量（transform 已收口），原文入名与长度槽。 */
 static bool pr_array_type(pr_t *pr, node_t *len, node_t *elem) {
   string_t *mangle = create_string(pr->ctx->a);
   string_t *len_text = create_string(pr->ctx->a);
@@ -314,13 +318,15 @@ static bool pr_array_type(pr_t *pr, node_t *len, node_t *elem) {
       ok = pr_type(&sub, elem);
       if (ok) {
         string_t *td = pr->typedefs;
-        string_append_cstr(td, "typedef ");
-        string_append(td, string_get_data(elem_c), string_get_size(elem_c));
-        string_append_cstr(td, " ");
+        string_append_cstr(td, "typedef struct ");
         string_append_cstr(td, string_get_data(mangle));
-        string_append_cstr(td, "[");
+        string_append_cstr(td, " {\n  ");
+        string_append(td, string_get_data(elem_c), string_get_size(elem_c));
+        string_append_cstr(td, " data[");
         string_append(td, string_get_data(len_text), string_get_size(len_text));
-        string_append_cstr(td, "];\n\n");
+        string_append_cstr(td, "];\n} ");
+        string_append_cstr(td, string_get_data(mangle));
+        string_append_cstr(td, ";\n\n");
       }
       delete_string(&elem_c);
     }
@@ -671,7 +677,46 @@ static bool pr_append_field(pr_t *pr, node_t *field) {
   return pr_out_str(pr, "  ") && pr_append_field_body(pr, field);
 }
 
-/* struct/class 定义：typedef struct <前缀名> { 字段平铺 } <前缀名>；
+/* 聚合类型前置声明（批 22 修复 1）：typedef struct <前缀名> <前缀名>;
+   / typedef union <前缀名> <前缀名>;——声明与定义分离，递归指针字段
+   （struct Node { *Node next; }）与值 typedef 前置引用用户类型均
+   依赖声明先于定义。struct/class 同为 struct；union 按 tag/cunion
+   关键字分流 struct/union（与定义形态一致，C tag 名与 typedef 名
+   分属不同名字空间故可同名）。enum（自带 underlying typedef）与
+   type 别名零足迹。 */
+bool pr_type_forward_decl(pr_t *pr, node_t *stmt) {
+  node_t *decl = NULL;
+  node_t *name = NULL;
+  bool c_union = false;
+  switch (node_get_kind(stmt)) {
+  case CLUX_NODE_STMT_STRUCT:
+    decl = stmt_struct_node_get_struct_decl(stmt);
+    name = decl ? struct_decl_node_get_name(decl) : NULL;
+    break;
+  case CLUX_NODE_STMT_CLASS:
+    decl = stmt_class_node_get_class_decl(stmt);
+    name = decl ? class_decl_node_get_name(decl) : NULL;
+    break;
+  case CLUX_NODE_STMT_UNION: {
+    decl = stmt_union_node_get_union_decl(stmt);
+    name = decl ? union_node_get_name(decl) : NULL;
+    node_t *keyword = decl ? union_node_get_keyword(decl) : NULL;
+    c_union = keyword && pr_loc_is(keyword, "cunion");
+    break;
+  }
+  default:
+    return true;
+  }
+  if (!name) {
+    return true; /* 匿名形态由定义处报错（pr_struct_def 同判据）。 */
+  }
+  return pr_out_str(pr, c_union ? "typedef union " : "typedef struct ") &&
+         pr_append_type_symbol(pr, name) && pr_out_str(pr, " ") &&
+         pr_append_type_symbol(pr, name) && pr_out_str(pr, ";\n");
+}
+
+/* struct/class 定义：struct <前缀名> { 字段平铺 };——tag/typedef 分离
+   （批 22 修复 1），typedef 前置声明由 pr_type_forward_decl 预渲染；
    方法已全局化不进结构（method/classflat pass，出口树只剩 FIELD，
    残留形态防御性报错）。零字段占位渲染（C 空结构体非法）。 */
 static bool pr_struct_def(pr_t *pr, node_t *stmt, bool is_class) {
@@ -685,7 +730,7 @@ static bool pr_struct_def(pr_t *pr, node_t *stmt, bool is_class) {
   if (!name) {
     return cbe_fail_unsupported(pr->ctx, stmt, "anonymous type declaration");
   }
-  if (!pr_out_str(pr, "typedef struct ") || !pr_append_type_symbol(pr, name) ||
+  if (!pr_out_str(pr, "struct ") || !pr_append_type_symbol(pr, name) ||
       !pr_out_str(pr, " {\n")) {
     return false;
   }
@@ -722,14 +767,14 @@ static bool pr_struct_def(pr_t *pr, node_t *stmt, bool is_class) {
       return false;
     }
   }
-  return pr_out_str(pr, "} ") && pr_append_type_symbol(pr, name) &&
-         pr_out_str(pr, ";\n\n");
+  return pr_out_str(pr, "};\n\n");
 }
 
-/* union 定义双形态：tag union（keyword `union`）渲 typedef struct
-   <前缀名> { uint32_t tag; union { 变体按 tag 命名 } as; } <前缀名>；
-   cunion（keyword `cunion`，M2-7b 批 5）渲 typedef union <前缀名>
-   { 成员平铺 } <前缀名>;（裸 C union 布局，无判别）。tag_t 用
+/* union 定义双形态（批 22 修复 1 tag/typedef 分离）：tag union
+   （keyword `union`）渲 struct <前缀名> { uint32_t tag; union
+   { 变体按 tag 命名 } as; };；cunion（keyword `cunion`，M2-7b 批 5）
+   渲 union <前缀名> { 成员平铺 };（裸 C union 布局，无判别）。
+   typedef 前置声明由 pr_type_forward_decl 预渲染。tag_t 用
    uint32_t 直写（cluxrt M2-5 定稿后切换）。零成员渲染期拒绝
    （C union 至少一员）。 */
 static bool pr_union_def(pr_t *pr, node_t *stmt) {
@@ -751,7 +796,7 @@ static bool pr_union_def(pr_t *pr, node_t *stmt) {
   }
   if (is_cunion) {
     /* cunion：裸 C union——成员平铺，无判别字段。 */
-    if (!pr_out_str(pr, "typedef union ") || !pr_append_type_symbol(pr, name) ||
+    if (!pr_out_str(pr, "union ") || !pr_append_type_symbol(pr, name) ||
         !pr_out_str(pr, " {\n")) {
       return false;
     }
@@ -764,10 +809,9 @@ static bool pr_union_def(pr_t *pr, node_t *stmt) {
         return false;
       }
     }
-    return pr_out_str(pr, "} ") && pr_append_type_symbol(pr, name) &&
-           pr_out_str(pr, ";\n\n");
+    return pr_out_str(pr, "};\n\n");
   }
-  if (!pr_out_str(pr, "typedef struct ") || !pr_append_type_symbol(pr, name) ||
+  if (!pr_out_str(pr, "struct ") || !pr_append_type_symbol(pr, name) ||
       !pr_out_str(pr, " {\n  uint32_t tag;\n  union {\n")) {
     return false;
   }
@@ -780,8 +824,7 @@ static bool pr_union_def(pr_t *pr, node_t *stmt) {
       return false;
     }
   }
-  return pr_out_str(pr, "  } as;\n} ") && pr_append_type_symbol(pr, name) &&
-         pr_out_str(pr, ";\n\n");
+  return pr_out_str(pr, "  } as;\n};\n\n");
 }
 
 /* enum 定义（M2-7b 批 4）：typedef <underlying> <前缀名>; + 匿名
