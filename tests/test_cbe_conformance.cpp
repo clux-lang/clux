@@ -1,9 +1,11 @@
 /* test_cbe_conformance.cpp——M2-7a conformance 语料门禁（US202612100001）。
    逐文件跑 parse → pipeline_run（19 层全量）→ pipeline_output →
    cbe_emit_program：前三段为硬门禁——语料须与当前语言形态同步，
-   parse 与 pipeline 零错误；cbe 段仅报告（install/mount 挂载条目、
-   test 块、构造表达式、定长数组类型、位域、comptime 函数等实装面
-   归 M2-7b，失败不阻塞门禁）。
+   parse 与 pipeline 零错误；cbe 段仅报告，失败不阻塞门禁。
+   cbe 失败分两类（2026-12-11 裁决）：已知缓议面（模板 rest/参数包、
+   metadata 装饰器/反射、位域——实现与设计有 gap，各自后续单独立项，
+   命中预期诊断打印 known deferred face，见 kDeferredFaces）与其余
+   unexpected face（新失败面，回归信号）。
    08-modules 排除：多文件 import 语义归 M3-2 build 聚合，单文件
    pipeline 必然失败（undefined 跨文件符号），不在本门禁范围。 */
 #include "cbe/cbe.h"
@@ -16,6 +18,7 @@
 #include "parser/program.h"
 #include "sema/pipeline.h"
 #include "sema/sema.h"
+#include <cstring>
 #include <fstream>
 #include <gtest/gtest.h>
 #include <sstream>
@@ -23,6 +26,37 @@
 #include <vector>
 
 namespace {
+
+/* 已知缓议面（2026-12-11 用户裁决，各自后续单独立项）：
+   cbe 失败且错误文本命中 expect_diag → 打印 known deferred face；
+   缓议文件意外 CBE 通过 → 打印 resolved 提示（立项可回收）；
+   其余文件 cbe 失败 → unexpected face（真回归信号）。 */
+struct DeferredFace {
+  const char *rel;
+  const char *expect_diag;
+  const char *backlog;
+};
+
+static const DeferredFace kDeferredFaces[] = {
+    {"06-generics.cx",
+     "rest 表达式",
+     "templates: rest param / value pack C channel"},
+    {"09-metadata.cx",
+     "function call is not a C constant expression",
+     "metadata: decorator initializer / reflection C channel"},
+    {"10-bitfields.cx",
+     "位域语句",
+     "bitfields: storage+accessor C channel (design-impl gap)"},
+};
+
+static const DeferredFace *find_deferred(const std::string &rel) {
+  for (const DeferredFace &f : kDeferredFaces) {
+    if (rel == f.rel) {
+      return &f;
+    }
+  }
+  return nullptr;
+}
 
 std::string read_corpus(const std::string &rel) {
   std::ifstream in(std::string(CLUX_SOURCE_DIR) + "/conformance/" + rel);
@@ -85,13 +119,35 @@ bool probe_file(const std::string &rel) {
                               "/cbe_conf_probe/" +
                               rel.substr(0, rel.rfind('.'));
         bool ok = cbe_emit_program(program, out_dir.c_str(), a, &result);
-        std::cout << "=== " << rel
-                  << " === " << (ok ? "CBE OK: " : "CBE FAIL (M2-7b face):\n");
+        const DeferredFace *deferred = find_deferred(rel);
         if (ok) {
-          std::cout << (result.c_path ? string_get_data(result.c_path) : "?")
+          std::cout << "=== " << rel << " === CBE OK";
+          if (deferred) {
+            std::cout << " (deferred face resolved? backlog: "
+                      << deferred->backlog << ")";
+          }
+          std::cout << ": "
+                    << (result.c_path ? string_get_data(result.c_path) : "?")
                     << "\n";
         } else {
+          /* 已知缓议面判定：任一错误文本含预期诊断即归类。 */
+          bool known = false;
           size_t n = result.errors ? vec_get_size(result.errors) : 0;
+          if (deferred) {
+            for (size_t i = 0; i < n && !known; i++) {
+              clux_error_t *e = (clux_error_t *)vec_get(result.errors, i);
+              const char *msg = e ? error_get_message(e) : nullptr;
+              if (msg && std::strstr(msg, deferred->expect_diag)) {
+                known = true;
+              }
+            }
+          }
+          std::cout << "=== " << rel << " === CBE FAIL ("
+                    << (known ? "known deferred face — backlog: "
+                              : "unexpected face:\n");
+          if (known) {
+            std::cout << deferred->backlog << "):\n";
+          }
           for (size_t i = 0; i < n; i++) {
             clux_error_t *e = (clux_error_t *)vec_get(result.errors, i);
             string_t *d = error_to_string(e, a);
