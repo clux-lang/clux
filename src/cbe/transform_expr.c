@@ -154,7 +154,10 @@ bool tr_expr(cbe_ctx_t *ctx, node_t *node) {
        双层跳过原则：与 printer 同判据），缺槽显式拒绝（非 optional
        实参/未回填均不进 C 通道）；实参逐个递归。
        #sizeof/#alignof 实参是类型表达式，走 tr_type（binary-as 右子
-       同判据）；其余内建显式拒绝（进后续批次）。 */
+       同判据）；其余内建显式拒绝（进后续批次）。
+       M2-7b 批 18：#some(T,v)/#none(T) optional 构造对——arg0 天生是
+       类型表达式节点（无需 mount 回填），走 tr_type；some 的 arg1 值
+       走 tr_expr。实参数不符显式拒绝，与 printer 同判据。 */
     node_t *name = builtin_node_get_name(node);
     if (!name) {
       return cbe_fail_unsupported(ctx, node, cbe_kind_desc(node));
@@ -171,6 +174,20 @@ bool tr_expr(cbe_ctx_t *ctx, node_t *node) {
         }
       }
       return true;
+    }
+    if (loc_text_is(name, "some")) {
+      if (builtin_node_get_arg_count(node) != 2) {
+        return cbe_fail_unsupported(
+            ctx, node, "some expects a type and a value");
+      }
+      return tr_type(ctx, builtin_node_get_arg(node, 0)) &&
+             tr_expr(ctx, builtin_node_get_arg(node, 1));
+    }
+    if (loc_text_is(name, "none")) {
+      if (builtin_node_get_arg_count(node) != 1) {
+        return cbe_fail_unsupported(ctx, node, "none expects one type");
+      }
+      return tr_type(ctx, builtin_node_get_arg(node, 0));
     }
     if (loc_text_is(name, "sizeof") || loc_text_is(name, "alignof")) {
       if (builtin_node_get_arg_count(node) != 1) {

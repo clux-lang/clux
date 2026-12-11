@@ -89,7 +89,9 @@ static int pr_expr_prec(node_t *node) {
   case CLUX_NODE_EXPR_ASSIGN:
     return PR_PREC_ASSIGN;
   case CLUX_NODE_EXPR_BUILTIN:
-    /* is_none 判别式/sizeof/_Alignof 整体原子（M2-7b 批 16）。 */
+    /* is_none 判别式/sizeof/_Alignof 整体原子（M2-7b 批 16）；
+       #some 零开销通道直渲值（批 18）由 pr_optional_construct 继承
+       min 语境加括，复合字面量/NULL 亦原子。 */
     return PR_PREC_ATOM;
   case CLUX_NODE_EXPR_TERNARY:
     return 5; /* C ?: 低于 ||（10）高于赋值（1）（M2-7b 批 14） */
@@ -429,7 +431,11 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
        （$ptr=尾星零开销表示 → 指针比 NULL；$opt → 判 has 位）；
        #sizeof/#alignof 实参是类型表达式，渲 sizeof(T)/_Alignof(T)
        （binary-as 右子同通道 pr_type）。其余内建显式拒绝（后续批次），
-       与 transform 同判据——双层跳过原则。 */
+       与 transform 同判据——双层跳过原则。
+       M2-7b 批 18：#some(T,v)/#none(T) optional 构造对——arg0 类型
+       表达式经 pr_optional_construct 分通道渲染（零开销直渲值/NULL，
+       非零开销 C11 复合字面量）。min 下界透传：零开销 some 直渲值
+       须继承结合性语境（parens 包装外层免双重加括）。 */
     node_t *name = builtin_node_get_name(node);
     if (!name) {
       return cbe_fail_unsupported(pr->ctx, node, cbe_kind_desc(node));
@@ -470,6 +476,35 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
       if (!pr_out_str(pr,
                       pr_loc_is(name, "alignof") ? "_Alignof(" : "sizeof(") ||
           !pr_type(pr, builtin_node_get_arg(node, 0)) || !pr_out_str(pr, ")")) {
+        return false;
+      }
+      break;
+    }
+    if (pr_loc_is(name, "some")) {
+      if (builtin_node_get_arg_count(node) != 2) {
+        return cbe_fail_unsupported(
+            pr->ctx, node, "some expects a type and a value");
+      }
+      node_t *base = builtin_node_get_arg(node, 0);
+      node_t *value = builtin_node_get_arg(node, 1);
+      if (!base || !value) {
+        return cbe_fail_unsupported(
+            pr->ctx, node, "some without a base type or value");
+      }
+      if (!pr_optional_construct(pr, base, value, min)) {
+        return false;
+      }
+      break;
+    }
+    if (pr_loc_is(name, "none")) {
+      if (builtin_node_get_arg_count(node) != 1) {
+        return cbe_fail_unsupported(pr->ctx, node, "none expects one type");
+      }
+      node_t *base = builtin_node_get_arg(node, 0);
+      if (!base) {
+        return cbe_fail_unsupported(pr->ctx, node, "none without a base type");
+      }
+      if (!pr_optional_construct(pr, base, NULL, min)) {
         return false;
       }
       break;

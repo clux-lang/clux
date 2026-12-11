@@ -58,6 +58,14 @@ bool pr_loc_is_brackets(node_t *node);
 bool pr_type(pr_t *pr, node_t *type);
 bool pr_type_then_name(pr_t *pr, node_t *type, node_t *name);
 
+/* #some/#none optional 构造渲染（M2-7b 批 18）：base 为元素类型表达式
+   （arg0 天生类型节点，无需 mount 回填），value NULL=none 形态，min 为
+   调用方（pr_expr_min）优先级下界——零开销 some 直渲值须继承结合性
+   语境。零开销（元素 C 表示尾 '*'）some 直渲值/none 渲 NULL；非零开销
+   注册 clux_opt_<elem> typedef（与 pr_optional_type 同一通道），渲
+   C11 复合字面量 (clux_opt_<elem>){ <value>, true } / (clux_opt_<elem>){0}。 */
+bool pr_optional_construct(pr_t *pr, node_t *base, node_t *value, int min);
+
 /* []T 元素 leaf → clux_slice_<elem> typedef 名（首遇注册，去重直出；
    M2-7b 批 15：表达式侧切片复合字面量渲染复用）。 */
 bool pr_slice_type(pr_t *pr, node_t *elem);

@@ -1564,6 +1564,295 @@ TEST(CbeEmitTest, BuiltinRejectedForms) {
     expect_single_unsupported_error(&result, "内建调用");
     delete_program(&program);
   }
+  /* 形态五：#some 实参数≠2（transform 收口，英文文案）。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *builtin = make_builtin(a, "some");
+    builtin_node_add_arg(builtin, make_ident(a, "i32"));
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(a,
+                       "f",
+                       nullptr,
+                       make_ident(a, "bool"),
+                       make_block(a, make_stmt_return(a, builtin), nullptr),
+                       true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "some expects a type and a value");
+    delete_program(&program);
+  }
+  /* 形态六：#none 实参数≠1。 */
+  {
+    program_t *program = make_program(a, "m3f9a2c1d");
+    node_t *builtin = make_builtin(a, "none");
+    node_add_child(
+        program_get_decls(program),
+        make_stmt_func(a,
+                       "f",
+                       nullptr,
+                       make_ident(a, "bool"),
+                       make_block(a, make_stmt_return(a, builtin), nullptr),
+                       true));
+    cbe_result_t result;
+    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+    expect_single_unsupported_error(&result, "none expects one type");
+    delete_program(&program);
+  }
+  delete_allocator(&a);
+}
+
+/* ---- M2-7b 批 18：#some/#none optional 构造对 ---- */
+
+/* #some/#none 双通道黄金语料：零开销（arg0 元素 C 表示尾 '*'——?*i32）
+   some 直渲值表达式/none 渲 NULL；非零开销（?i32）经 pr_opt_register
+   注册 clux_opt_i32 typedef（与 ?T 类型通道同一注册去重），渲 C11
+   复合字面量 (clux_opt_i32){ v, true } / {0}。arg0 天生类型表达式
+   节点（无需 mount 回填）。 */
+TEST(CbeEmitTest, BuiltinSomeNoneGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  /* export sp(p: *i32): ?*i32 { return #some(*i32, p); }——零开销
+     some 直渲值。 */
+  node_t *sp_params = create_func_params_node(a);
+  func_params_node_add_param(
+      sp_params,
+      make_param_of_type(a, "p", make_unary(a, "*", make_ident(a, "i32"))));
+  node_t *sp_builtin = make_builtin(a, "some");
+  builtin_node_add_arg(sp_builtin, make_unary(a, "*", make_ident(a, "i32")));
+  builtin_node_add_arg(sp_builtin, make_ident(a, "p"));
+  node_t *sp = make_stmt_func(
+      a,
+      "sp",
+      sp_params,
+      make_binary(a, "?", nullptr, make_unary(a, "*", make_ident(a, "i32"))),
+      make_block(a, make_stmt_return(a, sp_builtin), nullptr),
+      true);
+  /* export np(): ?*i32 { return #none(*i32); }——零开销 none 渲 NULL。 */
+  node_t *np_builtin = make_builtin(a, "none");
+  builtin_node_add_arg(np_builtin, make_unary(a, "*", make_ident(a, "i32")));
+  node_t *np = make_stmt_func(
+      a,
+      "np",
+      nullptr,
+      make_binary(a, "?", nullptr, make_unary(a, "*", make_ident(a, "i32"))),
+      make_block(a, make_stmt_return(a, np_builtin), nullptr),
+      true);
+  /* export oi(v: i32): ?i32 { return #some(i32, v); }——非零开销
+     复合字面量（clux_opt_i32 typedef 注册进 .h）。 */
+  node_t *oi_params = create_func_params_node(a);
+  func_params_node_add_param(oi_params,
+                             make_param_of_type(a, "v", make_ident(a, "i32")));
+  node_t *oi_builtin = make_builtin(a, "some");
+  builtin_node_add_arg(oi_builtin, make_ident(a, "i32"));
+  builtin_node_add_arg(oi_builtin, make_ident(a, "v"));
+  node_t *oi =
+      make_stmt_func(a,
+                     "oi",
+                     oi_params,
+                     make_binary(a, "?", nullptr, make_ident(a, "i32")),
+                     make_block(a, make_stmt_return(a, oi_builtin), nullptr),
+                     true);
+  /* export on(): ?i32 { return #none(i32); }——非零开销 {0}（首成员
+     零初始化=has false，与已注册 typedef 去重直出）。 */
+  node_t *on_builtin = make_builtin(a, "none");
+  builtin_node_add_arg(on_builtin, make_ident(a, "i32"));
+  node_t *on =
+      make_stmt_func(a,
+                     "on",
+                     nullptr,
+                     make_binary(a, "?", nullptr, make_ident(a, "i32")),
+                     make_block(a, make_stmt_return(a, on_builtin), nullptr),
+                     true);
+  node_add_child(program_get_decls(program), sp);
+  node_add_child(program_get_decls(program), np);
+  node_add_child(program_get_decls(program), oi);
+  node_add_child(program_get_decls(program), on);
+
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m2_some_none", a, &result));
+  ASSERT_NE(result.c_path, nullptr);
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_some_none/src/main.c"),
+            R"CBE(#include "main.h"
+int32_t *m3f9a2c1d_sp(int32_t *p) {
+  return p;
+}
+
+int32_t *m3f9a2c1d_np(void) {
+  return NULL;
+}
+
+clux_opt_i32 m3f9a2c1d_oi(int32_t v) {
+  return (clux_opt_i32){ v, true };
+}
+
+clux_opt_i32 m3f9a2c1d_on(void) {
+  return (clux_opt_i32){0};
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_some_none/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct clux_opt_i32 {
+  int32_t val;
+  bool has;
+} clux_opt_i32;
+
+int32_t *m3f9a2c1d_sp(int32_t *p);
+int32_t *m3f9a2c1d_np(void);
+clux_opt_i32 m3f9a2c1d_oi(int32_t v);
+clux_opt_i32 m3f9a2c1d_on(void);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* const/volatile 修饰前缀黄金语料（M2-7b 批 17）：read_qualifier 一元
+   前缀形态（*(const Num)）渲 const <前缀名> *（pr_pointer_type 内层
+   尾非星自动补 " *"）；*volatile i32 同理；[]const u8 切片元素
+   mangle 加 const_ 段、typedef ptr 元素 const 前缀不重复叠加。 */
+TEST(CbeEmitTest, QualifiedPointerTypeGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  /* export struct Num { v: i32; }——导出保证 .h 原型可见性门禁。 */
+  node_t *num = make_stmt_struct(
+      a,
+      "Num",
+      make_fields(a, make_field(a, "v", make_ident(a, "i32")), nullptr),
+      true);
+  /* export get(self: *const Num): i32 { return 0; } */
+  node_t *get_params = create_func_params_node(a);
+  func_params_node_add_param(
+      get_params,
+      make_param_of_type(
+          a,
+          "self",
+          make_unary(a, "*", make_unary(a, "const", make_ident(a, "Num")))));
+  node_t *get_fn = make_stmt_func(
+      a,
+      "get",
+      get_params,
+      make_ident(a, "i32"),
+      make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+      true);
+  /* export probe(p: *volatile i32): i32 { return 0; } */
+  node_t *probe_params = create_func_params_node(a);
+  func_params_node_add_param(
+      probe_params,
+      make_param_of_type(
+          a,
+          "p",
+          make_unary(a, "*", make_unary(a, "volatile", make_ident(a, "i32")))));
+  node_t *probe_fn = make_stmt_func(
+      a,
+      "probe",
+      probe_params,
+      make_ident(a, "i32"),
+      make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+      true);
+  /* export count(s: []const u8): i32 { return 0; }——切片元素限定词
+     入名 clux_slice_const_u8。 */
+  node_t *count_params = create_func_params_node(a);
+  func_params_node_add_param(
+      count_params,
+      make_param_of_type(
+          a,
+          "s",
+          make_binary(
+              a, "[]", nullptr, make_unary(a, "const", make_ident(a, "u8")))));
+  node_t *count_fn = make_stmt_func(
+      a,
+      "count",
+      count_params,
+      make_ident(a, "i32"),
+      make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+      true);
+  node_add_child(program_get_decls(program), num);
+  node_add_child(program_get_decls(program), get_fn);
+  node_add_child(program_get_decls(program), probe_fn);
+  node_add_child(program_get_decls(program), count_fn);
+
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m2_qualifier", a, &result));
+  ASSERT_NE(result.c_path, nullptr);
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_qualifier/src/main.c"),
+            R"CBE(#include "main.h"
+int32_t m3f9a2c1d_get(const m3f9a2c1d_Num *self) {
+  return 0;
+}
+
+int32_t m3f9a2c1d_probe(volatile int32_t *p) {
+  return 0;
+}
+
+int32_t m3f9a2c1d_count(clux_slice_const_u8 s) {
+  return 0;
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_qualifier/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct clux_slice_const_u8 {
+  const uint8_t *ptr;
+  size_t len;
+} clux_slice_const_u8;
+
+typedef struct m3f9a2c1d_Num {
+  int32_t v;
+} m3f9a2c1d_Num;
+
+int32_t m3f9a2c1d_get(const m3f9a2c1d_Num *self);
+int32_t m3f9a2c1d_probe(volatile int32_t *p);
+int32_t m3f9a2c1d_count(clux_slice_const_u8 s);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* const 修饰指针本身（const *T——C 须 T *const 尾置限定）无前缀直译
+   形态：transform/printer 双层同判据显式拒绝。 */
+TEST(CbeEmitTest, QualifierOnPointerRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *params = create_func_params_node(a);
+  func_params_node_add_param(
+      params,
+      make_param_of_type(
+          a,
+          "p",
+          make_unary(a, "const", make_unary(a, "*", make_ident(a, "i32")))));
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(
+          a,
+          "f",
+          params,
+          make_ident(a, "i32"),
+          make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+          true));
+  cbe_result_t result;
+  EXPECT_FALSE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m1_errors", a, &result));
+  expect_single_unsupported_error(&result, "qualifier applied to pointer type");
+  delete_program(&program);
   delete_allocator(&a);
 }
 

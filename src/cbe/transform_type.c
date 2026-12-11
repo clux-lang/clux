@@ -4,7 +4,8 @@
    *T 指针前缀放行；M2-1 增 []T 切片（左子缺失形态）；M2-2 增 ?T
    optional 前缀与顶层类型声明验证（struct/class 字段平铺、tag union
    变体按 tag 命名，cunion 显式拒绝）；M2-7b 增 [N]T 定长数组（N 数字
-   字面量）；未覆盖 kind 显式报错，禁止静默跳过。 */
+   字面量）与 const/volatile 修饰前缀（*const T 内层形态，修饰指针
+   本身显式拒绝）；未覆盖 kind 显式报错，禁止静默跳过。 */
 #include "cbe/transform_internal.h"
 #include "parser/node_binary.h"
 #include "parser/node_class_decl.h"
@@ -33,8 +34,7 @@ bool tr_type(cbe_ctx_t *ctx, node_t *type) {
        cbe 是 sema 产物边界消费者，两形态均解包到 TYPE 槽。 */
     node_t *captures = func_type_node_get_captures(type);
     if (captures && vec_get_size(node_get_children(captures)) > 0) {
-      return cbe_fail_unsupported(
-          ctx, type, "capture-carrying function type");
+      return cbe_fail_unsupported(ctx, type, "capture-carrying function type");
     }
     node_t *params = func_type_node_get_params(type);
     if (params) {
@@ -45,9 +45,9 @@ bool tr_type(cbe_ctx_t *ctx, node_t *type) {
         if (node_get_kind(child) == CLUX_NODE_FUNC_PARAM) {
           child = func_param_node_get_type(child);
           if (!child) {
-            return cbe_fail_unsupported(
-                ctx, (node_t *)vec_get(children, i),
-                "function type parameter without type");
+            return cbe_fail_unsupported(ctx,
+                                        (node_t *)vec_get(children, i),
+                                        "function type parameter without type");
           }
         }
         if (!tr_type(ctx, child)) {
@@ -68,6 +68,21 @@ bool tr_type(cbe_ctx_t *ctx, node_t *type) {
       return tr_type(ctx, right);
     }
     if (!left && right && symbol && loc_text_is(symbol, "?")) {
+      return tr_type(ctx, right);
+    }
+    if (!left && right && symbol &&
+        (loc_text_is(symbol, "const") || loc_text_is(symbol, "volatile"))) {
+      /* const/volatile 修饰前缀（M2-7b 批 17）：`*const T` 的内层形态
+         （*(const Num)——read_qualifier 复用一元前缀节点）。操作数为
+         * 指针（const *T，修饰指针本身）无 C 前缀直译形态（C 须
+         T *const 尾置限定），显式拒绝禁止静默；与 printer_type.c
+         pr_type 同判据（双层跳过原则）。 */
+      if (node_get_kind(right) == CLUX_NODE_EXPR_BINARY &&
+          !binary_node_get_left(right) && binary_node_get_symbol(right) &&
+          loc_text_is(binary_node_get_symbol(right), "*")) {
+        return cbe_fail_unsupported(
+            ctx, type, "qualifier applied to pointer type");
+      }
       return tr_type(ctx, right);
     }
     if (symbol && loc_text_is_brackets(symbol)) {
@@ -365,9 +380,17 @@ bool tr_enum(cbe_ctx_t *ctx, node_t *stmt) {
   if (!underlying) {
     return cbe_fail_unsupported(ctx, stmt, "enum without underlying type");
   }
-  static const char *const kIntTypes[] = {
-      "i8", "u8", "i16", "u16", "i32", "u32", "i64",
-      "u64", "isize", "usize", "bool"};
+  static const char *const kIntTypes[] = {"i8",
+                                          "u8",
+                                          "i16",
+                                          "u16",
+                                          "i32",
+                                          "u32",
+                                          "i64",
+                                          "u64",
+                                          "isize",
+                                          "usize",
+                                          "bool"};
   bool is_int = false;
   for (size_t i = 0; i < sizeof(kIntTypes) / sizeof(kIntTypes[0]); i++) {
     if (loc_text_is(underlying, kIntTypes[i])) {
@@ -393,8 +416,9 @@ bool tr_enum(cbe_ctx_t *ctx, node_t *stmt) {
   for (size_t i = 0; i < count; i++) {
     node_t *variant = enum_variants_node_get_variant(body, i);
     if (!variant || node_get_kind(variant) != CLUX_NODE_ENUM_VARIANT) {
-      return cbe_fail_unsupported(
-          ctx, variant ? variant : stmt, cbe_kind_desc(variant ? variant : stmt));
+      return cbe_fail_unsupported(ctx,
+                                  variant ? variant : stmt,
+                                  cbe_kind_desc(variant ? variant : stmt));
     }
     if (!enum_variant_node_get_name(variant)) {
       return cbe_fail_unsupported(ctx, variant, "enum variant without name");

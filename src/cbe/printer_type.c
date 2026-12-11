@@ -8,7 +8,12 @@
    非指针注册 struct{val,has} 双表示，D4 双表示由 printer 静态选定）；
    用户类型名经消解表换模块前缀名；类型定义渲到 pr->out（主流程切
    独立串，与 typedefs 收集隔离——字段嵌套 []T/?T 注册不得撕裂类型
-   定义文本）。 */
+   定义文本）。const/volatile 修饰前缀（M2-7b 批 17）渲 <qualifier>
+   <elem>（*const T 产出 const <T> *），mangle 入名 const_/volatile_，
+   修饰指针本身（const *T）双层同判据显式拒绝。#some/#none optional
+   构造（M2-7b 批 18）经 pr_optional_construct：零开销直渲值/NULL，
+   非零开销注册 clux_opt_<elem> 后渲 C11 复合字面量（pr_opt_register
+   与类型通道共用注册）。 */
 #include "cbe/printer_internal.h"
 #include "parser/node_binary.h"
 #include "parser/node_class_decl.h"
@@ -137,6 +142,14 @@ static bool pr_elem_mangle(pr_t *pr, node_t *elem, string_t *mangle) {
       /* 前缀 *T 指针（closure.c 合成 $callee 签名的 env 首参）：
          ptr_ 前缀入名（mangle 须为合法 C 标识符）。 */
       string_append_cstr(mangle, "ptr_");
+      return pr_elem_mangle(pr, right, mangle);
+    }
+    if (!left && right && symbol &&
+        (pr_loc_is(symbol, "const") || pr_loc_is(symbol, "volatile"))) {
+      /* const/volatile 修饰前缀（M2-7b 批 17）：[]const u8 等嵌套元素
+         形态入名限定词段，const_/volatile_ 合法标识符前缀。 */
+      string_append_cstr(mangle,
+                         pr_loc_is(symbol, "const") ? "const_" : "volatile_");
       return pr_elem_mangle(pr, right, mangle);
     }
     return cbe_fail_unsupported(pr->ctx, elem, "slice 元素复合类型");
@@ -411,10 +424,42 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
 
 /* ---- ?T optional（M2-2，D4 双表示静态选定） ---- */
 
+/* clux_opt_<elem> mangle 名解析 + typedef 注册（M2-7b 批 18 抽取：
+   pr_optional_type 类型通道与 pr_optional_construct 构造通道共用）。
+   mangle 由调用方创建；elem_c 为元素 C 表示（调用方预渲——零开销
+   判别复用同一份）。首遇注册 struct { T val; bool has; } typedef 文本
+   到 pr->typedefs 并把 mangle 移交 typedef_names 表持有（*registered_out
+   置 true，调用方免释放）；重复去重不注册（mangle 归调用方）。 */
+static bool pr_opt_register(pr_t *pr,
+                            node_t *elem,
+                            string_t *elem_c,
+                            string_t *mangle,
+                            bool *registered_out) {
+  *registered_out = false;
+  string_append_cstr(mangle, "clux_opt_");
+  if (!pr_elem_mangle(pr, elem, mangle)) {
+    return false;
+  }
+  if (pr_typedef_known(pr, string_get_data(mangle))) {
+    return true;
+  }
+  string_t *td = pr->typedefs;
+  string_append_cstr(td, "typedef struct ");
+  string_append_cstr(td, string_get_data(mangle));
+  string_append_cstr(td, " {\n  ");
+  string_append(td, string_get_data(elem_c), string_get_size(elem_c));
+  string_append_cstr(td, " val;\n  bool has;\n} ");
+  string_append_cstr(td, string_get_data(mangle));
+  string_append_cstr(td, ";\n\n");
+  vec_push(pr->typedef_names, mangle);
+  *registered_out = true;
+  return true;
+}
+
 /* ?T 渲染：元素渲到临时串——尾 '*' 为指针表示，零开销判别直出
-   （?str→const char *、?*T→T *），不产 typedef；非指针表示注册
-   clux_opt_<elem> 值 typedef（struct { T val; bool has; }），
-   重复去重直出。 */
+   （?str→const char *、?*T→T *），不产 typedef；非指针表示经
+   pr_opt_register 注册 clux_opt_<elem> 值 typedef（struct { T val;
+   bool has; }），重复去重直出。 */
 static bool pr_optional_type(pr_t *pr, node_t *elem) {
   string_t *elem_c = create_string(pr->ctx->a);
   if (!elem_c) {
@@ -434,35 +479,70 @@ static bool pr_optional_type(pr_t *pr, node_t *elem) {
     }
   }
   string_t *mangle = create_string(pr->ctx->a);
+  bool registered = false;
   if (!mangle) {
     ok = false;
   }
   if (ok) {
-    string_append_cstr(mangle, "clux_opt_");
-    ok = pr_elem_mangle(pr, elem, mangle);
+    ok = pr_opt_register(pr, elem, elem_c, mangle, &registered);
   }
-  if (ok && pr_typedef_known(pr, string_get_data(mangle))) {
+  if (ok) {
     ok = string_append_cstr(pr->out, string_get_data(mangle)) != (size_t)-1;
+  }
+  if (!registered) {
     delete_string(&mangle);
-    delete_string(&elem_c);
-    return ok;
   }
+  delete_string(&elem_c);
+  return ok;
+}
+
+/* #some/#none 构造渲染（M2-7b 批 18）：base 元素类型、value NULL=
+   none、min 调用方优先级下界。零开销（元素 C 表示尾 '*'）：some 直渲
+   值表达式（值才是本征表达式，继承 min 结合性语境）、none 渲 NULL；
+   非零开销：pr_opt_register 注册 clux_opt_<elem>（与类型通道同一
+   typedef），渲 C11 复合字面量 (clux_opt_<elem>){ <value>, true } /
+   {0}（首成员零初始化=has false，C 聚合缺省规则）。复合字面量与
+   NULL 均为 C primary 免括。 */
+bool pr_optional_construct(pr_t *pr, node_t *base, node_t *value, int min) {
+  string_t *elem_c = create_string(pr->ctx->a);
+  if (!elem_c) {
+    return false;
+  }
+  pr_t sub = {
+      pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
+  bool ok = pr_type(&sub, base);
   if (ok) {
-    string_t *td = pr->typedefs;
-    const char *ctext = string_get_data(elem_c);
     size_t csize = string_get_size(elem_c);
-    string_append_cstr(td, "typedef struct ");
-    string_append_cstr(td, string_get_data(mangle));
-    string_append_cstr(td, " {\n  ");
-    string_append(td, ctext, csize);
-    string_append_cstr(td, " val;\n  bool has;\n} ");
-    string_append_cstr(td, string_get_data(mangle));
-    string_append_cstr(td, ";\n\n");
+    if (csize > 0 && string_get_data(elem_c)[csize - 1] == '*') {
+      /* 零开销：指针 NULL 判别表示。 */
+      delete_string(&elem_c);
+      if (!value) {
+        return pr_out_str(pr, "NULL");
+      }
+      return pr_expr_min(pr, value, min);
+    }
+  }
+  string_t *mangle = create_string(pr->ctx->a);
+  bool registered = false;
+  if (!mangle) {
+    ok = false;
   }
   if (ok) {
-    vec_push(pr->typedef_names, mangle);
-    ok = string_append_cstr(pr->out, string_get_data(mangle)) != (size_t)-1;
-  } else if (mangle) {
+    ok = pr_opt_register(pr, base, elem_c, mangle, &registered);
+  }
+  if (ok) {
+    const char *name = string_get_data(mangle);
+    if (!value) {
+      ok =
+          pr_out_str(pr, "(") && pr_out_str(pr, name) && pr_out_str(pr, "){0}");
+    } else {
+      ok = pr_out_str(pr, "(") && pr_out_str(pr, name) &&
+           pr_out_str(pr, "){ ") &&
+           pr_expr_min(pr, value, PR_PREC_ASSIGN + 1) &&
+           pr_out_str(pr, ", true }");
+    }
+  }
+  if (!registered) {
     delete_string(&mangle);
   }
   delete_string(&elem_c);
@@ -522,6 +602,23 @@ bool pr_type(pr_t *pr, node_t *type) {
     }
     if (!left && right && symbol && pr_loc_is(symbol, "?")) {
       return pr_optional_type(pr, right);
+    }
+    if (!left && right && symbol &&
+        (pr_loc_is(symbol, "const") || pr_loc_is(symbol, "volatile"))) {
+      /* const/volatile 修饰前缀（M2-7b 批 17）：渲 <qualifier> <elem>，
+         *(const Num) 经 pr_pointer_type 产出 const <Num> *（内层尾非
+         星自动补 " *"）。操作数为 * 指针（const *T——修饰指针本身，
+         C 须 T *const 尾置）语义形态未覆盖，显式拒绝禁止静默产错 C；
+         与 transform_type.c tr_type 同判据（双层跳过原则）。 */
+      if (node_get_kind(right) == CLUX_NODE_EXPR_BINARY &&
+          !binary_node_get_left(right) && binary_node_get_symbol(right) &&
+          pr_loc_is(binary_node_get_symbol(right), "*")) {
+        return cbe_fail_unsupported(
+            pr->ctx, type, "qualifier applied to pointer type");
+      }
+      return pr_out_str(pr,
+                        pr_loc_is(symbol, "const") ? "const " : "volatile ") &&
+             pr_type(pr, right);
     }
     if (!left && right && symbol && pr_loc_is_brackets(symbol)) {
       return pr_slice_type(pr, right);
