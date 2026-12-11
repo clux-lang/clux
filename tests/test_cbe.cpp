@@ -427,6 +427,7 @@ TEST(CbeEmitTest, ModuleVarStaticInitializerGolden) {
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_var", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_var/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 
 static int32_t m3f9a2c1d_limit = 42;
 static const char *m3f9a2c1d_name = "clux";
@@ -712,6 +713,7 @@ TEST(CbeEmitTest, TrivialSubsetGolden) {
                CLUX_TEST_TMP_DIR "/cbe_m1_trivial/src/main.h");
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m1_trivial/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 
 /* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
 static int32_t m3f9a2c1d_helper(int32_t x);
@@ -741,6 +743,28 @@ int32_t m3f9a2c1d_start(void);
 
 #endif /* _MAIN_H */
 )CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* D8 分层布局：emit 成功后 cluxrt.{c,h} 逐字复制进 <out>/runtime/，
+   与源码树 CLUX_RUNTIME_DIR 产物字节相等（产物目录自包含，编译加
+   -I<out> 即可引用 "runtime/cluxrt.h"，不依赖源码树）。 */
+TEST(CbeEmitTest, RuntimeFilesCopiedVerbatim) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *body = make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr);
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true));
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_runtime_copy", a, &result));
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_runtime_copy/runtime/cluxrt.c"),
+            read_file(CLUX_RUNTIME_DIR "/cluxrt.c"));
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_runtime_copy/runtime/cluxrt.h"),
+            read_file(CLUX_RUNTIME_DIR "/cluxrt.h"));
   cbe_result_destroy(&result);
   delete_program(&program);
   delete_allocator(&a);
@@ -894,6 +918,7 @@ TEST(CbeEmitTest, ParensAndChainGolden) {
   ASSERT_NE(result.h_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m1_parens/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 int32_t m3f9a2c1d_start(void) {
   int32_t a = 1 + 2 * 3;
   int32_t b = (1 + 2) * 3;
@@ -989,6 +1014,7 @@ TEST(CbeEmitTest, ScalarSignatureGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m1_scalars/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 const char *m3f9a2c1d_conv(int64_t x, double y, bool z) {
   if (x > y) {
     return "big";
@@ -1100,6 +1126,7 @@ TEST(CbeEmitTest, SliceTypedefGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_slice/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 
 /* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
 static clux_slice_str m3f9a2c1d_words(clux_slice_str w);
@@ -1177,6 +1204,7 @@ TEST(CbeEmitTest, FixedLengthArrayTypeEmitted) {
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_array", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_array/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 int32_t m3f9a2c1d_f(void) {
   clux_arr_2_i32 arr = 0;
 }
@@ -1246,6 +1274,7 @@ TEST(CbeEmitTest, SlicePointerElementEmitted) {
       program, CLUX_TEST_TMP_DIR "/cbe_m2_slice_ptr", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_slice_ptr/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 void m3f9a2c1d_take(clux_slice_ptr_i32 v) {
 }
 )CBE");
@@ -1334,6 +1363,7 @@ TEST(CbeEmitTest, OptionalTypedefGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_opt/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 
 /* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
 static clux_opt_i32 m3f9a2c1d_give(clux_opt_i32 m);
@@ -1451,6 +1481,7 @@ TEST(CbeEmitTest, BuiltinIsNoneAndSizeofGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_builtin/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 bool m3f9a2c1d_ip(int32_t *p) {
   return ((p) == NULL);
 }
@@ -1569,8 +1600,8 @@ TEST(CbeEmitTest, BuiltinRejectedForms) {
                        true));
     cbe_result_t result;
     EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_unsupported_error(
-        &result, "take without a discriminator channel");
+    expect_single_unsupported_error(&result,
+                                    "take without a discriminator channel");
     delete_program(&program);
   }
   /* 形态五：#some 实参数≠2（transform 收口，英文文案）。 */
@@ -1723,6 +1754,7 @@ TEST(CbeEmitTest, BuiltinSomeNoneGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_some_none/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 int32_t *m3f9a2c1d_sp(int32_t *p) {
   return p;
 }
@@ -1845,6 +1877,7 @@ TEST(CbeEmitTest, BuiltinLenGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_len/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 size_t m3f9a2c1d_sl(clux_slice_i32 v) {
   return (v).len;
 }
@@ -1957,6 +1990,7 @@ TEST(CbeEmitTest, QualifiedPointerTypeGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_qualifier/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 int32_t m3f9a2c1d_get(const m3f9a2c1d_Num *self) {
   return 0;
 }
@@ -2083,6 +2117,7 @@ TEST(CbeEmitTest, StructClassDefGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_struct/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 typedef struct m3f9a2c1d_Inner m3f9a2c1d_Inner;
 struct m3f9a2c1d_Inner {
   int64_t n;
@@ -2161,6 +2196,7 @@ TEST(CbeEmitTest, TagUnionDefGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_union/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 m3f9a2c1d_Shape m3f9a2c1d_use(m3f9a2c1d_Shape s) {
   return s;
 }
@@ -2248,6 +2284,7 @@ TEST(CbeEmitTest, ExportVisibilityGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_visib/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 
 /* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
 static int32_t m3f9a2c1d_helper(int32_t x);
@@ -2446,6 +2483,7 @@ TEST(CbeEmitTest, CunionDeclEmitted) {
       program, CLUX_TEST_TMP_DIR "/cbe_m2_cunion", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_cunion/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 )CBE");
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_cunion/src/main.h"),
             R"CBE(#ifndef _MAIN_H
@@ -2582,6 +2620,7 @@ TEST(CbeEmitTest, EntryTrampolineGolden) {
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_entry", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_entry/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 int32_t m3f9a2c1d_main(clux_slice_str args) {
   return 0;
 }
@@ -2770,21 +2809,22 @@ TEST(CbeEmitTest, EntryModulesLinkAndRun) {
 
   char cmd[2048];
   /* cmd.exe /c 对首字符为引号的命令剥首引号+末引号，整条命令
-     再包一对额外引号保住带空格路径（cmd /? 引号规则）。 */
-  snprintf(
-      cmd,
-      sizeof(cmd),
-      "\"\"%s\" -std=c11 -I\"%s/src\" -I\"%s/src\" -include \"%s/src/lib.h\" "
-      "\"%s/src/entry.c\" \"%s/src/lib.c\" \"%s/runtime/cluxrt.c\" -o "
-      "\"%s/cbe_m2_link_app.exe\"\"",
-      CLUX_TEST_CC,
-      dir_a,
-      dir_b,
-      dir_b,
-      dir_a,
-      dir_b,
-      CLUX_SOURCE_DIR,
-      CLUX_TEST_TMP_DIR);
+     再包一对额外引号保住带空格路径（cmd /? 引号规则）。
+     D8 分层布局：-I 指输出根（解 "runtime/cluxrt.h"），cluxrt.c
+     用 <out>/runtime/ 复制产物——产物目录自包含，不依赖源码树。 */
+  snprintf(cmd,
+           sizeof(cmd),
+           "\"\"%s\" -std=c11 -I\"%s\" -I\"%s\" -include \"%s/src/lib.h\" "
+           "\"%s/src/entry.c\" \"%s/src/lib.c\" \"%s/runtime/cluxrt.c\" -o "
+           "\"%s/cbe_m2_link_app.exe\"\"",
+           CLUX_TEST_CC,
+           dir_a,
+           dir_b,
+           dir_b,
+           dir_a,
+           dir_b,
+           dir_a,
+           CLUX_TEST_TMP_DIR);
   ASSERT_EQ(system(cmd), 0) << "link compile failed: " << cmd;
   /* Windows cmd 只认带 .exe 扩展的可执行文件，-o 目标显式带 .exe。 */
   snprintf(
@@ -2912,36 +2952,41 @@ TEST(CbeEmitTest, PostfixAndTakeGolden) {
   node_t *ta_params = create_func_params_node(a);
   func_params_node_add_param(
       ta_params,
-      make_param_of_type(a, "o", make_binary(a, "?", nullptr, make_ident(a, "i32"))));
+      make_param_of_type(
+          a, "o", make_binary(a, "?", nullptr, make_ident(a, "i32"))));
   node_t *ta_builtin = make_builtin(a, "take");
   builtin_node_set_type(ta_builtin, make_ident(a, "$opt"));
   builtin_node_add_arg(ta_builtin, make_ident(a, "o"));
-  node_t *ta = make_stmt_func(a,
-                              "ta",
-                              ta_params,
-                              make_ident(a, "i32"),
-                              make_block(a, make_stmt_return(a, ta_builtin), nullptr),
-                              true);
+  node_t *ta =
+      make_stmt_func(a,
+                     "ta",
+                     ta_params,
+                     make_ident(a, "i32"),
+                     make_block(a, make_stmt_return(a, ta_builtin), nullptr),
+                     true);
   /* export tp(p: ?*i32): *i32 { return p.!; }——$ptr 通道。 */
   node_t *tp_params = create_func_params_node(a);
   func_params_node_add_param(
       tp_params,
       make_param_of_type(
-          a, "p", make_binary(a, "?", nullptr, make_unary(a, "*", make_ident(a, "i32")))));
+          a,
+          "p",
+          make_binary(
+              a, "?", nullptr, make_unary(a, "*", make_ident(a, "i32")))));
   node_t *tp_builtin = make_builtin(a, "take");
   builtin_node_set_type(tp_builtin, make_ident(a, "$ptr"));
   builtin_node_add_arg(tp_builtin, make_ident(a, "p"));
-  node_t *tp = make_stmt_func(
-      a,
-      "tp",
-      tp_params,
-      make_unary(a, "*", make_ident(a, "i32")),
-      make_block(a, make_stmt_return(a, tp_builtin), nullptr),
-      true);
+  node_t *tp =
+      make_stmt_func(a,
+                     "tp",
+                     tp_params,
+                     make_unary(a, "*", make_ident(a, "i32")),
+                     make_block(a, make_stmt_return(a, tp_builtin), nullptr),
+                     true);
   /* export ad(x: i32): *i32 { return x.&; }——后缀取址。 */
   node_t *ad_params = create_func_params_node(a);
-  func_params_node_add_param(
-      ad_params, make_param_of_type(a, "x", make_ident(a, "i32")));
+  func_params_node_add_param(ad_params,
+                             make_param_of_type(a, "x", make_ident(a, "i32")));
   node_t *ad = make_stmt_func(
       a,
       "ad",
@@ -2978,6 +3023,7 @@ TEST(CbeEmitTest, PostfixAndTakeGolden) {
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_postfix/src/main.c"),
             R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
 int32_t m3f9a2c1d_ta(clux_opt_i32 o) {
   return (cluxrt_check_opt((o).has, "optional take on none"), (o).val);
 }
@@ -3069,18 +3115,17 @@ TEST(CbeEmitTest, TakeRejectedForms) {
     program_t *program = make_program(a, "m3f9a2c1d");
     node_add_child(
         program_get_decls(program),
-        make_stmt_func(a,
-                       "f",
-                       nullptr,
-                       make_ident(a, "i32"),
-                       make_block(a,
-                                  make_stmt_return(a,
-                                                   make_binary(a,
-                                                               ".!",
-                                                               make_ident(a, "o"),
-                                                               nullptr)),
-                                  nullptr),
-                       true));
+        make_stmt_func(
+            a,
+            "f",
+            nullptr,
+            make_ident(a, "i32"),
+            make_block(
+                a,
+                make_stmt_return(
+                    a, make_binary(a, ".!", make_ident(a, "o"), nullptr)),
+                nullptr),
+            true));
     cbe_result_t result;
     EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
     expect_single_unsupported_error(&result, "后缀运算符");

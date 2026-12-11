@@ -199,6 +199,77 @@ static bool pr_write_file(cbe_ctx_t *ctx, const char *path, string_t *content) {
   return ok;
 }
 
+/* 读文件全量进 string_t（"rb"）。失败走错误通道（NULL 位置：产物侧
+   错误无源位置）；fread 短读按失败处理。 */
+static bool pr_read_file(cbe_ctx_t *ctx, const char *path, string_t *out) {
+  FILE *file = fopen(path, "rb");
+  if (!file) {
+    clux_error_t *error =
+        create_error(ctx->a, NULL, "C backend runtime read failed: %s", path);
+    if (error) {
+      vec_push(ctx->errors, error);
+    }
+    return false;
+  }
+  char buffer[4096];
+  size_t count = 0;
+  bool ok = true;
+  while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+    if (string_append(out, buffer, count) == (size_t)-1) {
+      ok = false;
+      break;
+    }
+  }
+  if (ok && ferror(file)) {
+    ok = false;
+  }
+  if (fclose(file) != 0) {
+    ok = false;
+  }
+  if (!ok) {
+    clux_error_t *error =
+        create_error(ctx->a, NULL, "C backend runtime read failed: %s", path);
+    if (error) {
+      vec_push(ctx->errors, error);
+    }
+  }
+  return ok;
+}
+
+/* cluxrt 复制（M2-7 收口，D8 分层布局）：源码树 runtime/cluxrt.c/h
+   逐字复制进 <out>/runtime/——产物目录自包含，不依赖源码树。源路径
+   由构建期 CLUX_RUNTIME_DIR 宏注入（CMake），失败走错误通道。 */
+static void pr_append_dir(string_t *out, const char *dir, const char *rel);
+static bool pr_copy_runtime(cbe_ctx_t *ctx) {
+  static const char *const files[] = {"cluxrt.c", "cluxrt.h"};
+  string_t *runtime_dir = create_string(ctx->a);
+  string_t *src = create_string(ctx->a);
+  string_t *dst = create_string(ctx->a);
+  string_t *content = create_string(ctx->a);
+  bool ok = runtime_dir && src && dst && content;
+  if (ok) {
+    pr_append_dir(runtime_dir, ctx->output_dir, "runtime");
+    ok = pr_mkdir_p(ctx, string_get_data(runtime_dir));
+  }
+  for (size_t i = 0; ok && i < sizeof(files) / sizeof(files[0]); i++) {
+    string_assign(src, CLUX_RUNTIME_DIR, strlen(CLUX_RUNTIME_DIR));
+    string_append_cstr(src, "/");
+    string_append_cstr(src, files[i]);
+    string_assign(
+        dst, string_get_data(runtime_dir), string_get_size(runtime_dir));
+    string_append_cstr(dst, "/");
+    string_append_cstr(dst, files[i]);
+    ok = pr_read_file(ctx, string_get_data(src), content) &&
+         pr_write_file(ctx, string_get_data(dst), content);
+    string_clear(content);
+  }
+  delete_string(&runtime_dir);
+  delete_string(&src);
+  delete_string(&dst);
+  delete_string(&content);
+  return ok;
+}
+
 /* include guard：_<MODULE>_H（字母数字外一律 _）。 */
 static void pr_append_guard(string_t *out, const char *name) {
   string_push(out, '_');
@@ -498,6 +569,10 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
       pr_out_str(&pr, "#include \"");
       pr_out_str(&pr, ctx->module_name);
       pr_out_str(&pr, ".h\"\n");
+      /* cluxrt 契约头（D8 分层布局）：复制产物落 <out>/runtime/，
+         生成代码经 -I<out> 以 "runtime/cluxrt.h" 引用——产物目录
+         自包含，不依赖源码树 runtime/。 */
+      pr_out_str(&pr, "#include \"runtime/cluxrt.h\"\n");
       /* 非 export 聚合类型前置声明（修复 1）：先于 c_types 定义与
          值 typedef 使用点。 */
       if (ok && string_get_size(fwd_c) > 0) {
@@ -625,7 +700,8 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
           pr_out_str(&pr, string_get_data(guard)) && pr_out_str(&pr, " */\n");
     }
   }
-  /* ---- 落盘：<out>/src/<module>.c/.h；成功才置产物路径 ---- */
+  /* ---- 落盘：<out>/src/<module>.c/.h + <out>/runtime/cluxrt.{c,h}
+     （D8 分层自包含）；成功才置产物路径 ---- */
   if (ok) {
     pr_append_dir(src_dir, ctx->output_dir, "src");
     ok = pr_mkdir_p(ctx, string_get_data(src_dir));
@@ -638,7 +714,8 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
     string_assign(hpath, string_get_data(src_dir), string_get_size(src_dir));
     string_append_cstr(hpath, ".h");
     ok = pr_write_file(ctx, string_get_data(hpath), hbuf) &&
-         pr_write_file(ctx, string_get_data(cpath), cbuf);
+         pr_write_file(ctx, string_get_data(cpath), cbuf) &&
+         pr_copy_runtime(ctx);
   }
   if (ok) {
     result->h_path = hpath;

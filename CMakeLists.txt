@@ -73,7 +73,12 @@ clux_enable_coverage(clux)
 
 # ICU 库编译时禁用了版本后缀重命名 (U_DISABLE_VERSION_SUFFIX=1)，
 # 消费方必须同步定义，否则头文件将 u_isIDStart 重命名为 u_isIDStart_74 导致链接失败。
-target_compile_definitions(clux PRIVATE U_DISABLE_VERSION_SUFFIX=1)
+# CLUX_RUNTIME_DIR: source-tree cluxrt location injected at build time
+# (US202612100001 D8) — cbe copies runtime/cluxrt.{c,h} verbatim into
+# <out>/runtime/ when emitting, so the output tree is self-contained.
+target_compile_definitions(clux PRIVATE
+    U_DISABLE_VERSION_SUFFIX=1
+    CLUX_RUNTIME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/runtime")
 
 target_link_libraries(clux PRIVATE
     ICU::data
@@ -121,7 +126,8 @@ if(BUILD_TESTS)
   target_compile_definitions(clux_test PRIVATE
       U_DISABLE_VERSION_SUFFIX=1
       CLUX_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-      CLUX_TEST_TMP_DIR="${CLUX_TEST_TMP_DIR}")
+      CLUX_TEST_TMP_DIR="${CLUX_TEST_TMP_DIR}"
+      CLUX_RUNTIME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   target_link_libraries(clux_test PRIVATE icu_data_init ICU::data ICU::uc GTest::gtest)
   clux_target_warnings(clux_test)
   clux_enable_coverage(clux_test)
