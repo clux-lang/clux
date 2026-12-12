@@ -415,6 +415,13 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
         str_eq ? sema_get_node_type(m->sema, take_left) : NULL;
     clux_type_t *str_eq_base =
         str_eq_type ? clux_type_unwrap(str_eq_type) : NULL;
+    /* M2-7b 批 24a：指针接收者 member 访问——left 类型 unwrap 后为
+       PTR 时回填 $ptr 判别叶（cbe 渲 left->field；clux 的 p.x 指针
+       自动解引用语义与 C 的 -> 同构）。类型同取于替换前；非指针/
+       无类型不强填，cbe 缺槽渲 `.`（struct 值接收者原形态）。 */
+    int ptr_member = op && strcmp(op, ".") == 0 && take_left && eq_right;
+    clux_type_t *member_type =
+        ptr_member ? sema_get_node_type(m->sema, take_left) : NULL;
     allocator_free(m->scratch, (void **)&op);
     mnt_value_slot(m, node, CLUX_EXPR_BINARY_LEFT);
     if (!member) {
@@ -423,8 +430,19 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     if (str_eq && str_eq_base &&
         clux_type_get_kind(str_eq_base) == CLUX_TYPE_STR && !m->failed &&
         !node_get_child(node, CLUX_EXPR_BINARY_TYPE)) {
-      node_t *leaf = sema_ident_leaf(m->ctx, m->channel, "$str",
-                                     node_get_location(node));
+      node_t *leaf =
+          sema_ident_leaf(m->ctx, m->channel, "$str", node_get_location(node));
+      if (!leaf) {
+        m->failed = 1;
+        return NULL;
+      }
+      binary_node_set_type(node, leaf);
+    }
+    if (ptr_member && member_type &&
+        clux_type_get_kind(clux_type_unwrap(member_type)) == CLUX_TYPE_PTR &&
+        !m->failed && !node_get_child(node, CLUX_EXPR_BINARY_TYPE)) {
+      node_t *leaf =
+          sema_ident_leaf(m->ctx, m->channel, "$ptr", node_get_location(node));
       if (!leaf) {
         m->failed = 1;
         return NULL;
@@ -497,13 +515,13 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
       node_t *sub_base = subscript_node_get_base(node);
       clux_type_t *sub_type =
           sub_base ? sema_get_node_type(m->sema, sub_base) : NULL;
-      clux_type_t *sub_unwrapped =
-          sub_type ? clux_type_unwrap(sub_type) : NULL;
+      clux_type_t *sub_unwrapped = sub_type ? clux_type_unwrap(sub_type) : NULL;
       if (sub_unwrapped) {
         clux_type_kind_t sub_kind = clux_type_get_kind(sub_unwrapped);
         if (sub_kind == CLUX_TYPE_ARRAY || sub_kind == CLUX_TYPE_SLICE) {
           node_t *leaf =
-              sema_ident_leaf(m->ctx, m->channel,
+              sema_ident_leaf(m->ctx,
+                              m->channel,
                               sub_kind == CLUX_TYPE_ARRAY ? "$arr" : "$slice",
                               node_get_location(node));
           if (!leaf) {

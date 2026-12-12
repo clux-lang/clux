@@ -748,6 +748,55 @@ int32_t m3f9a2c1d_start(void);
   delete_allocator(&a);
 }
 
+/* M2-7b 批 24a：指针接收者 member 访问——mount 按 left 类型回填 $ptr
+   判别叶（unwrap 为 PTR 时），cbe 渲 p->x 与 C 指针字段访问同构。
+   手工 AST 不经 mount 故模拟回填（$str 先例同款）；真实管线回填由
+   conformance 门禁消费面覆盖。缺通道渲染保持 `.`（struct 值接收者
+   原形态），由既有 member golden 用例与全量回归把守。 */
+TEST(CbeEmitTest, PtrMemberAccessRendersArrow) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *dot = make_binary(a, ".", make_ident(a, "p"), make_ident(a, "x"));
+  binary_node_set_type(dot, make_ident(a, "$ptr"));
+  node_t *body = make_block(a, make_stmt_return(a, dot), nullptr);
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true));
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_ptr_member", a, &result));
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_ptr_member/src/main.c"),
+            R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
+int32_t m3f9a2c1d_start(void) {
+  return p->x;
+}
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* 批 24a 负例：member 访问 TYPE 槽带 $ptr 之外的判别叶 = 未知通道，
+   显式拒绝（str eq 未知通道拒绝同款）。 */
+TEST(CbeEmitTest, PtrMemberAccessUnknownChannelRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *dot = make_binary(a, ".", make_ident(a, "p"), make_ident(a, "x"));
+  binary_node_set_type(dot, make_ident(a, "$bad"));
+  node_t *body = make_block(a, make_stmt_return(a, dot), nullptr);
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true));
+  cbe_result_t result;
+  ASSERT_FALSE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_ptr_member", a, &result));
+  expect_single_unsupported_error(&result, "unknown member-access channel");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
 /* D8 分层布局：emit 成功后 cluxrt.{c,h} 逐字复制进 <out>/runtime/，
    与源码树 CLUX_RUNTIME_DIR 产物字节相等（产物目录自包含，编译加
    -I<out> 即可引用 "runtime/cluxrt.h"，不依赖源码树）。 */

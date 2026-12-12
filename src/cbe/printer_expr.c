@@ -433,10 +433,18 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     if (left && right && pr_loc_is(symbol, ".")) {
       /* member 访问（M2-7b 批 12）：left.right 与 C 同形。接收者保住
          postfix 结合（min 取 SUBSCRIPT+1）；字段名须为标识符原文。
-         指针接收者的 -> 形态留给编译验证批归因。 */
+         M2-7b 批 24a：TYPE 槽为 mount 回填的 $ptr 判别叶时指针接收者
+         渲 left->right（clux 的自动解引用语义与 C 的 -> 同构）；缺槽
+         保持 `.`（struct 值接收者），未知通道显式拒绝（str eq 通道
+         同款）。 */
+      node_t *channel = binary_node_get_type(node);
+      if (channel && !pr_loc_is(channel, "$ptr")) {
+        return cbe_fail_unsupported(
+            pr->ctx, node, "unknown member-access channel");
+      }
       if (node_get_kind(right) != CLUX_NODE_LITERAL_IDENTIFIER ||
           !pr_expr_min(pr, left, PR_PREC_SUBSCRIPT + 1) ||
-          !pr_out_str(pr, ".") || !pr_append_loc(pr, right)) {
+          !pr_out_str(pr, channel ? "->" : ".") || !pr_append_loc(pr, right)) {
         return pr_fail_bad_expr(pr, node);
       }
       break;
