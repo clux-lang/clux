@@ -748,6 +748,58 @@ int32_t m3f9a2c1d_start(void);
   delete_allocator(&a);
 }
 
+/* M2-7b 批 24c：数字字面量类型后缀剥除——C 字面量无类型后缀，类型
+   信息由声明/推断侧承载（0usize→0、1'5i32→15 分隔符+后缀复合、
+   2.5f64→2.5）；无后缀 1.5 原样；十六进制 0x0F 值域字母不与后缀表
+   冲突不得误剥（大小写敏感比较）。 */
+TEST(CbeEmitTest, NumericSuffixStrippedGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *body = make_block(a,
+                            make_stmt_var(a, "n", "i32", make_num(a, "0usize")),
+                            make_stmt_var(a, "m", "i32", make_num(a, "1'5i32")),
+                            make_stmt_var(a, "f", "f64", make_num(a, "2.5f64")),
+                            make_stmt_var(a, "g", "f64", make_num(a, "1.5")),
+                            make_stmt_var(a, "h", "i32", make_num(a, "0x0F")),
+                            make_stmt_return(a, make_ident(a, "m")),
+                            nullptr);
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true));
+
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m1_numsuffix", a, &result));
+  ASSERT_NE(result.c_path, nullptr);
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m1_numsuffix/src/main.c"),
+            R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
+int32_t m3f9a2c1d_start(void) {
+  int32_t n = 0;
+  int32_t m = 15;
+  double f = 2.5;
+  double g = 1.5;
+  int32_t h = 0x0F;
+  return m;
+}
+)CBE");
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m1_numsuffix/src/main.h"),
+            R"CBE(#ifndef _MAIN_H
+#define _MAIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+int32_t m3f9a2c1d_start(void);
+
+#endif /* _MAIN_H */
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
 /* M2-7b 批 24a：指针接收者 member 访问——mount 按 left 类型回填 $ptr
    判别叶（unwrap 为 PTR 时），cbe 渲 p->x 与 C 指针字段访问同构。
    手工 AST 不经 mount 故模拟回填（$str 先例同款）；真实管线回填由

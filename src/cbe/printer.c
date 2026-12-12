@@ -78,13 +78,45 @@ bool pr_append_loc(pr_t *pr, node_t *node) {
   return true;
 }
 
-/* 数字字面量渲染：过滤 clux 数字分隔符 '（C11 无此语法）。 */
+/* clux 数字字面量类型后缀全集（M2-1 标量族同源）：尾部字面命中且
+   剥后余非空即剥除——类型信息由声明/推断侧承载，C 字面量无后缀。
+   后缀全为 clux 类型关键字，数字部分首字符恒为数字或小数点，十六
+   进制值域字母 (A-F) 恒小写不与后缀冲突。 */
+static const char *const kNumericSuffixes[] = {
+    "usize",
+    "isize",
+    "u64",
+    "u32",
+    "u16",
+    "u8",
+    "i64",
+    "i32",
+    "i16",
+    "i8",
+    "f64",
+    "f32",
+};
+
+/* 数字字面量渲染（M2-7b 批 24c）：过滤 clux 数字分隔符 '（C11 无此
+   语法）+ 剥除类型后缀（0usize → 0；1'5i32 → 15；2.5f32 → 2.5）。 */
 bool pr_append_numeric(pr_t *pr, node_t *node) {
   const location_t *loc = node_get_location(node);
   if (!loc_valid(loc)) {
     return cbe_fail_unsupported(pr->ctx, node, "缺失源位置的数字字面量");
   }
-  for (const char *p = loc->begin.offset; p < loc->end.offset; p++) {
+  const char *begin = loc->begin.offset;
+  const char *end = loc->end.offset;
+  for (size_t i = 0; i < sizeof(kNumericSuffixes) / sizeof(kNumericSuffixes[0]);
+       i++) {
+    size_t n = strlen(kNumericSuffixes[i]);
+    if ((size_t)(end - begin) > n &&
+        memcmp(end - n, kNumericSuffixes[i], n) == 0 &&
+        (isdigit((unsigned char)begin[0]) || begin[0] == '.')) {
+      end -= n;
+      break;
+    }
+  }
+  for (const char *p = begin; p < end; p++) {
     if (*p != '\'') {
       string_push(pr->out, *p);
     }
