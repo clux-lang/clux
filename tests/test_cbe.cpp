@@ -797,6 +797,80 @@ TEST(CbeEmitTest, PtrMemberAccessUnknownChannelRejected) {
   delete_allocator(&a);
 }
 
+/* M2-7b 批 24b：闭包协议调用塌缩——callee X.$callee + 首参 X.&（后缀
+   取址、无右叶）且 X 命中消解表同条目，塌缩为直接 C 调用并丢弃取址
+   首参（arg_base 偏移）。实参逗号从首个渲染实参加起——此前误判
+   i > 0，arg_base=1 时首实参前多拼 ", "，产出 push(, 1) 非法 C
+   （conformance 04-statements defer 体内调用实证）。零尾参形态塌缩
+   为零参直接调用。 */
+TEST(CbeEmitTest, ClosureProtocolCallCollapseGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+
+  /* 模块级退化条目函数（非 export）：带参 push / 零参 ping。 */
+  node_t *push_params = create_func_params_node(a);
+  func_params_node_add_param(push_params, make_param(a, "v", "i32"));
+  node_t *push = make_stmt_func(a,
+                                "push",
+                                push_params,
+                                make_ident(a, "void"),
+                                make_block(a, nullptr),
+                                false);
+  node_t *ping = make_stmt_func(
+      a, "ping", nullptr, make_ident(a, "void"), make_block(a, nullptr), false);
+
+  /* 协议调用带尾参：push.$callee(push.&, 1) → m…_push(1)。 */
+  node_t *callee =
+      make_binary(a, ".", make_ident(a, "push"), make_ident(a, "$callee"));
+  node_t *call = create_call_node(a);
+  call_node_set_callee(call, callee);
+  call_node_add_arg(call, make_binary(a, ".&", make_ident(a, "push"), nullptr));
+  call_node_add_arg(call, make_num(a, "1"));
+
+  /* 协议调用零尾参：ping.$callee(ping.&) → m…_ping()。 */
+  node_t *callee0 =
+      make_binary(a, ".", make_ident(a, "ping"), make_ident(a, "$callee"));
+  node_t *call0 = create_call_node(a);
+  call_node_set_callee(call0, callee0);
+  call_node_add_arg(call0,
+                    make_binary(a, ".&", make_ident(a, "ping"), nullptr));
+
+  node_t *run_body =
+      make_block(a, make_stmt_expr(a, call), make_stmt_expr(a, call0), nullptr);
+  node_t *run =
+      make_stmt_func(a, "run", nullptr, make_ident(a, "void"), run_body, false);
+
+  node_add_child(program_get_decls(program), push);
+  node_add_child(program_get_decls(program), ping);
+  node_add_child(program_get_decls(program), run);
+
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_closure_call", a, &result));
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_closure_call/src/main.c"),
+            R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
+
+/* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
+static void m3f9a2c1d_push(int32_t v);
+static void m3f9a2c1d_ping(void);
+static void m3f9a2c1d_run(void);
+static void m3f9a2c1d_push(int32_t v) {
+}
+
+static void m3f9a2c1d_ping(void) {
+}
+
+static void m3f9a2c1d_run(void) {
+  m3f9a2c1d_push(1);
+  m3f9a2c1d_ping();
+}
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
 /* D8 分层布局：emit 成功后 cluxrt.{c,h} 逐字复制进 <out>/runtime/，
    与源码树 CLUX_RUNTIME_DIR 产物字节相等（产物目录自包含，编译加
    -I<out> 即可引用 "runtime/cluxrt.h"，不依赖源码树）。 */

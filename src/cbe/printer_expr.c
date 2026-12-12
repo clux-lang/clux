@@ -394,7 +394,7 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     string_push(pr->out, '(');
     size_t argc = call_node_get_arg_count(node);
     for (size_t i = arg_base; i < argc; i++) {
-      if (i > 0) {
+      if (i > arg_base) {
         string_append_cstr(pr->out, ", ");
       }
       if (!pr_expr_min(pr, call_node_get_arg(node, i), PR_PREC_ASSIGN + 1)) {
