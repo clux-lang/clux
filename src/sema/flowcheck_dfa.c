@@ -446,6 +446,32 @@ int flowcheck_field_member_split(node_t *node,
                                  size_t *out_base_len,
                                  const char **out_field,
                                  size_t *out_field_len) {
+  if (node_get_kind(node) == CLUX_NODE_EXPR_PTR_MEMBER) {
+    /* 批 31：PTR_MEMBER 专用节点——base 恒指针接收者，字段访问形态
+       拆解与 binary "." 同构（层2 读检查/写置位共用本拆解）。 */
+    node_t *base = binary_node_get_left(node);
+    node_t *field = binary_node_get_right(node);
+    if (!flowcheck_is_name_leaf(base) || !flowcheck_is_name_leaf(field)) {
+      return 0;
+    }
+    const location_t *bloc = node_get_location(base);
+    const char *btext = NULL;
+    size_t blen = 0;
+    if (!flowcheck_name_text(bloc, &btext, &blen)) {
+      return 0;
+    }
+    const location_t *floc = node_get_location(field);
+    const char *ftext = NULL;
+    size_t flen = 0;
+    if (!flowcheck_name_text(floc, &ftext, &flen)) {
+      return 0;
+    }
+    *out_base = btext;
+    *out_base_len = blen;
+    *out_field = ftext;
+    *out_field_len = flen;
+    return 1;
+  }
   if (node_get_kind(node) != CLUX_NODE_EXPR_BINARY) {
     return 0;
   }

@@ -879,15 +879,15 @@ TEST_F(ExecLiteralTest, ExecNodeAllKindsDispatch) {
         kind == CLUX_NODE_LITERAL_BOOLEAN ||
         kind == CLUX_NODE_LITERAL_IDENTIFIER || kind == CLUX_NODE_EXPR_GROUP ||
         kind == CLUX_NODE_EXPR_ASSIGN || kind == CLUX_NODE_EXPR_TERNARY ||
-        kind == CLUX_NODE_EXPR_BINARY || kind == CLUX_NODE_EXPR_SUBSCRIPT ||
-        kind == CLUX_NODE_EXPR_SLICE || kind == CLUX_NODE_EXPR_TUPLE ||
-        kind == CLUX_NODE_EXPR_FUNC_TYPE || kind == CLUX_NODE_EXPR_FUNC_DECL ||
-        kind == CLUX_NODE_EXPR_CALL || kind == CLUX_NODE_STMT_BLOCK ||
-        kind == CLUX_NODE_STMT_EXPR || kind == CLUX_NODE_STMT_RETURN ||
-        kind == CLUX_NODE_STMT_VAR || kind == CLUX_NODE_STMT_FUNC ||
-        kind == CLUX_NODE_EXPR_UNION || kind == CLUX_NODE_STMT_UNION ||
-        kind == CLUX_NODE_EXPR_ENUM_DECL || kind == CLUX_NODE_STMT_ENUM ||
-        kind == CLUX_NODE_EXPR_INTERFACE_DECL ||
+        kind == CLUX_NODE_EXPR_BINARY || kind == CLUX_NODE_EXPR_PTR_MEMBER ||
+        kind == CLUX_NODE_EXPR_SUBSCRIPT || kind == CLUX_NODE_EXPR_SLICE ||
+        kind == CLUX_NODE_EXPR_TUPLE || kind == CLUX_NODE_EXPR_FUNC_TYPE ||
+        kind == CLUX_NODE_EXPR_FUNC_DECL || kind == CLUX_NODE_EXPR_CALL ||
+        kind == CLUX_NODE_STMT_BLOCK || kind == CLUX_NODE_STMT_EXPR ||
+        kind == CLUX_NODE_STMT_RETURN || kind == CLUX_NODE_STMT_VAR ||
+        kind == CLUX_NODE_STMT_FUNC || kind == CLUX_NODE_EXPR_UNION ||
+        kind == CLUX_NODE_STMT_UNION || kind == CLUX_NODE_EXPR_ENUM_DECL ||
+        kind == CLUX_NODE_STMT_ENUM || kind == CLUX_NODE_EXPR_INTERFACE_DECL ||
         kind == CLUX_NODE_STMT_INTERFACE || kind == CLUX_NODE_STMT_TYPE ||
         kind == CLUX_NODE_EXPR_STRUCT_DECL || kind == CLUX_NODE_STMT_STRUCT ||
         kind == CLUX_NODE_EXPR_BITFIELD_DECL ||

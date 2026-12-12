@@ -74,6 +74,14 @@ void flowcheck_walk_value(flowcheck_env_t *env, node_t *node) {
     flowcheck_walk_value(env, binary_node_get_right(node));
     return;
   }
+  case CLUX_NODE_EXPR_PTR_MEMBER: {
+    /* 批 31：PTR_MEMBER 专用节点——base 恒指针接收者，字段访问读取
+       与 binary "." 同构（层2 未赋读取检查）；成员名右侧叶不按名字
+       解析。 */
+    flowcheck_hook_field_read(env, node);
+    flowcheck_walk_value(env, binary_node_get_left(node));
+    return;
+  }
   case CLUX_NODE_EXPR_TERNARY: {
     flowcheck_walk_value(env, ternary_node_get_condition(node));
     size_t then_size = 0;

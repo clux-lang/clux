@@ -155,6 +155,17 @@ bool tr_expr(cbe_ctx_t *ctx, node_t *node) {
     /* 其余运算符（二元/一元前缀/后缀）符号白名单由 printer 收口。 */
     return true;
   }
+  case CLUX_NODE_EXPR_PTR_MEMBER: {
+    /* M2-7b 批 31：指针接收者成员访问——sema mount 在指针接收者判定点
+       从 binary "." 节点替换产出。left 递归校验，成员名右叶不递归
+       （与 binary "." 的右叶同判据）。 */
+    node_t *left = binary_node_get_left(node);
+    node_t *right = binary_node_get_right(node);
+    if (!left || !right) {
+      return cbe_fail_unsupported(ctx, node, cbe_kind_desc(node));
+    }
+    return tr_expr(ctx, left);
+  }
   case CLUX_NODE_EXPR_BUILTIN: {
     /* M2-7b 批 16：内建第一片——#is_none/#sizeof/#alignof。
        #is_none 判别通道 TYPE 槽由 mount 回填（$ptr/$opt 合成叶，

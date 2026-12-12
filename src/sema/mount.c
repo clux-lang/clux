@@ -417,15 +417,16 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
         str_eq ? sema_get_node_type(m->sema, take_left) : NULL;
     clux_type_t *str_eq_base =
         str_eq_type ? clux_type_unwrap(str_eq_type) : NULL;
-    /* M2-7b 批 24a：指针接收者 member 访问——left 类型 unwrap 后为
-       PTR 时回填 $ptr 判别叶（cbe 渲 left->field；clux 的 p.x 指针
-       自动解引用语义与 C 的 -> 同构）。类型同取于替换前；非指针/
-       无类型不强填，cbe 缺槽渲 `.`（struct 值接收者原形态）。
+    /* M2-7b 批 31：指针接收者 member 访问——left 类型 unwrap 后为
+       PTR 时将本节点替换为 PTR_MEMBER 专用节点（cbe 渲 left->field；
+       clux 的 p.x 指针自动解引用语义与 C 的 -> 同构）。类型取于替换
+       前；非指针/无类型不替换，维持 binary "."（struct 值接收者原
+       形态）。
        批 28：OUT 包裹再剥链——clux_type_unwrap 只走 qualified_base
        （CONST/VOLATILE），OUT kind 不在表内；合成钩子（__init__/
        __init_copy__）self 形参为 out *T（批D 义务通道），unwrap 后
        kind=OUT，须 clux_type_out_unwrap 剥 OUT 链后才能判到 PTR，
-       否则钩子体 self.f 渲 `.` 缺判别叶。 */
+       否则钩子体 self.f 漏替换。 */
     int ptr_member = op && strcmp(op, ".") == 0 && take_left && eq_right;
     clux_type_t *member_type =
         ptr_member ? sema_get_node_type(m->sema, take_left) : NULL;
@@ -451,15 +452,26 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
       member_base = clux_type_out_unwrap(member_base);
     }
     if (ptr_member && member_base &&
-        clux_type_get_kind(member_base) == CLUX_TYPE_PTR && !m->failed &&
-        !node_get_child(node, CLUX_EXPR_BINARY_TYPE)) {
-      node_t *leaf =
-          sema_ident_leaf(m->ctx, m->channel, "$ptr", node_get_location(node));
-      if (!leaf) {
+        clux_type_get_kind(member_base) == CLUX_TYPE_PTR && !m->failed) {
+      /* M2-7b 批 31：$ptr TYPE 槽回填协议切换为 PTR_MEMBER 专用节点
+         （节点替换，take_sugar 同款协议）——`->` 渲染判别由 kind 本身
+         承载，TYPE 槽协议对该形态弃用。left 已是 mnt_value_slot 改写后
+         的产物；right 为成员名叶不递归。三槽移交新节点单一所有，原
+         binary 成孤儿归 pass arena。 */
+      node_t *repl = create_ptr_member_node(m->channel);
+      if (!repl) {
         m->failed = 1;
         return NULL;
       }
-      binary_node_set_type(node, leaf);
+      node_set_location(repl, node_get_location(node));
+      binary_node_set_left(repl, node_get_child(node, CLUX_EXPR_BINARY_LEFT));
+      binary_node_set_symbol(repl,
+                             node_get_child(node, CLUX_EXPR_BINARY_SYMBOL));
+      binary_node_set_right(repl, node_get_child(node, CLUX_EXPR_BINARY_RIGHT));
+      node_set_child(node, CLUX_EXPR_BINARY_LEFT, NULL);
+      node_set_child(node, CLUX_EXPR_BINARY_SYMBOL, NULL);
+      node_set_child(node, CLUX_EXPR_BINARY_RIGHT, NULL);
+      return repl;
     }
     if (take_sugar && take_base && !m->failed) {
       clux_type_kind_t base_kind = clux_type_get_kind(take_base);
@@ -495,6 +507,10 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     }
     return NULL;
   }
+  case CLUX_NODE_EXPR_PTR_MEMBER:
+    /* 批 31 产物重入（fixpoint 幂等）：left 递归改写，成员名右侧不动。 */
+    mnt_value_slot(m, node, CLUX_EXPR_BINARY_LEFT);
+    return NULL;
   case CLUX_NODE_EXPR_TERNARY:
     mnt_value_slot(m, node, CLUX_EXPR_TERNARY_CONDITION);
     mnt_value_slot(m, node, CLUX_EXPR_TERNARY_THEN);

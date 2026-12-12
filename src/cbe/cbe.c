@@ -23,6 +23,9 @@ const char *cbe_kind_desc(node_t *node) {
     return "三元表达式";
   case CLUX_NODE_EXPR_BINARY:
     return "二元表达式";
+  case CLUX_NODE_EXPR_PTR_MEMBER:
+    /* M2-7b 批 31：新代码报错文案一律英文。 */
+    return "pointer member access";
   case CLUX_NODE_EXPR_SUBSCRIPT:
     return "下标表达式";
   case CLUX_NODE_EXPR_SLICE:

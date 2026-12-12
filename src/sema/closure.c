@@ -169,27 +169,23 @@ static node_t *closure_binary(closure_env_t *env,
   return binary;
 }
 
-/* $env.<field> member 合成（批 28）：$env 形参恒为 *$closure$N 指针
-   （env struct 指针），member 访问的 C 语义是 ->。closure 层（管线
-   表位 9）晚于 typecheck（表位 7 内 mount 的 $ptr TYPE 槽回填），
-   本趟新造 binary 对类型结果表结构性无键——合成点显式挂 $ptr 判别
-   叶（批 24a 显式化协议：cbe printer 按 TYPE 槽渲 ->；$ 前缀用户
-   不可达，unparse 按区间原文输出不受影响）。field 叶所有权移交
-   （调用方造好传入）。 */
+/* $env.<field> member 合成（批 28，批 31 改造）：$env 形参恒为
+   *$closure$N 指针（env struct 指针），member 访问的 C 语义是 ->。
+   批 31 起 $ptr TYPE 槽回填协议切换为 PTR_MEMBER 专用节点（SYMBOL
+   恒 "."，`->` 渲染判别由 kind 承载）。field 叶所有权移交（调用方
+   造好传入）。 */
 static node_t *closure_env_member(closure_env_t *env,
                                   node_t *field_leaf,
                                   const location_t *loc) {
-  node_t *binary = closure_binary(
-      env, closure_ident(env, "$env", loc), ".", field_leaf, loc);
-  if (!binary) {
+  node_t *member = create_ptr_member_node(env->facade);
+  if (!member) {
     return NULL;
   }
-  node_t *tag = sema_ident_leaf(env->ctx, env->facade, "$ptr", loc);
-  if (!tag) {
-    return NULL;
-  }
-  binary_node_set_type(binary, tag);
-  return binary;
+  node_set_location(member, loc);
+  binary_node_set_left(member, closure_ident(env, "$env", loc));
+  binary_node_set_symbol(member, closure_symbol(env, ".", loc));
+  binary_node_set_right(member, field_leaf);
+  return member;
 }
 
 /* 前缀一元形态（类型位置 *T）：LEFT 缺失，SYMBOL + RIGHT。 */
@@ -920,6 +916,39 @@ static node_t *closure_value_struct(closure_env_t *env, node_t *src) {
   return out;
 }
 
+/* PTR_MEMBER 克隆（批 31）：left 走 value 通道（cap 改写照常），成员名
+   右侧叶走 deep 通道不改写（binary "."is_dot 同规）；SYMBOL 恒 "."；
+   TYPE 槽协议已弃用（恒 NULL）不携带。 */
+static node_t *closure_value_ptr_member(closure_env_t *env, node_t *src) {
+  node_t *left = closure_value(env, binary_node_get_left(src));
+  if (binary_node_get_left(src) && !left) {
+    return NULL;
+  }
+  node_t *symbol_out = closure_deep(env, binary_node_get_symbol(src));
+  if (binary_node_get_symbol(src) && !symbol_out) {
+    return NULL;
+  }
+  node_t *right_src = binary_node_get_right(src);
+  node_t *right = NULL;
+  if (closure_leaf_is(right_src)) {
+    right = closure_deep(env, right_src); /* 成员名不走 cap 改写 */
+  } else {
+    right = closure_value(env, right_src);
+  }
+  if (right_src && !right) {
+    return NULL;
+  }
+  node_t *out = create_ptr_member_node(env->facade);
+  if (!out) {
+    return NULL;
+  }
+  node_set_location(out, node_get_location(src));
+  binary_node_set_left(out, left);
+  binary_node_set_symbol(out, symbol_out);
+  binary_node_set_right(out, right);
+  return out;
+}
+
 static node_t *closure_value(closure_env_t *env, node_t *src) {
   if (!src) {
     return NULL;
@@ -946,6 +975,8 @@ static node_t *closure_value(closure_env_t *env, node_t *src) {
     return closure_value_param(env, src);
   case CLUX_NODE_EXPR_BINARY:
     return closure_value_binary(env, src);
+  case CLUX_NODE_EXPR_PTR_MEMBER:
+    return closure_value_ptr_member(env, src);
   case CLUX_NODE_LITERAL_IDENTIFIER:
     return closure_value_ident(env, src);
   case CLUX_NODE_STMT_STRUCT:

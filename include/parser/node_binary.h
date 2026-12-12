@@ -23,6 +23,10 @@ extern "C" {
 node_t *create_binary_node(allocator_t *allocator);
 node_t *create_unary_node(allocator_t *allocator);
 node_t *create_postfix_node(allocator_t *allocator);
+/* 指针接收者成员访问节点（#533 M2-7b 批 31）：复用 binary 四槽布局，
+   SYMBOL 恒 "."，TYPE 槽协议弃用（恒 NULL）。parser 永不产出本 kind，
+   由 sema mount 在指针接收者判定点从 binary "." 节点替换产出。 */
+node_t *create_ptr_member_node(allocator_t *allocator);
 
 /* 槽位读写。LEFT/RIGHT 允许为 NULL（一元形态缺一侧）；SYMBOL 必有。 */
 void binary_node_set_left(node_t *self, node_t *left);

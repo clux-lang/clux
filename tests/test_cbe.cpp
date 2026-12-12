@@ -103,6 +103,15 @@ static node_t *make_unary(allocator_t *a, const char *op, node_t *operand) {
   return make_binary(a, op, nullptr, operand);
 }
 
+/* M2-7b 批 31：PTR_MEMBER 专用节点——指针接收者成员访问，SYMBOL 恒 "."。 */
+static node_t *make_ptr_member(allocator_t *a, node_t *left, node_t *right) {
+  node_t *node = create_ptr_member_node(a);
+  binary_node_set_left(node, left);
+  binary_node_set_symbol(node, make_symbol(a, "."));
+  binary_node_set_right(node, right);
+  return node;
+}
+
 static node_t *make_group(allocator_t *a, node_t *expr) {
   node_t *node = create_group_node(a);
   group_node_set_expr(node, expr);
@@ -889,17 +898,17 @@ int32_t m3f9a2c1d_start(void);
   delete_allocator(&a);
 }
 
-/* M2-7b 批 24a：指针接收者 member 访问——mount 按 left 类型回填 $ptr
-   判别叶（unwrap 为 PTR 时），cbe 渲 p->x 与 C 指针字段访问同构。
-   手工 AST 不经 mount 故模拟回填（$str 先例同款）；真实管线回填由
-   conformance 门禁消费面覆盖。缺通道渲染保持 `.`（struct 值接收者
-   原形态），由既有 member golden 用例与全量回归把守。 */
+/* M2-7b 批 31：指针接收者 member 访问——sema mount 在指针接收者判定点
+   从 binary "." 节点替换产出 PTR_MEMBER 专用节点（$ptr TYPE 槽判别协议
+   退役），cbe 渲 p->x 与 C 指针字段访问同构。手工 AST 不经 mount 故
+   直接构专用节点；真实管线替换由 conformance 门禁消费面覆盖。
+   binary "." 恒渲 `.`（struct 值接收者原形态），由既有 member golden
+   用例与全量回归把守。 */
 TEST(CbeEmitTest, PtrMemberAccessRendersArrow) {
   allocator_t *a = create_allocator(malloc, free);
   program_t *program = make_program(a, "m3f9a2c1d");
-  node_t *dot = make_binary(a, ".", make_ident(a, "p"), make_ident(a, "x"));
-  binary_node_set_type(dot, make_ident(a, "$ptr"));
-  node_t *body = make_block(a, make_stmt_return(a, dot), nullptr);
+  node_t *arrow = make_ptr_member(a, make_ident(a, "p"), make_ident(a, "x"));
+  node_t *body = make_block(a, make_stmt_return(a, arrow), nullptr);
   node_add_child(
       program_get_decls(program),
       make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true));
@@ -918,21 +927,20 @@ int32_t m3f9a2c1d_start(void) {
   delete_allocator(&a);
 }
 
-/* 批 24a 负例：member 访问 TYPE 槽带 $ptr 之外的判别叶 = 未知通道，
-   显式拒绝（str eq 未知通道拒绝同款）。 */
-TEST(CbeEmitTest, PtrMemberAccessUnknownChannelRejected) {
+/* 批 31 负例：PTR_MEMBER 字段名右侧非标识符叶 = 违反节点形态契约，
+   显式拒绝（原批 24a 的 $ptr 通道判别已随协议切换删除）。 */
+TEST(CbeEmitTest, PtrMemberBadFieldNameRejected) {
   allocator_t *a = create_allocator(malloc, free);
   program_t *program = make_program(a, "m3f9a2c1d");
-  node_t *dot = make_binary(a, ".", make_ident(a, "p"), make_ident(a, "x"));
-  binary_node_set_type(dot, make_ident(a, "$bad"));
-  node_t *body = make_block(a, make_stmt_return(a, dot), nullptr);
+  node_t *arrow = make_ptr_member(a, make_ident(a, "p"), make_num(a, "1"));
+  node_t *body = make_block(a, make_stmt_return(a, arrow), nullptr);
   node_add_child(
       program_get_decls(program),
       make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true));
   cbe_result_t result;
   ASSERT_FALSE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_ptr_member", a, &result));
-  expect_single_unsupported_error(&result, "unknown member-access channel");
+  expect_single_unsupported_error(&result, "pointer member access");
   cbe_result_destroy(&result);
   delete_program(&program);
   delete_allocator(&a);

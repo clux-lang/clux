@@ -286,6 +286,16 @@ static void up_expr(unparse_ctx_t *ctx, node_t *node) {
     return;
   }
 
+  case CLUX_NODE_EXPR_PTR_MEMBER: {
+    /* M2-7b 批 31：指针接收者成员访问专用节点（sema mount 替换产出，
+       parser 永不直接产出）。源级形态与 binary "." 同形（a.b），
+       SYMBOL 恒 "."，紧贴渲染，防 default fallback 掩盖漏分派。 */
+    up_expr(ctx, binary_node_get_left(node));
+    up_loc_text(ctx, binary_node_get_symbol(node));
+    up_expr(ctx, binary_node_get_right(node));
+    return;
+  }
+
   case CLUX_NODE_EXPR_SUBSCRIPT: {
     up_expr(ctx, subscript_node_get_base(node));
     up_char(ctx, '[');

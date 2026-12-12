@@ -454,6 +454,12 @@ clux_value_t *exec_expr_call(clux_context_t *ctx, node_t *node) {
                   ".")) {
     return exec_member_call(ctx, node);
   }
+  /* 批 31：PTR_MEMBER 专用节点（SYMBOL 恒 "."）作为 callee——指针接收者
+     取 func 字段调用 s.cb(...) 的 mount 产物形态，receiver 前置同
+     member-call 糖（共享 binary 四槽形状）。 */
+  if (node_get_kind(callee_node) == CLUX_NODE_EXPR_PTR_MEMBER) {
+    return exec_member_call(ctx, node);
+  }
   clux_value_t *callee = exec_operand(ctx, callee_node);
   if (clux_value_is_error(callee)) {
     return callee;

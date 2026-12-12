@@ -95,6 +95,10 @@ static int pr_expr_prec(node_t *node) {
     return PR_PREC_ATOM;
   case CLUX_NODE_EXPR_TERNARY:
     return 5; /* C ?: 低于 ||（10）高于赋值（1）（M2-7b 批 14） */
+  case CLUX_NODE_EXPR_PTR_MEMBER:
+    /* 批 31：PTR_MEMBER 专用节点——指针接收者成员访问，后缀与下标
+       同级（与 binary "." 一致）。 */
+    return PR_PREC_SUBSCRIPT;
   case CLUX_NODE_EXPR_BINARY: {
     node_t *left = binary_node_get_left(node);
     node_t *right = binary_node_get_right(node);
@@ -442,18 +446,12 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     if (left && right && pr_loc_is(symbol, ".")) {
       /* member 访问（M2-7b 批 12）：left.right 与 C 同形。接收者保住
          postfix 结合（min 取 SUBSCRIPT+1）；字段名须为标识符原文。
-         M2-7b 批 24a：TYPE 槽为 mount 回填的 $ptr 判别叶时指针接收者
-         渲 left->right（clux 的自动解引用语义与 C 的 -> 同构）；缺槽
-         保持 `.`（struct 值接收者），未知通道显式拒绝（str eq 通道
-         同款）。 */
-      node_t *channel = binary_node_get_type(node);
-      if (channel && !pr_loc_is(channel, "$ptr")) {
-        return cbe_fail_unsupported(
-            pr->ctx, node, "unknown member-access channel");
-      }
+         M2-7b 批 31：指针接收者已由 sema mount 替换为 PTR_MEMBER
+         专用节点，此处恒渲 `.`（struct 值接收者），$ptr TYPE 槽
+         判别协议退役。 */
       if (node_get_kind(right) != CLUX_NODE_LITERAL_IDENTIFIER ||
           !pr_expr_min(pr, left, PR_PREC_SUBSCRIPT + 1) ||
-          !pr_out_str(pr, channel ? "->" : ".") || !pr_append_loc(pr, right)) {
+          !pr_out_str(pr, ".") || !pr_append_loc(pr, right)) {
         return pr_fail_bad_expr(pr, node);
       }
       break;
@@ -512,6 +510,20 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
         !pr_append_loc(pr, symbol) || !string_push(pr->out, ' ') ||
         !pr_expr_min(pr, right, op_prec + 1)) {
       return false;
+    }
+    break;
+  }
+  case CLUX_NODE_EXPR_PTR_MEMBER: {
+    /* M2-7b 批 31：指针接收者成员访问——sema mount 在指针接收者判定点
+       从 binary "." 节点替换产出，渲 left->right 与 C -> 同构。接收者
+       保住 postfix 结合（min 取 SUBSCRIPT+1）；字段名须为标识符
+       原文。 */
+    node_t *left = binary_node_get_left(node);
+    node_t *right = binary_node_get_right(node);
+    if (node_get_kind(right) != CLUX_NODE_LITERAL_IDENTIFIER ||
+        !pr_expr_min(pr, left, PR_PREC_SUBSCRIPT + 1) ||
+        !pr_out_str(pr, "->") || !pr_append_loc(pr, right)) {
+      return pr_fail_bad_expr(pr, node);
     }
     break;
   }

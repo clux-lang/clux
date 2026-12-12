@@ -25,6 +25,11 @@ enum _node_kind_t {
   CLUX_NODE_EXPR_ASSIGN,
   CLUX_NODE_EXPR_TERNARY,
   CLUX_NODE_EXPR_BINARY,
+  /* 指针接收者成员访问 p.f（#533 M2-7b 批 31）：由 sema mount 在指针
+     接收者判定点从 binary "." 节点替换产出，parser 永不直接产出本 kind。
+     布局复用 binary 四槽（LEFT/SYMBOL/RIGHT/TYPE），SYMBOL 恒 "."，
+     `->` 渲染判别由 kind 本身承载，访问器复用 binary_node_*。 */
+  CLUX_NODE_EXPR_PTR_MEMBER,
   /* 下标与实例化语法同形（base[expr, ...]），语法阶段无法区分，统一为此类型。 */
   CLUX_NODE_EXPR_SUBSCRIPT,
   /* 切片 base[lo?:hi?]，冒号使其在语法阶段即可区分。 */
@@ -282,6 +287,7 @@ void source_text_node_to_json(json_writer_t *writer, node_t *self);
 void assign_node_to_json(json_writer_t *writer, node_t *self);
 void ternary_node_to_json(json_writer_t *writer, node_t *self);
 void binary_node_to_json(json_writer_t *writer, node_t *self);
+void ptr_member_node_to_json(json_writer_t *writer, node_t *self);
 void subscript_node_to_json(json_writer_t *writer, node_t *self);
 void slice_node_to_json(json_writer_t *writer, node_t *self);
 void rest_node_to_json(json_writer_t *writer, node_t *self);

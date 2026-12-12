@@ -28,6 +28,7 @@ static bool va_kind_allowed(node_kind_t kind) {
   case CLUX_NODE_EXPR_ASSIGN:
   case CLUX_NODE_EXPR_TERNARY:
   case CLUX_NODE_EXPR_BINARY:
+  case CLUX_NODE_EXPR_PTR_MEMBER: /* 批 31：指针接收者成员访问专用节点 */
   case CLUX_NODE_EXPR_SUBSCRIPT:
   case CLUX_NODE_EXPR_SLICE:
   case CLUX_NODE_EXPR_CALL:

@@ -226,8 +226,10 @@ node_t *raii_wrap_postfix(raii_env_t *env, node_t *operand, const char *op) {
 }
 
 /* <base>.<name> 成员访问（base 是 *T，成员访问经 ptr 委托解引用）。
-   批 28：TYPE 槽挂 $ptr 判别叶——raii 合成发生在 mount（typecheck 尾）
-   之后，mount 无机会回填；cbe printer 按该槽渲 ->（批 24a 协议）。 */
+   批 28 旧协议：TYPE 槽挂 $ptr 判别叶；批 31 起切换为 PTR_MEMBER 专用
+   节点——raii 合成发生在 mount（typecheck 尾）之后，mount 无机会替
+   换，合成点直接产出专用节点（SYMBOL 恒 "."，`->` 渲染判别由 kind
+   承载）。 */
 node_t *raii_member_access(raii_env_t *env,
                            const char *base,
                            const char *name,
@@ -244,12 +246,18 @@ node_t *raii_member_access(raii_env_t *env,
   if (!binary) {
     return NULL;
   }
-  node_t *channel = raii_ident(env, "$ptr", ref);
-  if (!channel) {
+  node_t *access = create_ptr_member_node(env->facade);
+  if (!access) {
     return NULL;
   }
-  binary_node_set_type(binary, channel);
-  return binary;
+  raii_synth_loc(access, ref);
+  binary_node_set_left(access, binary_node_get_left(binary));
+  binary_node_set_symbol(access, binary_node_get_symbol(binary));
+  binary_node_set_right(access, binary_node_get_right(binary));
+  node_set_child(binary, CLUX_EXPR_BINARY_LEFT, NULL);
+  node_set_child(binary, CLUX_EXPR_BINARY_SYMBOL, NULL);
+  node_set_child(binary, CLUX_EXPR_BINARY_RIGHT, NULL);
+  return access;
 }
 
 /* #name(arg) 内建调用节点（名字为去 '#' 的 SYMBOL，与 parser 同构）。 */
@@ -1069,6 +1077,37 @@ clux_type_t *raii_expr_type(raii_env_t *env, node_t *node) {
     /* 算术/比较等：左回退右（disposable 判定多数无关，保守）。 */
     clux_type_t *lt = left ? raii_expr_type(env, left) : NULL;
     return lt ? lt : raii_expr_type(env, right);
+  }
+  case CLUX_NODE_EXPR_PTR_MEMBER: {
+    /* 批 31：PTR_MEMBER 专用节点——base 恒 *T（指针接收者），经
+       ptr base 解引用 → struct 字段查找（binary "." 指针分支同款）。 */
+    node_t *left = binary_node_get_left(node);
+    node_t *right = binary_node_get_right(node);
+    if (!left || !right || !raii_is_name_form(right)) {
+      return NULL;
+    }
+    clux_type_t *base = raii_expr_type(env, left);
+    if (!base || clux_type_kind_unwrap(base) != CLUX_TYPE_PTR) {
+      return NULL;
+    }
+    base = clux_type_get_ptr_base(base);
+    if (!base || clux_type_kind_unwrap(base) != CLUX_TYPE_STRUCT) {
+      return NULL;
+    }
+    char *text = raii_leaf_text(env, right);
+    clux_type_t *field_type = NULL;
+    if (text) {
+      size_t count = clux_struct_field_count(base);
+      for (size_t idx = 0; idx < count; idx++) {
+        const clux_struct_field_t *field = clux_struct_get_field(base, idx);
+        if (field && field->name && strcmp(field->name, text) == 0) {
+          field_type = field->type;
+          break;
+        }
+      }
+      allocator_free(env->channel, (void **)&text);
+    }
+    return field_type;
   }
   default:
     return NULL;

@@ -1399,6 +1399,9 @@ void expr_to_json(json_writer_t *writer, node_t *node) {
   case CLUX_NODE_EXPR_BINARY:
     binary_node_to_json(writer, node);
     break;
+  case CLUX_NODE_EXPR_PTR_MEMBER:
+    ptr_member_node_to_json(writer, node);
+    break;
   case CLUX_NODE_EXPR_SUBSCRIPT:
     subscript_node_to_json(writer, node);
     break;
