@@ -1,15 +1,22 @@
+#include "cbe/cbe.h"
 #include "cmd/build.h"
 #include "cmd/common.h"
 #include "cmd/perf.h"
 #include "core/error.h"
 #include "core/json.h"
+#include "core/program.h"
 #include "core/string.h"
 #include "core/vec.h"
+#include "engine/context.h"
+#include "engine/diag.h"
 #include "parser/node.h"
 #include "parser/node_program.h"
 #include "parser/parser.h"
 #include "parser/program.h"
+#include "sema/pipeline.h"
+#include "sema/sema.h"
 #include <stdio.h>
+#include <string.h>
 
 static char *read_source_file(allocator_t *allocator, const char *path) {
   FILE *file = fopen(path, "rb");
@@ -90,6 +97,111 @@ static int emit_ast(allocator_t *allocator,
   return status;
 }
 
+/* --emit-c 聚合链（M3-1/M3-2）：parser→sema(pipeline)→emit→cbe→落盘。
+   sema 有错快速失败不进 cbe（诊断全量打印后返回）；产物分层由
+   cbe_emit_program 布置——<out>/src/<name>.c+.h + <out>/runtime/cluxrt.c+.h，
+   目录自包含可独立分发。 */
+/* 输入路径词干（D8 验收：foo.cx → foo）：去目录、去 .cx 后缀。
+   module_hash 不随改名（符号前缀稳定），仅文件名与 include guard
+   随输入词干——guard 由 printer 消毒（非 alnum→'_'）。 */
+static char *emit_c_stem(allocator_t *allocator, const char *input) {
+  const char *base = input;
+  for (const char *p = input; *p; p++) {
+    if (*p == '/' || *p == '\\') {
+      base = p + 1;
+    }
+  }
+  size_t len = strlen(base);
+  if (len > 3 && strcmp(base + len - 3, ".cx") == 0) {
+    len -= 3;
+  }
+  char *stem = allocator_alloc(allocator, len + 1);
+  if (!stem) {
+    return NULL;
+  }
+  memcpy(stem, base, len);
+  stem[len] = '\0';
+  return stem;
+}
+
+static int emit_c(allocator_t *allocator,
+                  const cmdline_options_t *options,
+                  const char *input) {
+  char *source = read_source_file(allocator, input);
+  if (!source) {
+    fprintf(stderr, "error: cannot read '%s'\n", input);
+    return 1;
+  }
+  clux_context_t *ctx = create_clux_context(allocator);
+  clux_sema_t *sema = sema_create(ctx, allocator);
+  parser_t *parser = create_parser(allocator, input, source);
+  node_t *ast = parser_read_program(allocator, parser);
+
+  int status = 0;
+  vec_t *perrs = parser_get_error(parser);
+  if (!ast || (perrs && vec_get_size(perrs) != 0u)) {
+    status = 1;
+    size_t pn = perrs ? vec_get_size(perrs) : 0;
+    for (size_t i = 0; i < pn; i++) {
+      clux_error_t *pe = (clux_error_t *)vec_get(perrs, i);
+      string_t *d = error_to_string(pe, allocator);
+      fprintf(stderr, "%s\n", d ? string_get_data(d) : "?");
+      delete_string(&d);
+    }
+  } else {
+    node_t *final = pipeline_run(sema, ast);
+    if (!final || clux_context_diag_has_error(ctx)) {
+      status = 1;
+      size_t n = clux_context_diag_count(ctx);
+      for (size_t i = 0; i < n; i++) {
+        string_t *d = clux_diag_to_string(
+            (clux_diag_t *)clux_context_get_diag(ctx, i), allocator);
+        fprintf(stderr, "%s\n", d ? string_get_data(d) : "?");
+        delete_string(&d);
+      }
+    } else {
+      program_t *program = pipeline_output(sema, final);
+      if (!program) {
+        fprintf(stderr, "error: pipeline output failed for '%s'\n", input);
+        status = 1;
+      } else {
+        char *stem = emit_c_stem(allocator, input);
+        if (stem && *stem) {
+          program_set_module_name(program, stem);
+          allocator_free(allocator, (void **)&stem);
+        }
+        const char *output = cmdline_options_get_string(options, "output");
+        const char *out_dir = output ? output : "out";
+        cbe_result_t result;
+        if (cbe_emit_program(program, out_dir, allocator, &result)) {
+          fprintf(stdout,
+                  "%s\n%s\n",
+                  string_get_data(result.c_path),
+                  string_get_data(result.h_path));
+        } else {
+          status = 1;
+          size_t n = result.errors ? vec_get_size(result.errors) : 0;
+          for (size_t i = 0; i < n; i++) {
+            clux_error_t *e = (clux_error_t *)vec_get(result.errors, i);
+            string_t *d = error_to_string(e, allocator);
+            fprintf(
+                stderr, "%s\n", d ? string_get_data(d) : error_get_message(e));
+            delete_string(&d);
+          }
+        }
+        cbe_result_destroy(&result);
+        delete_program(&program);
+      }
+    }
+  }
+
+  delete_parser(&parser);
+  sema_destroy(&sema);
+  delete_clux_context(&ctx);
+  allocator_free(allocator, (void **)&source);
+  return status;
+}
+
 static int cmd_build(const cmdline_options_t *options, void *userdata) {
   allocator_t *allocator = userdata;
   const char *input = cmd_first_positional(options);
@@ -102,6 +214,9 @@ static int cmd_build(const cmdline_options_t *options, void *userdata) {
   }
   if (cmdline_options_get_flag(options, "emit-ast")) {
     return emit_ast(allocator, options, input);
+  }
+  if (cmdline_options_get_flag(options, "emit-c")) {
+    return emit_c(allocator, options, input);
   }
   return cmd_not_implemented("build", input);
 }
@@ -125,11 +240,11 @@ static const cmdline_option_t build_options[] = {
      NULL},
     {"emit-c",
      0,
-     CMDLINE_OPTION_STRING,
+     CMDLINE_OPTION_FLAG,
      false,
-     true,
-     "",
-     "write generated C without compiling",
+     false,
+     NULL,
+     "write generated C without compiling (under --output)",
      NULL},
     {"keep-c",
      0,
@@ -145,7 +260,7 @@ static const cmdline_option_t build_options[] = {
      false,
      false,
      NULL,
-     "output executable path",
+     "output directory for emit-c artifacts (default ./out)",
      NULL},
     {"locked",
      0,

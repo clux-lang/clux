@@ -1,0 +1,4 @@
+// 01-entry — 入口协议（D6）：export main 标准签名 + cluxrt_entry 跳板。
+export func main(args: []str): i32 {
+    return 42;
+}

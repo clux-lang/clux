@@ -1,0 +1,9 @@
+// 02-visibility — 可见性映射（D5）：export 走外部链接进 .h，非导出函数
+// static 限本翻译单元，不进 .h。
+export func main(args: []str): i32 {
+    return helper();
+}
+
+func helper(): i32 {
+    return 7;
+}

@@ -138,7 +138,7 @@
 
 ## M3 build --emit-c 端到端聚合 + 文档同步
 
-- [ ] **M3-1 build 选项改造**
+- [x] **M3-1 build 选项改造**
   - src/cmd/build.c：`--emit-c` STRING→FLAG；`--output` 语义扩展为
     **输出目录**（分层布局——生成代码落 `<out>/src/`、cluxrt.c/.h 复制落
     `<out>/runtime/`；不存在则创建，缺省 `./out`）；src/cmd/run.c 占位
@@ -147,12 +147,14 @@
     out/src/foo.h + out/runtime/cluxrt.c(+.h) 分层自包含可独立分发；
     无 --output 时落 ./out；`cc -std=c11 -Iout out/src/*.c
     out/runtime/cluxrt.c -o app` 可得到二进制
-- [ ] **M3-2 聚合链集成**
+- [x] **M3-2 聚合链集成**
   - build 编排：parser→sema→emit→cbe→落盘；sema 有错快速失败不进 cbe
   - .h 只含导出对象声明；runtime/cluxrt.c + cluxrt.h 复制进
     `<out>/runtime/`（产物目录自包含，不依赖源码树 runtime/）；
     生成代码 `#include "runtime/cluxrt.h"`，编译加 `-I<out>`（D8）
-  - 验收：全链可用；端到端测试（tests/test_cbe_end_to_end.cpp）
+  - 验收：全链可用；端到端测试改为黑盒语料门禁（e2e/cbe/ +
+    scripts/cbe_e2e.sh——2026-12-12 裁决：不用 gtest，golden diff +
+    严格 C11 编译 + run_exit 运行断言）
 - [ ] **M3-3 SDD 文档合并**
   - delta-spec.md 合并回 SPEC.md（§5.19/§6.9 + MODIFIED 五处 +
     章节编号重整）；delta-design.md 合并回 DESIGN.md（cbe 章节 +
