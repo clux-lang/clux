@@ -90,21 +90,34 @@ bool cbe_naming_is_exported(cbe_ctx_t *ctx, const char *name);
    路径均须调用）。 */
 void cbe_naming_exported_destroy(cbe_ctx_t *ctx);
 
+/* ---- validate.c：入口常驻趟（#529 架构件批） ---- */
+
+/* cbe 入口常驻趟：PROGRAM 校验 + 顶层借用视图构建（顶层 STMT_TEST
+   擦除——擦除通道首个落地场景，program_t 只读契约下不删本体）+
+   冻结 kind 白名单全树校验（超范围提前报英文错；豁免通道=transform
+   现行零足迹跳过分支：interface/comptime/泛型原式，整子树跳过）。
+   返回视图 vec（元素为借用顶层节点指针，容器不持有元素所有权，
+   cbe_emit_program 两条退出路径 delete_vec 释放）；失败 NULL。 */
+vec_t *cbe_entry_trip(cbe_ctx_t *ctx, node_t *decls);
+
 /* ---- transform.c：program_t → C AST（kind 分派，D2） ---- */
 
 /* 两遍 walk：pass1 顶层只认 STMT_FUNC 并按声明序注册函数名进消解表
    （幂等）；pass2 逐函数体验证。仅做 kind 白名单校验（不产新树——
    复用输入 node_t），未覆盖 kind 显式报错"构造 X 尚不支持 C 后端输出"
-   （禁止兜底原文输出——unparse 前车之鉴）。M1-6 实装 trivial 子集。 */
-bool cbe_transform(cbe_ctx_t *ctx, node_t *decls);
+   （禁止兜底原文输出——unparse 前车之鉴）。M1-6 实装 trivial 子集。
+   #529 起收入口趟产出的顶层借用视图（PROGRAM 检查与 STMT_TEST
+   跳过分支已前移入口趟删除）。 */
+bool cbe_transform(cbe_ctx_t *ctx, vec_t *decls);
 
 /* ---- printer.c：C AST → C11 文本 + 落盘（D5/D8） ---- */
 
 /* C AST（复用 node_t）→ C11 文本：缩进布局、运算符优先级最小加括号、
    非 export 函数 static 前置声明合成（不进 parser——产物侧结构）；
    .c/.h 落盘（<output_dir>/src/<module_name>.c/.h）。M1-6 实装：
-   trivial 子集；cluxrt 复制 M2-5。 */
-bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result);
+   trivial 子集；cluxrt 复制 M2-5。#529 起收入口趟产出的顶层借用
+   视图（与 transform 同一 vec）。 */
+bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result);
 
 #ifdef __cplusplus
 }

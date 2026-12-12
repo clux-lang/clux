@@ -42,6 +42,7 @@
 #include "parser/node_stmt_if.h"
 #include "parser/node_stmt_return.h"
 #include "parser/node_stmt_struct.h"
+#include "parser/node_stmt_test.h"
 #include "parser/node_stmt_union.h"
 #include "parser/node_stmt_var.h"
 #include "parser/node_stmt_while.h"
@@ -335,6 +336,23 @@ static void expect_single_unsupported_error(cbe_result_t *result,
   EXPECT_EQ(result->errors, nullptr);
 }
 
+/* 白名单越界断言（#529 入口常驻趟）：恰 1 条错误，含英文白名单
+   文案与构造名 needle；产物路径不落；destroy 后全清零。 */
+static void expect_single_whitelist_error(cbe_result_t *result,
+                                          const char *needle) {
+  ASSERT_NE(result->errors, nullptr);
+  ASSERT_EQ(vec_get_size(result->errors), 1u);
+  clux_error_t *error = (clux_error_t *)vec_get(result->errors, 0);
+  EXPECT_NE(strstr(error_get_message(error),
+                   "is outside the frozen C-backend whitelist"),
+            nullptr);
+  EXPECT_NE(strstr(error_get_message(error), needle), nullptr);
+  EXPECT_EQ(result->c_path, nullptr);
+  EXPECT_EQ(result->h_path, nullptr);
+  cbe_result_destroy(result);
+  EXPECT_EQ(result->errors, nullptr);
+}
+
 /* 精确消息断言（M2-6 入口协议等非"尚不支持"通道错误）：恰 1 条
    错误且消息全等；产物路径不落；destroy 后全清零。 */
 static void expect_single_error(cbe_result_t *result, const char *message) {
@@ -576,6 +594,7 @@ TEST(CbeEmitTest, CompositeTypeRejected) {
 }
 
 /* 体内未覆盖语句：defer 显式拒绝（含构造名，禁静默兜底原文输出）。 */
+/* #529 起 defer 在入口常驻趟被冻结白名单拦截（早于 transform）。 */
 TEST(CbeEmitTest, DeferInBodyUnsupported) {
   allocator_t *a = create_allocator(malloc, free);
   program_t *program = make_program(a, "m3f9a2c1d");
@@ -591,7 +610,74 @@ TEST(CbeEmitTest, DeferInBodyUnsupported) {
   cbe_result_t result;
   EXPECT_FALSE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_m1_errors", a, &result));
-  expect_single_unsupported_error(&result, "defer 语句");
+  expect_single_whitelist_error(&result, "defer 语句");
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* #529 入口常驻趟：顶层 test 块整体擦除——子树含白名单外构造
+   （defer）也不报错不落 C；program_t 本体保持只读（decls 仍含
+   test 节点，仅借用视图丢弃）。 */
+TEST(CbeEmitTest, TopLevelTestBlockErasedSilently) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *start_fn = make_stmt_func(
+      a,
+      "start",
+      nullptr,
+      make_ident(a, "i32"),
+      make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+      true);
+  node_t *test = create_stmt_test_node(a);
+  stmt_test_node_set_name(test, make_ident(a, "works"));
+  stmt_test_node_set_body(
+      test, make_block(a, create_node(a, CLUX_NODE_STMT_DEFER), nullptr));
+  node_add_child(program_get_decls(program), start_fn);
+  node_add_child(program_get_decls(program), test);
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m2_test_erase", a, &result));
+  EXPECT_EQ(vec_get_size(result.errors), 0u);
+  /* program_t 不变性：test 节点本体仍在 decls 中未被删除。 */
+  vec_t *decls = node_get_children(program_get_decls(program));
+  EXPECT_EQ(vec_get_size(decls), 2u);
+  EXPECT_EQ(node_get_kind((node_t *)vec_get(decls, 1)), CLUX_NODE_STMT_TEST);
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* #529 非 PROGRAM 根拒绝：decls 根 kind 不符直接白名单错误。 */
+TEST(CbeEmitTest, NonProgramRootRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = create_program(a);
+  program_set_decls(program, create_node(a, CLUX_NODE_STMT_IF));
+  cbe_result_t result;
+  EXPECT_FALSE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m2_errors", a, &result));
+  expect_single_whitelist_error(&result, "if 语句");
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* #529 非顶层 test 块不擦除（擦除通道仅顶层），白名单拦截报错。 */
+TEST(CbeEmitTest, NestedTestBlockRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *test = create_stmt_test_node(a);
+  stmt_test_node_set_name(test, make_ident(a, "inner"));
+  stmt_test_node_set_body(test, make_block(a, nullptr));
+  node_add_child(program_get_decls(program),
+                 make_stmt_func(a,
+                                "f",
+                                nullptr,
+                                make_ident(a, "i32"),
+                                make_block(a, test, nullptr),
+                                true));
+  cbe_result_t result;
+  EXPECT_FALSE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m2_errors", a, &result));
+  expect_single_whitelist_error(&result, "test 块");
   delete_program(&program);
   delete_allocator(&a);
 }

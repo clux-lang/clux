@@ -42,7 +42,9 @@ static const DeferredFace kDeferredFaces[] = {
      "rest 表达式",
      "templates: rest param / value pack C channel"},
     {"09-metadata.cx",
-     "function call is not a C constant expression",
+     /* #529 起装饰器在入口常驻趟被冻结白名单拦截（早于 transform
+        的常量初始化器拒绝），错误文本随拦截点前移同步。 */
+     "装饰器",
      "metadata: decorator initializer / reflection C channel"},
     {"10-bitfields.cx",
      "位域语句",

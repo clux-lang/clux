@@ -51,6 +51,8 @@ const char *cbe_kind_desc(node_t *node) {
     return "class 声明";
   case CLUX_NODE_STMT_DEFER:
     return "defer 语句";
+  case CLUX_NODE_STMT_IF:
+    return "if 语句";
   case CLUX_NODE_STMT_COMPTIME_IF:
     return "comptime if 语句";
   case CLUX_NODE_STMT_FOR:
@@ -97,6 +99,10 @@ const char *cbe_kind_desc(node_t *node) {
     return "assert 语句";
   case CLUX_NODE_STMT_INTERFACE:
     return "interface 语句";
+  case CLUX_NODE_DECORATOR:
+    return "装饰器";
+  case CLUX_NODE_IMPLEMENTS:
+    return "implements 列表";
   default: {
     static char buf[32];
     snprintf(buf, sizeof(buf), "kind%d 构造", (int)node_get_kind(node));
@@ -141,12 +147,22 @@ bool cbe_emit_program(const program_t *prog,
   ctx.name_table = NULL;     /* $ 消解表懒创建（naming.c） */
   ctx.exported_names = NULL; /* 导出名表懒创建（M2-3 可见性） */
   ctx.entry_main = NULL;     /* 入口模块 main（M2-6 transform 登记） */
-  if (!cbe_transform(&ctx, decls)) {
+  /* 入口常驻趟（#529）：test 块擦除 + 冻结白名单校验，产出顶层借用
+     视图（元素借用指针，vec 只释放自身），两条退出路径均 delete_vec。 */
+  vec_t *view = cbe_entry_trip(&ctx, decls);
+  if (!view) {
     cbe_naming_table_destroy(&ctx);
     cbe_naming_exported_destroy(&ctx);
     return false;
   }
-  bool ok = cbe_printer(&ctx, decls, result);
+  if (!cbe_transform(&ctx, view)) {
+    delete_vec(&view);
+    cbe_naming_table_destroy(&ctx);
+    cbe_naming_exported_destroy(&ctx);
+    return false;
+  }
+  bool ok = cbe_printer(&ctx, view, result);
+  delete_vec(&view);
   cbe_naming_table_destroy(&ctx);
   cbe_naming_exported_destroy(&ctx);
   return ok;

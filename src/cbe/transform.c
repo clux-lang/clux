@@ -456,19 +456,15 @@ static bool tr_entry_check(cbe_ctx_t *ctx, node_t *entry) {
 
 /* ---- 入口：顶层白名单 + 逐函数验证/注册 ---- */
 
-bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
+bool cbe_transform(cbe_ctx_t *ctx, vec_t *decls) {
   if (!ctx || !decls) {
     return false;
   }
-  if (node_get_kind(decls) != CLUX_NODE_PROGRAM) {
-    return cbe_fail_unsupported(ctx, decls, cbe_kind_desc(decls));
-  }
-  vec_t *children = node_get_children(decls);
-  size_t count = vec_get_size(children);
+  size_t count = vec_get_size(decls);
   /* 预扫描注册模块级 var 名（M2-4）：指针模式（&b）允许前向引用——
      名字须先进消解表（幂等），主循环再逐项验证。 */
   for (size_t i = 0; i < count; i++) {
-    node_t *stmt = (node_t *)vec_get(children, i);
+    node_t *stmt = (node_t *)vec_get(decls, i);
     if (node_get_kind(stmt) != CLUX_NODE_STMT_VAR ||
         tr_is_func_value_mount(stmt) || stmt_var_node_get_comptime(stmt)) {
       continue;
@@ -484,7 +480,7 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
     allocator_free(ctx->a, (void **)&name_text);
   }
   for (size_t i = 0; i < count; i++) {
-    node_t *stmt = (node_t *)vec_get(children, i);
+    node_t *stmt = (node_t *)vec_get(decls, i);
     switch (node_get_kind(stmt)) {
     case CLUX_NODE_STMT_FUNC:
       /* M2-7b 批 7：comptime 函数是编译期实体，C 输出零运行期足迹
@@ -568,13 +564,11 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
         return false;
       }
       break;
-    case CLUX_NODE_STMT_TEST:
-      /* M2-7b：test 块归 clux test 体系（后续单独立项），build 输出
-         完全无视，不产 C 代码。 */
-      break;
     case CLUX_NODE_STMT_INTERFACE:
       /* M2-7b 批 8：interface 是约束位置实体（仅 T: I 槽消费），
-         约束在管线语义期已判定，C 输出零足迹。 */
+         约束在管线语义期已判定，C 输出零足迹。#529 起豁免判据
+         前移入口趟（va_skip_top），此处保留双保险拒不住非顶层
+         残留（白名单趟已拦截，理论不可达）。 */
       break;
     default:
       return cbe_fail_unsupported(ctx, stmt, cbe_kind_desc(stmt));

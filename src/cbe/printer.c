@@ -633,8 +633,8 @@ static node_t *pr_type_export(node_t *stmt) {
   }
 }
 
-bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
-  if (!ctx || !c_ast || !result) {
+bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
+  if (!ctx || !decls || !result) {
     return false;
   }
   if (!ctx->module_name || !ctx->output_dir) {
@@ -644,7 +644,6 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
     }
     return false;
   }
-  vec_t *decls = node_get_children(c_ast);
   size_t count = vec_get_size(decls);
   string_t *hbuf = create_string(ctx->a);
   string_t *cbuf = create_string(ctx->a);
@@ -712,9 +711,6 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
       }
       if (node_get_kind(stmt) == CLUX_NODE_STMT_VAR) {
         continue; /* 模块级 var 由 vars 段渲染（D7），非 pass1 原型/类型定义通道 */
-      }
-      if (node_get_kind(stmt) == CLUX_NODE_STMT_TEST) {
-        continue; /* M2-7b：test 块 build 输出完全无视，不产 C 代码。 */
       }
       if (node_get_kind(stmt) == CLUX_NODE_STMT_INTERFACE) {
         continue; /* M2-7b 批 8：约束位置实体，C 输出零足迹。 */
