@@ -237,15 +237,20 @@ bool pr_slice_type(pr_t *pr, node_t *elem) {
     string_t *elem_c = create_string(pr->ctx->a);
     ok = elem_c != NULL;
     if (ok) {
-      pr_t sub = {
-          pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
+      pr_t sub = {pr->ctx,
+                  elem_c,
+                  0,
+                  pr->typedefs,
+                  pr->typedefs_c,
+                  pr->typedef_names,
+                  pr->in_header};
       ok = pr_type(&sub, elem);
       if (ok) {
         /* D4：const T* ptr。元素为指针类型（尾 '*'）时 const 修饰元素
            本身须置于星后——[]str→const char *const *（保住元素指针层；
            直接前缀 const 只会修饰最终 char，丢一层指针维度）；非指针
            元素 const 前缀不变。 */
-        string_t *td = pr->typedefs;
+        string_t *td = pr->in_header ? pr->typedefs : pr->typedefs_c;
         const char *ctext = string_get_data(elem_c);
         size_t csize = string_get_size(elem_c);
         string_append_cstr(td, "typedef struct ");
@@ -313,11 +318,16 @@ static bool pr_array_type(pr_t *pr, node_t *len, node_t *elem) {
     string_t *elem_c = create_string(pr->ctx->a);
     ok = elem_c != NULL;
     if (ok) {
-      pr_t sub = {
-          pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
+      pr_t sub = {pr->ctx,
+                  elem_c,
+                  0,
+                  pr->typedefs,
+                  pr->typedefs_c,
+                  pr->typedef_names,
+                  pr->in_header};
       ok = pr_type(&sub, elem);
       if (ok) {
-        string_t *td = pr->typedefs;
+        string_t *td = pr->in_header ? pr->typedefs : pr->typedefs_c;
         string_append_cstr(td, "typedef struct ");
         string_append_cstr(td, string_get_data(mangle));
         string_append_cstr(td, " {\n  ");
@@ -363,8 +373,13 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
     if (ok) {
       node_t *ret = func_type_node_get_return(type);
       if (ret) {
-        pr_t sub = {
-            pr->ctx, ret_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
+        pr_t sub = {pr->ctx,
+                    ret_c,
+                    0,
+                    pr->typedefs,
+                    pr->typedefs_c,
+                    pr->typedef_names,
+                    pr->in_header};
         ok = pr_type(&sub, ret);
       } else {
         ok = string_append_cstr(ret_c, "void") != (size_t)-1;
@@ -398,12 +413,13 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
                       params_c,
                       0,
                       pr->typedefs,
+                      pr->typedefs_c,
                       pr->typedef_names,
                       pr->in_header};
           ok = pr_type(&sub, child);
         }
         if (ok) {
-          string_t *td = pr->typedefs;
+          string_t *td = pr->in_header ? pr->typedefs : pr->typedefs_c;
           string_append_cstr(td, "typedef ");
           string_append(td, string_get_data(ret_c), string_get_size(ret_c));
           string_append_cstr(td, " (*");
@@ -471,8 +487,13 @@ static bool pr_optional_type(pr_t *pr, node_t *elem) {
   if (!elem_c) {
     return false;
   }
-  pr_t sub = {
-      pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
+  pr_t sub = {pr->ctx,
+              elem_c,
+              0,
+              pr->typedefs,
+              pr->typedefs_c,
+              pr->typedef_names,
+              pr->in_header};
   bool ok = pr_type(&sub, elem);
   if (ok) {
     size_t csize = string_get_size(elem_c);
@@ -514,8 +535,13 @@ bool pr_optional_construct(pr_t *pr, node_t *base, node_t *value, int min) {
   if (!elem_c) {
     return false;
   }
-  pr_t sub = {
-      pr->ctx, elem_c, 0, pr->typedefs, pr->typedef_names, pr->in_header};
+  pr_t sub = {pr->ctx,
+              elem_c,
+              0,
+              pr->typedefs,
+              pr->typedefs_c,
+              pr->typedef_names,
+              pr->in_header};
   bool ok = pr_type(&sub, base);
   if (ok) {
     size_t csize = string_get_size(elem_c);

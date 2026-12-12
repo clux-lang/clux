@@ -1380,6 +1380,10 @@ TEST(CbeEmitTest, FixedLengthArrayTypeEmitted) {
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_array/src/main.c"),
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
+typedef struct clux_arr_2_i32 {
+  int32_t data[2];
+} clux_arr_2_i32;
+
 int32_t m3f9a2c1d_f(void) {
   clux_arr_2_i32 arr = 0;
 }
@@ -1391,10 +1395,6 @@ int32_t m3f9a2c1d_f(void) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-
-typedef struct clux_arr_2_i32 {
-  int32_t data[2];
-} clux_arr_2_i32;
 
 int32_t m3f9a2c1d_f(void);
 
@@ -2240,8 +2240,8 @@ TEST(CbeEmitTest, QualifierOnPointerRejected) {
 /* struct/class 定义黄金语料：字段平铺 + 消解表前缀名；export→.h
    类型定义、非 export class→.c 头部（include 后）；class 成员经
    CLASS_MEMBER 解壳（pub/私有两形态）；零字段 struct 占位渲染
-   （C 空结构体非法）；字段嵌套 []i32 注册值 typedef 到 .h 收集段
-   （组装序保证编译序，不撕裂类型定义文本）。 */
+   （C 空结构体非法）；字段嵌套 []i32 注册值 typedef（批 25 分流：
+   渲染段 in_header 决定落 .h/.c——非 export 类型定义场景归 .c）。 */
 TEST(CbeEmitTest, StructClassDefGolden) {
   allocator_t *a = create_allocator(malloc, free);
   program_t *program = make_program(a, "m3f9a2c1d");
@@ -2294,6 +2294,11 @@ TEST(CbeEmitTest, StructClassDefGolden) {
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
 typedef struct m3f9a2c1d_Inner m3f9a2c1d_Inner;
+typedef struct clux_slice_i32 {
+  const int32_t *ptr;
+  size_t len;
+} clux_slice_i32;
+
 struct m3f9a2c1d_Inner {
   int64_t n;
   clux_slice_i32 c;
@@ -2314,11 +2319,6 @@ int32_t m3f9a2c1d_make(void) {
 
 typedef struct m3f9a2c1d_Point m3f9a2c1d_Point;
 typedef struct m3f9a2c1d_Unit m3f9a2c1d_Unit;
-
-typedef struct clux_slice_i32 {
-  const int32_t *ptr;
-  size_t len;
-} clux_slice_i32;
 
 struct m3f9a2c1d_Point {
   int32_t x;

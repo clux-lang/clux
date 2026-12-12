@@ -514,25 +514,27 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
   string_t *guard = create_string(ctx->a);
   string_t *proto = create_string(ctx->a);
   string_t *typedefs = create_string(ctx->a);
+  string_t *typedefs_c = create_string(ctx->a);
   string_t *h_types = create_string(ctx->a);
   string_t *c_types = create_string(ctx->a);
   string_t *fwd_h = create_string(ctx->a);
   string_t *fwd_c = create_string(ctx->a);
   string_t *vars_buf = create_string(ctx->a);
+  string_t *fns_buf = create_string(ctx->a);
   vec_t *typedef_names = create_vec(ctx->a);
   string_t *src_dir = create_string(ctx->a);
   string_t *hpath = create_string(ctx->a);
   string_t *cpath = create_string(ctx->a);
-  bool ok = hbuf && cbuf && guard && proto && typedefs && h_types && c_types &&
-            fwd_h && fwd_c && vars_buf && typedef_names && src_dir && hpath &&
-            cpath;
+  bool ok = hbuf && cbuf && guard && proto && typedefs && typedefs_c &&
+            h_types && c_types && fwd_h && fwd_c && vars_buf && fns_buf &&
+            typedef_names && src_dir && hpath && cpath;
   if (ok) {
     /* 值 typedef（slice/opt）收集与去重状态跨 .h/.c 渲染共享
        （M2-1）；类型定义渲到独立串（h_types/c_types），字段嵌套
        []T/?T 注册进收集串不撕裂类型定义文本（M2-2）。in_header
        标 .h 段渲染（proto/h_types），printer_type 用户类型引用
        门禁按它判可见性（M2-3）。 */
-    pr_t pr = {ctx, proto, 0, typedefs, typedef_names, false};
+    pr_t pr = {ctx, proto, 0, typedefs, typedefs_c, typedef_names, false};
     /* ---- pass0 聚合类型前置声明（批 22 修复 1）：声明先于一切使用
          （值 typedef 前置引用用户类型/递归指针字段）——export→.h
          前置块（typedefs 之前）、非 export→.c 前置块（c_types 之前）。
@@ -597,104 +599,125 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
     /* ---- .c：include + 非 export 类型定义 + 非 export static
        前置声明块 + 声明序函数定义 ---- */
     if (ok) {
-      pr.out = cbuf;
-      pr_out_str(&pr, "#include \"");
-      pr_out_str(&pr, ctx->module_name);
-      pr_out_str(&pr, ".h\"\n");
-      /* cluxrt 契约头（D8 分层布局）：复制产物落 <out>/runtime/，
-         生成代码经 -I<out> 以 "runtime/cluxrt.h" 引用——产物目录
-         自包含，不依赖源码树 runtime/。 */
-      pr_out_str(&pr, "#include \"runtime/cluxrt.h\"\n");
-      /* 非 export 聚合类型前置声明（修复 1）：先于 c_types 定义与
-         值 typedef 使用点。 */
-      if (ok && string_get_size(fwd_c) > 0) {
-        ok = string_append(cbuf,
-                           string_get_data(fwd_c),
-                           string_get_size(fwd_c)) != (size_t)-1;
-      }
-      if (string_get_size(c_types) > 0) {
-        ok = string_append(cbuf,
-                           string_get_data(c_types),
-                           string_get_size(c_types)) != (size_t)-1;
-      }
-      /* 模块级 var：C 静态初始化器段（D7，M2-4）渲独立串再拼——
-         拓扑序渲染（& 依赖先渲）；.h 无对应声明（非 export，D5）。 */
+      /* ---- .c 渲染先行段（批 25 重排）：模块级 var 与函数段渲独立
+           串再拼——渲染期注册的 .c 通道值 typedef（typedefs_c）须在
+           组装前收齐，方能先于使用点拼进 .c。 ---- */
+      pr.out = vars_buf;
+      ok = pr_module_vars(&pr, decls, count);
       if (ok) {
-        pr.out = vars_buf;
-        ok = pr_module_vars(&pr, decls, count);
+        pr.out = fns_buf;
+        bool has_static = false;
+        for (size_t i = 0; i < count && ok; i++) {
+          node_t *stmt = (node_t *)vec_get(decls, i);
+          if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC ||
+              stmt_func_node_get_comptime(stmt) ||
+              func_decl_node_get_generics(stmt_func_node_get_func_decl(stmt)) ||
+              stmt_func_node_get_export(stmt)) {
+            continue;
+          }
+          if (!has_static) {
+            has_static = true;
+            pr_out_str(&pr,
+                       "\n/* 非 export 函数前置声明（产物侧合成，不进 "
+                       "parser）。 */\n");
+          }
+          ok = pr_signature(&pr, stmt, true) &&
+               string_append_cstr(fns_buf, ";\n") != (size_t)-1;
+        }
+        bool first = true;
+        for (size_t i = 0; i < count && ok; i++) {
+          node_t *stmt = (node_t *)vec_get(decls, i);
+          if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC ||
+              stmt_func_node_get_comptime(stmt) ||
+              func_decl_node_get_generics(stmt_func_node_get_func_decl(stmt))) {
+            continue;
+          }
+          node_t *body =
+              func_decl_node_get_body(stmt_func_node_get_func_decl(stmt));
+          if (body) {
+            if (!first) {
+              pr_out_str(&pr, "\n");
+            }
+            first = false;
+          }
+          ok = pr_signature(&pr, stmt, !stmt_func_node_get_export(stmt)) &&
+               pr_out_str(&pr, " ") && body &&
+               node_get_kind(body) == CLUX_NODE_STMT_BLOCK &&
+               pr_block(&pr, body) && string_push(fns_buf, '\n') != (size_t)-1;
+        }
+        /* ---- 入口跳板（M2-6 D6）：cluxrt 固定入口转调 <prefix>_main。
+           clux_slice_str typedef 由 pass1 渲 main 签名 []str 形参时
+           注册进 .h（.c include .h 后可用）；签名与 cluxrt.h 契约
+           int32_t cluxrt_entry(int32_t, const char *const *) 一致。 ---- */
+        if (ok && ctx->entry_main) {
+          cbe_name_entry_t *entry = cbe_naming_lookup(ctx, "main");
+          if (!entry) {
+            clux_error_t *error =
+                create_error(ctx->a, NULL, "unresolved entry 'main' symbol");
+            if (error) {
+              vec_push(ctx->errors, error);
+            }
+            ok = false;
+          } else {
+            ok = pr_out_str(
+                     &pr,
+                     "\nint32_t cluxrt_entry(int32_t argc, "
+                     "const char *const *argv) {\n"
+                     "  clux_slice_str args = {(const char *const *)argv, "
+                     "(size_t)argc};\n"
+                     "  return ") &&
+                 pr_out_str(&pr, string_get_data(entry->c_symbol)) &&
+                 pr_out_str(&pr, "(args);\n}\n");
+          }
+        }
+      }
+      /* ---- .c 组装：include + 前置声明 + .c 通道值 typedef + 类型
+           定义 + 模块级 var + 函数段（渲独立串，D7/M2-4/批 25）。 ---- */
+      if (ok) {
         pr.out = cbuf;
-      }
-      if (ok && string_get_size(vars_buf) > 0) {
-        size_t prev = string_get_size(cbuf);
-        if (prev < 2 || string_get(cbuf, prev - 1) != '\n' ||
-            string_get(cbuf, prev - 2) != '\n') {
-          pr_out_str(&pr, "\n");
+        pr_out_str(&pr, "#include \"");
+        pr_out_str(&pr, ctx->module_name);
+        pr_out_str(&pr, ".h\"\n");
+        /* cluxrt 契约头（D8 分层布局）：复制产物落 <out>/runtime/，
+           生成代码经 -I<out> 以 "runtime/cluxrt.h" 引用——产物目录
+           自包含，不依赖源码树 runtime/。 */
+        pr_out_str(&pr, "#include \"runtime/cluxrt.h\"\n");
+        /* 非 export 聚合类型前置声明（修复 1）：先于 c_types 定义与
+           值 typedef 使用点。 */
+        if (string_get_size(fwd_c) > 0) {
+          ok = string_append(cbuf,
+                             string_get_data(fwd_c),
+                             string_get_size(fwd_c)) != (size_t)-1;
         }
-        ok = string_append(cbuf,
-                           string_get_data(vars_buf),
-                           string_get_size(vars_buf)) != (size_t)-1;
-      }
-      bool has_static = false;
-      for (size_t i = 0; i < count && ok; i++) {
-        node_t *stmt = (node_t *)vec_get(decls, i);
-        if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC ||
-            stmt_func_node_get_comptime(stmt) ||
-            func_decl_node_get_generics(stmt_func_node_get_func_decl(stmt)) ||
-            stmt_func_node_get_export(stmt)) {
-          continue;
+        /* .c 段值 typedef（批 25）：.c 渲染期注册的 clux_fn/slice/opt
+           typedef 落 .c——引用的 closure/非 export tag 声明都在 .c，
+           进 .h 会 unknown type name。 */
+        if (ok && string_get_size(typedefs_c) > 0) {
+          ok = string_append(cbuf,
+                             string_get_data(typedefs_c),
+                             string_get_size(typedefs_c)) != (size_t)-1;
         }
-        if (!has_static) {
-          has_static = true;
-          pr_out_str(&pr,
-                     "\n/* 非 export 函数前置声明（产物侧合成，不进 "
-                     "parser）。 */\n");
+        if (ok && string_get_size(c_types) > 0) {
+          ok = string_append(cbuf,
+                             string_get_data(c_types),
+                             string_get_size(c_types)) != (size_t)-1;
         }
-        ok = pr_signature(&pr, stmt, true) &&
-             string_append_cstr(cbuf, ";\n") != (size_t)-1;
-      }
-      bool first = true;
-      for (size_t i = 0; i < count && ok; i++) {
-        node_t *stmt = (node_t *)vec_get(decls, i);
-        if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC ||
-            stmt_func_node_get_comptime(stmt) ||
-            func_decl_node_get_generics(stmt_func_node_get_func_decl(stmt))) {
-          continue;
-        }
-        node_t *body =
-            func_decl_node_get_body(stmt_func_node_get_func_decl(stmt));
-        if (body) {
-          if (!first) {
+        /* 模块级 var：C 静态初始化器段（D7，M2-4）——拓扑序渲染
+           （& 依赖先渲）；.h 无对应声明（非 export，D5）。 */
+        if (ok && string_get_size(vars_buf) > 0) {
+          size_t prev = string_get_size(cbuf);
+          if (prev < 2 || string_get(cbuf, prev - 1) != '\n' ||
+              string_get(cbuf, prev - 2) != '\n') {
             pr_out_str(&pr, "\n");
           }
-          first = false;
+          ok = string_append(cbuf,
+                             string_get_data(vars_buf),
+                             string_get_size(vars_buf)) != (size_t)-1;
         }
-        ok = pr_signature(&pr, stmt, !stmt_func_node_get_export(stmt)) &&
-             pr_out_str(&pr, " ") && body &&
-             node_get_kind(body) == CLUX_NODE_STMT_BLOCK &&
-             pr_block(&pr, body) && string_push(cbuf, '\n') != (size_t)-1;
-      }
-      /* ---- 入口跳板（M2-6 D6）：cluxrt 固定入口转调 <prefix>_main。
-         clux_slice_str typedef 由 pass1 渲 main 签名 []str 形参时
-         注册进 .h（.c include .h 后可用）；签名与 cluxrt.h 契约
-         int32_t cluxrt_entry(int32_t, const char *const *) 一致。 ---- */
-      if (ok && ctx->entry_main) {
-        cbe_name_entry_t *entry = cbe_naming_lookup(ctx, "main");
-        if (!entry) {
-          clux_error_t *error =
-              create_error(ctx->a, NULL, "unresolved entry 'main' symbol");
-          if (error) {
-            vec_push(ctx->errors, error);
-          }
-          ok = false;
-        } else {
-          ok = pr_out_str(&pr,
-                          "\nint32_t cluxrt_entry(int32_t argc, "
-                          "const char *const *argv) {\n"
-                          "  clux_slice_str args = {(const char *const *)argv, "
-                          "(size_t)argc};\n"
-                          "  return ") &&
-               pr_out_str(&pr, string_get_data(entry->c_symbol)) &&
-               pr_out_str(&pr, "(args);\n}\n");
+        if (ok && string_get_size(fns_buf) > 0) {
+          ok = string_append(cbuf,
+                             string_get_data(fns_buf),
+                             string_get_size(fns_buf)) != (size_t)-1;
         }
       }
     }
@@ -761,11 +784,13 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
   delete_string(&guard);
   delete_string(&proto);
   delete_string(&typedefs);
+  delete_string(&typedefs_c);
   delete_string(&h_types);
   delete_string(&c_types);
   delete_string(&fwd_h);
   delete_string(&fwd_c);
   delete_string(&vars_buf);
+  delete_string(&fns_buf);
   for (size_t i = 0; i < vec_get_size(typedef_names); i++) {
     string_t *name = (string_t *)vec_get(typedef_names, i);
     delete_string(&name);
