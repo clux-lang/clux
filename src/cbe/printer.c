@@ -231,6 +231,70 @@ void pr_locals_reset(pr_t *pr, node_t *func_stmt) {
   pr_locals_collect(pr, func_decl_node_get_body(decl));
 }
 
+/* ---- 批 32 unused-parameter 治理：函数体引用扫描 + (void)p; 发射 ---- */
+
+/* 函数体子树引用扫描：体内任意标识符与形参名源码区间文本相同即视为
+   已引用；location 无效的标识符保守视为引用（合成节点不做漏判赌注）。
+   嵌套函数（STMT_FUNC 包装/EXPR_FUNC_DECL 声明本体）子树整体跳过
+   ——内层函数体属独立作用域，其形参与外层无涉；闭包对外层形参的
+   捕获发生在挂载点（外层体内构造 env 初始化器），不影响此判定。 */
+static bool pr_body_refs_name(node_t *node, node_t *name) {
+  if (!node) {
+    return false;
+  }
+  node_kind_t kind = node_get_kind(node);
+  if (kind == CLUX_NODE_STMT_FUNC || kind == CLUX_NODE_EXPR_FUNC_DECL) {
+    return false;
+  }
+  if (kind == CLUX_NODE_LITERAL_IDENTIFIER) {
+    const location_t *loc = node_get_location(node);
+    return !loc_valid(loc) || pr_loc_text_equal(node, name);
+  }
+  vec_t *children = node_get_children(node);
+  size_t count = children ? vec_get_size(children) : 0;
+  for (size_t i = 0; i < count; i++) {
+    if (pr_body_refs_name((node_t *)vec_get(children, i), name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* 未引用形参名集合按函数重建：清空后逐形参扫描函数体（形参名
+   location 无效跳过——无法文本比对也不渲名），未引用者入
+   void_params，pr_block 开括号后发射 "  (void)<name>;\n"
+   （-Wunused-parameter 治理；$env/self 等合成形参同通道）。 */
+void pr_unused_params_reset(pr_t *pr, node_t *func_stmt) {
+  if (!pr->void_params) {
+    return;
+  }
+  while (vec_get_size(pr->void_params) > 0) {
+    vec_erase(pr->void_params, 0);
+  }
+  if (!func_stmt) {
+    return;
+  }
+  node_t *decl = stmt_func_node_get_func_decl(func_stmt);
+  if (!decl) {
+    return;
+  }
+  node_t *body = func_decl_node_get_body(decl);
+  if (!body) {
+    return;
+  }
+  node_t *params = func_decl_node_get_params(decl);
+  vec_t *children = params ? node_get_children(params) : NULL;
+  size_t count = children ? vec_get_size(children) : 0;
+  for (size_t i = 0; i < count; i++) {
+    node_t *param = (node_t *)vec_get(children, i);
+    node_t *pname = func_param_node_get_name(param);
+    if (pname && loc_valid(node_get_location(pname)) &&
+        !pr_body_refs_name(body, pname)) {
+      vec_push(pr->void_params, pname);
+    }
+  }
+}
+
 /* symbol 区间文本首 '[' 尾 ']'（[]T 切片/[N]T 数组共用前缀形态，
    "[]" 与 "[2]" 均命中；切片/数组由左子是否缺失区分——transform
    已固化左子缺失=切片，printer 白名单同型收口）。 */
@@ -659,20 +723,28 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
   string_t *fns_buf = create_string(ctx->a);
   vec_t *typedef_names = create_vec(ctx->a);
   vec_t *locals = create_vec(ctx->a);
+  vec_t *void_params = create_vec(ctx->a);
   string_t *src_dir = create_string(ctx->a);
   string_t *hpath = create_string(ctx->a);
   string_t *cpath = create_string(ctx->a);
   bool ok = hbuf && cbuf && guard && proto && typedefs && typedefs_c &&
             h_types && c_types && fwd_h && fwd_c && vars_buf && fns_buf &&
-            typedef_names && locals && src_dir && hpath && cpath;
+            typedef_names && locals && void_params && src_dir && hpath && cpath;
   if (ok) {
     /* 值 typedef（slice/opt）收集与去重状态跨 .h/.c 渲染共享
        （M2-1）；类型定义渲到独立串（h_types/c_types），字段嵌套
        []T/?T 注册进收集串不撕裂类型定义文本（M2-2）。in_header
        标 .h 段渲染（proto/h_types），printer_type 用户类型引用
        门禁按它判可见性（M2-3）。 */
-    pr_t pr = {
-        ctx, proto, 0, typedefs, typedefs_c, typedef_names, false, locals};
+    pr_t pr = {ctx,
+               proto,
+               0,
+               typedefs,
+               typedefs_c,
+               typedef_names,
+               false,
+               locals,
+               void_params};
     /* ---- pass0 聚合类型前置声明（批 22 修复 1）：声明先于一切使用
          （值 typedef 前置引用用户类型/递归指针字段）——export→.h
          前置块（typedefs 之前）、非 export→.c 前置块（c_types 之前）。
@@ -781,8 +853,10 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
             first = false;
           }
           /* 批 26 R4：每函数重建局部名集合（形参+体内 STMT_VAR），
-             标识符渲名消解按函数语境分流。 */
+             标识符渲名消解按函数语境分流。批 32：同步重建未引用
+             形参集合，pr_block 开括号后发射 (void)x;。 */
           pr_locals_reset(&pr, stmt);
+          pr_unused_params_reset(&pr, stmt);
           ok = pr_signature(&pr, stmt, !stmt_func_node_get_export(stmt)) &&
                pr_out_str(&pr, " ") && body &&
                node_get_kind(body) == CLUX_NODE_STMT_BLOCK &&
@@ -802,13 +876,12 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
             }
             ok = false;
           } else {
-            ok = pr_out_str(
-                     &pr,
-                     "\nint32_t cluxrt_entry(int32_t argc, "
-                     "const char *const *argv) {\n"
-                     "  clux_slice_str args = {(const char *const *)argv, "
-                     "(size_t)argc};\n"
-                     "  return ") &&
+            ok = pr_out_str(&pr,
+                            "\nint32_t cluxrt_entry(int32_t argc, "
+                            "const char *const *argv) {\n"
+                            "  clux_slice_str args = {(const char **)argv, "
+                            "(size_t)argc};\n"
+                            "  return ") &&
                  pr_out_str(&pr, string_get_data(entry->c_symbol)) &&
                  pr_out_str(&pr, "(args);\n}\n");
           }
@@ -940,6 +1013,7 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
   }
   delete_vec(&typedef_names);
   delete_vec(&locals);
+  delete_vec(&void_params);
   delete_string(&src_dir);
   return ok;
 }

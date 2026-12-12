@@ -88,11 +88,22 @@ static int pr_expr_prec(node_t *node) {
     return PR_PREC_ATOM; /* C 复合字面量是 primary（M2-7b 批 15） */
   case CLUX_NODE_EXPR_ASSIGN:
     return PR_PREC_ASSIGN;
-  case CLUX_NODE_EXPR_BUILTIN:
+  case CLUX_NODE_EXPR_BUILTIN: {
     /* is_none 判别式/sizeof/_Alignof 整体原子（M2-7b 批 16）；
        #some 零开销通道直渲值（批 18）由 pr_optional_construct 继承
-       min 语境加括，复合字面量/NULL 亦原子。 */
+       min 语境加括，复合字面量/NULL 亦原子。
+       M2-7b 批 32：is_none $ptr 判别式整体= C 相等比较，按相等
+       优先级（45）参与最小加括号——if 条件免三层括号
+       （-Wparentheses-equality），一元操作数语境由调用方加括。 */
+    node_t *bn_name = builtin_node_get_name(node);
+    if (bn_name && pr_loc_is(bn_name, "is_none")) {
+      node_t *channel = builtin_node_get_type(node);
+      if (channel && pr_loc_is(channel, "$ptr")) {
+        return 45;
+      }
+    }
     return PR_PREC_ATOM;
+  }
   case CLUX_NODE_EXPR_TERNARY:
     return 5; /* C ?: 低于 ||（10）高于赋值（1）（M2-7b 批 14） */
   case CLUX_NODE_EXPR_PTR_MEMBER:
@@ -559,8 +570,10 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
       const char *open;
       const char *close;
       if (pr_loc_is(channel, "$ptr")) {
-        open = "((";
-        close = ") == NULL)";
+        /* 批 32：外层括号交由 pr_expr_min 按相等优先级补——原子语境
+           不再加括（if 条件免 -Wparentheses-equality）。 */
+        open = "(";
+        close = ") == NULL";
       } else if (pr_loc_is(channel, "$opt")) {
         open = "(!(";
         close = ").has)";

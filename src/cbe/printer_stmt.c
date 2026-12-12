@@ -17,10 +17,27 @@
 
 static bool pr_stmt_entry(pr_t *pr, node_t *node);
 
-/* 块体：'{' 入、子句 depth+1、缩进 '}' 收（不写尾部换行）。 */
+/* 块体：'{' 入、子句 depth+1、缩进 '}' 收（不写尾部换行）。
+   批 32 unused-parameter 治理：函数体首块开括号后发射未引用形参
+   "(void)x;"（void_params 由 pr_unused_params_reset 每函数重建，
+   首次消费即清空——嵌套块不重发射）。 */
 bool pr_block(pr_t *pr, node_t *block) {
   string_append_cstr(pr->out, "{\n");
   pr->depth++;
+  if (pr->void_params) {
+    size_t pcount = vec_get_size(pr->void_params);
+    for (size_t i = 0; i < pcount; i++) {
+      pr_out_indent(pr);
+      if (!pr_out_str(pr, "(void)") ||
+          !pr_append_loc(pr, (node_t *)vec_get(pr->void_params, i)) ||
+          !pr_out_str(pr, ";\n")) {
+        return false;
+      }
+    }
+    while (vec_get_size(pr->void_params) > 0) {
+      vec_erase(pr->void_params, 0);
+    }
+  }
   vec_t *children = node_get_children(block);
   size_t count = vec_get_size(children);
   for (size_t i = 0; i < count; i++) {

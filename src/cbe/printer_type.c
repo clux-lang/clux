@@ -212,7 +212,7 @@ static bool pr_elem_mangle(pr_t *pr, node_t *elem, string_t *mangle) {
   return cbe_fail_unsupported(pr->ctx, elem, "slice 元素类型");
 }
 
-/* ---- slice 胖指针 typedef（D4：struct { const T* ptr; size_t len; }） ---- */
+/* ---- slice 胖指针 typedef（D4 修订：struct { T* ptr; size_t len; }） ---- */
 
 /* []T 渲染 clux_slice_<elem> typedef 名：首次遇到注册 typedef 文本到
    pr->typedefs（.h 组装期前插；嵌套元素先注册保证依赖序），重复遇到
@@ -244,29 +244,26 @@ bool pr_slice_type(pr_t *pr, node_t *elem) {
                   pr->typedefs_c,
                   pr->typedef_names,
                   pr->in_header,
-                  pr->locals};
+                  pr->locals,
+                  pr->void_params};
       ok = pr_type(&sub, elem);
       if (ok) {
-        /* D4：const T* ptr。元素为指针类型（尾 '*'）时 const 修饰元素
-           本身须置于星后——[]str→const char *const *（保住元素指针层；
-           直接前缀 const 只会修饰最终 char，丢一层指针维度）；非指针
-           元素 const 前缀不变。 */
+        /* D4 修订（M2-7b 批 32，2026-12-12 裁决去统一 const）：ptr =
+           元素 C 型直接加 *，const 由元素类型自带——[]i32→int32_t *ptr
+           （slice 是可写借用视图，blanket const 让 __index__ 返回
+           &ptr[...] 触发 discards-qualifiers）；[]const i32→
+           const int32_t *ptr；[]str→const char **ptr。 */
         string_t *td = pr->in_header ? pr->typedefs : pr->typedefs_c;
         const char *ctext = string_get_data(elem_c);
         size_t csize = string_get_size(elem_c);
         string_append_cstr(td, "typedef struct ");
         string_append_cstr(td, string_get_data(mangle));
         string_append_cstr(td, " {\n  ");
-        if (csize > 0 && ctext[csize - 1] == '*') {
-          string_append(td, ctext, csize);
-          string_append_cstr(td, "const *");
-        } else {
-          if (!(csize >= 6 && strncmp(ctext, "const ", 6) == 0)) {
-            string_append_cstr(td, "const ");
-          }
-          string_append(td, ctext, csize);
-          string_append_cstr(td, " *");
-        }
+        string_append(td, ctext, csize);
+        /* 元素 C 型尾已 '*'（如 str=const char *）不再补空格，
+           避免 "* *" 形态。 */
+        string_append_cstr(td,
+                           csize > 0 && ctext[csize - 1] == '*' ? "*" : " *");
         string_append_cstr(td, "ptr;\n  size_t len;\n} ");
         string_append_cstr(td, string_get_data(mangle));
         string_append_cstr(td, ";\n\n");
@@ -326,7 +323,8 @@ static bool pr_array_type(pr_t *pr, node_t *len, node_t *elem) {
                   pr->typedefs_c,
                   pr->typedef_names,
                   pr->in_header,
-                  pr->locals};
+                  pr->locals,
+                  pr->void_params};
       ok = pr_type(&sub, elem);
       if (ok) {
         string_t *td = pr->in_header ? pr->typedefs : pr->typedefs_c;
@@ -382,7 +380,8 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
                     pr->typedefs_c,
                     pr->typedef_names,
                     pr->in_header,
-                    pr->locals};
+                    pr->locals,
+                    pr->void_params};
         ok = pr_type(&sub, ret);
       } else {
         ok = string_append_cstr(ret_c, "void") != (size_t)-1;
@@ -419,7 +418,8 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
                       pr->typedefs_c,
                       pr->typedef_names,
                       pr->in_header,
-                      pr->locals};
+                      pr->locals,
+                      pr->void_params};
           ok = pr_type(&sub, child);
         }
         if (ok) {
@@ -498,7 +498,8 @@ static bool pr_optional_type(pr_t *pr, node_t *elem) {
               pr->typedefs_c,
               pr->typedef_names,
               pr->in_header,
-              pr->locals};
+              pr->locals,
+              pr->void_params};
   bool ok = pr_type(&sub, elem);
   if (ok) {
     size_t csize = string_get_size(elem_c);
@@ -547,7 +548,8 @@ bool pr_optional_construct(pr_t *pr, node_t *base, node_t *value, int min) {
               pr->typedefs_c,
               pr->typedef_names,
               pr->in_header,
-              pr->locals};
+              pr->locals,
+              pr->void_params};
   bool ok = pr_type(&sub, base);
   if (ok) {
     size_t csize = string_get_size(elem_c);

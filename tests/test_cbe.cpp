@@ -1042,9 +1042,12 @@ static void m3f9a2c1d_run(void);
 static $closure$1 m3f9a2c1d_push_m = {.$callee = m3f9a2c1d_push};
 static $closure$2 m3f9a2c1d_ping_m = {.$callee = m3f9a2c1d_ping};
 static void m3f9a2c1d_push($closure$1 *$env, int32_t v) {
+  (void)$env;
+  (void)v;
 }
 
 static void m3f9a2c1d_ping($closure$2 *$env) {
+  (void)$env;
 }
 
 static void m3f9a2c1d_run(void) {
@@ -1462,17 +1465,17 @@ clux_slice_clux_slice_i32 m3f9a2c1d_nest(clux_slice_clux_slice_i32 m) {
 #include <stdint.h>
 
 typedef struct clux_slice_i32 {
-  const int32_t *ptr;
+  int32_t *ptr;
   size_t len;
 } clux_slice_i32;
 
 typedef struct clux_slice_str {
-  const char *const *ptr;
+  const char **ptr;
   size_t len;
 } clux_slice_str;
 
 typedef struct clux_slice_clux_slice_i32 {
-  const clux_slice_i32 *ptr;
+  clux_slice_i32 *ptr;
   size_t len;
 } clux_slice_clux_slice_i32;
 
@@ -1721,6 +1724,7 @@ TEST(CbeEmitTest, SlicePointerElementEmitted) {
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
 void m3f9a2c1d_take(clux_slice_ptr_i32 v) {
+  (void)v;
 }
 )CBE");
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_slice_ptr/src/main.h"),
@@ -1732,7 +1736,7 @@ void m3f9a2c1d_take(clux_slice_ptr_i32 v) {
 #include <stdint.h>
 
 typedef struct clux_slice_ptr_i32 {
-  int32_t *const *ptr;
+  int32_t **ptr;
   size_t len;
 } clux_slice_ptr_i32;
 
@@ -1928,7 +1932,7 @@ TEST(CbeEmitTest, BuiltinIsNoneAndSizeofGolden) {
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
 bool m3f9a2c1d_ip(int32_t *p) {
-  return ((p) == NULL);
+  return (p) == NULL;
 }
 
 bool m3f9a2c1d_io(clux_opt_i32 o) {
@@ -2332,6 +2336,7 @@ size_t m3f9a2c1d_ls(const char *s) {
 }
 
 size_t m3f9a2c1d_len_of(int32_t *p) {
+  (void)p;
   return 0;
 }
 
@@ -2348,7 +2353,7 @@ size_t m3f9a2c1d_bl(int32_t *b) {
 #include <stdint.h>
 
 typedef struct clux_slice_i32 {
-  const int32_t *ptr;
+  int32_t *ptr;
   size_t len;
 } clux_slice_i32;
 
@@ -2437,14 +2442,17 @@ TEST(CbeEmitTest, QualifiedPointerTypeGolden) {
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
 int32_t m3f9a2c1d_get(const m3f9a2c1d_Num *self) {
+  (void)self;
   return 0;
 }
 
 int32_t m3f9a2c1d_probe(volatile int32_t *p) {
+  (void)p;
   return 0;
 }
 
 int32_t m3f9a2c1d_count(clux_slice_const_u8 s) {
+  (void)s;
   return 0;
 }
 )CBE");
@@ -2565,7 +2573,7 @@ TEST(CbeEmitTest, StructClassDefGolden) {
 #include "runtime/cluxrt.h"
 typedef struct m3f9a2c1d_Inner m3f9a2c1d_Inner;
 typedef struct clux_slice_i32 {
-  const int32_t *ptr;
+  int32_t *ptr;
   size_t len;
 } clux_slice_i32;
 
@@ -2657,7 +2665,7 @@ m3f9a2c1d_Shape m3f9a2c1d_use(m3f9a2c1d_Shape s) {
 typedef struct m3f9a2c1d_Shape m3f9a2c1d_Shape;
 
 typedef struct clux_slice_u8 {
-  const uint8_t *ptr;
+  uint8_t *ptr;
   size_t len;
 } clux_slice_u8;
 
@@ -2738,6 +2746,7 @@ static int32_t m3f9a2c1d_helper(int32_t x) {
 }
 
 int32_t m3f9a2c1d_get(m3f9a2c1d_Pair p) {
+  (void)p;
   int32_t v = 1;
   return v;
 }
@@ -3067,11 +3076,12 @@ TEST(CbeEmitTest, EntryTrampolineGolden) {
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
 int32_t m3f9a2c1d_main(clux_slice_str args) {
+  (void)args;
   return 0;
 }
 
 int32_t cluxrt_entry(int32_t argc, const char *const *argv) {
-  clux_slice_str args = {(const char *const *)argv, (size_t)argc};
+  clux_slice_str args = {(const char **)argv, (size_t)argc};
   return m3f9a2c1d_main(args);
 }
 )CBE");
@@ -3084,7 +3094,7 @@ int32_t cluxrt_entry(int32_t argc, const char *const *argv) {
 #include <stdint.h>
 
 typedef struct clux_slice_str {
-  const char *const *ptr;
+  const char **ptr;
   size_t len;
 } clux_slice_str;
 

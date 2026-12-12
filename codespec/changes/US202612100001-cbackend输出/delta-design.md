@@ -135,7 +135,7 @@ CMakeLists.txt 触发 GLOB/aux_source_directory 重扫，禁根目录 `cmake .`�
 | `f32/f64` | `float/double` | |
 | `bool` | `bool` | `<stdbool.h>` |
 | `str` | `const char*` | **零长约定**：指向 intern 字符串表，NUL 结尾；不可变 |
-| `[]T` / slice | `struct { const T* ptr; size_t len; }` 胖指针 | 越界检查经 cluxrt 辅助函数 |
+| `[]T` / slice | `struct { E* ptr; size_t len; }` 胖指针（E=T 的元素 C 型；const 语义随元素型：`[]const i32`→`const int32_t*`，`[]i32`→`int32_t*`） | 越界检查经 cluxrt 辅助函数；**D4 修订（M2-7b 批 32，2026-12-12）**：去掉 ptr 的统一 `const`（原 `const T*` 使 `&ptr[...]` 触发 discards-qualifiers） |
 | `?T` / optional | `struct { T val; bool has; }`（T 为非指针）/ 指针 NULL 判别（T 为指针，**零开销表示**） | 判别通道由 transform 静态选定 |
 | tag union | `struct { tag_t tag; union { ... } as; }` | 变体成员按 tag 命名 |
 | struct/class | `struct <mangled>` | 字段平铺；方法已全局化，不进结构 |
@@ -151,6 +151,19 @@ CMakeLists.txt 触发 GLOB/aux_source_directory 重扫，禁根目录 `cmake .`�
 - 非 export → 仅存 `.c`，转写为 C `static`；**不剪枝不标记**——未引用的
   非导出函数是代码缺陷信号，经 C 编译 `-Wunused-function` 告警暴露为
   构建失败；使用分析后续在 sema 落地后前移为编译期诊断
+- **批 32 裁决注记（2026-12-12，"不剪枝不标记"分治细化）**：未使用
+  代码治理移到 sema 侧，cbe 不做发射期死代码剥离——(a) 非 export 且
+  无人引用的裸函数 = sema 编译错误拒绝；(b) class 未使用成员函数 =
+  sema 擦除；(c) unused-parameter 也由 sema 拒绝，未使用变量/参数用
+  `_ = xxx;` 丢弃语法（复用既有丢弃绑定通道的声明位扩展）。调查实证：
+  约 95% 的探针警告（128 条）是编译器合成物孤儿（class 四钩子/魔法
+  方法/N5 `_dispose_<T>`/defer 闭包/挂载单例 `_m`），根因 #529 test 块
+  擦除只删消费点不删定义——sema 拒绝打不中合成物，合成物须擦除趟
+  扩展或发射侧可达性跟随消亡。全部缺失，挂起立项（见 tasks.md
+  M2-3 注记）；过渡期探针豁免 `-Wno-unused-function
+  -Wno-unused-variable` 两个 flag，`-Wunused-parameter` 已由 cbe 侧
+  过渡通道（`pr_unused_params_reset` 发射 `(void)p;`）清零，立项
+  收口后恢复严格零警告并届时删除该过渡通道
 - export class 的子类型与方法/属性继承导出属性一并进 `.h`（导出传递性）
 - 跨文件引用非导出符号 → C 编译报未声明，禁止通过
 

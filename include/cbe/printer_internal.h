@@ -31,6 +31,10 @@ typedef struct {
   bool in_header;    /* 正渲 .h 段（原型/导出类型定义，M2-3 门禁） */
   vec_t *locals; /* 当前函数局部名 node 集合（批 26 R4：形参+体内 STMT_VAR，
                   pr_locals_reset 每函数重建，命中渲原文不消解） */
+  vec_t *void_params; /* 当前函数未引用形参名 node 集合（批 32
+                         unused-parameter 治理：pr_unused_params_reset
+                         每函数重建，pr_block 开括号后发射 "(void)x;"
+                         并清空，嵌套块不重发射） */
 } pr_t;
 
 /* ---- 优先级刻度（prec 越大结合越紧；表达式最小加括号共用） ---- */
@@ -64,6 +68,11 @@ bool pr_append_ident(pr_t *pr, node_t *ident);
 /* R4 局部名集合按函数重建：清空后收集形参名 + 体内所有 STMT_VAR 名
    （node 指针平面收集，渲染期按 node 比对）。 */
 void pr_locals_reset(pr_t *pr, node_t *func_stmt);
+
+/* 批 32 unused-parameter 治理：未引用形参名集合按函数重建（体内无引用
+   的形参名 node 入 void_params）。引用判定=函数体子树任意标识符与形参名
+   源码区间文本相同；嵌套函数子树跳过（独立作用域，捕获发生在挂载点）。 */
+void pr_unused_params_reset(pr_t *pr, node_t *func_stmt);
 cbe_name_entry_t *pr_lookup_loc(cbe_ctx_t *ctx, node_t *node);
 bool pr_loc_is_brackets(node_t *node);
 

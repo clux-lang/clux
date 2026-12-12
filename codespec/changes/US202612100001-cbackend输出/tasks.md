@@ -94,6 +94,17 @@
   - printer 前置声明序：定义先于使用
   - 验收：非导出符号跨文件引用编译拒绝；未引用 static 经
     -Wunused-function 告警暴露（不剪枝不标记）
+  - **批 32 裁决注记（2026-12-12）**："不剪枝不标记"细化分治——未使用
+    治理移到 sema 侧（裸函数非 export 无人引用=编译错误；class 未使用
+    成员函数=sema 擦除；unused-parameter=sema 拒绝 + `_ = xxx;` 丢弃
+    语法声明位扩展），cbe 不做发射期死代码剥离。调查实证：探针 128 条
+    警告约 95% 是编译器合成物孤儿（钩子/魔法方法/N5 `_dispose_<T>`/
+    defer 闭包/挂载单例 `_m`），根因 test 块擦除只删消费点不删定义；
+    sema 检查全缺失，已挂起立项（任务 #536）。过渡口径：探针豁免
+    `-Wno-unused-function -Wno-unused-variable`，`-Wunused-parameter`
+    由 cbe 侧过渡通道（`pr_unused_params_reset` 发射 `(void)p;`）清零；
+    立项收口后恢复严格零警告并删除过渡通道（详见 delta-design.md D5
+    批 32 裁决注记）
 - [x] **M2-4 模块级 var C 静态初始化器**
   - .c 顶层静态初始化器定义；含依赖链（a 引用 b）；无 init 包装函数（D7）
   - 无法静态表达 → cbe 显式报错（var 名+源位置，指明 sema 校验缺陷）
