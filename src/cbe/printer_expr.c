@@ -149,7 +149,7 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min);
 static bool pr_fail_bad_expr(pr_t *pr, node_t *node) {
   int prec = pr_expr_prec(node);
   if (prec == PR_PREC_POSTFIX) {
-    return cbe_fail_unsupported(pr->ctx, node, "后缀运算符");
+    return cbe_fail_unsupported(pr->ctx, node, "postfix operator");
   }
   if (node_get_kind(node) == CLUX_NODE_EXPR_BINARY) {
     node_t *symbol = binary_node_get_symbol(node);
@@ -157,9 +157,9 @@ static bool pr_fail_bad_expr(pr_t *pr, node_t *node) {
     if (loc_valid(loc)) {
       size_t len = (size_t)(loc->end.offset - loc->begin.offset);
       if (len > 0 && len < 24) {
-        char desc[40]; /* "运算符 '" 11 字节 + 符号 <24 字节 + 引号+NUL */
-        memcpy(desc, "运算符 '", 11);
-        size_t used = 11;
+        char desc[40]; /* "operator '" 10 字节 + 符号 <24 字节 + 引号+NUL */
+        memcpy(desc, "operator '", 10);
+        size_t used = 10;
         memcpy(desc + used, loc->begin.offset, len);
         used += len;
         memcpy(desc + used, "'", 2);

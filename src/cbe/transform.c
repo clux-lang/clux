@@ -77,35 +77,36 @@ static bool tr_func(cbe_ctx_t *ctx, node_t *stmt) {
     return cbe_fail_unsupported(ctx, stmt, cbe_kind_desc(stmt));
   }
   if (stmt_func_node_get_comptime(stmt)) {
-    return cbe_fail_unsupported(ctx, stmt, "comptime 函数");
+    return cbe_fail_unsupported(ctx, stmt, "comptime function");
   }
   if (stmt_func_node_get_decorator_count(stmt) > 0) {
-    return cbe_fail_unsupported(ctx, stmt, "带装饰器的函数");
+    return cbe_fail_unsupported(ctx, stmt, "decorated function");
   }
   node_t *keyword = func_decl_node_get_keyword(decl);
   if (!keyword || !loc_text_is(keyword, "func")) {
-    return cbe_fail_unsupported(ctx, stmt, "cfunc 函数");
+    return cbe_fail_unsupported(ctx, stmt, "cfunc function");
   }
   node_t *name = func_decl_node_get_name(decl);
   if (!name) {
-    return cbe_fail_unsupported(ctx, stmt, "匿名函数");
+    return cbe_fail_unsupported(ctx, stmt, "anonymous function");
   }
   if (func_decl_node_get_generics(decl)) {
-    return cbe_fail_unsupported(ctx, stmt, "泛型函数");
+    return cbe_fail_unsupported(ctx, stmt, "generic function");
   }
   if (func_decl_node_get_captures(decl)) {
-    return cbe_fail_unsupported(ctx, stmt, "闭包捕获函数");
+    return cbe_fail_unsupported(ctx, stmt, "closure-capturing function");
   }
   /* 先注册（幂等），表序即声明序——printer 前置声明/调用点消解共用。 */
   char *name_text = loc_text_dup(ctx, name);
   if (!name_text) {
-    return cbe_fail_unsupported(ctx, stmt, "缺失源位置的函数名");
+    return cbe_fail_unsupported(
+        ctx, stmt, "function name missing source location");
   }
   string_t *symbol = cbe_naming_module_symbol(ctx, name_text);
   if (!symbol) {
     allocator_free(ctx->a, (void **)&name_text);
     return cbe_fail_unsupported(
-        ctx, stmt, "未锚定模块的函数（module_hash 缺失）");
+        ctx, stmt, "function of unanchored module (missing module_hash)");
   }
   delete_string(&symbol);
   /* 导出登记（M2-3 D5）：export 槽非空 → 名字进导出表，printer 渲
@@ -114,7 +115,7 @@ static bool tr_func(cbe_ctx_t *ctx, node_t *stmt) {
   if (stmt_func_node_get_export(stmt) &&
       !cbe_naming_mark_exported(ctx, name_text)) {
     allocator_free(ctx->a, (void **)&name_text);
-    return cbe_fail_unsupported(ctx, stmt, "导出名登记失败");
+    return cbe_fail_unsupported(ctx, stmt, "export name registration failed");
   }
   allocator_free(ctx->a, (void **)&name_text);
   /* 形参：须有名有型、无默认值；类型走 tr_type 白名单。 */
@@ -130,10 +131,11 @@ static bool tr_func(cbe_ctx_t *ctx, node_t *stmt) {
       node_t *param_name = func_param_node_get_name(param);
       node_t *param_type = func_param_node_get_type(param);
       if (!param_name || !param_type) {
-        return cbe_fail_unsupported(ctx, param, "无名或无类型的形参");
+        return cbe_fail_unsupported(
+            ctx, param, "parameter missing name or type");
       }
       if (func_param_node_get_default(param)) {
-        return cbe_fail_unsupported(ctx, param, "带默认值的形参");
+        return cbe_fail_unsupported(ctx, param, "parameter with default value");
       }
       if (!tr_type(ctx, param_type)) {
         return false;
@@ -146,7 +148,8 @@ static bool tr_func(cbe_ctx_t *ctx, node_t *stmt) {
   }
   node_t *body = func_decl_node_get_body(decl);
   if (!body) {
-    return cbe_fail_unsupported(ctx, stmt, "无函数体的函数（前向声明）");
+    return cbe_fail_unsupported(
+        ctx, stmt, "function without body (forward declaration)");
   }
   if (node_get_kind(body) != CLUX_NODE_STMT_BLOCK) {
     return cbe_fail_unsupported(ctx, body, cbe_kind_desc(body));
@@ -371,16 +374,19 @@ static bool tr_func_value_mount(cbe_ctx_t *ctx, node_t *stmt) {
 static bool tr_module_var(cbe_ctx_t *ctx, node_t *stmt) {
   node_t *name = stmt_var_node_get_name(stmt);
   if (!name) {
-    return cbe_fail_unsupported(ctx, stmt, "模块级匿名 var");
+    return cbe_fail_unsupported(ctx, stmt, "anonymous module-level var");
   }
   char *name_text = loc_text_dup(ctx, name);
   if (!name_text) {
-    return cbe_fail_unsupported(ctx, stmt, "缺失源位置的模块级 var 名");
+    return cbe_fail_unsupported(
+        ctx, stmt, "module-level var name missing source location");
   }
   if (!cbe_naming_lookup(ctx, name_text)) {
     allocator_free(ctx->a, (void **)&name_text);
     return cbe_fail_unsupported(
-        ctx, stmt, "未锚定模块的模块级 var（module_hash 缺失）");
+        ctx,
+        stmt,
+        "module-level var of unanchored module (missing module_hash)");
   }
   bool ok;
   if (stmt_var_node_get_export(stmt)) {

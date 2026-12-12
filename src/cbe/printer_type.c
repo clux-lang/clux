@@ -68,7 +68,7 @@ static bool pr_header_type_visible(pr_t *pr, node_t *type) {
   }
   const location_t *loc = node_get_location(type);
   if (!loc_valid(loc)) {
-    return cbe_fail_unsupported(pr->ctx, type, "缺失源位置的标记");
+    return cbe_fail_unsupported(pr->ctx, type, "token missing source location");
   }
   size_t len = (size_t)(loc->end.offset - loc->begin.offset);
   char *key = (char *)allocator_alloc(pr->ctx->a, len + 1);
@@ -152,7 +152,7 @@ static bool pr_elem_mangle(pr_t *pr, node_t *elem, string_t *mangle) {
                          pr_loc_is(symbol, "const") ? "const_" : "volatile_");
       return pr_elem_mangle(pr, right, mangle);
     }
-    return cbe_fail_unsupported(pr->ctx, elem, "slice 元素复合类型");
+    return cbe_fail_unsupported(pr->ctx, elem, "composite slice element type");
   }
   if (node_get_kind(elem) == CLUX_NODE_LITERAL_IDENTIFIER) {
     for (size_t i = 0; i < sizeof(PR_MAP) / sizeof(PR_MAP[0]); i++) {
@@ -168,7 +168,8 @@ static bool pr_elem_mangle(pr_t *pr, node_t *elem, string_t *mangle) {
     /* 非内置标量：用户类型元素经消解表换模块前缀名（M2-2）。 */
     cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, elem);
     if (!entry) {
-      return cbe_fail_unsupported(pr->ctx, elem, "非内置标量的 slice 元素类型");
+      return cbe_fail_unsupported(
+          pr->ctx, elem, "slice element type of non-builtin scalar");
     }
     return string_append_cstr(mangle, string_get_data(entry->c_symbol)) !=
            (size_t)-1;
@@ -209,7 +210,7 @@ static bool pr_elem_mangle(pr_t *pr, node_t *elem, string_t *mangle) {
     }
     return true;
   }
-  return cbe_fail_unsupported(pr->ctx, elem, "slice 元素类型");
+  return cbe_fail_unsupported(pr->ctx, elem, "slice element type");
 }
 
 /* ---- slice 胖指针 typedef（D4 修订：struct { T* ptr; size_t len; }） ---- */
@@ -666,7 +667,7 @@ bool pr_type(pr_t *pr, node_t *type) {
     if (left && right && symbol && pr_loc_is_brackets(symbol)) {
       return pr_array_type(pr, left, right);
     }
-    return cbe_fail_unsupported(pr->ctx, type, "复合类型");
+    return cbe_fail_unsupported(pr->ctx, type, "composite type");
   }
   default:
     return cbe_fail_unsupported(pr->ctx, type, cbe_kind_desc(type));

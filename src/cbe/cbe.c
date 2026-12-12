@@ -14,101 +14,100 @@
 const char *cbe_kind_desc(node_t *node) {
   switch (node_get_kind(node)) {
   case CLUX_NODE_LITERAL_UNDEFINED:
-    return "undefined 字面量";
+    return "undefined literal";
   case CLUX_NODE_LITERAL_CHARACTER:
-    return "字符字面量";
+    return "character literal";
   case CLUX_NODE_SOURCE_TEXT:
-    return "源码片段";
+    return "source text";
   case CLUX_NODE_EXPR_TERNARY:
-    return "三元表达式";
+    return "ternary expression";
   case CLUX_NODE_EXPR_BINARY:
-    return "二元表达式";
+    return "binary expression";
   case CLUX_NODE_EXPR_PTR_MEMBER:
-    /* M2-7b 批 31：新代码报错文案一律英文。 */
     return "pointer member access";
   case CLUX_NODE_EXPR_SUBSCRIPT:
-    return "下标表达式";
+    return "subscript expression";
   case CLUX_NODE_EXPR_SLICE:
-    return "切片表达式";
+    return "slice expression";
   case CLUX_NODE_EXPR_REST:
-    return "rest 表达式";
+    return "rest expression";
   case CLUX_NODE_EXPR_BUILTIN:
-    return "内建调用";
+    return "builtin call";
   case CLUX_NODE_EXPR_CONSTRUCT:
-    return "构造表达式";
+    return "construct expression";
   case CLUX_NODE_EXPR_CONSTRUCT_FIELD:
-    return "构造字段";
+    return "construct field";
   case CLUX_NODE_EXPR_TUPLE:
-    return "元组";
+    return "tuple";
   case CLUX_NODE_EXPR_FUNC_TYPE:
-    return "函数类型";
+    return "function type";
   case CLUX_NODE_EXPR_FUNC_DECL:
-    return "函数声明表达式";
+    return "function declaration expression";
   case CLUX_NODE_EXPR_UNION:
-    return "union 定义";
+    return "union definition";
   case CLUX_NODE_EXPR_ENUM_DECL:
-    return "枚举声明";
+    return "enum declaration";
   case CLUX_NODE_EXPR_STRUCT_DECL:
-    return "struct 声明";
+    return "struct declaration";
   case CLUX_NODE_EXPR_CLASS_DECL:
-    return "class 声明";
+    return "class declaration";
   case CLUX_NODE_STMT_DEFER:
-    return "defer 语句";
+    return "defer statement";
   case CLUX_NODE_STMT_IF:
-    return "if 语句";
+    return "if statement";
   case CLUX_NODE_STMT_COMPTIME_IF:
-    return "comptime if 语句";
+    return "comptime if statement";
   case CLUX_NODE_STMT_FOR:
-    return "for 语句";
+    return "for statement";
   case CLUX_NODE_STMT_FOREACH:
-    return "foreach 语句";
+    return "foreach statement";
   case CLUX_NODE_STMT_COMPTIME_FOREACH:
-    return "comptime foreach 语句";
+    return "comptime foreach statement";
   case CLUX_NODE_STMT_DO_WHILE:
-    return "do-while 语句";
+    return "do-while statement";
   case CLUX_NODE_STMT_SWITCH:
-    return "switch 语句";
+    return "switch statement";
   case CLUX_NODE_STMT_FUNC:
-    return "函数语句";
+    return "function statement";
   case CLUX_NODE_STMT_VAR:
-    return "变量定义语句";
+    return "variable definition statement";
   case CLUX_NODE_STMT_TYPE:
-    return "类型别名语句";
+    return "type alias statement";
   case CLUX_NODE_STMT_ENUM:
-    return "枚举语句";
+    return "enum statement";
   case CLUX_NODE_STMT_UNION:
-    return "union 语句";
+    return "union statement";
   case CLUX_NODE_STMT_STRUCT:
-    return "struct 语句";
+    return "struct statement";
   case CLUX_NODE_STMT_CLASS:
-    return "class 语句";
+    return "class statement";
   case CLUX_NODE_STMT_BITFIELD:
-    return "位域语句";
+    return "bitfield statement";
   case CLUX_NODE_STMT_TEST:
-    return "test 块";
+    return "test block";
   case CLUX_NODE_STMT_IMPORT:
-    return "import 语句";
+    return "import statement";
   case CLUX_NODE_STMT_REEXPORT:
-    return "reexport 语句";
+    return "reexport statement";
   case CLUX_NODE_STMT_EXTERN_LIB:
-    return "extern lib 语句";
+    return "extern lib statement";
   case CLUX_NODE_STMT_EXTERN_CFUNC:
-    return "extern cfunc 语句";
+    return "extern cfunc statement";
   case CLUX_NODE_STMT_EXTERN_VAR:
-    return "extern var 语句";
+    return "extern var statement";
   case CLUX_NODE_STMT_STATIC_ASSERT:
-    return "static_assert 语句";
+    return "static_assert statement";
   case CLUX_NODE_STMT_ASSERT:
-    return "assert 语句";
+    return "assert statement";
   case CLUX_NODE_STMT_INTERFACE:
-    return "interface 语句";
+    return "interface statement";
   case CLUX_NODE_DECORATOR:
-    return "装饰器";
+    return "decorator";
   case CLUX_NODE_IMPLEMENTS:
-    return "implements 列表";
+    return "implements list";
   default: {
     static char buf[32];
-    snprintf(buf, sizeof(buf), "kind%d 构造", (int)node_get_kind(node));
+    snprintf(buf, sizeof(buf), "kind%d construct", (int)node_get_kind(node));
     return buf;
   }
   }
@@ -119,7 +118,8 @@ const char *cbe_kind_desc(node_t *node) {
 bool cbe_fail_unsupported(cbe_ctx_t *ctx, node_t *node, const char *desc) {
   clux_error_t *error = create_error(ctx->a,
                                      node ? node_get_location(node) : NULL,
-                                     "构造 %s 尚不支持 C 后端输出",
+                                     "construct %s is not yet supported by "
+                                     "the C backend",
                                      desc);
   if (error) {
     vec_push(ctx->errors, error);

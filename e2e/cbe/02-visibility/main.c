@@ -8,7 +8,7 @@ struct fc0ecd69__closure_1 {
 };
 
 
-/* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
+/* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
 static int32_t fc0ecd69_helper(fc0ecd69__closure_1 *$env);
 static fc0ecd69__closure_1 fc0ecd69_helper_m = {.$callee = fc0ecd69_helper};
 int32_t fc0ecd69_main(clux_slice_str args) {

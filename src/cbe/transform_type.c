@@ -94,17 +94,17 @@ bool tr_type(cbe_ctx_t *ctx, node_t *type) {
               ctx, type, "fixed-length array with non-numeric size");
         }
         if (!right) {
-          return cbe_fail_unsupported(ctx, type, "复合类型");
+          return cbe_fail_unsupported(ctx, type, "composite type");
         }
         return tr_type(ctx, right);
       }
       if (!right) {
-        return cbe_fail_unsupported(ctx, type, "复合类型");
+        return cbe_fail_unsupported(ctx, type, "composite type");
       }
       /* []T 切片（M2-1）：printer 渲染 clux_slice_<elem> typedef。 */
       return tr_type(ctx, right);
     }
-    return cbe_fail_unsupported(ctx, type, "复合类型");
+    return cbe_fail_unsupported(ctx, type, "composite type");
   }
   default:
     return cbe_fail_unsupported(ctx, type, cbe_kind_desc(type));
@@ -134,13 +134,13 @@ static bool
 tr_register_type_name(cbe_ctx_t *ctx, node_t *name, node_t *export_slot) {
   char *name_text = loc_text_dup(ctx, name);
   if (!name_text) {
-    return cbe_fail_unsupported(ctx, name, "类型名缺失源位置");
+    return cbe_fail_unsupported(ctx, name, "type name missing source location");
   }
   string_t *symbol = cbe_naming_module_symbol(ctx, name_text);
   if (!symbol) {
     allocator_free(ctx->a, (void **)&name_text);
     return cbe_fail_unsupported(
-        ctx, name, "未锚定模块的类型（module_hash 缺失）");
+        ctx, name, "type of unanchored module (missing module_hash)");
   }
   delete_string(&symbol);
   if (export_slot && !cbe_naming_mark_exported(ctx, name_text)) {

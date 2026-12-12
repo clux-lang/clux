@@ -202,7 +202,10 @@ bool pr_signature(pr_t *pr, node_t *stmt, bool is_static) {
   }
   cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, name);
   if (!entry) {
-    return cbe_fail_unsupported(pr->ctx, stmt, "未注册的函数名（消解表缺失）");
+    return cbe_fail_unsupported(
+        pr->ctx,
+        stmt,
+        "unregistered function name (missing from resolution table)");
   }
   pr_out_str(pr, string_get_data(entry->c_symbol));
   string_push(pr->out, '(');
@@ -217,7 +220,8 @@ bool pr_signature(pr_t *pr, node_t *stmt, bool is_static) {
     node_t *param_type = func_param_node_get_type(param);
     node_t *param_name = func_param_node_get_name(param);
     if (!param_type || !param_name) {
-      return cbe_fail_unsupported(pr->ctx, param, "无名或无类型的形参");
+      return cbe_fail_unsupported(
+          pr->ctx, param, "parameter missing name or type");
     }
     if (i > 0) {
       string_append_cstr(pr->out, ", ");

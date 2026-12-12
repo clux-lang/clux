@@ -72,7 +72,7 @@ bool pr_loc_is(node_t *node, const char *text) {
 bool pr_append_loc(pr_t *pr, node_t *node) {
   const location_t *loc = node_get_location(node);
   if (!loc_valid(loc)) {
-    return cbe_fail_unsupported(pr->ctx, node, "缺失源位置的标记");
+    return cbe_fail_unsupported(pr->ctx, node, "token missing source location");
   }
   size_t len = (size_t)(loc->end.offset - loc->begin.offset);
   string_append(pr->out, loc->begin.offset, len);
@@ -103,7 +103,8 @@ static const char *const kNumericSuffixes[] = {
 bool pr_append_numeric(pr_t *pr, node_t *node) {
   const location_t *loc = node_get_location(node);
   if (!loc_valid(loc)) {
-    return cbe_fail_unsupported(pr->ctx, node, "缺失源位置的数字字面量");
+    return cbe_fail_unsupported(
+        pr->ctx, node, "numeric literal missing source location");
   }
   const char *begin = loc->begin.offset;
   const char *end = loc->end.offset;
@@ -358,8 +359,8 @@ static bool pr_mkdir_p(cbe_ctx_t *ctx, const char *path) {
 static bool pr_write_file(cbe_ctx_t *ctx, const char *path, string_t *content) {
   FILE *file = fopen(path, "wb");
   if (!file) {
-    clux_error_t *error =
-        create_error(ctx->a, NULL, "C 后端产物落盘失败：%s", path);
+    clux_error_t *error = create_error(
+        ctx->a, NULL, "failed to write C backend output: %s", path);
     if (error) {
       vec_push(ctx->errors, error);
     }
@@ -374,8 +375,8 @@ static bool pr_write_file(cbe_ctx_t *ctx, const char *path, string_t *content) {
     ok = false;
   }
   if (!ok) {
-    clux_error_t *error =
-        create_error(ctx->a, NULL, "C 后端产物落盘失败：%s", path);
+    clux_error_t *error = create_error(
+        ctx->a, NULL, "failed to write C backend output: %s", path);
     if (error) {
       vec_push(ctx->errors, error);
     }
@@ -532,7 +533,9 @@ static bool pr_module_var_line(pr_t *pr, node_t *stmt) {
       pr_lookup_loc(pr->ctx, stmt_var_node_get_name(stmt));
   if (!entry) {
     return cbe_fail_unsupported(
-        pr->ctx, stmt, "未注册的模块级 var 名（消解表缺失）");
+        pr->ctx,
+        stmt,
+        "unregistered module-level var name (missing from resolution table)");
   }
   if (!pr_out_str(pr, "static ") || !pr_type(pr, type)) {
     return false;
@@ -702,7 +705,8 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
     return false;
   }
   if (!ctx->module_name || !ctx->output_dir) {
-    clux_error_t *error = create_error(ctx->a, NULL, "未锚定模块名或输出目录");
+    clux_error_t *error = create_error(
+        ctx->a, NULL, "module name or output directory not anchored");
     if (error) {
       vec_push(ctx->errors, error);
     }
@@ -825,8 +829,9 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
           if (!has_static) {
             has_static = true;
             pr_out_str(&pr,
-                       "\n/* 非 export 函数前置声明（产物侧合成，不进 "
-                       "parser）。 */\n");
+                       "\n/* Forward declarations for non-export functions "
+                       "(synthesized on the output side, not fed back into "
+                       "the parser). */\n");
           }
           ok = pr_signature(&pr, stmt, true) &&
                string_append_cstr(fns_buf, ";\n") != (size_t)-1;

@@ -19,19 +19,21 @@ static bool tr_var(cbe_ctx_t *ctx, node_t *node) {
     return cbe_fail_unsupported(ctx, node, cbe_kind_desc(node));
   }
   if (!type) {
-    return cbe_fail_unsupported(ctx, node, "无类型标注的变量定义");
+    return cbe_fail_unsupported(
+        ctx, node, "variable definition without type annotation");
   }
   if (!value) {
-    return cbe_fail_unsupported(ctx, node, "无初始化器的变量定义");
+    return cbe_fail_unsupported(
+        ctx, node, "variable definition without initializer");
   }
   if (stmt_var_node_get_export(node)) {
-    return cbe_fail_unsupported(ctx, node, "export 变量定义");
+    return cbe_fail_unsupported(ctx, node, "export variable definition");
   }
   if (stmt_var_node_get_comptime(node)) {
-    return cbe_fail_unsupported(ctx, node, "comptime 变量定义");
+    return cbe_fail_unsupported(ctx, node, "comptime variable definition");
   }
   if (stmt_var_node_get_decorator_count(node) > 0) {
-    return cbe_fail_unsupported(ctx, node, "带装饰器的变量定义");
+    return cbe_fail_unsupported(ctx, node, "decorated variable definition");
   }
   if (!tr_type(ctx, type)) {
     return false;

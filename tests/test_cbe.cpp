@@ -338,7 +338,9 @@ static void expect_single_unsupported_error(cbe_result_t *result,
   ASSERT_NE(result->errors, nullptr);
   ASSERT_EQ(vec_get_size(result->errors), 1u);
   clux_error_t *error = (clux_error_t *)vec_get(result->errors, 0);
-  EXPECT_NE(strstr(error_get_message(error), "尚不支持 C 后端输出"), nullptr);
+  EXPECT_NE(
+      strstr(error_get_message(error), "is not yet supported by the C backend"),
+      nullptr);
   EXPECT_NE(strstr(error_get_message(error), needle), nullptr);
   EXPECT_EQ(result->c_path, nullptr);
   EXPECT_EQ(result->h_path, nullptr);
@@ -569,7 +571,7 @@ TEST(CbeEmitTest, CompositeTypeRejected) {
             true));
     cbe_result_t result;
     EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_unsupported_error(&result, "复合类型");
+    expect_single_unsupported_error(&result, "composite type");
     delete_program(&program);
   }
   /* 形态二：binary-as 转型目标为 &T（右子走 tr_type 同一白名单）。 */
@@ -597,7 +599,7 @@ TEST(CbeEmitTest, CompositeTypeRejected) {
             true));
     cbe_result_t result;
     EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_unsupported_error(&result, "复合类型");
+    expect_single_unsupported_error(&result, "composite type");
     delete_program(&program);
   }
   delete_allocator(&a);
@@ -620,7 +622,7 @@ TEST(CbeEmitTest, DeferInBodyUnsupported) {
   cbe_result_t result;
   EXPECT_FALSE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_m1_errors", a, &result));
-  expect_single_whitelist_error(&result, "defer 语句");
+  expect_single_whitelist_error(&result, "defer statement");
   delete_program(&program);
   delete_allocator(&a);
 }
@@ -665,7 +667,7 @@ TEST(CbeEmitTest, NonProgramRootRejected) {
   cbe_result_t result;
   EXPECT_FALSE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_m2_errors", a, &result));
-  expect_single_whitelist_error(&result, "if 语句");
+  expect_single_whitelist_error(&result, "if statement");
   delete_program(&program);
   delete_allocator(&a);
 }
@@ -687,7 +689,7 @@ TEST(CbeEmitTest, NestedTestBlockRejected) {
   cbe_result_t result;
   EXPECT_FALSE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_m2_errors", a, &result));
-  expect_single_whitelist_error(&result, "test 块");
+  expect_single_whitelist_error(&result, "test block");
   delete_program(&program);
   delete_allocator(&a);
 }
@@ -713,7 +715,7 @@ TEST(CbeEmitTest, UnknownOperatorRejected) {
   cbe_result_t result;
   EXPECT_FALSE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_m1_errors", a, &result));
-  expect_single_unsupported_error(&result, "运算符 '**'");
+  expect_single_unsupported_error(&result, "operator '**'");
   delete_program(&program);
   delete_allocator(&a);
 }
@@ -735,8 +737,8 @@ TEST(CbeEmitTest, MissingModuleHashFails) {
   cbe_result_t result;
   EXPECT_FALSE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_m1_errors", a, &result));
-  expect_single_unsupported_error(&result,
-                                  "未锚定模块的函数（module_hash 缺失）");
+  expect_single_unsupported_error(
+      &result, "function of unanchored module (missing module_hash)");
   delete_program(&program);
   delete_allocator(&a);
 }
@@ -813,7 +815,7 @@ TEST(CbeEmitTest, TrivialSubsetGolden) {
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
 
-/* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
+/* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
 static int32_t m3f9a2c1d_helper(int32_t x);
 static int32_t m3f9a2c1d_helper(int32_t x) {
   return x + 1;
@@ -1035,7 +1037,7 @@ TEST(CbeEmitTest, FuncValueMountMechanicalCallGolden) {
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
 
-/* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
+/* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
 static void m3f9a2c1d_push($closure$1 *$env, int32_t v);
 static void m3f9a2c1d_ping($closure$2 *$env);
 static void m3f9a2c1d_run(void);
@@ -1440,7 +1442,7 @@ TEST(CbeEmitTest, SliceTypedefGolden) {
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
 
-/* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
+/* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
 static clux_slice_str m3f9a2c1d_words(clux_slice_str w);
 clux_slice_i32 m3f9a2c1d_take(clux_slice_i32 v, clux_slice_str t) {
   clux_slice_i32 s = v;
@@ -1696,7 +1698,8 @@ TEST(CbeEmitTest, SliceElementWhitelistRejected) {
   cbe_result_t result;
   EXPECT_FALSE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_m1_errors", a, &result));
-  expect_single_unsupported_error(&result, "非内置标量的 slice 元素类型");
+  expect_single_unsupported_error(&result,
+                                  "slice element type of non-builtin scalar");
   delete_program(&program);
   delete_allocator(&a);
 }
@@ -1814,7 +1817,7 @@ TEST(CbeEmitTest, OptionalTypedefGolden) {
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
 
-/* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
+/* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
 static clux_opt_i32 m3f9a2c1d_give(clux_opt_i32 m);
 clux_opt_i32 m3f9a2c1d_take(clux_opt_i32 o, const char *c, int32_t *d) {
   const char *s = c;
@@ -2739,7 +2742,7 @@ TEST(CbeEmitTest, ExportVisibilityGolden) {
             R"CBE(#include "main.h"
 #include "runtime/cluxrt.h"
 
-/* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
+/* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
 static int32_t m3f9a2c1d_helper(int32_t x);
 static int32_t m3f9a2c1d_helper(int32_t x) {
   return x;
@@ -3624,7 +3627,7 @@ TEST(CbeEmitTest, TakeRejectedForms) {
             true));
     cbe_result_t result;
     EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_unsupported_error(&result, "后缀运算符");
+    expect_single_unsupported_error(&result, "postfix operator");
     delete_program(&program);
   }
   delete_allocator(&a);
