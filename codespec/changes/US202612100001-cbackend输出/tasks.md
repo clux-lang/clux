@@ -17,6 +17,12 @@
 - [x] **M1-2 缺失 C 节点补齐**（✅ 随 M1-1 收窄归零：零新增节点，
   parser 零改动；binary-as 与类型前缀的识别用例随 M1-6 trivial 子集
   一并落地，不单独成批）
+  - **基线突破注记（M2-7b 批 31，2026-12-12）**：零新增节点基线被有意
+    突破一次——M2-7b 实装期引入 `CLUX_NODE_EXPR_PTR_MEMBER` 专用节点
+    （指针接收者成员访问 `->` 渲染判别，替换 binary TYPE 槽 `$ptr`
+    合成叶协议）。parser 仍零改动（该 kind 永不由 parser 产出，产出点
+    在 sema mount/closure/raii_service 三处）；详见 delta-design.md
+    D2 基线突破注记
 - [x] **M1-3 program_t 模块 id 短 hash 字段**（✅ 2026-12-10 完成）
   - include/core/program.h/.c：`program_set_module_hash` /
     `program_get_module_hash` 访问器对（沿用既有模式）

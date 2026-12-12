@@ -101,6 +101,15 @@ CMakeLists.txt 触发 GLOB/aux_source_directory 重扫，禁根目录 `cmake .`�
 > 五层清单（node 类型→节点文件→解析函数→双路径分派→测试三件套）本 US
 > 全程不触发——M1-2 任务收窄为形态对照表的测试固化（transform 对 binary-as
 > 与类型前缀形态的识别用例），无 parser 改动。
+>
+> **基线突破注记（M2-7b 批 31，2026-12-12）**：零新增节点基线被有意突破
+> 一次——新增 `CLUX_NODE_EXPR_PTR_MEMBER` 专用节点承载指针接收者成员访问
+> 的 `->` 渲染判别（旧协议为 binary TYPE 槽 `$ptr` 合成叶，批 24 引入、
+> 批 28 扩展，现退役）。该 kind 复用 binary 四槽布局（LEFT/SYMBOL/RIGHT/
+> TYPE，SYMBOL 恒 "."），parser 永不产出（产出点三处：mount.c 指针接收者
+> 判定点的节点替换、closure_env_member、raii_member_access）；五层清单
+> 仍不触发 parser 半边。TYPE 槽协议对该 kind 弃用（恒 NULL）；`$ptr`
+> 其余用途（?T 尾星零开销判别、take_sugar 块回填）不受影响。
 
 ### 决策 D3：命名协议——模块前缀 + `$` 消解
 
