@@ -583,6 +583,33 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
       }
     }
     mnt_type(m, node_get_child(node, CLUX_EXPR_SLICE_TYPE));
+    /* M2-7b 批 29：base 判别通道 CHANNEL 槽回填（镜像批 22 下标前例）——
+       base 类型 unwrap 后为 SLICE 填 $slice（cbe 渲 (base).ptr + lo）、
+       ARRAY 填 $arr（渲 (base).data + lo）；指针/str 基不强填（cbe 走
+       原生指针算术）。类型取于 mnt_value 替换前（type_results 键是
+       原节点指针）。 */
+    if (!slice_node_get_channel(node)) {
+      node_t *slice_base = slice_node_get_base(node);
+      clux_type_t *base_type =
+          slice_base ? sema_get_node_type(m->sema, slice_base) : NULL;
+      clux_type_t *base_unwrapped =
+          base_type ? clux_type_unwrap(base_type) : NULL;
+      if (base_unwrapped) {
+        clux_type_kind_t base_kind = clux_type_get_kind(base_unwrapped);
+        if (base_kind == CLUX_TYPE_ARRAY || base_kind == CLUX_TYPE_SLICE) {
+          node_t *leaf =
+              sema_ident_leaf(m->ctx,
+                              m->channel,
+                              base_kind == CLUX_TYPE_ARRAY ? "$arr" : "$slice",
+                              node_get_location(node));
+          if (!leaf) {
+            m->failed = 1;
+            return NULL;
+          }
+          slice_node_set_channel(node, leaf);
+        }
+      }
+    }
     mnt_value_slot(m, node, CLUX_EXPR_SLICE_BASE);
     mnt_value_slot(m, node, CLUX_EXPR_SLICE_LO);
     mnt_value_slot(m, node, CLUX_EXPR_SLICE_HI);

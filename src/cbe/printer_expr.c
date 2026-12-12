@@ -312,14 +312,38 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     node_t *lo = slice_node_get_lo(node);
     node_t *hi = slice_node_get_hi(node);
     node_t *type = slice_node_get_type(node);
+    node_t *channel = slice_node_get_channel(node);
     if (!base || !lo || !hi || !type) {
       return cbe_fail_unsupported(
           pr->ctx, node, "slice without explicit bounds or element type");
     }
     if (!pr_out_str(pr, "(") || !pr_slice_type(pr, type) ||
-        !pr_out_str(pr, "){ ") || !pr_expr_min(pr, base, PR_PREC_UNARY) ||
-        !pr_out_str(pr, " + ") || !pr_expr_min(pr, lo, PR_PREC_UNARY) ||
-        !pr_out_str(pr, ", (size_t)(") || !pr_expr_min(pr, hi, 0) ||
+        !pr_out_str(pr, "){ ")) {
+      return false;
+    }
+    /* M2-7b 批 29：base 判别通道分化（mount 回填，镜像下标批 22）——
+       $slice 渲 (base).ptr + lo（base 为 clux_slice 结构值，指针须取
+       .ptr 字段）；$arr 渲 (base).data + lo（clux_arr 包裹结构取 .data
+       数组成员后衰减）；通道缺省为指针/str 基，原生指针算术 base + lo
+       保持原渲染。其余（含类型位置的实例化糖）不强填，cbe 按缺槽走
+       原生通道，未知通道显式拒绝。 */
+    if (channel && pr_loc_is(channel, "$slice")) {
+      if (!pr_out_str(pr, "(") || !pr_expr_min(pr, base, 0) ||
+          !pr_out_str(pr, ").ptr + ") || !pr_expr_min(pr, lo, PR_PREC_UNARY)) {
+        return false;
+      }
+    } else if (channel && pr_loc_is(channel, "$arr")) {
+      if (!pr_out_str(pr, "(") || !pr_expr_min(pr, base, 0) ||
+          !pr_out_str(pr, ").data + ") || !pr_expr_min(pr, lo, PR_PREC_UNARY)) {
+        return false;
+      }
+    } else if (channel) {
+      return cbe_fail_unsupported(pr->ctx, node, "unknown slice base channel");
+    } else if (!pr_expr_min(pr, base, PR_PREC_UNARY) ||
+               !pr_out_str(pr, " + ") || !pr_expr_min(pr, lo, PR_PREC_UNARY)) {
+      return false;
+    }
+    if (!pr_out_str(pr, ", (size_t)(") || !pr_expr_min(pr, hi, 0) ||
         !pr_out_str(pr, " - ") || !pr_expr_min(pr, lo, 0) ||
         !pr_out_str(pr, ") }")) {
       return false;

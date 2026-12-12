@@ -36,6 +36,7 @@
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
 #include "parser/node_group.h"
+#include "parser/node_slice.h"
 #include "parser/node_stmt_class.h"
 #include "parser/node_stmt_expr.h"
 #include "parser/node_stmt_func.h"
@@ -1526,6 +1527,142 @@ int32_t m3f9a2c1d_f(void);
 #endif /* _MAIN_H */
 )CBE");
   cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* ---- M2-7b 批 29：切片 base 判别通道 ---- */
+
+/* 切片复合字面量 base 通道黄金语料（真实管线 CHANNEL 槽由 mount 按 base
+   类型 unwrap 回填，手工 AST 模拟回填态）——$slice 渲 (v).ptr + lo
+   （切片基是 clux_slice 结构值，指针须取 .ptr 字段）；$arr 渲 (d).data
+   + lo（clux_arr 包裹结构取 .data 数组成员后衰减）；通道缺省为指针/str
+   基，原生指针算术 p + lo 保持批 15 渲染。 */
+TEST(CbeEmitTest, SliceBaseChannelGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  /* export f(v: []i32, lo: usize, hi: usize): []i32
+        { return v[lo:hi]; }——$slice 通道。 */
+  node_t *s1 = create_slice_node(a);
+  slice_node_set_base(s1, make_ident(a, "v"));
+  slice_node_set_lo(s1, make_ident(a, "lo"));
+  slice_node_set_hi(s1, make_ident(a, "hi"));
+  slice_node_set_type(s1, make_ident(a, "i32"));
+  slice_node_set_channel(s1, make_ident(a, "$slice"));
+  node_t *f_params = create_func_params_node(a);
+  func_params_node_add_param(
+      f_params,
+      make_param_of_type(
+          a, "v", make_binary(a, "[]", nullptr, make_ident(a, "i32"))));
+  func_params_node_add_param(f_params, make_param(a, "lo", "usize"));
+  func_params_node_add_param(f_params, make_param(a, "hi", "usize"));
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a,
+                     "f",
+                     f_params,
+                     make_binary(a, "[]", nullptr, make_ident(a, "i32")),
+                     make_block(a, make_stmt_return(a, s1), nullptr),
+                     true));
+  /* export g(d: [4]i32, lo: usize, hi: usize): []i32
+        { return d[lo:hi]; }——$arr 通道。 */
+  node_t *s2 = create_slice_node(a);
+  slice_node_set_base(s2, make_ident(a, "d"));
+  slice_node_set_lo(s2, make_ident(a, "lo"));
+  slice_node_set_hi(s2, make_ident(a, "hi"));
+  slice_node_set_type(s2, make_ident(a, "i32"));
+  slice_node_set_channel(s2, make_ident(a, "$arr"));
+  node_t *g_params = create_func_params_node(a);
+  func_params_node_add_param(
+      g_params,
+      make_param_of_type(
+          a,
+          "d",
+          make_binary(a, "[4]", make_num(a, "4"), make_ident(a, "i32"))));
+  func_params_node_add_param(g_params, make_param(a, "lo", "usize"));
+  func_params_node_add_param(g_params, make_param(a, "hi", "usize"));
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a,
+                     "g",
+                     g_params,
+                     make_binary(a, "[]", nullptr, make_ident(a, "i32")),
+                     make_block(a, make_stmt_return(a, s2), nullptr),
+                     true));
+  /* export h(p: *i32, lo: usize, hi: usize): []i32
+        { return p[lo:hi]; }——指针基：CHANNEL 缺省，原生指针算术。 */
+  node_t *s3 = create_slice_node(a);
+  slice_node_set_base(s3, make_ident(a, "p"));
+  slice_node_set_lo(s3, make_ident(a, "lo"));
+  slice_node_set_hi(s3, make_ident(a, "hi"));
+  slice_node_set_type(s3, make_ident(a, "i32"));
+  node_t *h_params = create_func_params_node(a);
+  func_params_node_add_param(
+      h_params,
+      make_param_of_type(a, "p", make_unary(a, "*", make_ident(a, "i32"))));
+  func_params_node_add_param(h_params, make_param(a, "lo", "usize"));
+  func_params_node_add_param(h_params, make_param(a, "hi", "usize"));
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a,
+                     "h",
+                     h_params,
+                     make_binary(a, "[]", nullptr, make_ident(a, "i32")),
+                     make_block(a, make_stmt_return(a, s3), nullptr),
+                     true));
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m2_slice_channel", a, &result));
+  EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_slice_channel/src/main.c"),
+            R"CBE(#include "main.h"
+#include "runtime/cluxrt.h"
+clux_slice_i32 m3f9a2c1d_f(clux_slice_i32 v, size_t lo, size_t hi) {
+  return (clux_slice_i32){ (v).ptr + lo, (size_t)(hi - lo) };
+}
+
+clux_slice_i32 m3f9a2c1d_g(clux_arr_4_i32 d, size_t lo, size_t hi) {
+  return (clux_slice_i32){ (d).data + lo, (size_t)(hi - lo) };
+}
+
+clux_slice_i32 m3f9a2c1d_h(int32_t *p, size_t lo, size_t hi) {
+  return (clux_slice_i32){ p + lo, (size_t)(hi - lo) };
+}
+)CBE");
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* 切片 base 未知通道拒绝（printer 收口，英文文案）——CHANNEL 槽非
+   $slice/$arr 的文本（真实管线 mount 不产出，防御通道回填态漂移）。 */
+TEST(CbeEmitTest, SliceBaseUnknownChannelRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *slice = create_slice_node(a);
+  slice_node_set_base(slice, make_ident(a, "v"));
+  slice_node_set_lo(slice, make_ident(a, "lo"));
+  slice_node_set_hi(slice, make_ident(a, "hi"));
+  slice_node_set_type(slice, make_ident(a, "i32"));
+  slice_node_set_channel(slice, make_ident(a, "$stray"));
+  node_t *params = create_func_params_node(a);
+  func_params_node_add_param(
+      params,
+      make_param_of_type(
+          a, "v", make_binary(a, "[]", nullptr, make_ident(a, "i32"))));
+  func_params_node_add_param(params, make_param(a, "lo", "usize"));
+  func_params_node_add_param(params, make_param(a, "hi", "usize"));
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a,
+                     "f",
+                     params,
+                     make_binary(a, "[]", nullptr, make_ident(a, "i32")),
+                     make_block(a, make_stmt_return(a, slice), nullptr),
+                     true));
+  cbe_result_t result;
+  EXPECT_FALSE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_m2_slice_bad_channel", a, &result));
+  expect_single_unsupported_error(&result, "unknown slice base channel");
   delete_program(&program);
   delete_allocator(&a);
 }

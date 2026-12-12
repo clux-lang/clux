@@ -1479,6 +1479,15 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     clux_value_t *base = check_expr(sema, slice_node_get_base(node));
     clux_value_t *lo = check_expr(sema, slice_node_get_lo(node));
     clux_value_t *hi = check_expr(sema, slice_node_get_hi(node));
+    /* 类型结果表锚点：base 节点（M2-7b 批 29 mount 切片判别通道回填
+       依据——ARRAY 填 $arr / SLICE 填 $slice）。成员访问等 base 节点
+       自身无锚点（binary "." 分支不登记），必须在检查点显式记录
+       （镜像批 22 下标先例）。 */
+    sema_record_node_type(sema,
+                          slice_node_get_base(node),
+                          base && !check_is_real_error(base)
+                              ? check_value_bind_type(base)
+                              : NULL);
     if (check_is_real_error(base)) {
       return base;
     }
