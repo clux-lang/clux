@@ -16,10 +16,14 @@ extern "C" {
 /* ---- cbe.c：共享错误工具（transform/printer 复用，D1 错误通道） ---- */
 
 /* 消解表条目：原 clux 名（键，可含 $）→ 消解后 C 符号（值）。
-   两 string_t 所有权归条目，条目所有权归表，表归 cbe_ctx_t。 */
+   批 26 机械渲染：退化函数与挂载 var 共用同一 id 叶（N2 协议本意），
+   条目按 clux 名唯一，双符号独立惰性分配——c_symbol=函数符号，
+   c_symbol_var=挂载 var 消歧符号（"<hash>_<name>_m"），未用侧为 NULL。
+   三 string_t 所有权归条目，条目所有权归表，表归 cbe_ctx_t。 */
 typedef struct {
   string_t *clux_name;
   string_t *c_symbol;
+  string_t *c_symbol_var;
 } cbe_name_entry_t;
 
 /* 单次 cbe_emit_program 调用的共享上下文（栈分配，生命周期归该次调用）。
@@ -58,12 +62,18 @@ bool cbe_fail_unsupported(cbe_ctx_t *ctx, node_t *node, const char *desc);
    返回新 string_t（所有权归调用方，delete_string 释放）。 */
 string_t *cbe_naming_module_symbol(cbe_ctx_t *ctx, const char *name);
 
+/* 挂载 var 消歧符号（批 26 机械渲染）：<module_hash>_<name>_m（尾 _m
+   与同名函数符号消歧），碰撞消歧同 module_symbol；条目按 clux 名共享
+   ——先注册侧建条目（另一符号 NULL），后注册侧命中补建，幂等返副本。 */
+string_t *cbe_naming_var_symbol(cbe_ctx_t *ctx, const char *name);
+
 /* 只查不注册：按原 clux 名查表，命中返条目借用（读 c_symbol），
    未命中 NULL。printer 调用点消解本模块前缀名用。 */
 cbe_name_entry_t *cbe_naming_lookup(cbe_ctx_t *ctx, const char *name);
 
-/* 消解表清理：逐条目释放（clux_name + c_symbol + 条目本体）再删表。
-   cbe_emit_program 两条退出路径均须调用（表条目走 allocator 通道）。 */
+/* 消解表清理：逐条目释放（clux_name + c_symbol + c_symbol_var +
+   条目本体）再删表。cbe_emit_program 两条退出路径均须调用
+   （表条目走 allocator 通道）。 */
 void cbe_naming_table_destroy(cbe_ctx_t *ctx);
 
 /* 导出名登记（M2-3 D5 导出传递性）：export 槽非空的顶层声明在注册名

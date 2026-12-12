@@ -30,6 +30,8 @@
 #include "parser/node_call.h"
 #include "parser/node_class_decl.h"
 #include "parser/node_class_member.h"
+#include "parser/node_construct.h"
+#include "parser/node_construct_field.h"
 #include "parser/node_field.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
@@ -849,18 +851,23 @@ TEST(CbeEmitTest, PtrMemberAccessUnknownChannelRejected) {
   delete_allocator(&a);
 }
 
-/* M2-7b 批 24b：闭包协议调用塌缩——callee X.$callee + 首参 X.&（后缀
-   取址、无右叶）且 X 命中消解表同条目，塌缩为直接 C 调用并丢弃取址
-   首参（arg_base 偏移）。实参逗号从首个渲染实参加起——此前误判
-   i > 0，arg_base=1 时首实参前多拼 ", "，产出 push(, 1) 非法 C
-   （conformance 04-statements defer 体内调用实证）。零尾参形态塌缩
-   为零参直接调用。 */
-TEST(CbeEmitTest, ClosureProtocolCallCollapseGolden) {
+/* M2-7b 批 26 机械渲染：N2 退化树 env+callee 自洽构造逐字面渲 C——
+   模块级挂载 var（value 为 .$closure$N 构造）落 static struct +
+   $callee 函数指针初始化器，渲段位于非 export 前置声明之后、函数
+   定义之前；调用 X.$callee(X.&, args) 双符号消歧：值位置接收者渲
+   挂载 var 符号（<hash>_<name>_m），$callee 字段值渲函数符号。与
+   批 24b 协议塌缩（X.$callee(X.&, …)→直接调用）相对：cbe 对协议
+   零感知，只做纯机械渲染。 */
+TEST(CbeEmitTest, FuncValueMountMechanicalCallGolden) {
   allocator_t *a = create_allocator(malloc, free);
   program_t *program = make_program(a, "m3f9a2c1d");
 
-  /* 模块级退化条目函数（非 export）：带参 push / 零参 ping。 */
+  /* 模块级退化条目函数（非 export）：带 $env 首参 push / ping。 */
   node_t *push_params = create_func_params_node(a);
+  func_params_node_add_param(
+      push_params,
+      make_param_of_type(
+          a, "$env", make_unary(a, "*", make_ident(a, "$closure$1"))));
   func_params_node_add_param(push_params, make_param(a, "v", "i32"));
   node_t *push = make_stmt_func(a,
                                 "push",
@@ -868,10 +875,38 @@ TEST(CbeEmitTest, ClosureProtocolCallCollapseGolden) {
                                 make_ident(a, "void"),
                                 make_block(a, nullptr),
                                 false);
-  node_t *ping = make_stmt_func(
-      a, "ping", nullptr, make_ident(a, "void"), make_block(a, nullptr), false);
+  node_t *ping_params = create_func_params_node(a);
+  func_params_node_add_param(
+      ping_params,
+      make_param_of_type(
+          a, "$env", make_unary(a, "*", make_ident(a, "$closure$2"))));
+  node_t *ping = make_stmt_func(a,
+                                "ping",
+                                ping_params,
+                                make_ident(a, "void"),
+                                make_block(a, nullptr),
+                                false);
 
-  /* 协议调用带尾参：push.$callee(push.&, 1) → m…_push(1)。 */
+  /* 模块级挂载条目：var push: $closure$1 = .$closure$1{.$callee=push}。 */
+  node_t *push_ctor = create_construct_node(a);
+  construct_node_set_type(push_ctor, make_ident(a, "$closure$1"));
+  node_t *push_field = create_construct_field_node(a);
+  construct_field_node_set_name(push_field, make_ident(a, "$callee"));
+  construct_field_node_set_value(push_field, make_ident(a, "push"));
+  construct_node_add_elem(push_ctor, push_field);
+  node_t *push_mount =
+      make_stmt_var_of_type(a, "push", make_ident(a, "$closure$1"), push_ctor);
+  node_t *ping_ctor = create_construct_node(a);
+  construct_node_set_type(ping_ctor, make_ident(a, "$closure$2"));
+  node_t *ping_field = create_construct_field_node(a);
+  construct_field_node_set_name(ping_field, make_ident(a, "$callee"));
+  construct_field_node_set_value(ping_field, make_ident(a, "ping"));
+  construct_node_add_elem(ping_ctor, ping_field);
+  node_t *ping_mount =
+      make_stmt_var_of_type(a, "ping", make_ident(a, "$closure$2"), ping_ctor);
+
+  /* 协议调用按机械渲染落地：
+     push.$callee(push.&, 1) → m…_push_m.$callee(&(m…_push_m), 1)。 */
   node_t *callee =
       make_binary(a, ".", make_ident(a, "push"), make_ident(a, "$callee"));
   node_t *call = create_call_node(a);
@@ -879,7 +914,7 @@ TEST(CbeEmitTest, ClosureProtocolCallCollapseGolden) {
   call_node_add_arg(call, make_binary(a, ".&", make_ident(a, "push"), nullptr));
   call_node_add_arg(call, make_num(a, "1"));
 
-  /* 协议调用零尾参：ping.$callee(ping.&) → m…_ping()。 */
+  /* 零尾参形态：ping.$callee(ping.&) → m…_ping_m.$callee(&(m…_ping_m))。 */
   node_t *callee0 =
       make_binary(a, ".", make_ident(a, "ping"), make_ident(a, "$callee"));
   node_t *call0 = create_call_node(a);
@@ -894,6 +929,8 @@ TEST(CbeEmitTest, ClosureProtocolCallCollapseGolden) {
 
   node_add_child(program_get_decls(program), push);
   node_add_child(program_get_decls(program), ping);
+  node_add_child(program_get_decls(program), push_mount);
+  node_add_child(program_get_decls(program), ping_mount);
   node_add_child(program_get_decls(program), run);
 
   cbe_result_t result;
@@ -904,18 +941,20 @@ TEST(CbeEmitTest, ClosureProtocolCallCollapseGolden) {
 #include "runtime/cluxrt.h"
 
 /* 非 export 函数前置声明（产物侧合成，不进 parser）。 */
-static void m3f9a2c1d_push(int32_t v);
-static void m3f9a2c1d_ping(void);
+static void m3f9a2c1d_push($closure$1 *$env, int32_t v);
+static void m3f9a2c1d_ping($closure$2 *$env);
 static void m3f9a2c1d_run(void);
-static void m3f9a2c1d_push(int32_t v) {
+static $closure$1 m3f9a2c1d_push_m = {.$callee = m3f9a2c1d_push};
+static $closure$2 m3f9a2c1d_ping_m = {.$callee = m3f9a2c1d_ping};
+static void m3f9a2c1d_push($closure$1 *$env, int32_t v) {
 }
 
-static void m3f9a2c1d_ping(void) {
+static void m3f9a2c1d_ping($closure$2 *$env) {
 }
 
 static void m3f9a2c1d_run(void) {
-  m3f9a2c1d_push(1);
-  m3f9a2c1d_ping();
+  m3f9a2c1d_push_m.$callee(&(m3f9a2c1d_push_m), 1);
+  m3f9a2c1d_ping_m.$callee(&(m3f9a2c1d_ping_m));
 }
 )CBE");
   cbe_result_destroy(&result);
@@ -3101,6 +3140,47 @@ TEST(CbeNamingTest, CollisionAppendsHashSuffix) {
   delete_string(&again);
   cbe_naming_table_destroy(&ctx);
   EXPECT_EQ(ctx.name_table, nullptr);
+  delete_vec(&errors);
+  delete_allocator(&a);
+}
+
+/* 批 26 双符号：挂载 var 消歧符号 <hash>_<name>_m 与同名函数符号共
+   享一条目、两字段独立惰性分配；先后注册次序无关（命中补建），重复
+   消解幂等；空 name 防御与 module_symbol 一致。 */
+TEST(CbeNamingTest, VarSymbolDualEntryAndIdempotent) {
+  allocator_t *a = create_allocator(malloc, free);
+  vec_t *errors = create_vec(a);
+  cbe_ctx_t ctx = make_naming_ctx(a, errors, "3f9a2c1d");
+  /* var 侧先注册：条目只建 c_symbol_var，函数符号后到补建。 */
+  string_t *var_first = cbe_naming_var_symbol(&ctx, "$defer$1");
+  ASSERT_NE(var_first, nullptr);
+  EXPECT_STREQ(string_get_data(var_first), "3f9a2c1d__defer_1_m");
+  string_t *func_late = cbe_naming_module_symbol(&ctx, "$defer$1");
+  ASSERT_NE(func_late, nullptr);
+  EXPECT_STREQ(string_get_data(func_late), "3f9a2c1d__defer_1");
+  /* 函数侧先注册场景的补建对称性（另一 clux 名）。 */
+  string_t *func_first = cbe_naming_module_symbol(&ctx, "$defer$2");
+  ASSERT_NE(func_first, nullptr);
+  EXPECT_STREQ(string_get_data(func_first), "3f9a2c1d__defer_2");
+  string_t *var_late = cbe_naming_var_symbol(&ctx, "$defer$2");
+  ASSERT_NE(var_late, nullptr);
+  EXPECT_STREQ(string_get_data(var_late), "3f9a2c1d__defer_2_m");
+  /* 幂等 + 双符号互异（同条目两字段不串）。 */
+  string_t *var_again = cbe_naming_var_symbol(&ctx, "$defer$1");
+  ASSERT_NE(var_again, nullptr);
+  EXPECT_STREQ(string_get_data(var_again), "3f9a2c1d__defer_1_m");
+  EXPECT_STRNE(string_get_data(var_again), string_get_data(func_late));
+  /* 入参防御：NULL ctx / 缺 hash / 空 name。 */
+  EXPECT_EQ(cbe_naming_var_symbol(nullptr, "x"), nullptr);
+  cbe_ctx_t bare = make_naming_ctx(a, errors, nullptr);
+  EXPECT_EQ(cbe_naming_var_symbol(&bare, "x"), nullptr);
+  EXPECT_EQ(cbe_naming_var_symbol(&ctx, ""), nullptr);
+  delete_string(&var_first);
+  delete_string(&func_late);
+  delete_string(&func_first);
+  delete_string(&var_late);
+  delete_string(&var_again);
+  cbe_naming_table_destroy(&ctx);
   delete_vec(&errors);
   delete_allocator(&a);
 }

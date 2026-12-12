@@ -186,12 +186,12 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     }
     break;
   case CLUX_NODE_LITERAL_IDENTIFIER: {
-    /* 标识符消解（M2-4）：模块级名（函数/模块 var）换模块前缀名；
-       未命中原文放行（局部 var/形参名不经 transform 注册）。 */
-    cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, node);
-    if (entry) {
-      pr_out_str(pr, string_get_data(entry->c_symbol));
-    } else if (!pr_append_loc(pr, node)) {
+    /* 批 26 机械渲染 R2/R4：标识符渲名统一走 pr_append_ident——
+       R4 局部名集合命中渲原文（局部 var/形参与模块级符号无前缀
+       关系），未命中走消解表：值位置优先挂载 var 符号
+       （c_symbol_var），再函数符号（c_symbol），miss 渲原文
+       （外模块/内建）。 */
+    if (!pr_append_ident(pr, node)) {
       return false;
     }
     break;
@@ -279,8 +279,20 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
         if (!pr_append_loc(pr, fname)) {
           return false;
         }
-        if (!pr_out_str(pr, " = ") ||
-            !pr_expr_min(pr, fvalue, PR_PREC_ASSIGN + 1)) {
+        /* 批 26 机械渲染 R3：.$callee 字段值无条件渲函数符号——
+           优先级高于 R4（局部挂载 {.$callee = $defer$4} 中字段值是
+           提升函数名，须渲消解符号；接收者才是局部 var 走 R4 原文）。
+           未命中渲原文（前向引用异常兜底）。其余字段值走通用渲染。 */
+        if (pr_loc_is(fname, "$callee") &&
+            node_get_kind(fvalue) == CLUX_NODE_LITERAL_IDENTIFIER) {
+          cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, fvalue);
+          if (!pr_out_str(pr, " = ") ||
+              !(entry ? pr_out_str(pr, string_get_data(entry->c_symbol))
+                      : pr_append_loc(pr, fvalue))) {
+            return false;
+          }
+        } else if (!pr_out_str(pr, " = ") ||
+                   !pr_expr_min(pr, fvalue, PR_PREC_ASSIGN + 1)) {
           return false;
         }
       } else if (!pr_expr_min(pr, elem, PR_PREC_ASSIGN + 1)) {
@@ -349,52 +361,25 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     if (!callee) {
       return cbe_fail_unsupported(pr->ctx, node, cbe_kind_desc(node));
     }
-    size_t arg_base = 0;
     if (node_get_kind(callee) == CLUX_NODE_LITERAL_IDENTIFIER) {
-      /* 调用点消解：本模块函数名换模块前缀名；未命中原文放行
-         （M2 cluxrt/跨模块消费收敛）。 */
+      /* 调用点消解：callee 位置语义是函数，渲函数符号；未命中原文
+         放行（M2 cluxrt/跨模块消费收敛）。 */
       cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, callee);
       if (entry) {
         pr_out_str(pr, string_get_data(entry->c_symbol));
       } else if (!pr_append_loc(pr, callee)) {
         return false;
       }
-    } else if (node_get_kind(callee) == CLUX_NODE_EXPR_BINARY) {
-      /* 闭包协议调用形态 X.$callee(X.&, args...)（N2 退化改写产物，
-         M2-7b）：X 命中消解表=模块级函数挂载条目——挂载条目零 C
-         足迹，调用塌缩为对 C 函数符号的直接调用，丢弃接收者取址
-         首参（首参与 callee 左操作数同条目校验）；其余闭包值形态
-         （env 参闭包）显式拒绝。 */
-      node_t *bl = binary_node_get_left(callee);
-      node_t *br = binary_node_get_right(callee);
-      node_t *bs = binary_node_get_symbol(callee);
-      node_t *first = call_node_get_arg(node, 0);
-      node_t *fl = first ? binary_node_get_left(first) : NULL;
-      if (!(bl && br && bs &&
-            node_get_kind(bl) == CLUX_NODE_LITERAL_IDENTIFIER &&
-            pr_loc_is(bs, ".") && pr_loc_is(br, "$callee") && first &&
-            node_get_kind(first) == CLUX_NODE_EXPR_BINARY &&
-            binary_node_get_right(first) == NULL && fl &&
-            node_get_kind(fl) == CLUX_NODE_LITERAL_IDENTIFIER &&
-            pr_loc_is(binary_node_get_symbol(first), ".&"))) {
-        return cbe_fail_unsupported(
-            pr->ctx, node, "malformed closure protocol call");
-      }
-      cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, bl);
-      if (!entry || pr_lookup_loc(pr->ctx, fl) != entry) {
-        return cbe_fail_unsupported(
-            pr->ctx, node, "closure call receiver is not a module function");
-      }
-      pr_out_str(pr, string_get_data(entry->c_symbol));
-      arg_base = 1;
-    } else {
-      return cbe_fail_unsupported(
-          pr->ctx, node, "non-identifier callee is not a closure call");
+    } else if (!pr_expr_min(pr, callee, 0)) {
+      /* 批 26 机械渲染：binary callee（X.$callee 协议形态）走通用
+         member 渲染（min=0，postfix 形态免括），实参全量渲
+         （含 $env 首参，与带 $env 形参的 C 签名字面匹配）。 */
+      return false;
     }
     string_push(pr->out, '(');
     size_t argc = call_node_get_arg_count(node);
-    for (size_t i = arg_base; i < argc; i++) {
-      if (i > arg_base) {
+    for (size_t i = 0; i < argc; i++) {
+      if (i > 0) {
         string_append_cstr(pr->out, ", ");
       }
       if (!pr_expr_min(pr, call_node_get_arg(node, i), PR_PREC_ASSIGN + 1)) {

@@ -29,6 +29,8 @@ typedef struct {
   vec_t *
       typedef_names; /* 已注册 typedef mangle 名（string_t*，去重，跨 h/c 共享） */
   bool in_header;    /* 正渲 .h 段（原型/导出类型定义，M2-3 门禁） */
+  vec_t *locals; /* 当前函数局部名 node 集合（批 26 R4：形参+体内 STMT_VAR，
+                  pr_locals_reset 每函数重建，命中渲原文不消解） */
 } pr_t;
 
 /* ---- 优先级刻度（prec 越大结合越紧；表达式最小加括号共用） ---- */
@@ -52,6 +54,16 @@ bool loc_valid(const location_t *loc);
 bool pr_loc_is(node_t *node, const char *text);
 bool pr_append_loc(pr_t *pr, node_t *node);
 bool pr_append_numeric(pr_t *pr, node_t *node);
+
+/* 批 26 机械渲染 R2/R4：标识符渲名消解。R4 局部名集合命中渲原文
+   （局部 var/形参与模块级符号无前缀关系）；未命中走消解表——挂载
+   var 符号（c_symbol_var）优先（值位置标识符语义），再函数符号
+   （c_symbol），miss 渲原文（外模块/内建）。 */
+bool pr_append_ident(pr_t *pr, node_t *ident);
+
+/* R4 局部名集合按函数重建：清空后收集形参名 + 体内所有 STMT_VAR 名
+   （node 指针平面收集，渲染期按 node 比对）。 */
+void pr_locals_reset(pr_t *pr, node_t *func_stmt);
 cbe_name_entry_t *pr_lookup_loc(cbe_ctx_t *ctx, node_t *node);
 bool pr_loc_is_brackets(node_t *node);
 

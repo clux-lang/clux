@@ -280,8 +280,9 @@ tr_module_var_init(cbe_ctx_t *ctx, node_t *node, const char *var_name) {
 
 /* 函数值挂载条目判据（M2-7b）：闭包退化通道把模块级函数物化为一等值
    挂载条目——顶层 STMT_VAR，value 为 EXPR_CONSTRUCT 且构造类型叶文本
-   以 "$closure$" 开头。C 中函数即符号，挂载条目不产任何 C 代码，直接
-   跳过；"$" 是 lexer 保留字符，用户源码写不出该前缀，判据可靠。 */
+   以 "$closure$" 开头。批 26 机械渲染：挂载落 C static struct（含
+   $callee 函数指针初始化器），不再跳过；"$" 是 lexer 保留字符，
+   用户源码写不出该前缀，判据可靠。 */
 bool tr_is_func_value_mount(node_t *stmt) {
   node_t *value = stmt_var_node_get_value(stmt);
   if (!value || node_get_kind(value) != CLUX_NODE_EXPR_CONSTRUCT) {
@@ -300,6 +301,67 @@ bool tr_is_func_value_mount(node_t *stmt) {
   const size_t plen = sizeof(kPrefix) - 1;
   return (size_t)(loc->end.offset - loc->begin.offset) >= plen &&
          memcmp(loc->begin.offset, kPrefix, plen) == 0;
+}
+
+/* 函数值挂载条目验证（批 26 机械渲染）：注册挂载 var 消歧符号
+   （<hash>_<name>_m），类型走 tr_type；构造元素须具名有值——
+   $callee 字段值须为 LITERAL_IDENTIFIER（不验 lookup：挂载先于
+   追加函数注册进表，前向引用，渲染期由 printer 消解），其余字段
+   值走 tr_module_var_init 白名单。落 C static struct + 函数指针
+   初始化器（printer 挂载渲段消费）。 */
+static bool tr_func_value_mount(cbe_ctx_t *ctx, node_t *stmt) {
+  node_t *name = stmt_var_node_get_name(stmt);
+  if (!name) {
+    return cbe_fail_unsupported(ctx, stmt, "anonymous func-value mount");
+  }
+  char *name_text = loc_text_dup(ctx, name);
+  if (!name_text) {
+    return cbe_fail_unsupported(
+        ctx, stmt, "func-value mount name missing location");
+  }
+  string_t *symbol = cbe_naming_var_symbol(ctx, name_text);
+  if (!symbol) {
+    allocator_free(ctx->a, (void **)&name_text);
+    return cbe_fail_unsupported(
+        ctx, stmt, "unanchored module func-value mount (module_hash missing)");
+  }
+  delete_string(&symbol);
+  allocator_free(ctx->a, (void **)&name_text);
+  node_t *type = stmt_var_node_get_type(stmt);
+  if (!type) {
+    return cbe_fail_unsupported(ctx, stmt, "func-value mount missing type");
+  }
+  if (!tr_type(ctx, type)) {
+    return false;
+  }
+  node_t *value = stmt_var_node_get_value(stmt);
+  size_t count = construct_node_get_elem_count(value);
+  for (size_t i = 0; i < count; i++) {
+    node_t *elem = construct_node_get_elem(value, i);
+    if (!elem || node_get_kind(elem) != CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
+      return cbe_fail_unsupported(
+          ctx, elem ? elem : value, "func-value mount element without field");
+    }
+    node_t *fname = construct_field_node_get_name(elem);
+    node_t *fvalue = construct_field_node_get_value(elem);
+    if (!fname || !fvalue) {
+      return cbe_fail_unsupported(
+          ctx, elem, "unnamed or valueless func-value mount field");
+    }
+    /* $callee 字段值须为函数名标识符——挂载先于追加函数注册，前向
+       引用，不验 lookup（printer R3 渲染期消解）。 */
+    if (loc_text_is(fname, "$callee")) {
+      if (node_get_kind(fvalue) != CLUX_NODE_LITERAL_IDENTIFIER) {
+        return cbe_fail_unsupported(
+            ctx, fvalue, "$callee field value is not a function name");
+      }
+      continue;
+    }
+    if (!tr_module_var_init(ctx, fvalue, "func-value mount")) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /* 模块级 var 验证（D7）：直接转写为 .c 顶层 C 静态初始化器定义，
@@ -489,11 +551,17 @@ bool cbe_transform(cbe_ctx_t *ctx, node_t *decls) {
       }
       break;
     case CLUX_NODE_STMT_VAR:
-      /* M2-7b：函数值挂载条目（闭包退化产物）跳过，走 tr_module_var
-         的仅是真实模块级 var。 */
-      if (tr_is_func_value_mount(stmt) || stmt_var_node_get_comptime(stmt)) {
-        /* M2-7b 批 7：comptime var 与 mount 条目同语义——编译期实体，
-           零 C 代码足迹，跳过（值已在管线语义期消费）。 */
+      /* M2-7b 批 26：函数值挂载条目（闭包退化产物）落 C static
+         struct——挂载渲段消费 c_symbol_var，机械渲染不再跳过。 */
+      if (tr_is_func_value_mount(stmt)) {
+        if (!tr_func_value_mount(ctx, stmt)) {
+          return false;
+        }
+        break;
+      }
+      /* M2-7b 批 7：comptime var 是编译期实体——零 C 代码足迹，
+         跳过（值已在管线语义期消费）。 */
+      if (stmt_var_node_get_comptime(stmt)) {
         break;
       }
       if (!tr_module_var(ctx, stmt)) {

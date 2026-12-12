@@ -243,7 +243,8 @@ bool pr_slice_type(pr_t *pr, node_t *elem) {
                   pr->typedefs,
                   pr->typedefs_c,
                   pr->typedef_names,
-                  pr->in_header};
+                  pr->in_header,
+                  pr->locals};
       ok = pr_type(&sub, elem);
       if (ok) {
         /* D4：const T* ptr。元素为指针类型（尾 '*'）时 const 修饰元素
@@ -324,7 +325,8 @@ static bool pr_array_type(pr_t *pr, node_t *len, node_t *elem) {
                   pr->typedefs,
                   pr->typedefs_c,
                   pr->typedef_names,
-                  pr->in_header};
+                  pr->in_header,
+                  pr->locals};
       ok = pr_type(&sub, elem);
       if (ok) {
         string_t *td = pr->in_header ? pr->typedefs : pr->typedefs_c;
@@ -379,7 +381,8 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
                     pr->typedefs,
                     pr->typedefs_c,
                     pr->typedef_names,
-                    pr->in_header};
+                    pr->in_header,
+                    pr->locals};
         ok = pr_type(&sub, ret);
       } else {
         ok = string_append_cstr(ret_c, "void") != (size_t)-1;
@@ -415,7 +418,8 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
                       pr->typedefs,
                       pr->typedefs_c,
                       pr->typedef_names,
-                      pr->in_header};
+                      pr->in_header,
+                      pr->locals};
           ok = pr_type(&sub, child);
         }
         if (ok) {
@@ -493,7 +497,8 @@ static bool pr_optional_type(pr_t *pr, node_t *elem) {
               pr->typedefs,
               pr->typedefs_c,
               pr->typedef_names,
-              pr->in_header};
+              pr->in_header,
+              pr->locals};
   bool ok = pr_type(&sub, elem);
   if (ok) {
     size_t csize = string_get_size(elem_c);
@@ -541,7 +546,8 @@ bool pr_optional_construct(pr_t *pr, node_t *base, node_t *value, int min) {
               pr->typedefs,
               pr->typedefs_c,
               pr->typedef_names,
-              pr->in_header};
+              pr->in_header,
+              pr->locals};
   bool ok = pr_type(&sub, base);
   if (ok) {
     size_t csize = string_get_size(elem_c);

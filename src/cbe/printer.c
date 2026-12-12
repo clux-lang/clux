@@ -16,6 +16,7 @@
 #include "cbe/transform_internal.h" /* tr_is_func_value_mount（M2-7b） */
 #include "parser/node_binary.h"
 #include "parser/node_func_decl.h"
+#include "parser/node_func_param.h"
 #include "parser/node_group.h"
 #include "parser/node_stmt_class.h"
 #include "parser/node_stmt_enum.h"
@@ -141,6 +142,93 @@ cbe_name_entry_t *pr_lookup_loc(cbe_ctx_t *ctx, node_t *node) {
   cbe_name_entry_t *entry = cbe_naming_lookup(ctx, key);
   allocator_free(ctx->a, (void **)&key);
   return entry;
+}
+
+/* ---- 批 26 机械渲染：R4 局部名集合 + R2 标识符消解 ---- */
+
+/* 两标识符节点源码区间文本全等比较（R4 局部名命中判定）。 */
+static bool pr_loc_text_equal(node_t *a, node_t *b) {
+  const location_t *la = node_get_location(a);
+  const location_t *lb = node_get_location(b);
+  if (!loc_valid(la) || !loc_valid(lb)) {
+    return false;
+  }
+  size_t len_a = (size_t)(la->end.offset - la->begin.offset);
+  size_t len_b = (size_t)(lb->end.offset - lb->begin.offset);
+  return len_a == len_b &&
+         memcmp(la->begin.offset, lb->begin.offset, len_a) == 0;
+}
+
+/* 标识符渲名消解（R2/R4）：R4 局部名集合命中渲原文（局部 var/形参
+   与模块级符号无前缀关系）；未命中走消解表——挂载 var 符号
+   （c_symbol_var）优先（值位置标识符语义），再函数符号（c_symbol），
+   miss 渲原文（外模块/内建）。 */
+bool pr_append_ident(pr_t *pr, node_t *ident) {
+  if (pr->locals) {
+    size_t count = vec_get_size(pr->locals);
+    for (size_t i = 0; i < count; i++) {
+      if (pr_loc_text_equal((node_t *)vec_get(pr->locals, i), ident)) {
+        return pr_append_loc(pr, ident);
+      }
+    }
+  }
+  cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, ident);
+  if (entry) {
+    if (entry->c_symbol_var) {
+      return pr_out_str(pr, string_get_data(entry->c_symbol_var));
+    }
+    if (entry->c_symbol) {
+      return pr_out_str(pr, string_get_data(entry->c_symbol));
+    }
+  }
+  return pr_append_loc(pr, ident);
+}
+
+/* 递归收集体内局部名（STMT_VAR 名 node 指针平面入集合）。 */
+static void pr_locals_collect(pr_t *pr, node_t *node) {
+  if (!node) {
+    return;
+  }
+  if (node_get_kind(node) == CLUX_NODE_STMT_VAR) {
+    node_t *name = stmt_var_node_get_name(node);
+    if (name) {
+      vec_push(pr->locals, name);
+    }
+  }
+  vec_t *children = node_get_children(node);
+  size_t count = children ? vec_get_size(children) : 0;
+  for (size_t i = 0; i < count; i++) {
+    pr_locals_collect(pr, (node_t *)vec_get(children, i));
+  }
+}
+
+/* R4 局部名集合按函数重建：清空后收集形参名 + 体内所有 STMT_VAR 名
+   （node 指针平面收集，渲染期按区间文本比对）。 */
+void pr_locals_reset(pr_t *pr, node_t *func_stmt) {
+  if (!pr->locals) {
+    return;
+  }
+  while (vec_get_size(pr->locals) > 0) {
+    vec_erase(pr->locals, 0);
+  }
+  if (!func_stmt) {
+    return;
+  }
+  node_t *decl = stmt_func_node_get_func_decl(func_stmt);
+  if (!decl) {
+    return;
+  }
+  node_t *params = func_decl_node_get_params(decl);
+  vec_t *children = params ? node_get_children(params) : NULL;
+  size_t count = children ? vec_get_size(children) : 0;
+  for (size_t i = 0; i < count; i++) {
+    node_t *param = (node_t *)vec_get(children, i);
+    node_t *pname = func_param_node_get_name(param);
+    if (pname) {
+      vec_push(pr->locals, pname);
+    }
+  }
+  pr_locals_collect(pr, func_decl_node_get_body(decl));
 }
 
 /* symbol 区间文本首 '[' 尾 ']'（[]T 切片/[N]T 数组共用前缀形态，
@@ -476,6 +564,55 @@ static bool pr_module_vars(pr_t *pr, vec_t *decls, size_t count) {
   return ok;
 }
 
+/* ---- 模块级函数值挂载渲段（批 26 机械渲染） ---- */
+
+/* 挂载条目渲 C 文件作用域静态定义：static <type> <挂载 var 符号> =
+   <构造表达式>;。名字经消解表取挂载 var 符号（c_symbol_var，
+   transform 挂载验证批注册）；$callee 字段值由 R3 特判渲函数符号。
+   渲到 pr->out（主流程切 fns_buf：前置声明后、函数定义前——C 文件
+   作用域声明先于使用，初始化器引用的函数符号已由前置声明覆盖）。 */
+static bool pr_func_mounts(pr_t *pr, vec_t *decls, size_t count) {
+  size_t mount_count = 0;
+  for (size_t i = 0; i < count; i++) {
+    node_t *stmt = (node_t *)vec_get(decls, i);
+    if (node_get_kind(stmt) == CLUX_NODE_STMT_VAR &&
+        tr_is_func_value_mount(stmt)) {
+      mount_count++;
+    }
+  }
+  if (mount_count == 0) {
+    return true;
+  }
+  for (size_t i = 0; i < count; i++) {
+    node_t *stmt = (node_t *)vec_get(decls, i);
+    if (node_get_kind(stmt) != CLUX_NODE_STMT_VAR ||
+        !tr_is_func_value_mount(stmt)) {
+      continue;
+    }
+    cbe_name_entry_t *entry =
+        pr_lookup_loc(pr->ctx, stmt_var_node_get_name(stmt));
+    if (!entry || !entry->c_symbol_var) {
+      return cbe_fail_unsupported(
+          pr->ctx, stmt, "unregistered func-value mount name");
+    }
+    if (!pr_out_str(pr, "static ") ||
+        !pr_type(pr, stmt_var_node_get_type(stmt))) {
+      return false;
+    }
+    size_t sz = string_get_size(pr->out);
+    if (sz == 0 || string_get(pr->out, sz - 1) != '*') {
+      string_push(pr->out, ' ');
+    }
+    if (!pr_out_str(pr, string_get_data(entry->c_symbol_var)) ||
+        !pr_out_str(pr, " = ") ||
+        !pr_expr_min(pr, stmt_var_node_get_value(stmt), PR_PREC_ASSIGN) ||
+        !pr_out_str(pr, ";\n")) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /* ---- 产物组装与主流程 ---- */
 
 /* 类型声明的 export 槽读取（M2-3 可见性批前本层只做二分分流）。 */
@@ -522,19 +659,21 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
   string_t *vars_buf = create_string(ctx->a);
   string_t *fns_buf = create_string(ctx->a);
   vec_t *typedef_names = create_vec(ctx->a);
+  vec_t *locals = create_vec(ctx->a);
   string_t *src_dir = create_string(ctx->a);
   string_t *hpath = create_string(ctx->a);
   string_t *cpath = create_string(ctx->a);
   bool ok = hbuf && cbuf && guard && proto && typedefs && typedefs_c &&
             h_types && c_types && fwd_h && fwd_c && vars_buf && fns_buf &&
-            typedef_names && src_dir && hpath && cpath;
+            typedef_names && locals && src_dir && hpath && cpath;
   if (ok) {
     /* 值 typedef（slice/opt）收集与去重状态跨 .h/.c 渲染共享
        （M2-1）；类型定义渲到独立串（h_types/c_types），字段嵌套
        []T/?T 注册进收集串不撕裂类型定义文本（M2-2）。in_header
        标 .h 段渲染（proto/h_types），printer_type 用户类型引用
        门禁按它判可见性（M2-3）。 */
-    pr_t pr = {ctx, proto, 0, typedefs, typedefs_c, typedef_names, false};
+    pr_t pr = {
+        ctx, proto, 0, typedefs, typedefs_c, typedef_names, false, locals};
     /* ---- pass0 聚合类型前置声明（批 22 修复 1）：声明先于一切使用
          （值 typedef 前置引用用户类型/递归指针字段）——export→.h
          前置块（typedefs 之前）、非 export→.c 前置块（c_types 之前）。
@@ -624,6 +763,11 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
           ok = pr_signature(&pr, stmt, true) &&
                string_append_cstr(fns_buf, ";\n") != (size_t)-1;
         }
+        /* 模块级函数值挂载（批 26 机械渲染）：static <type> <挂载
+           var 符号> = {.$callee = <函数符号>, ...};——前置声明后、
+           函数定义前（C 文件作用域声明先于使用，初始化器引用的
+           函数符号已由前置声明覆盖）。 */
+        ok = pr_func_mounts(&pr, decls, count);
         bool first = true;
         for (size_t i = 0; i < count && ok; i++) {
           node_t *stmt = (node_t *)vec_get(decls, i);
@@ -640,6 +784,9 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
             }
             first = false;
           }
+          /* 批 26 R4：每函数重建局部名集合（形参+体内 STMT_VAR），
+             标识符渲名消解按函数语境分流。 */
+          pr_locals_reset(&pr, stmt);
           ok = pr_signature(&pr, stmt, !stmt_func_node_get_export(stmt)) &&
                pr_out_str(&pr, " ") && body &&
                node_get_kind(body) == CLUX_NODE_STMT_BLOCK &&
@@ -796,6 +943,7 @@ bool cbe_printer(cbe_ctx_t *ctx, node_t *c_ast, cbe_result_t *result) {
     delete_string(&name);
   }
   delete_vec(&typedef_names);
+  delete_vec(&locals);
   delete_string(&src_dir);
   return ok;
 }
