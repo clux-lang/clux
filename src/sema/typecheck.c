@@ -1194,6 +1194,15 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       }
     } else if (strcmp(op, ".") == 0) {
       clux_value_t *value = check_expr(sema, left);
+      /* M2-7b 批 28：`.` 左操作数类型登记（.!/== 先例同模式）——
+         mount 据此判别接收者通道（PTR/OUT 链渲 `->`、其余渲 `.`，
+         批 24a 判据曾因该分支不登记而全管线 miss：单测是手工模拟
+         回填，conformance 探针实证 322 个 dot member 全 NULL）。 */
+      sema_record_node_type(sema,
+                            left,
+                            value && !check_is_real_error(value)
+                                ? check_value_bind_type(value)
+                                : NULL);
       if (check_is_real_error(value)) {
         result = value;
       } else {

@@ -39,6 +39,7 @@
 
 #include "engine/class.h"
 #include "engine/optional.h"
+#include "engine/out.h"
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/slice.h"
@@ -418,7 +419,12 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     /* M2-7b 批 24a：指针接收者 member 访问——left 类型 unwrap 后为
        PTR 时回填 $ptr 判别叶（cbe 渲 left->field；clux 的 p.x 指针
        自动解引用语义与 C 的 -> 同构）。类型同取于替换前；非指针/
-       无类型不强填，cbe 缺槽渲 `.`（struct 值接收者原形态）。 */
+       无类型不强填，cbe 缺槽渲 `.`（struct 值接收者原形态）。
+       批 28：OUT 包裹再剥链——clux_type_unwrap 只走 qualified_base
+       （CONST/VOLATILE），OUT kind 不在表内；合成钩子（__init__/
+       __init_copy__）self 形参为 out *T（批D 义务通道），unwrap 后
+       kind=OUT，须 clux_type_out_unwrap 剥 OUT 链后才能判到 PTR，
+       否则钩子体 self.f 渲 `.` 缺判别叶。 */
     int ptr_member = op && strcmp(op, ".") == 0 && take_left && eq_right;
     clux_type_t *member_type =
         ptr_member ? sema_get_node_type(m->sema, take_left) : NULL;
@@ -438,9 +444,14 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
       }
       binary_node_set_type(node, leaf);
     }
-    if (ptr_member && member_type &&
-        clux_type_get_kind(clux_type_unwrap(member_type)) == CLUX_TYPE_PTR &&
-        !m->failed && !node_get_child(node, CLUX_EXPR_BINARY_TYPE)) {
+    clux_type_t *member_base =
+        member_type ? clux_type_unwrap(member_type) : NULL;
+    if (member_base && clux_type_get_kind(member_base) == CLUX_TYPE_OUT) {
+      member_base = clux_type_out_unwrap(member_base);
+    }
+    if (ptr_member && member_base &&
+        clux_type_get_kind(member_base) == CLUX_TYPE_PTR && !m->failed &&
+        !node_get_child(node, CLUX_EXPR_BINARY_TYPE)) {
       node_t *leaf =
           sema_ident_leaf(m->ctx, m->channel, "$ptr", node_get_location(node));
       if (!leaf) {

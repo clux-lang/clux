@@ -225,7 +225,9 @@ node_t *raii_wrap_postfix(raii_env_t *env, node_t *operand, const char *op) {
   return wrap;
 }
 
-/* <base>.<name> 成员访问（base 是 *T，成员访问经 ptr 委托解引用）。 */
+/* <base>.<name> 成员访问（base 是 *T，成员访问经 ptr 委托解引用）。
+   批 28：TYPE 槽挂 $ptr 判别叶——raii 合成发生在 mount（typecheck 尾）
+   之后，mount 无机会回填；cbe printer 按该槽渲 ->（批 24a 协议）。 */
 node_t *raii_member_access(raii_env_t *env,
                            const char *base,
                            const char *name,
@@ -238,7 +240,16 @@ node_t *raii_member_access(raii_env_t *env,
   if (!member) {
     return NULL;
   }
-  return raii_binary(env, ".", self, member, ref);
+  node_t *binary = raii_binary(env, ".", self, member, ref);
+  if (!binary) {
+    return NULL;
+  }
+  node_t *channel = raii_ident(env, "$ptr", ref);
+  if (!channel) {
+    return NULL;
+  }
+  binary_node_set_type(binary, channel);
+  return binary;
 }
 
 /* #name(arg) 内建调用节点（名字为去 '#' 的 SYMBOL，与 parser 同构）。 */

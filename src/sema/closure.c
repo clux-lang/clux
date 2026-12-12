@@ -169,6 +169,29 @@ static node_t *closure_binary(closure_env_t *env,
   return binary;
 }
 
+/* $env.<field> member 合成（批 28）：$env 形参恒为 *$closure$N 指针
+   （env struct 指针），member 访问的 C 语义是 ->。closure 层（管线
+   表位 9）晚于 typecheck（表位 7 内 mount 的 $ptr TYPE 槽回填），
+   本趟新造 binary 对类型结果表结构性无键——合成点显式挂 $ptr 判别
+   叶（批 24a 显式化协议：cbe printer 按 TYPE 槽渲 ->；$ 前缀用户
+   不可达，unparse 按区间原文输出不受影响）。field 叶所有权移交
+   （调用方造好传入）。 */
+static node_t *closure_env_member(closure_env_t *env,
+                                  node_t *field_leaf,
+                                  const location_t *loc) {
+  node_t *binary = closure_binary(
+      env, closure_ident(env, "$env", loc), ".", field_leaf, loc);
+  if (!binary) {
+    return NULL;
+  }
+  node_t *tag = sema_ident_leaf(env->ctx, env->facade, "$ptr", loc);
+  if (!tag) {
+    return NULL;
+  }
+  binary_node_set_type(binary, tag);
+  return binary;
+}
+
 /* 前缀一元形态（类型位置 *T）：LEFT 缺失，SYMBOL + RIGHT。 */
 static node_t *closure_prefix(closure_env_t *env,
                               const char *op,
@@ -583,11 +606,8 @@ static node_t *closure_var_stmt(closure_env_t *env, closure_entry_t *entry) {
     if (cap->default_src) {
       value = closure_value(env, cap->default_src);
     } else if (cap->via_env) {
-      value = closure_binary(env,
-                             closure_ident(env, "$env", loc),
-                             ".",
-                             closure_leaf_reuse(env, cap->name_leaf),
-                             loc);
+      value =
+          closure_env_member(env, closure_leaf_reuse(env, cap->name_leaf), loc);
     } else {
       value = closure_leaf_reuse(env, cap->name_leaf);
     }
@@ -635,12 +655,8 @@ static node_t *closure_value_call(closure_env_t *env, node_t *src) {
   node_set_location(call, loc);
   if (self) {
     /* $env 已是 *$closure$N 指针，直传不取址。 */
-    call_node_set_callee(call,
-                         closure_binary(env,
-                                        closure_ident(env, "$env", loc),
-                                        ".",
-                                        closure_ident(env, "$callee", loc),
-                                        loc));
+    call_node_set_callee(
+        call, closure_env_member(env, closure_ident(env, "$callee", loc), loc));
     call_node_add_arg(call, closure_ident(env, "$env", loc));
   } else if (hit) {
     if (!closure_visible(env, hit)) {
@@ -694,11 +710,8 @@ static node_t *closure_value_ident(closure_env_t *env, node_t *src) {
   if (!cap) {
     return closure_deep(env, src);
   }
-  return closure_binary(env,
-                        closure_ident(env, "$env", node_get_location(src)),
-                        ".",
-                        closure_leaf_reuse(env, cap->name_leaf),
-                        node_get_location(src));
+  return closure_env_member(
+      env, closure_leaf_reuse(env, cap->name_leaf), node_get_location(src));
 }
 
 static node_t *closure_value_var(closure_env_t *env, node_t *src) {
@@ -826,6 +839,13 @@ static node_t *closure_value_binary(closure_env_t *env, node_t *src) {
   if (right_src && !right) {
     return NULL;
   }
+  /* 批 28：TYPE 槽（mount 挂载的 $ptr 判别叶等）随克隆携带——closure
+     重建 binary 不得丢槽（deep 通道：判别叶非值语境，无 cap 改写）。 */
+  node_t *type_src = binary_node_get_type(src);
+  node_t *type_out = type_src ? closure_deep(env, type_src) : NULL;
+  if (type_src && !type_out) {
+    return NULL;
+  }
   node_t *out = create_binary_node(env->facade);
   if (!out) {
     return NULL;
@@ -834,6 +854,7 @@ static node_t *closure_value_binary(closure_env_t *env, node_t *src) {
   binary_node_set_left(out, left);
   binary_node_set_symbol(out, symbol_out);
   binary_node_set_right(out, right);
+  binary_node_set_type(out, type_out);
   return out;
 }
 
