@@ -1542,6 +1542,14 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       return member_result;
     }
     clux_value_t *callee = check_expr(sema, callee_node);
+    /* 类型结果表锚点（M2-7b 批 30）：callee 节点类型供 mount __call__
+       调用值固化判别（callee 为 CLASS 值，指针形态取 base，改写为
+       "C.__call__" 全局方法调用）。name-form callee 走 check_lookup_value
+       无登记副作用，必须在检查点显式记录（镜像批 22 下标/批 29 切片显式
+       登记先例）；其余 callee 形态此处覆写为同值，幂等无害。 */
+    if (callee && !check_is_real_error(callee)) {
+      sema_record_node_type(sema, callee_node, check_value_bind_type(callee));
+    }
     size_t argc = call_node_get_arg_count(node);
     /* 批F-3（#402）：实参站到位目标位（raii args plan construct_hit 退化
        面）——callee 形态门控镜像 raii（$defer$ 协议调用跳过；member call

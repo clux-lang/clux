@@ -244,6 +244,53 @@ TEST(PassN4GoldenTest, BodylessMethodShellLifts) {
   golden_env_destroy(&env);
 }
 
+/* ---- __call__ 调用值固化：名字 callee CLASS 值 → "C.__call__" id + 前置 self ---- */
+/* M2-7b 批 30（#532）：callee 为名字叶且类型为 class（有 __call__）→
+   callee 换方法 id 叶、原 callee 前置首参（值接收者包 .&），镜像
+   mnt_fix_member_call 协议。合法性 check 层独占，此处只固化。 */
+
+TEST(PassN4GoldenTest, ValueCallFixedToCallHook) {
+  golden_env_t env;
+  golden_env_create(&env);
+  golden_pass(&env,
+              "class Adder {\n"
+              "  base: i32;\n"
+              "  func __call__(self: *Adder, x: i32): i32 {\n"
+              "    return self.base + x;\n"
+              "  }\n"
+              "}\n"
+              "func apply(a: Adder, v: i32): i32 {\n"
+              "  return a(v);\n"
+              "}\n",
+              "class Adder {\n"
+              "  base: i32;\n"
+              "}\n"
+              "var $f$1: $closure$1 = .$closure$1{$callee = $f$1};\n"
+              "struct $closure$1 {\n"
+              "  $callee: func (*$closure$1, Adder, i32) -> i32;\n"
+              "}\n"
+              "func $f$1($env: *$closure$1, a: Adder, v: i32): i32 {\n"
+              "  return $f$2(a.&, v);\n"
+              "}\n"
+              "func $f$2(self: *Adder, x: i32): i32 {\n"
+              "  return self.base + x;\n"
+              "}\n"
+              "func $f$3(self: out *Adder, base: i32): void {\n"
+              "  self.base = base;\n"
+              "}\n"
+              "func $f$4(self: out *Adder, o: *Adder): void {\n"
+              "  self.base = o.base;\n"
+              "}\n"
+              "func $f$5(self: *Adder, o: *Adder): void {\n"
+              "  self.base = o.base;\n"
+              "}\n"
+              "func $f$6(self: *Adder): void {\n"
+              "}\n",
+              "method",
+              /*roundtrip=*/false);
+  golden_env_destroy(&env);
+}
+
 /* ---- 幂等复跑：同 sema 上两次 run 文本一致 ---- */
 /* 批 3 #420 struct 纯化：struct 方法通道已死（parser 门禁），宿主
    切 class 保语义覆盖；golden 含 #410 合成钩子。 */

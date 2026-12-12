@@ -214,6 +214,7 @@ static const char *mnt_resolve(mnt_env_t *m, const char *name) {
 
 static int mnt_visit(mnt_env_t *m, node_t *node);
 static void mnt_fix_member_call(mnt_env_t *m, node_t *node);
+static void mnt_fix_value_call(mnt_env_t *m, node_t *node);
 static node_t *mnt_value(mnt_env_t *m, node_t *node);
 static node_t *
 mnt_symbol_leaf(mnt_env_t *m, const char *text, const location_t *ref);
@@ -501,6 +502,10 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     return NULL;
   case CLUX_NODE_EXPR_CALL:
     mnt_fix_member_call(m, node);
+    if (m->failed) {
+      return NULL;
+    }
+    mnt_fix_value_call(m, node);
     if (m->failed) {
       return NULL;
     }
@@ -1140,7 +1145,84 @@ static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
   vec_insert(node_get_children(node), CLUX_EXPR_CALL_FIRST_ARG, self_arg);
 }
 
-/* 尾部剥数值类型后缀（T12 切换批自 render.c 迁入——typecheck/raii 字面量
+/* __call__ 调用值固化（M2-7b 批 30，mnt_fix_member_call 同协议镜像）：
+   callee 为名字叶且其类型（typecheck 结果表锚点，检查点显式登记）
+   unwrap 后为 CLASS（指针形态取 base，实参 0 形态按原 callee 判定）
+   且类有 __call__ 方法 → 改写为普通调用：callee 换 "C.__call__" 方法
+   id 叶（sema_fixpoint_func_id 幂等——先遇调用点后遇本体同号）、原
+   callee 前置首参（值接收者包 .&，指针接收者原样）。合法性由 check
+   层 check_magic_call_value 独占校验，这里只做渲染期固化。非 __call__
+   宿主（struct 无方法表/函数值/普通函数）不动——走通用 callee 路径。 */
+static void mnt_fix_value_call(mnt_env_t *m, node_t *node) {
+  node_t *callee = call_node_get_callee(node);
+  if (!callee || node_get_kind(callee) != CLUX_NODE_LITERAL_IDENTIFIER) {
+    return;
+  }
+  char *cname = mnt_leaf_text(m, callee);
+  if (!cname) {
+    m->failed = 1;
+    return;
+  }
+  int is_synth = strchr(cname, '$') != NULL;
+  allocator_free(m->scratch, (void **)&cname);
+  if (is_synth) {
+    return; /* 合成名（$ 协议调用等）：保持原样 */
+  }
+  clux_type_t *type = clux_type_unwrap(sema_get_node_type(m->sema, callee));
+  int by_ptr = 0;
+  if (type && clux_type_get_kind(type) == CLUX_TYPE_PTR) {
+    by_ptr = 1;
+    type = clux_type_unwrap(clux_type_get_ptr_base(type));
+  }
+  if (!type || clux_type_get_kind(type) != CLUX_TYPE_CLASS ||
+      !clux_class_is_method(type, "__call__")) {
+    return;
+  }
+  const char *class_name = clux_type_get_name(type);
+  char *key = class_name ? mnt_join_key(m, class_name, "__call__") : NULL;
+  if (!key) {
+    m->failed = 1;
+    return;
+  }
+  const char *id = sema_fixpoint_func_id(m->fp, key);
+  /* key 经 mnt_alloc 登记进 pass arena 块表（mount.c:123），销毁权归
+     层收尾批释放——此处手动 free 即 double free（首个 value_call 用例
+     WSL ASAN 定位）。member_call 同协议：key 不释放。 */
+  if (!id) {
+    m->failed = 1;
+    return;
+  }
+  node_t *leaf =
+      sema_ident_leaf(m->ctx, m->channel, id, node_get_location(callee));
+  node_t *self_arg = callee;
+  if (leaf && !by_ptr) {
+    /* 值接收者取址：后缀形态复用 binary（无右叶），符号 ".&"。 */
+    node_t *addr = create_binary_node(m->channel);
+    node_t *sym = mnt_symbol_leaf(m, ".&", node_get_location(callee));
+    if (addr && sym) {
+      node_set_location(addr, node_get_location(callee));
+      binary_node_set_left(addr, callee);
+      binary_node_set_symbol(addr, sym);
+      self_arg = addr;
+    } else {
+      if (addr) {
+        delete_node(&addr);
+      }
+      if (sym) {
+        delete_node(&sym);
+      }
+      leaf = NULL;
+    }
+  }
+  if (!leaf) {
+    m->failed = 1;
+    return;
+  }
+  call_node_set_callee(node, leaf);
+  vec_insert(node_get_children(node), CLUX_EXPR_CALL_FIRST_ARG, self_arg);
+}
+
+/* 渲染后缀剥离（M2-7b）：数字字面量渲染时去掉类型后缀（i32 等），sema
    类型判别与 mount 回填共用；与 parser/literal.c 同一白名单，exec 侧
    是 static 不可复用）。返回后缀静态串或 NULL，*num_len 写数字部分
    长度。 */
@@ -1383,6 +1465,10 @@ static int mnt_visit(mnt_env_t *m, node_t *node) {
     return mnt_visit_var(m, node);
   case CLUX_NODE_EXPR_CALL:
     mnt_fix_member_call(m, node);
+    if (m->failed) {
+      return -1;
+    }
+    mnt_fix_value_call(m, node);
     if (m->failed) {
       return -1;
     }
