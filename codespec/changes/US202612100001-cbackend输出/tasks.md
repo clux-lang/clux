@@ -118,12 +118,22 @@
   - `func main(args: []str): i32` 必须 export；无 main/未 export →
     build 报错（含标准签名提示）
   - 验收：退出码 = clux main 返回值；两模块入口链接场景通过
-- [ ] **M2-7 全量覆盖收口**
-  - conformance 全语料（除 test 块）走 →C→编译→运行通道，
-    与 exec 通道断言逐一比对
-  - 验收：双通道 100% 一致；`-std=c11 -Wall -Wextra` 零警告零错误；
-    ASAN 零泄漏（WSL addr2line）；约定编译器集（MSVC/GCC/Clang）逐编译器
-    编译通过（本地可用编译器验证 + 三编译器全集归 CI 后续落地）
+- [x] **M2-7 全量覆盖收口**（✅ 2026-12-12 完成）
+  - conformance 全语料（除缓议面）走 →C→`cc -std=c11 -Wall -Wextra -Werror`
+    compile-only 探针门禁（scripts/cbe_probe.sh，7 语料全 PASS；
+    `-Wno-unused-function`/`-Wno-unused-variable` 两豁免位为 #536
+    未引用治理过渡口径，收口后摘除恢复严格零警告）
+  - 双通道运行比对（→C→编译→运行 vs exec 断言逐一比对）**收窄为注记，
+    不做 100% 一致断言**（2026-12-12 裁决：exec 通道即 CTFE，本身只
+    支持部分语法，与 clux 不完全一致、无完全可比性；CTFE 与 native
+    系统性比对归 M3 后续批次按可比子集收窄开展）
+  - ASAN 项以**编译器本体**口径完成（2026-12-12 裁决）：WSL build-asan
+    （`-fsanitize=address -fno-omit-frame-pointer`）构建编译器本体，
+    全量 3356 PASSED + 1 SKIPPED（EntryModulesLinkAndRun）零失败，
+    ASAN/LSan 零报告零泄漏（external_symbolizer_path=/usr/bin/addr2line）；
+    cbe 产物侧不做 ASAN 用例（无 FFI 无堆分配；未来 UAF 检测走 FFI 后
+    标准外部 C 依赖或 sema 侧 UAF 检测引擎，不在 gtest 内集成）
+  - 三编译器全集（MSVC/GCC/Clang）逐编译器编译验证归 CI 后续落地
 - [ ] **M2 收口**：clang-format + 全量绿 + 任务勾选 + 提交
 
 ## M3 build --emit-c 端到端聚合 + 文档同步
