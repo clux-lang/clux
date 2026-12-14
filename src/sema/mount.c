@@ -363,6 +363,77 @@ static void mnt_type(mnt_env_t *m, node_t *node) {
   }
 }
 
+/* ---- magic 运算符固化（#546 批 1）：exec magic.c 钩子映射/派发判据的
+   mount 侧镜像。跨目标编译不共享 exec static 表，一致性靠 exec Magic*
+   回归 + golden 兜底。二元固化无 const 矩阵分叉（exec 权威源
+   exec_magic_binary_view 不走 magic_select_hook，判据为 unwrap 后
+   CLASS 且钩子在册；const 矩阵仅存在于链族——批 4 范围）；比较族/逻辑非
+   的 bool 返回强制归 check 层，此处零重复。 */
+
+/* 二元运算符文本 → 钩子名：15 op，==/!= 共用 __eq__（!= 产物外包 "!"
+   取反）。权威源：magic.c magic_binary_hook。 */
+static const char *mnt_binary_hook(const char *op) {
+  static const struct {
+    const char *op;
+    const char *hook;
+  } k_hooks[] = {
+      {"+", "__add__"},
+      {"-", "__sub__"},
+      {"*", "__mul__"},
+      {"/", "__div__"},
+      {"%", "__mod__"},
+      {"&", "__and__"},
+      {"|", "__or__"},
+      {"^", "__xor__"},
+      {"<<", "__shl__"},
+      {">>", "__shr__"},
+      {"==", "__eq__"},
+      {"!=", "__eq__"},
+      {"<", "__lt__"},
+      {"<=", "__le__"},
+      {">", "__gt__"},
+      {">=", "__ge__"},
+  };
+  for (size_t idx = 0; idx < sizeof(k_hooks) / sizeof(k_hooks[0]); idx++) {
+    if (strcmp(op, k_hooks[idx].op) == 0) {
+      return k_hooks[idx].hook;
+    }
+  }
+  return NULL;
+}
+
+/* 前缀一元运算符文本 → 钩子名（AST 形态 = binary LEFT 缺失、操作数在
+   RIGHT，exec_expr_binary 前缀分支同判据）。权威源：magic.c
+   magic_prefix_hook；一元 "+" 无映射不派发（返回 NULL）。 */
+static const char *mnt_prefix_hook(const char *op) {
+  if (strcmp(op, "-") == 0) {
+    return "__neg__";
+  }
+  if (strcmp(op, "~") == 0) {
+    return "__bnot__";
+  }
+  if (strcmp(op, "!") == 0) {
+    return "__not__";
+  }
+  return NULL;
+}
+
+/* 值形态取址包裹：后缀 .& binary（无右叶），mnt_fix_member_call 值
+   接收者同款。失败返回 NULL（调用方置 failed）。 */
+static node_t *mnt_addr_of(mnt_env_t *m, node_t *value) {
+  node_t *addr = create_binary_node(m->channel);
+  node_t *sym = mnt_symbol_leaf(m, ".&", node_get_location(value));
+  if (!addr || !sym) {
+    delete_node(&addr);
+    delete_node(&sym);
+    return NULL;
+  }
+  node_set_location(addr, node_get_location(value));
+  binary_node_set_left(addr, value);
+  binary_node_set_symbol(addr, sym);
+  return addr;
+}
+
 /* 值位置表达式遍历（mnt_visit 的表达式半边，镜像 flowcheck flowcheck_walk_value
    分派）：名字叶按作用域栈解析命中函数绑定换 id 叶；容器改子槽返回
    NULL、名字叶返回替换叶。"."/"::" 右侧为成员名（字段/成员访问）非
@@ -417,6 +488,39 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
         str_eq ? sema_get_node_type(m->sema, take_left) : NULL;
     clux_type_t *str_eq_base =
         str_eq_type ? clux_type_unwrap(str_eq_type) : NULL;
+    /* #546 批 1：magic 运算符固化候选（类型/判据全部取于
+       mnt_value_slot 改写前——typecheck 结果表键是原节点指针）。
+       二元（left+right 齐）与一元前缀（left 缺、right 为操作数）共用
+       判据：unwrap（OUT 链再剥）后为 CLASS 且钩子在册。self 通道 =
+       二元 left/一元 right 操作数；rhs 传参形态镜像 exec：非 PTR 包
+       .&，指针原样。str_eq（STR）与 magic（CLASS）按类型互斥。 */
+    int magic_ne = op && strcmp(op, "!=") == 0 && take_left && eq_right;
+    const char *magic_hook =
+        op ? (take_left && eq_right    ? mnt_binary_hook(op)
+              : !take_left && eq_right ? mnt_prefix_hook(op)
+                                       : NULL)
+           : NULL;
+    clux_type_t *magic_type =
+        magic_hook
+            ? sema_get_node_type(m->sema, take_left ? take_left : eq_right)
+            : NULL;
+    clux_type_t *magic_base = magic_type ? clux_type_unwrap(magic_type) : NULL;
+    if (magic_base && clux_type_get_kind(magic_base) == CLUX_TYPE_OUT) {
+      magic_base = clux_type_out_unwrap(magic_base);
+    }
+    int magic_by_ptr =
+        magic_base && clux_type_get_kind(magic_base) == CLUX_TYPE_PTR;
+    if (magic_by_ptr) {
+      magic_base = clux_type_unwrap(clux_type_get_ptr_base(magic_base));
+    }
+    clux_type_t *magic_rhs_type = magic_hook && take_left && eq_right
+                                      ? sema_get_node_type(m->sema, eq_right)
+                                      : NULL;
+    clux_type_t *magic_rhs_base =
+        magic_rhs_type ? clux_type_unwrap(magic_rhs_type) : NULL;
+    int magic_fix = magic_base &&
+                    clux_type_get_kind(magic_base) == CLUX_TYPE_CLASS &&
+                    clux_class_is_method(magic_base, magic_hook);
     /* M2-7b 批 31：指针接收者 member 访问——left 类型 unwrap 后为
        PTR 时将本节点替换为 PTR_MEMBER 专用节点（cbe 渲 left->field；
        clux 的 p.x 指针自动解引用语义与 C 的 -> 同构）。类型取于替换
@@ -445,6 +549,92 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
         return NULL;
       }
       binary_node_set_type(node, leaf);
+    }
+    if (magic_fix && !m->failed) {
+      /* #546 批 1：magic 运算符整节点固化——本 binary 替换为普通调用
+         `C.__x__(self, rhs?)`（点号键与方法本体挂载键同源，
+         sema_fixpoint_func_id 幂等——先遇调用点后遇本体同号）。槽内
+         left/right 已是 mnt_value_slot 改写后产物，整节点移交 call 单
+         一所有，原 binary 三槽清 NULL 成孤儿归 pass arena（TYPE 槽与
+         magic 判据互斥必空，防御性一并清）。NE 产物外包前缀 "!"
+         （binary LEFT 缺失形态，exec k_prefix_ops 同构）。 */
+      const char *class_name = clux_type_get_name(magic_base);
+      char *key = class_name ? mnt_join_key(m, class_name, magic_hook) : NULL;
+      if (!key) {
+        m->failed = 1;
+        return NULL;
+      }
+      const char *id = sema_fixpoint_func_id(m->fp, key);
+      if (!id) {
+        m->failed = 1;
+        return NULL;
+      }
+      node_t *callee = sema_ident_leaf(
+          m->ctx,
+          m->channel,
+          id,
+          node_get_location(node_get_child(node, CLUX_EXPR_BINARY_SYMBOL)));
+      node_t *call = callee ? create_call_node(m->channel) : NULL;
+      if (call) {
+        node_set_location(call, node_get_location(node));
+        call_node_set_callee(call, callee);
+      }
+      /* self 通道取改写后操作数槽；值形态（非 PTR）包 .&，指针原样
+         （argv[0] 判据与 exec magic_invoke_hook 对齐）。 */
+      node_t *self_arg =
+          call ? node_get_child(node,
+                                take_left ? CLUX_EXPR_BINARY_LEFT
+                                          : CLUX_EXPR_BINARY_RIGHT)
+               : NULL;
+      if (call && self_arg && !magic_by_ptr) {
+        self_arg = mnt_addr_of(m, self_arg);
+      }
+      /* rhs 同规：非 PTR 包 .&（exec rhs 按值取址语义）。锚点缺失
+         （magic_rhs_base NULL）按值形态包 .& 兜底——typecheck 检查点
+         已对二元右操作数显式登记，正常路径不可达，防御 NULL 解引用
+         （T1.4 WSL ASAN 实证）。 */
+      node_t *rhs_arg = NULL;
+      if (call && take_left) {
+        rhs_arg = node_get_child(node, CLUX_EXPR_BINARY_RIGHT);
+        if (rhs_arg && (!magic_rhs_base ||
+                        clux_type_get_kind(magic_rhs_base) != CLUX_TYPE_PTR)) {
+          rhs_arg = mnt_addr_of(m, rhs_arg);
+        }
+      }
+      if (!call || !self_arg || (take_left && eq_right && !rhs_arg)) {
+        delete_node(&self_arg);
+        delete_node(&rhs_arg);
+        delete_node(&call);
+        m->failed = 1;
+        return NULL;
+      }
+      call_node_add_arg(call, self_arg);
+      if (rhs_arg) {
+        call_node_add_arg(call, rhs_arg);
+      }
+      node_set_child(node, CLUX_EXPR_BINARY_LEFT, NULL);
+      node_set_child(node, CLUX_EXPR_BINARY_SYMBOL, NULL);
+      node_set_child(node, CLUX_EXPR_BINARY_RIGHT, NULL);
+      node_set_child(node, CLUX_EXPR_BINARY_TYPE, NULL);
+      if (magic_ne) {
+        /* != 取反：__eq__ 的 bool 结果外包前缀 "!"（LEFT 缺失、符号
+           "!"、操作数在 RIGHT——exec 前缀一元同形态）。 */
+        node_t *not = create_binary_node(m->channel);
+        node_t *sym = mnt_symbol_leaf(
+            m, "!", node_get_location(call_node_get_callee(call)));
+        if (!not || !sym) {
+          delete_node(&not);
+          delete_node(&sym);
+          delete_node(&call);
+          m->failed = 1;
+          return NULL;
+        }
+        node_set_location(not, node_get_location(node));
+        binary_node_set_symbol(not, sym);
+        binary_node_set_right(not, call);
+        return not;
+      }
+      return call;
     }
     clux_type_t *member_base =
         member_type ? clux_type_unwrap(member_type) : NULL;

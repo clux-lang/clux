@@ -12,6 +12,10 @@ check_prefix_value(clux_sema_t *sema, node_t *operand, clux_prefix_op_t op) {
   if (check_is_real_error(value) || !value) {
     return value;
   }
+  /* #546 批 1：一元操作数类型锚点登记（.! 先例同模式）——mount magic
+     固化据此判别宿主（unwrap 后 CLASS 且 __neg__/__bnot__/__not__ 在
+     册，一元 "+" 无映射不固化）。 */
+  sema_record_node_type(sema, operand, check_value_bind_type(value));
   if (check_is_opaque_value(value)) {
     return NULL;
   }

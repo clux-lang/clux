@@ -49,6 +49,12 @@
 #include "parser/node_stmt_while.h"
 #include "parser/node_struct_decl.h"
 #include "parser/node_union.h"
+#include "engine/context.h"
+#include "engine/diag.h"
+#include "parser/parser.h"
+#include "parser/program.h"
+#include "sema/pipeline.h"
+#include "sema/sema.h"
 #include <gtest/gtest.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -3613,4 +3619,371 @@ TEST(CbeEmitTest, TakeRejectedForms) {
     delete_program(&program);
   }
   delete_allocator(&a);
+}
+
+/* ---- #546 批 1：mount magic 运算符固化（管线驱动 golden） ---- */
+
+/* 与本文件其余部分的手工 AST 模式不同，本节走完整管线：clux 源文本
+   → parse（零错误门禁）→ pipeline_run（19 层全量，mount 的 magic
+   固化段在 typecheck 层内执行）→ pipeline_output → cbe_emit_program，
+   对 src/main.c 做精确文本断言——逐字节 golden 防 cbe printer 的
+   unparse 类 fallback 掩盖漏分派。资源协议镜像
+   test_cbe_conformance.cpp probe_file：ast 被管线消耗、final 归
+   sema final arena、program 归 delete_program。 */
+
+/* 管线探针：成功返回 main.c 全文；任一段失败 ADD_FAILURE 附首段
+   诊断全文并返回空串。case_name 兼作 parser 文件名与产物子目录。 */
+static std::string mount_magic_main_c(const char *case_name, const char *src) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p = create_parser(a, case_name, src);
+  node_t *ast = parser_read_program(a, p);
+  std::string out;
+  do {
+    if (!ast || vec_get_size(parser_get_error(p)) != 0u) {
+      std::string msg = std::string(case_name) + ": parse failed; errors:";
+      vec_t *perrs = parser_get_error(p);
+      size_t pn = perrs ? vec_get_size(perrs) : 0;
+      for (size_t i = 0; i < pn; i++) {
+        clux_error_t *e = (clux_error_t *)vec_get(perrs, i);
+        msg += "\n  [";
+        msg += std::to_string(i);
+        msg += "] ";
+        msg += e ? error_get_message(e) : "?";
+      }
+      ADD_FAILURE() << msg;
+      break;
+    }
+    node_t *final = pipeline_run(sema, ast);
+    if (!final || clux_context_diag_has_error(ctx)) {
+      std::string msg = std::string(case_name) + ": pipeline failed; diags:";
+      size_t n = clux_context_diag_count(ctx);
+      for (size_t i = 0; i < n; i++) {
+        string_t *d = clux_diag_to_string(
+            (clux_diag_t *)clux_context_get_diag(ctx, i), a);
+        msg += "\n  [";
+        msg += std::to_string(i);
+        msg += "] ";
+        msg += d ? string_get_data(d) : "?";
+        delete_string(&d);
+      }
+      ADD_FAILURE() << msg;
+      break;
+    }
+    program_t *program = pipeline_output(sema, final);
+    if (!program) {
+      ADD_FAILURE() << case_name << ": pipeline_output returned NULL";
+      break;
+    }
+    std::string dir =
+        std::string(CLUX_TEST_TMP_DIR) + "/cbe_mount_magic/" + case_name;
+    cbe_result_t result;
+    if (!cbe_emit_program(program, dir.c_str(), a, &result)) {
+      std::string msg = std::string(case_name) + ": cbe failed; errors:";
+      size_t n = result.errors ? vec_get_size(result.errors) : 0;
+      for (size_t i = 0; i < n; i++) {
+        clux_error_t *e = (clux_error_t *)vec_get(result.errors, i);
+        msg += "\n  [";
+        msg += std::to_string(i);
+        msg += "] ";
+        msg += e ? error_get_message(e) : "?";
+      }
+      ADD_FAILURE() << msg;
+    } else {
+      out = read_file((dir + "/src/main.c").c_str());
+    }
+    cbe_result_destroy(&result);
+    delete_program(&program);
+  } while (0);
+  delete_parser(&p);
+  sema_destroy(&sema);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+  return out;
+}
+
+/* 预期失败的负面探针：跑 parse+pipeline，返回首条诊断全文（parse
+   失败带 "PARSE: " 前缀；意外全通过返回 ""），供 EXPECT 子串断言。 */
+static std::string mount_magic_first_diag(const char *case_name,
+                                          const char *src) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p = create_parser(a, case_name, src);
+  node_t *ast = parser_read_program(a, p);
+  std::string out;
+  if (!ast || vec_get_size(parser_get_error(p)) != 0u) {
+    vec_t *perrs = parser_get_error(p);
+    out = "PARSE: ";
+    if (perrs && vec_get_size(perrs) != 0u) {
+      clux_error_t *e = (clux_error_t *)vec_get(perrs, 0);
+      string_t *d = error_to_string(e, a);
+      out += d ? string_get_data(d) : "?";
+      delete_string(&d);
+    }
+  } else {
+    node_t *final = pipeline_run(sema, ast);
+    if (!final || clux_context_diag_has_error(ctx)) {
+      size_t n = clux_context_diag_count(ctx);
+      if (n != 0u) {
+        string_t *d = clux_diag_to_string(
+            (clux_diag_t *)clux_context_get_diag(ctx, 0), a);
+        out = d ? string_get_data(d) : "?";
+        delete_string(&d);
+      } else {
+        out = "<no diag>";
+      }
+    }
+  }
+  delete_parser(&p);
+  sema_destroy(&sema);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+  return out;
+}
+
+/* 10 个算术/位运算二元 op 逐 op 固化 golden（锚点供给已由主线修复：
+   typecheck binary 分支扩为无条件登记两操作数）。固化形态：值形态
+   操作数包 .& → C 侧渲 &(a)/&(b)，callee 为方法提升后的合成名
+   （$ 消解为 _）。函数不导出渲 static，绕开 cbe 导出传递性门槛。 */
+TEST(CbeMountMagicTest, BinaryArithmeticGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_magic_binops.clux", R"SRC(class Num {
+  v: i32;
+  func __add__(self: *const Num, o: *const Num): i32 { return 0; }
+  func __sub__(self: *const Num, o: *const Num): i32 { return 0; }
+  func __mul__(self: *const Num, o: *const Num): i32 { return 0; }
+  func __div__(self: *const Num, o: *const Num): i32 { return 0; }
+  func __mod__(self: *const Num, o: *const Num): i32 { return 0; }
+  func __and__(self: *const Num, o: *const Num): i32 { return 0; }
+  func __or__(self: *const Num, o: *const Num): i32 { return 0; }
+  func __xor__(self: *const Num, o: *const Num): i32 { return 0; }
+  func __shl__(self: *const Num, o: *const Num): i32 { return 0; }
+  func __shr__(self: *const Num, o: *const Num): i32 { return 0; }
+}
+func fadd(a: Num, b: Num): i32 { return a + b; }
+func fsub(a: Num, b: Num): i32 { return a - b; }
+func fmul(a: Num, b: Num): i32 { return a * b; }
+func fdiv(a: Num, b: Num): i32 { return a / b; }
+func fmod(a: Num, b: Num): i32 { return a % b; }
+func fand(a: Num, b: Num): i32 { return a & b; }
+func fbor(a: Num, b: Num): i32 { return a | b; }
+func fxor(a: Num, b: Num): i32 { return a ^ b; }
+func fshl(a: Num, b: Num): i32 { return a << b; }
+func fshr(a: Num, b: Num): i32 { return a >> b; }
+)SRC");
+  /* 10 op 逐一断言钩子调用形态（精确子串防 unparse fallback）。 */
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___add__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___sub__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___mul__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___div__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___mod__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___and__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___or__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___xor__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___shl__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___shr__(&(a), &(b));"),
+            std::string::npos);
+  /* 无原生 class 运算残留（固化后残留即无效 C）。 */
+  EXPECT_EQ(main_c.find("return a + b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a - b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a * b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a / b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a % b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a & b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a | b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a ^ b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a << b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a >> b;"), std::string::npos);
+}
+
+/* 比较族固化（<, <=, >, >= 四 op）：值形态包 .&、callee 同 15 op 表，
+   与算术族同一固化通道（锚点登记面已覆盖）。 */
+TEST(CbeMountMagicTest, ComparisonGolden) {
+  std::string main_c = mount_magic_main_c("t_magic_cmp.clux", R"SRC(class Cmp {
+  v: i32;
+  func __lt__(self: *const Cmp, o: *const Cmp): bool { return false; }
+  func __le__(self: *const Cmp, o: *const Cmp): bool { return true; }
+  func __gt__(self: *const Cmp, o: *const Cmp): bool { return false; }
+  func __ge__(self: *const Cmp, o: *const Cmp): bool { return true; }
+}
+func flt(a: Cmp, b: Cmp): bool { return a < b; }
+func fle(a: Cmp, b: Cmp): bool { return a <= b; }
+func fgt(a: Cmp, b: Cmp): bool { return a > b; }
+func fge(a: Cmp, b: Cmp): bool { return a >= b; }
+)SRC");
+  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___lt__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___le__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___gt__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___ge__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("return a < b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a <= b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a > b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a >= b;"), std::string::npos);
+}
+
+/* == 与 != 共用 __eq__ 的固化 golden（此前的 rhs NULL 解引用崩溃已由
+   主线修复——mount 判据补 !magic_rhs_base 守卫，缺锚点按值形态包
+   .&）：== 无包装直调 __eq__，!= 外包前缀 !（NE 在 EQ 固化结果上取
+   反），callee 共用同一 __eq__。 */
+TEST(CbeMountMagicTest, EqNeGolden) {
+  std::string main_c = mount_magic_main_c("t_magic_eqne.clux", R"SRC(class Eq {
+  v: i32;
+  func __eq__(self: *const Eq, o: *const Eq): bool { return true; }
+}
+func feq(a: Eq, b: Eq): bool { return a == b; }
+func fne(a: Eq, b: Eq): bool { return a != b; }
+)SRC");
+  EXPECT_NE(main_c.find("return fc0ecd69_Eq___eq__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return !fc0ecd69_Eq___eq__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("return a == b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a != b;"), std::string::npos);
+}
+
+/* 指针接收者直传：self 值形态 + rhs 指针——rhs 按 magic_rhs_base 判
+   PTR 原样传参不包 .&（渲 q 非 &(q)），self 值形态仍包 &(a)。 */
+TEST(CbeMountMagicTest, PointerRhsRawGolden) {
+  std::string main_c = mount_magic_main_c("t_magic_ptr.clux", R"SRC(class Box {
+  v: i32;
+  func __add__(self: *const Box, o: *const Box): i32 { return 0; }
+}
+func vp(a: Box, q: *const Box): i32 { return a + q; }
+)SRC");
+  EXPECT_NE(main_c.find("return fc0ecd69_Box___add__(&(a), q);"),
+            std::string::npos);
+  /* rhs 不得包地址（直传指针）。 */
+  EXPECT_EQ(main_c.find("&(q)"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a + q;"), std::string::npos);
+}
+
+/* 指针前导（self 为 *const Box）源级不可达的固化：check/exec 双层
+   magic_unwrap 都只剥 const/volatile 不剥指针（typecheck_magic.c
+   check_magic_unwrap 镜像 exec/magic.c magic_unwrap），前导指针操作
+   数被 check 层以引擎错误拒绝，mount 的 by_ptr self 通道今日无源级
+   入口。固化现状：`p + q` 保留 "does not support operator '+'"。
+   （显式 p.__add__(q) 走 member_call 可调，不在本固化段范围。） */
+TEST(CbeMountMagicTest, PointerLeadingBinaryRejected) {
+  std::string diag = mount_magic_first_diag("t_magic_ptr_lead.clux",
+                                            R"SRC(class Box {
+  v: i32;
+  func __add__(self: *const Box, o: *const Box): i32 { return 0; }
+}
+func pp(p: *const Box, q: *const Box): i32 { return p + q; }
+)SRC");
+  EXPECT_NE(diag.find("type '*const Box' does not support operator '+'"),
+            std::string::npos)
+      << "first diag: " << diag;
+}
+
+/* 一元三 op 固化（一元操作数锚点已由主线补登——check_prefix_value
+   登记 RIGHT 叶）：- → __neg__、~ → __bnot__、! → __not__；一元
+   形态 self 取 RIGHT 槽操作数（LEFT 缺失），值形态包 .&，无 rhs。 */
+TEST(CbeMountMagicTest, UnaryMagicGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_magic_unary.clux", R"SRC(class Sgn {
+  v: i32;
+  func __neg__(self: *const Sgn): i32 { return 0; }
+  func __bnot__(self: *const Sgn): i32 { return 0; }
+  func __not__(self: *const Sgn): bool { return false; }
+}
+func fneg(a: Sgn): i32 { return -a; }
+func fbnot(a: Sgn): i32 { return ~a; }
+func fnot(a: Sgn): bool { return !a; }
+)SRC");
+  EXPECT_NE(main_c.find("return fc0ecd69_Sgn___neg__(&(a));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Sgn___bnot__(&(a));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Sgn___not__(&(a));"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("return -a;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return ~a;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return !a;"), std::string::npos);
+}
+
+/* 标量原生通道：i32 操作数不进 magic 判据，原生 binary 保留——含
+   一元 - 与一元 +（无映射、不派发、保持原生）。 */
+TEST(CbeMountMagicTest, ScalarNativeGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_magic_scalar.clux",
+                         R"SRC(func sadd(x: i32, y: i32): i32 { return x + y; }
+func sshl(x: i32, y: i32): i32 { return x << y; }
+func sneg(x: i32): i32 { return -x; }
+func splus(x: i32): i32 { return +x; }
+func seq(x: i32, y: i32): bool { return x == y; }
+)SRC");
+  /* i32 操作数不进 magic 判据：二元/一元/一元 + 全部保持原生形态，
+     精确子串断言防 unparse fallback。 */
+  EXPECT_NE(main_c.find("return x + y;"), std::string::npos);
+  EXPECT_NE(main_c.find("return x << y;"), std::string::npos);
+  EXPECT_NE(main_c.find("return -x;"), std::string::npos);
+  EXPECT_NE(main_c.find("return +x;"), std::string::npos);
+  EXPECT_NE(main_c.find("return x == y;"), std::string::npos);
+  /* 标量侧不得被改写为钩子调用（i32 无钩子可固化）。 */
+  EXPECT_EQ(main_c.find("x __"), std::string::npos);
+  EXPECT_EQ(main_c.find("y __"), std::string::npos);
+}
+
+/* EQ/NE 混合宿主：带 __eq__ 的 class 与 i32 标量同文件并存，标量
+   判等不进 magic 判据保持原生——判据按操作数类型分流互不干扰。
+   （class 侧 a == b / a != b 固化面见 EqNeGolden，本例只保留标量侧。） */
+TEST(CbeMountMagicTest, EqMixedHostsGolden) {
+  std::string main_c = mount_magic_main_c("t_magic_mixed.clux", R"SRC(class Mx {
+  v: i32;
+  func __eq__(self: *const Mx, o: *const Mx): bool { return false; }
+}
+func ieq(x: i32, y: i32): bool { return x == y; }
+func ine(x: i32, y: i32): bool { return x != y; }
+)SRC");
+  /* 标量判等不进 magic 判据保持原生（即使同文件存在带 __eq__ 的
+     class）——判据按操作数类型分流互不干扰。 */
+  EXPECT_NE(main_c.find("return x == y;"), std::string::npos);
+  EXPECT_NE(main_c.find("return x != y;"), std::string::npos);
+  /* 标量侧不得被改写为 __eq__ 调用（分流只看操作数类型）。 */
+  EXPECT_EQ(main_c.find("x __eq__"), std::string::npos);
+}
+
+/* 无钩子 class 拒绝面：Plain 无 __add__，引擎槽位与 magic 回退链双
+   断——check 层保留引擎错误 "does not support operator '+'"（固化
+   判据在 mount 前的 check 层即短路，不进 cbe）。 */
+TEST(CbeMountMagicTest, HooklessClassBinaryRejected) {
+  std::string diag = mount_magic_first_diag("t_magic_hookless.clux",
+                                            R"SRC(class Plain {
+  v: i32;
+}
+func f(a: Plain, b: Plain): i32 { return a + b; }
+)SRC");
+  EXPECT_NE(diag.find("does not support operator '+'"), std::string::npos)
+      << "first diag: " << diag;
+}
+
+/* 一元 + 无映射不派发（mnt_prefix_hook 返回 NULL、check 层
+   magic_prefix_hook 同镜像）：class 操作数既无引擎槽位也无钩子，
+   管线以 "does not support operator '+'" 拒绝。 */
+TEST(CbeMountMagicTest, UnaryPlusOnClassRejected) {
+  std::string diag = mount_magic_first_diag("t_magic_uplus.clux",
+                                            R"SRC(class Pos {
+  v: i32;
+  func __neg__(self: *const Pos): i32 { return 0; }
+}
+func f(a: Pos): i32 { return +a; }
+)SRC");
+  EXPECT_NE(diag.find("does not support operator"), std::string::npos)
+      << "first diag: " << diag;
 }

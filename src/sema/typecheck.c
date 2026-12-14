@@ -1286,16 +1286,20 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       if (check_binary_op_text(op, &bop)) {
         clux_value_t *lvalue = check_expr(sema, left);
         clux_value_t *rvalue = check_expr(sema, right);
-        /* 类型结果表锚点：==/!= 左操作数（M2-7b 批 22 str 内容比较
-           通道回填依据——left unwrap 为 STR 时填 $str）。操作数可能是
-           无锚点形态（成员访问等），必须在检查点显式记录（.! 先例）。 */
-        if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
-          sema_record_node_type(sema,
-                                left,
-                                lvalue && !check_is_real_error(lvalue)
-                                    ? check_value_bind_type(lvalue)
-                                    : NULL);
-        }
+        /* 类型结果表锚点：二元两操作数（M2-7b 批 22 str_eq 依据 left；
+           #546 批 1 magic 固化依据 left/right——self/rhs 传参形态按
+           PTR 判定，覆盖 15 op 全集）。操作数可能是无锚点形态（成员
+           访问等），必须在检查点显式记录（.! 先例）。 */
+        sema_record_node_type(sema,
+                              left,
+                              lvalue && !check_is_real_error(lvalue)
+                                  ? check_value_bind_type(lvalue)
+                                  : NULL);
+        sema_record_node_type(sema,
+                              right,
+                              rvalue && !check_is_real_error(rvalue)
+                                  ? check_value_bind_type(rvalue)
+                                  : NULL);
         if (check_is_real_error(lvalue)) {
           result = lvalue;
         } else if (check_is_real_error(rvalue)) {
