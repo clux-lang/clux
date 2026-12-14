@@ -10,14 +10,11 @@
 #include "parser/node_binary.h"
 #include "parser/node_bitfield_decl.h"
 #include "parser/node_bitfield_field.h"
-#include "parser/node_class_decl.h"
 #include "parser/node_enum_decl.h"
 #include "parser/node_enum_variant.h"
-#include "parser/node_class_member.h"
 #include "parser/node_field.h"
 #include "parser/node_func_param.h"
 #include "parser/node_func_type.h"
-#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_enum.h"
 #include "parser/node_stmt_bitfield.h"
 #include "parser/node_stmt_struct.h"
@@ -180,10 +177,6 @@ bool tr_is_generic_type_decl(node_t *stmt) {
     return stmt_struct_node_get_struct_decl(stmt) &&
            struct_decl_node_get_generics(
                stmt_struct_node_get_struct_decl(stmt)) != NULL;
-  case CLUX_NODE_STMT_CLASS:
-    return stmt_class_node_get_class_decl(stmt) &&
-           class_decl_node_get_generics(stmt_class_node_get_class_decl(stmt)) !=
-               NULL;
   case CLUX_NODE_STMT_UNION:
     return stmt_union_node_get_union_decl(stmt) &&
            union_node_get_generics(stmt_union_node_get_union_decl(stmt)) !=
@@ -232,64 +225,6 @@ bool tr_struct(cbe_ctx_t *ctx, node_t *stmt) {
       return cbe_fail_unsupported(ctx, member, "struct method member");
     case CLUX_NODE_STMT_VAR:
       return cbe_fail_unsupported(ctx, member, "non-field struct member");
-    case CLUX_NODE_STRUCT_EMBED:
-      return cbe_fail_unsupported(ctx, member, "struct embed member");
-    default:
-      return cbe_fail_unsupported(ctx, member, cbe_kind_desc(member));
-    }
-  }
-  return true;
-}
-
-/* class：同 struct（extends 拒绝——D4 方法/字段平铺无继承布局；
-   成员经 CLASS_MEMBER 包装解壳，仅 FIELD 放行）。 */
-bool tr_class(cbe_ctx_t *ctx, node_t *stmt) {
-  if (!tr_decl_gate(ctx,
-                    stmt,
-                    stmt_class_node_get_class_decl(stmt),
-                    stmt_class_node_get_decorator_count,
-                    "decorated type declaration")) {
-    return false;
-  }
-  node_t *decl = stmt_class_node_get_class_decl(stmt);
-  node_t *name = class_decl_node_get_name(decl);
-  if (!name) {
-    return cbe_fail_unsupported(ctx, stmt, "anonymous class declaration");
-  }
-  if (class_decl_node_get_generics(decl)) {
-    return cbe_fail_unsupported(ctx, stmt, "generic type declaration");
-  }
-  if (class_decl_node_get_extends(decl)) {
-    return cbe_fail_unsupported(ctx, stmt, "class with extends clause");
-  }
-  if (!tr_register_type_name(ctx, name, stmt_class_node_get_export(stmt))) {
-    return false;
-  }
-  node_t *body = class_decl_node_get_body(decl);
-  if (!body) {
-    return true; /* 零字段 class：同 struct 占位渲染 */
-  }
-  vec_t *children = node_get_children(body);
-  size_t count = vec_get_size(children);
-  for (size_t i = 0; i < count; i++) {
-    node_t *wrapper = (node_t *)vec_get(children, i);
-    if (node_get_kind(wrapper) != CLUX_NODE_CLASS_MEMBER) {
-      return cbe_fail_unsupported(ctx, wrapper, cbe_kind_desc(wrapper));
-    }
-    node_t *member = class_member_node_get_member(wrapper);
-    if (!member) {
-      return cbe_fail_unsupported(ctx, wrapper, cbe_kind_desc(wrapper));
-    }
-    switch (node_get_kind(member)) {
-    case CLUX_NODE_FIELD:
-      if (!tr_field(ctx, member)) {
-        return false;
-      }
-      break;
-    case CLUX_NODE_STMT_FUNC:
-      return cbe_fail_unsupported(ctx, member, "class method member");
-    case CLUX_NODE_STMT_VAR:
-      return cbe_fail_unsupported(ctx, member, "non-field class member");
     case CLUX_NODE_STRUCT_EMBED:
       return cbe_fail_unsupported(ctx, member, "struct embed member");
     default:

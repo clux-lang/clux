@@ -1,7 +1,8 @@
 # clux 编译器全量设计文档
 
 > 对照基准快照（2026-12-10 更新，US202612090001 洋葱管线已合并：
-> §2.5 sema 按洋葱模型重述，十九层映射/拆层终态/onion.h API/pkg 数据模型落地）。
+> §2.5 sema 按洋葱模型重述，层映射/拆层终态/onion.h API/pkg 数据模型落地。
+> 2026-12-14 #547 classdown 转写层并入：十九层扩为二十层）。
 > US202611280001 四段模型语义不变，层安装序即四段序。
 > 本文件是后续增量设计的全量设计基线。
 > 权威规范：docs/whitepaper/（语言规范）+ docs/sema-design.md（sema 阶段权威设计）。
@@ -37,7 +38,7 @@ clux 是一门系统级语言（类 C 值语义 + RAII + 闭包 + 泛型 + 模�
 |------|----------|----------|----------|
 | core | 基础设施：分配器/容器/错误/位置/程序交接物 | ICU(第三方) | allocator, vec, rbtree, string, program_t, error, perf |
 | parser | lexer + 递归下降解析 + AST 节点 + unparse 序列化 | core | parser, lexer, node_*, unparse |
-| sema | 语义分析 + 全部脱糖 + 合法性检查 + 纯克隆输出（洋葱管线，层安装序即四段序） | core, parser, engine | sema, onion, pipeline, semantic 组（install/instantiate/comptime/decorate/classext/classhook/classflat/solidify）, typecheck 组, raii 组（anon/lifecycle/hoist）, flowcheck 组, erase_out, output, verify |
+| sema | 语义分析 + 全部脱糖 + 合法性检查 + 纯克隆输出（洋葱管线，层安装序即四段序） | core, parser, engine | sema, onion, pipeline, semantic 组（install/instantiate/comptime/decorate/classext/classhook/classflat/solidify）, typecheck 组, raii 组（anon/lifecycle/hoist）, flowcheck 组, erase_out, classdown, output, verify |
 | engine | 类型系统 + 值 + 作用域 + 模块（解释执行基座） | core | type, value, scope, struct, class, func, template, module, interface |
 | exec | CTFE 解释执行（walk/物化/装饰器/泛型约束求值） | core, parser, engine | exec, expr, stmt, call, generic, literal, builtin |
 | cmd | CLI 子命令 | core, parser, sema | clux build/run/test/format/install/version/perf |
@@ -219,7 +220,7 @@ install/wrap/fixpoint 组合 API，**层安装序即四段序**（语义期→�
 | pipeline.c | 装配点：层安装（安装序=四段序的可读证明）+ 管线级 pipe_ctx 构造 |
 | verify.c | 按层名的边界形态契约（分派键=层名字符串）+ id 残留扫描 |
 
-#### 2.5.2 十九层映射表（层名=文件名=变换语义，纯语义短名）
+#### 2.5.2 二十层映射表（层名=文件名=变换语义，纯语义短名）
 
 | # | 层名 | 组 | 变换语义 |
 |---|------|----|----------|
@@ -241,7 +242,8 @@ install/wrap/fixpoint 组合 API，**层安装序即四段序**（语义期→�
 | 16 | hoist | normalization | $tmp 临时提升 + unwind 展开 + 循环降维 |
 | 17 | flowcheck | verification | check-2 控制流/DFA/TDZ/遮蔽（单遍，拆文件不拆层） |
 | 18 | erase_out | verification | OUT 编译期标注擦除（检查期后/输出前） |
-| 19 | output | output | id 消解 + 纯克隆 → program_t |
+| 19 | classdown | classdown | class→struct 固化后机械转写（整树重建，纯 AST 变换零语义计算；sema 结束时 class 退化为 struct + function，下游 cbe 零 class 可见；engine 的 CLUX_TYPE_CLASS/vtable/三表永续保留供 exec-1） |
+| 20 | output | output | id 消解 + 纯克隆 → program_t |
 
 #### 2.5.3 拆层终态与组织纪律
 

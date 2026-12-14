@@ -18,7 +18,6 @@
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
 #include "parser/node_group.h"
-#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_bitfield.h"
 #include "parser/node_stmt_enum.h"
 #include "parser/node_stmt_type.h"
@@ -688,8 +687,6 @@ static node_t *pr_type_export(node_t *stmt) {
   switch (node_get_kind(stmt)) {
   case CLUX_NODE_STMT_STRUCT:
     return stmt_struct_node_get_export(stmt);
-  case CLUX_NODE_STMT_CLASS:
-    return stmt_class_node_get_export(stmt);
   case CLUX_NODE_STMT_UNION:
     return stmt_union_node_get_export(stmt);
   case CLUX_NODE_STMT_ENUM:

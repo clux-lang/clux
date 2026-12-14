@@ -1104,8 +1104,9 @@ stateDiagram-v2
 
 ## 5.18 sema 洋葱管线组合协议（US202612090001）
 
-> 四段语义全保留，执行组织重述为**真运行时洋葱管线**：19 层嵌套调用链
-> （安装序 = 四段序），层间传递**所有权包 pkg**（`{ast, arena}`），
+> 四段语义全保留，执行组织重述为**真运行时洋葱管线**：20 层嵌套调用链
+> （安装序 = 四段序；2026-12-14 #547 classdown 转写层并入后由 19 层扩为
+> 20 层），层间传递**所有权包 pkg**（`{ast, arena}`），
 > install/wrap/fixpoint 组合 API 落地开闭原则（§5.10 组织等价验收绑定）。
 
 ### 5.18.1 所有权包（pkg）
@@ -1286,6 +1287,7 @@ stateDiagram-v2
 | 检查期（typecheck 层） | 树完整通过值层复核 |
 | 检查期（flowcheck 层） | 树完整通过控制流/DFA/TDZ/作用域结构检查（含 defer 退化形态；诊断已产出则管线中止） |
 | erase_out 层 | 零 OUT/零 #out 残留——out 类型前缀节点已剥除（`out *T`/`*out T`/`out T`→`*T`/`T`）、`#out(a)` 已改写回 `a.&`（US202612080001 编译期标注擦除） |
+| classdown 层 | 零 class 四 kind 残留（STMT_CLASS/EXPR_CLASS_DECL/CLASS_MEMBERS/CLASS_MEMBER 已转写为 struct 宿主同构形态——#547 class 纯化：sema 结束时 class 退化为 struct + function，字段集仅 FIELD + STRUCT_EMBED 存活（`...T;` 嵌入成员 AST 原样保留），下游 cbe 零 class 可见） |
 | 输出期 | program_t 形态与 6.5 下游契约一致（decls + strings intern）；id 前缀残留扫描（`$t$`/`$f$` 叶逃逸报形态违约） |
 
 - **验收条件**：每个边界契约有对应 golden 快照/边界断言 → 违约即快速失败

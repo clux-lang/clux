@@ -18,15 +18,12 @@
 #include "parser/node_binary.h"
 #include "parser/node_bitfield_decl.h"
 #include "parser/node_bitfield_field.h"
-#include "parser/node_class_decl.h"
-#include "parser/node_class_member.h"
 #include "parser/node_enum_decl.h"
 #include "parser/node_enum_variant.h"
 #include "parser/node_field.h"
 #include "parser/node_func_param.h"
 #include "parser/node_func_type.h"
 #include "parser/node_stmt_bitfield.h"
-#include "parser/node_stmt_class.h"
 #include "parser/node_stmt_enum.h"
 #include "parser/node_stmt_type.h"
 #include "parser/node_stmt_struct.h"
@@ -731,10 +728,6 @@ bool pr_type_forward_decl(pr_t *pr, node_t *stmt) {
     decl = stmt_struct_node_get_struct_decl(stmt);
     name = decl ? struct_decl_node_get_name(decl) : NULL;
     break;
-  case CLUX_NODE_STMT_CLASS:
-    decl = stmt_class_node_get_class_decl(stmt);
-    name = decl ? class_decl_node_get_name(decl) : NULL;
-    break;
   case CLUX_NODE_STMT_UNION: {
     decl = stmt_union_node_get_union_decl(stmt);
     name = decl ? union_node_get_name(decl) : NULL;
@@ -753,18 +746,17 @@ bool pr_type_forward_decl(pr_t *pr, node_t *stmt) {
          pr_append_type_symbol(pr, name) && pr_out_str(pr, ";\n");
 }
 
-/* struct/class 定义：struct <前缀名> { 字段平铺 };——tag/typedef 分离
+/* struct 定义：struct <前缀名> { 字段平铺 };——tag/typedef 分离
    （批 22 修复 1），typedef 前置声明由 pr_type_forward_decl 预渲染；
    方法已全局化不进结构（method/classflat pass，出口树只剩 FIELD，
-   残留形态防御性报错）。零字段占位渲染（C 空结构体非法）。 */
-static bool pr_struct_def(pr_t *pr, node_t *stmt, bool is_class) {
-  node_t *decl = is_class ? stmt_class_node_get_class_decl(stmt)
-                          : stmt_struct_node_get_struct_decl(stmt);
+   残留形态防御性报错；#547 起 class 已在 sema classdown 趟退化为
+   struct，cbe 侧无 class 形态）。零字段占位渲染（C 空结构体非法）。 */
+static bool pr_struct_def(pr_t *pr, node_t *stmt) {
+  node_t *decl = stmt_struct_node_get_struct_decl(stmt);
   if (!decl) {
     return cbe_fail_unsupported(pr->ctx, stmt, cbe_kind_desc(stmt));
   }
-  node_t *name = is_class ? class_decl_node_get_name(decl)
-                          : struct_decl_node_get_name(decl);
+  node_t *name = struct_decl_node_get_name(decl);
   if (!name) {
     return cbe_fail_unsupported(pr->ctx, stmt, "anonymous type declaration");
   }
@@ -772,24 +764,13 @@ static bool pr_struct_def(pr_t *pr, node_t *stmt, bool is_class) {
       !pr_out_str(pr, " {\n")) {
     return false;
   }
-  node_t *body = is_class ? class_decl_node_get_body(decl)
-                          : struct_decl_node_get_body(decl);
+  node_t *body = struct_decl_node_get_body(decl);
   size_t fields = 0;
   if (body) {
     vec_t *children = node_get_children(body);
     size_t count = vec_get_size(children);
     for (size_t i = 0; i < count; i++) {
       node_t *member = (node_t *)vec_get(children, i);
-      if (is_class) {
-        /* class 成员经 CLASS_MEMBER 包装解壳（仅 FIELD 放行）。 */
-        if (node_get_kind(member) != CLUX_NODE_CLASS_MEMBER) {
-          return cbe_fail_unsupported(pr->ctx, member, cbe_kind_desc(member));
-        }
-        member = class_member_node_get_member(member);
-        if (!member) {
-          return cbe_fail_unsupported(pr->ctx, member, cbe_kind_desc(member));
-        }
-      }
       if (node_get_kind(member) != CLUX_NODE_FIELD) {
         return cbe_fail_unsupported(pr->ctx, member, cbe_kind_desc(member));
       }
@@ -974,9 +955,7 @@ static bool pr_bitfield_def(pr_t *pr, node_t *stmt) {
 bool pr_type_def(pr_t *pr, node_t *stmt) {
   switch (node_get_kind(stmt)) {
   case CLUX_NODE_STMT_STRUCT:
-    return pr_struct_def(pr, stmt, false);
-  case CLUX_NODE_STMT_CLASS:
-    return pr_struct_def(pr, stmt, true);
+    return pr_struct_def(pr, stmt);
   case CLUX_NODE_STMT_UNION:
     return pr_union_def(pr, stmt);
   case CLUX_NODE_STMT_ENUM:

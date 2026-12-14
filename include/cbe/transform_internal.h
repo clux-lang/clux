@@ -4,11 +4,12 @@
    声明集中于此；cbe_transform 编排入口的契约声明仍在 cbe_internal.h
    （原名保持）。原 transform.c 头注释算法语义全述照旧生效：
    C AST = CLUX AST 子集复用：仅做 kind 白名单校验，不产新树。顶层白名单
-   （M2-2 起四类）：STMT_FUNC 函数、STMT_STRUCT/STMT_CLASS/STMT_UNION
+   （M2-2 起四类）：STMT_FUNC 函数、STMT_STRUCT/STMT_UNION
    类型声明，逐节点先经 naming 按声明序注册名字（幂等，printer 前置
    声明/调用点消解共用）再验证；未覆盖 kind 显式报错"构造 X 尚不
    支持 C 后端输出"（含构造名与源位置；禁止静默跳过/兜底原文输出——
-   unparse 前车之鉴）。 */
+   unparse 前车之鉴）。#547 起 class 在 sema classdown 趟（表位 17）已
+   退化为 struct，class kind 永不到达 cbe，白名单不再含 class 形态。 */
 #ifndef _H_CBE_TRANSFORM_INTERNAL_
 #define _H_CBE_TRANSFORM_INTERNAL_
 #include "cbe/cbe_internal.h"
@@ -38,7 +39,6 @@ bool tr_type(cbe_ctx_t *ctx, node_t *type);
 /* 顶层类型声明验证（M2-2）：struct/class 字段平铺 + tag union（cunion
    显式拒绝）；名字经 naming 注册，成员仅 FIELD 放行。 */
 bool tr_struct(cbe_ctx_t *ctx, node_t *stmt);
-bool tr_class(cbe_ctx_t *ctx, node_t *stmt);
 bool tr_union(cbe_ctx_t *ctx, node_t *stmt);
 bool tr_enum(cbe_ctx_t *ctx, node_t *stmt);
 bool tr_type_alias(cbe_ctx_t *ctx, node_t *stmt);

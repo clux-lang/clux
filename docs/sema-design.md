@@ -54,7 +54,7 @@ after，栈游标驱动），安装序即四段序（语义期→归一期→检
 | pipeline.c | 装配点：层安装（安装序=四段序的可读证明）+ 管线级 pipe_ctx 构造 |
 | verify.c | 按层名的边界形态契约（分派键=层名字符串）+ id 残留扫描 |
 
-**十九层映射表**（层名=文件名=变换语义，纯语义短名）：
+**二十层映射表**（层名=文件名=变换语义，纯语义短名）：
 
 | # | 层名 | 组 | 变换语义 |
 |---|------|----|----------|
@@ -76,7 +76,8 @@ after，栈游标驱动），安装序即四段序（语义期→归一期→检
 | 16 | hoist | normalization | $tmp 临时提升 + unwind 展开 + 循环降维 |
 | 17 | flowcheck | verification | check-2 控制流/DFA/TDZ/遮蔽（单遍，拆文件不拆层） |
 | 18 | erase_out | verification | OUT 编译期标注擦除（检查期后/输出前） |
-| 19 | output | output | id 消解 + 纯克隆 → program_t |
+| 19 | classdown | classdown | class→struct 固化后机械转写（整树重建；sema 结束时 class 退化为 struct + function，下游 cbe 零 class 可见） |
+| 20 | output | output | id 消解 + 纯克隆 → program_t |
 
 **变换单元拆层、检查单元拆文件**：check-1/check-2 是单遍演算、语义不可
 分，故 typecheck/flowcheck 各自成层但实现拆多文件（typecheck 5 文件、
@@ -303,7 +304,7 @@ PROGRAM 声明表（**代码生成提升**——emit 产物 C 形态要求模块
   break-continue 循环体水位 / do-while continue 前插 gate / foreach
   元素逐轮析构）；合成绑定登记进 unwind 表；循环降维。
 
-## 5. verification 组：flowcheck 结构检查 + erase_out 擦除
+## 5. verification 组 + classdown 转写：flowcheck / erase_out / class 退化
 
 **flowcheck 层（check-2）** = 旧 check.c 算法的**结构检查半部**搬运输用
 ——作用域树构建 + 顺序遍历 + DFA/TDZ/控制流。编排要点：
@@ -334,6 +335,19 @@ PROGRAM 声明表（**代码生成提升**——emit 产物 C 形态要求模块
 本层整趟剥除——OUT(PTR(T))/PTR(OUT(T))/OUT(T) → PTR(T)/T、`#out(a)` →
 `a.&`；verify 契约：输出前零 OUT/零 #out 残留。下游 output 层看到的类型
 不含 out。
+
+**classdown 层（#547 class 纯化，2026-12-14 裁决）**：class 是纯 sema 侧
+概念——exec-1/CTFE 已完成后（engine 的 CLUX_TYPE_CLASS/vtable/三表永续
+保留，供 exec-1 使用），输出前由本层把 class 固化产物机械转写为 struct +
+function 同构形态：STMT_CLASS→STMT_STRUCT 六槽重建（KEYWORD 合成
+"struct"），纯 AST 变换零语义计算（PASS_REBUILD 整树递归克隆）。转写后
+树上零 class 四 kind 残留（STMT_CLASS/EXPR_CLASS_DECL/CLASS_MEMBERS/
+CLASS_MEMBER），下游 cbe 零 class 可见（白名单趟整壳拒绝）；方法已在
+method 层（表位 13）连壳摘除，字段集仅 FIELD + STRUCT_EMBED 存活
+（`...T;` 嵌入成员 AST 原样保留，与 struct 宿主同款存活面，exec 按类型
+求值展开）；extends 子句已在 classext 层平铺，残留即管线违约报
+internal error。泛型 class 全链未支持（挂起），泛型转写专项待泛型补齐
+后补。
 
 ## 6. 声明/定义分离与严格源码序（语言语义，2026-11-29 裁决）
 
@@ -488,7 +502,7 @@ Name$arg1$arg2...        Test[i32, i32] → Test$i32$i32
 
 ```
 sema_create(ctx)
-    → sema_walk(program)      /* 消耗输入树；内部 pipeline_onion_run 十九层 */
+    → sema_walk(program)      /* 消耗输入树；内部 pipeline_onion_run 二十层 */
     → has_error ? 渲染打印 diag 并结束
                 : sema_emit() /* output 层纯克隆产出 program_t（out_allocator）*/
     → sema_destroy(&sema)     /* mount_arena / final arena / fixpoint 表
@@ -514,6 +528,7 @@ internal error，快速失败并命名层。
 | hoist | $tmp/unwind 已展开（RAII dispose/lift/unwind 完成） |
 | flowcheck | 树完整通过控制流/DFA/TDZ/作用域结构检查（含 defer 退化形态） |
 | erase_out | 零 OUT 类型前缀 / 零 #out 节点残留 |
+| classdown | 零 class 四 kind 残留（STMT_CLASS/EXPR_CLASS_DECL/CLASS_MEMBERS/CLASS_MEMBER 已转写为 struct 宿主同构形态；字段集仅 FIELD + STRUCT_EMBED 存活，其他 kind 即 internal error） |
 | output | program_t 形态与下游契约一致；id 前缀残留扫描（`$t$`/`$f$` 叶逃逸报形态违约） |
 
 ## 11. 检查项清单（check-1 / check-2 分层）
@@ -587,7 +602,7 @@ internal error，快速失败并命名层。
 |------|------|
 | sema.c | 门面：sema_create/destroy 生命周期；sema_walk → pipeline_onion_run、sema_emit → output 层重接线 |
 | onion.c | 洋葱引擎：pkg 协议、栈游标、层描述子、install/wrap/fixpoint、run/call_next/run_upto |
-| pipeline.c | 装配点：十九层安装（安装序=四段序可读证明）+ pipe_ctx 构造 |
+| pipeline.c | 装配点：二十层安装（安装序=四段序可读证明）+ pipe_ctx 构造 |
 | semantic.c | semantic 组共享设施与 fixpoint 段编排 |
 | install 层（semantic.c 内）/ instantiate | 安装段声明入 exec-1；泛型收集→物化→拼体（唯一置收敛信号层） |
 | comptime.c | comptime 层：全树 comptime if/foreach 剪枝展开 |
@@ -607,6 +622,7 @@ internal error，快速失败并命名层。
 | hoist.c | hoist 层：$tmp 临时提升 + unwind 展开 + 循环降维 |
 | flowcheck.c + flowcheck_dfa/flowcheck_out/flowcheck_walk.c | flowcheck 层（check-2）：控制流/DFA/TDZ/作用域树遮蔽（拆文件不拆层） |
 | erase_out.c | erase_out 层：OUT 编译期标注擦除 |
+| classdown.c | classdown 层：class→struct 固化后机械转写（STMT_CLASS 六槽重建 STMT_STRUCT；extends 残留报 internal error） |
 | output.c | output 层：id 消解 + 纯克隆 → program_t（带错守卫） |
 | mount.c | 不动点 id 挂载 + 显式化回填（TYPE 槽 id 叶、字面量后缀、函数 id） |
 | fixpoint.c | 不动点表（id → 对象 + 展示名；类型/函数两表分立；结构化路径键） |

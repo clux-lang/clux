@@ -46,9 +46,6 @@ static bool va_kind_allowed(node_kind_t kind) {
   case CLUX_NODE_EXPR_STRUCT_DECL:
   case CLUX_NODE_STRUCT_MEMBERS:
   case CLUX_NODE_STRUCT_EMBED:
-  case CLUX_NODE_EXPR_CLASS_DECL:
-  case CLUX_NODE_CLASS_MEMBERS:
-  case CLUX_NODE_CLASS_MEMBER:
   case CLUX_NODE_FIELD:
   case CLUX_NODE_FIELDS:
   /* implements 列表：transform 跳过该槽（约束检查归 sema），
@@ -78,7 +75,6 @@ static bool va_kind_allowed(node_kind_t kind) {
   /* 顶层声明 */
   case CLUX_NODE_STMT_FUNC:
   case CLUX_NODE_STMT_STRUCT:
-  case CLUX_NODE_STMT_CLASS:
   case CLUX_NODE_STMT_UNION:
   case CLUX_NODE_STMT_ENUM:
   case CLUX_NODE_STMT_TYPE:
@@ -136,7 +132,6 @@ static bool va_skip_top(cbe_ctx_t *ctx, node_t *stmt) {
     return stmt_func_node_get_comptime(stmt) ||
            func_decl_node_get_generics(stmt_func_node_get_func_decl(stmt));
   case CLUX_NODE_STMT_STRUCT:
-  case CLUX_NODE_STMT_CLASS:
   case CLUX_NODE_STMT_UNION:
     /* 泛型类型声明模板原式（solidify 已物化具体实例）。 */
     return tr_is_generic_type_decl(stmt);

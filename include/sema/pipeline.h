@@ -110,6 +110,12 @@ node_t *pass_lifecycle(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_hoist(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_flowcheck(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_erase_out(pipe_ctx_t *ctx, node_t *tree_in);
+/* classdown（#547 class 纯化单批，表位 17）：固化后 class→struct
+   机械性语法糖转写——STMT_CLASS 逐槽重建为 STMT_STRUCT（EXTENDS 丢弃、
+   BODY 解壳 CLASS_MEMBER→FIELD、KEYWORD 合成），产物零 class 形态
+   （cbe 消费面零 class 可见；engine CLUX_TYPE_CLASS 永续保留供
+   exec-1 CTFE，批 D 撤销裁决）。 */
+node_t *pass_classdown(pipe_ctx_t *ctx, node_t *tree_in);
 program_t *pass_output(clux_sema_t *sema, node_t *final);
 #ifdef __cplusplus
 }

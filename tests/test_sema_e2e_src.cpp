@@ -198,7 +198,7 @@ TEST(SemaE2eSrcTest, RaiiDisposeExpansion) {
                  "  var x: Res = .Res{ 1 };\n"
                  "  return;\n"
                  "}\n",
-                 "class Res {\n"
+                 "struct Res {\n"
                  "  v: i32;\n"
                  "}\n"
                  "var f: $closure$1 = .$closure$1{$callee = f};\n"
@@ -244,10 +244,10 @@ TEST(SemaE2eSrcTest, ExtendsMemberMigration) {
                  "func f(b: *B): i32 {\n"
                  "  return b.v;\n"
                  "}\n",
-                 "class A {\n"
+                 "struct A {\n"
                  "  v: i32;\n"
                  "}\n"
-                 "class B {\n"
+                 "struct B {\n"
                  "  v: i32;\n"
                  "  w: i32;\n"
                  "}\n"

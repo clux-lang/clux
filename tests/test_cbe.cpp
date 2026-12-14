@@ -257,14 +257,8 @@ static node_t *make_stmt_struct(allocator_t *a,
   return stmt;
 }
 
-/* class 成员包装（PUB 槽默认 NULL，私有成员形态）。 */
-static node_t *make_class_member(allocator_t *a, node_t *member) {
-  node_t *wrapper = create_class_member_node(a);
-  class_member_node_set_member(wrapper, member);
-  return wrapper;
-}
-
-/* class：body 为 CLASS_MEMBER 包装列表（make_class_member 产物）。 */
+/* class：body 为可选 CLASS_MEMBERS（#547 后仅白名单拒绝用例消费，
+     通常传 NULL——cbe 零 class 可见）。 */
 static node_t *make_stmt_class_of_body(allocator_t *a,
                                        const char *name,
                                        node_t *body,
@@ -2518,12 +2512,13 @@ TEST(CbeEmitTest, QualifierOnPointerRejected) {
   delete_allocator(&a);
 }
 
-/* struct/class 定义黄金语料：字段平铺 + 消解表前缀名；export→.h
-   类型定义、非 export class→.c 头部（include 后）；class 成员经
-   CLASS_MEMBER 解壳（pub/私有两形态）；零字段 struct 占位渲染
-   （C 空结构体非法）；字段嵌套 []i32 注册值 typedef（批 25 分流：
-   渲染段 in_header 决定落 .h/.c——非 export 类型定义场景归 .c）。 */
-TEST(CbeEmitTest, StructClassDefGolden) {
+/* struct 定义黄金语料：字段平铺 + 消解表前缀名；export→.h
+   类型定义、非 export struct→.c 头部（include 后）；零字段 struct
+   占位渲染（C 空结构体非法）；字段嵌套 []i32 注册值 typedef
+   （批 25 分流：渲染段 in_header 决定落 .h/.c——非 export 类型
+   定义场景归 .c）。class 形态已删（#547 classdown 后 cbe 零
+   class 可见，STMT_CLASS 由入口白名单趟拒绝）。 */
+TEST(CbeEmitTest, StructDefGolden) {
   allocator_t *a = create_allocator(malloc, free);
   program_t *program = make_program(a, "m3f9a2c1d");
   /* export struct Point { x: i32; y: *Point; }——自引用指针经消解表
@@ -2536,20 +2531,14 @@ TEST(CbeEmitTest, StructClassDefGolden) {
   node_t *point = make_stmt_struct(a, "Point", point_body, true);
   /* export struct Unit {}——零字段占位。 */
   node_t *unit = make_stmt_struct(a, "Unit", nullptr, true);
-  /* 非 export class Inner { pub n: i64; c: []i32; }——CLASS_MEMBER
-     包装（首成员带 pub），[]i32 字段注册值 typedef。 */
-  node_t *inner_body = create_class_members_node(a);
-  node_t *n_member =
-      make_class_member(a, make_field(a, "n", make_ident(a, "i64")));
-  class_member_node_set_pub(n_member, make_symbol(a, "pub"));
-  class_members_node_add_member(inner_body, n_member);
-  class_members_node_add_member(
-      inner_body,
-      make_class_member(
-          a,
-          make_field(
-              a, "c", make_binary(a, "[]", nullptr, make_ident(a, "i32")))));
-  node_t *inner = make_stmt_class_of_body(a, "Inner", inner_body, false);
+  /* 非 export struct Inner { n: i64; c: []i32; }——[]i32 字段注册值
+     typedef。 */
+  node_t *inner_body = make_fields(
+      a,
+      make_field(a, "n", make_ident(a, "i64")),
+      make_field(a, "c", make_binary(a, "[]", nullptr, make_ident(a, "i32"))),
+      nullptr);
+  node_t *inner = make_stmt_struct(a, "Inner", inner_body, false);
   /* export func make(x: i32): i32 { var v: i32 = 1; return v; }——函数
      段照常渲（类型定义与函数段共存组装）。 */
   node_t *make_fn =
@@ -2896,7 +2885,9 @@ TEST(CbeEmitTest, ExportRegistrationIdempotent) {
 TEST(CbeEmitTest, TypeDeclRejectedForms) {
   allocator_t *a = create_allocator(malloc, free);
   const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";
-  /* 形态一：class 带 extends 显式拒绝（无继承布局）。 */
+  /* 形态一：class 壳整体拒绝——#547 classdown 后 cbe 零 class 可见，
+     STMT_CLASS 由入口白名单趟拦截（extends 子句不再到达 transform 层；
+     extends 平铺失败本就是管线违约 internal error）。 */
   {
     program_t *program = make_program(a, "m3f9a2c1d");
     node_t *stmt = make_stmt_class_of_body(a, "Sub", nullptr, true);
@@ -2905,7 +2896,7 @@ TEST(CbeEmitTest, TypeDeclRejectedForms) {
     node_add_child(program_get_decls(program), stmt);
     cbe_result_t result;
     EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_unsupported_error(&result, "class with extends clause");
+    expect_single_whitelist_error(&result, "class statement");
     delete_program(&program);
   }
   /* 形态二：装饰器类型声明显式拒绝。 */
@@ -2988,9 +2979,11 @@ TEST(CbeEmitTest, GenericTypeTemplateSkipped) {
 }
 
 /* 类型声明的体内成员拒绝面：struct 方法成员（方法应经 method pass
-   全局化，出口树残留即防御报错）、class 非 FIELD 成员（属性应经
-   classflat pass 平铺）、零变体 tag union（渲染期拒绝，C union 至
-   少一员）。 */
+   全局化，出口树残留即防御报错）、struct 非 FIELD 成员（字段/属性
+   二分后仅 FIELD 放行）、class 成员包装形态（#547 classdown 后
+   cbe 零 class 可见，STMT_CLASS 整壳由白名单趟拒绝——见
+   TypeDeclRejectedForms 形态一）、零变体 tag union（渲染期拒绝，
+   C union 至少一员）。 */
 TEST(CbeEmitTest, TypeDefBodyRejectedForms) {
   allocator_t *a = create_allocator(malloc, free);
   const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";
@@ -3009,20 +3002,9 @@ TEST(CbeEmitTest, TypeDefBodyRejectedForms) {
     expect_single_unsupported_error(&result, "struct method member");
     delete_program(&program);
   }
-  /* 形态二：class 体内 STMT_VAR 属性成员（应平铺为模块级，非 FIELD）。 */
-  {
-    program_t *program = make_program(a, "m3f9a2c1d");
-    node_t *body = create_class_members_node(a);
-    class_members_node_add_member(
-        body,
-        make_class_member(a, make_stmt_var(a, "n", "i32", make_num(a, "1"))));
-    node_add_child(program_get_decls(program),
-                   make_stmt_class_of_body(a, "Hold", body, true));
-    cbe_result_t result;
-    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_unsupported_error(&result, "non-field class member");
-    delete_program(&program);
-  }
+  /* 形态二原为 class 体内 STMT_VAR 属性成员拒绝（"non-field class
+     member"），#547 classdown 后 class 整壳在白名单趟拒绝（该分支已
+     删），与 TypeDeclRejectedForms 形态一同面，故删。 */
   /* 形态三：struct 体内 STMT_VAR 成员（字段/属性二分后仅 FIELD 放行）。 */
   {
     program_t *program = make_program(a, "m3f9a2c1d");

@@ -49,6 +49,8 @@ const char *cbe_kind_desc(node_t *node) {
     return "enum declaration";
   case CLUX_NODE_EXPR_STRUCT_DECL:
     return "struct declaration";
+  /* class 四 kind 已出白名单（#547 classdown 后 cbe 零 class 可见），
+     但命名表保留可读名——白名单拒绝诊断仍需引用。 */
   case CLUX_NODE_EXPR_CLASS_DECL:
     return "class declaration";
   case CLUX_NODE_STMT_DEFER:
