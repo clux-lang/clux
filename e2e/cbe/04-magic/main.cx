@@ -1,0 +1,224 @@
+// 04-magic — 魔法方法端到端（#546 批 5 T5.2）
+//
+// class + magic 消费点经 `clux build --emit-c` 走 mount 固化后全部以
+// 普通调用形态进入 C 产物（树上零 magic 派发形态）。覆盖：
+//   - §3.15.3 全部 15 个二元钩子（10 算术/位 + lt/le/gt/ge/eq），
+//     NE 无独立钩子——由 __eq__ 取反合成
+//   - 3 个一元钩子（neg/bnot/not）
+//   - `::` 静态方法调用（mount 固化为普通直调）
+//   - 类型判等编译期折叠：Pt 无 __eq__ → $eq 逐字段合成；
+//     Holder 嵌套递归，字段 e 走 AlwaysEq.__eq__（钩子优先）
+//   - __len__ / __index__（读 + 写）/ __slice__ 消费
+//   - __deref__ member miss 回退（w.n ⇒ w.__deref__().n）+ 后缀 w.*
+
+class Num {
+    pub v: i32;
+
+    func __add__(self: *const Num, o: *const Num): Num {
+        return .Num{self.v + o.v };
+    }
+    func __sub__(self: *const Num, o: *const Num): Num {
+        return .Num{self.v - o.v };
+    }
+    func __mul__(self: *const Num, o: *const Num): Num {
+        return .Num{self.v * o.v };
+    }
+    func __div__(self: *const Num, o: *const Num): Num {
+        return .Num{self.v / o.v };
+    }
+    func __mod__(self: *const Num, o: *const Num): Num {
+        return .Num{self.v % o.v };
+    }
+    func __and__(self: *const Num, o: *const Num): Num {
+        return .Num{self.v & o.v };
+    }
+    func __or__(self: *const Num, o: *const Num): Num {
+        return .Num{self.v | o.v };
+    }
+    func __xor__(self: *const Num, o: *const Num): Num {
+        return .Num{self.v ^ o.v };
+    }
+    func __shl__(self: *const Num, o: *const Num): Num {
+        return .Num{self.v << o.v };
+    }
+    func __shr__(self: *const Num, o: *const Num): Num {
+        return .Num{self.v >> o.v };
+    }
+    func __neg__(self: *const Num): Num {
+        return .Num{-self.v };
+    }
+    func __bnot__(self: *const Num): Num {
+        return .Num{~self.v };
+    }
+    func __not__(self: *const Num): bool {
+        return self.v == 0;
+    }
+    func __eq__(self: *const Num, o: *const Num): bool {
+        return self.v == o.v;
+    }
+    func __lt__(self: *const Num, o: *const Num): bool {
+        return self.v < o.v;
+    }
+    func __le__(self: *const Num, o: *const Num): bool {
+        return self.v <= o.v;
+    }
+    func __gt__(self: *const Num, o: *const Num): bool {
+        return self.v > o.v;
+    }
+    func __ge__(self: *const Num, o: *const Num): bool {
+        return self.v >= o.v;
+    }
+
+    /* :: 静态方法：mount 固化为普通直调 */
+    pub func twice(x: i32): i32 {
+        return x * 2;
+    }
+}
+
+class Buf {
+    items: []i32;
+
+    func __len__(self: *const Buf): usize {
+        return #len(self.items);
+    }
+    func __index__(self: *Buf, i: i32): *i32 {
+        return self.items[i].&;
+    }
+    func __slice__(self: *Buf, lo: usize, hi: usize): []i32 {
+        return self.items[lo:hi];
+    }
+}
+
+struct Inner {
+    n: i32;
+}
+
+class Wrap {
+    inner: *Inner;
+
+    func __deref__(self: *const Wrap): *Inner {
+        return self.inner;
+    }
+}
+
+/* 无 __eq__ 钩子：类型判等折叠为 $eq 逐字段合成 */
+class Pt {
+    pub x: i32;
+    pub y: i32;
+}
+
+/* 嵌套递归：字段 e 判等走钩子优先 */
+class AlwaysEq {
+    v: i32;
+    func __eq__(self: *const AlwaysEq, o: *const AlwaysEq): bool {
+        return true;
+    }
+}
+
+struct Holder {
+    e: AlwaysEq;
+    k: i32;
+}
+
+export func main(args: []str): i32 {
+    var a: Num = .Num{12 };
+    var b: Num = .Num{10 };
+    var c: Num = .Num{5 };
+    var total: i32 = 0;
+
+    /* 10 个算术/位二元：a=12, b=10 */
+    total = total + (a + b).v;
+    total = total + (a - b).v;
+    total = total + (a * b).v;
+    total = total + (a / b).v;
+    total = total + (a % b).v;
+    total = total + (a & b).v;
+    total = total + (a | b).v;
+    total = total + (a ^ b).v;
+    total = total + (a << b).v;
+    total = total + (a >> b).v;
+
+    /* 3 个一元：-a = -12, ~a = -13, !a = false */
+    total = total + (-a).v;
+    total = total + (~a).v;
+    if (!a) {
+        total = total + 1;
+    }
+
+    /* 4 比较 + eq + ne（ne 由 __eq__ 取反）：全真分支 */
+    if (c < a) {
+        total = total + 1;
+    }
+    if (c <= c) {
+        total = total + 2;
+    }
+    if (a > c) {
+        total = total + 4;
+    }
+    if (a >= a) {
+        total = total + 8;
+    }
+    if (a != b) {
+        total = total + 16;
+    }
+    if (a == a) {
+        total = total + 32;
+    }
+
+    /* :: 静态调用 */
+    total = total + Num::twice(3);
+
+    /* $eq 合成：Pt 逐字段（真） */
+    var p: Pt = .Pt{ 1, 2 };
+    var q: Pt = .Pt{ 1, 2 };
+    if (p == q) {
+        total = total + 64;
+    }
+    /* $eq 嵌套：Holder.e 走 AlwaysEq.__eq__（值不同仍相等），k 相同 */
+    var h1: Holder = .Holder{ .e = .AlwaysEq{ 1 }, .k = 7 };
+    var h2: Holder = .Holder{ .e = .AlwaysEq{ 2 }, .k = 7 };
+    if (h1 == h2) {
+        total = total + 128;
+    }
+
+    /* __len__ / __index__（读 + 写）/ __slice__ */
+    var raw: [4]i32 = .[4]i32{ 1, 2, 3, 4 };
+    var buf: Buf = .Buf{ raw[0usize:4usize] };
+    total = total + #len(buf) as i32;
+    total = total + buf[1];
+    buf[1] = 20;
+    total = total + buf[1];
+    var mid: []i32 = buf[1usize:3usize];
+    total = total + mid[0];
+
+    /* __deref__ member miss + 后缀 .\* */
+    var inner: Inner = .Inner{ .n = 42 };
+    var w: Wrap = .Wrap{ inner.& };
+    total = total + w.n;
+    total = total + w.*.n;
+
+    /* __init_copy__ / __assign__ 消费：值拷贝构造 + 赋值（cbe 为每个
+       class 合成这对函数，未消费则严格 C11 -Wunused-function 拦截） */
+    var a2: Num = a;
+    a2 = b;
+    total = total + a2.v;
+    var buf2: Buf = buf;
+    buf2 = buf;
+    total = total + buf2[0];
+    var w2: Wrap = w;
+    w2 = w;
+    total = total + w2.n;
+    var p2: Pt = p;
+    p2 = q;
+    if (p2 == q) {
+        total = total + 256;
+    }
+    var e1: AlwaysEq = .AlwaysEq{ 3 };
+    var e2: AlwaysEq = e1;
+    e2 = e1;
+    if (e2 == e1) {
+        total = total + 512;
+    }
+
+    return total % 251;
+}

@@ -4468,3 +4468,325 @@ func fq(seed: Df): i32 { return Df::mk(seed).*; }
   EXPECT_NE(main_c.find("return ((*p)).w;"), std::string::npos);
   EXPECT_EQ(main_c.find("___deref__(&(p)"), std::string::npos);
 }
+
+/* #546 batch 4 T4.2 (white-box follow-up, landed with batch 5): member-miss
+   deref fallback. When the member name is not on the host but one deref
+   hook step reaches a type that has it (exec magic_walk semantics), mount
+   solidifies w.n into (*C$__deref__(&(w))).n — the pointer hook return
+   gets the native deref wrap before the member access. The const receiver
+   keeps the const-matrix routing to __const_deref__. A member that exists
+   on the host never routes through the hook, and a hookless miss stays a
+   check error (native field diagnostics own it). */
+TEST(CbeMountMagicTest, MemberMissDerefSolidifyGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_member_miss_deref.clux", R"SRC(struct Inner {
+  n: i32;
+}
+class Wrap {
+  inner: *Inner;
+  pub func mk(seed: Wrap): Wrap { return seed; }
+  func __deref__(self: *const Wrap): *Inner { return self.inner; }
+}
+class WrapC {
+  inner: *Inner;
+  func __deref__(self: *const WrapC): *Inner { return self.inner; }
+  func __const_deref__(self: *const WrapC): *Inner { return self.inner; }
+}
+class Hit {
+  pub n: i32;
+  inner: *Inner;
+  func __deref__(self: *const Hit): *Inner { return self.inner; }
+  pub func ik(seed: Hit): Hit { return seed; }
+}
+func fd(w: Wrap): i32 { return w.n; }
+func fc(w: const WrapC): i32 { return w.n; }
+func fm(w: Wrap): i32 { return Wrap::mk(w).n; }
+func fh(h: Hit): i32 { return h.n; }
+func fk(h: Hit): i32 { return Hit::ik(h).n; }
+)SRC");
+  /* Member miss: value self wrapped with .& -> &(w), the *Inner hook
+     return gets the postfix-deref ((*...)) protocol wrap, then the member
+     access renders .n. */
+  EXPECT_NE(main_c.find("return ((*fc0ecd69_Wrap___deref__(&(w)))).n;"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("return w.n;"), std::string::npos);
+  /* Const receiver: only the fallback hook name in the const matrix —
+     the non-const hook is declared but never called on w. */
+  EXPECT_NE(main_c.find("return ((*fc0ecd69_WrapC___const_deref__(&(w)))).n;"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("WrapC___deref__(&(w)"), std::string::npos);
+  /* Call-left member miss: the receiver call is lifted into a temp and
+     addressed; the return slot goes through RAII $ret materialization. */
+  EXPECT_NE(main_c.find("fc0ecd69_Wrap $tmp$0 = fc0ecd69_Wrap_mk(w);"),
+            std::string::npos);
+  EXPECT_NE(main_c.find(
+                "int32_t $ret$1 = ((*fc0ecd69_Wrap___deref__(&($tmp$0)))).n;"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("::mk("), std::string::npos);
+  /* Member hit: the field is on the host, no hook routing for value or
+     call-left receivers. */
+  EXPECT_NE(main_c.find("return h.n;"), std::string::npos);
+  EXPECT_NE(main_c.find("fc0ecd69_Hit $tmp$2 = fc0ecd69_Hit_ik(h);"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return $tmp$2.n;"), std::string::npos);
+  EXPECT_EQ(main_c.find("Hit___deref__(&(h)"), std::string::npos);
+  EXPECT_EQ(main_c.find("Hit___deref__(&($tmp$"), std::string::npos);
+  /* Hookless miss: check owns the diagnostic, nothing renders. */
+  std::string diag = mount_magic_first_diag("t_member_miss_hookless.clux",
+                                            R"SRC(struct Plain {
+  v: i32;
+}
+func fp(p: Plain): i32 { return p.missing; }
+)SRC");
+  EXPECT_NE(diag.find("has no field 'missing'"), std::string::npos)
+      << "first diag: " << diag;
+}
+
+/* ---- #546 批 5 T5.3：输出期边界零残余断言（delta-spec §6.7 修订） ---- */
+
+/* 全树形态计数器：调用 callee 形态 / 钩子宿主原生二元 / SUBSCRIPT-SLICE
+   残余，配正命题的固化调用计数（防空树伪绿——零残余断言必须与"固化
+   确实发生"的正命题并存）。 */
+struct TreeResidualCounters {
+  /* 调用 callee 形态（批 2 零残余面）。 */
+  size_t calls;                   /* EXPR_CALL 总数（含管线合成调用） */
+  size_t id_callees;              /* callee 为名字叶（固化/普通调用正形态） */
+  size_t binary_callees;          /* callee 仍为 EXPR_BINARY（残余面） */
+  size_t static_callee_residuals; /* 其中 "::"（静态调用未固化） */
+  /* 钩子宿主原生二元残余（批 1 零残余面）；.& 取址包裹与 NE 产物的
+     前缀 "!" 是合法 binary，不计入。 */
+  size_t native_add; /* EXPR_BINARY symbol "+" */
+  size_t native_eq;  /* EXPR_BINARY symbol "==" */
+  size_t native_ne;  /* EXPR_BINARY symbol "!=" */
+  /* class 宿主 SUBSCRIPT / SLICE 节点残余（批 4 零残余面）。 */
+  size_t subscripts; /* EXPR_SUBSCRIPT 总数 */
+  size_t slices;     /* EXPR_SLICE 总数 */
+  /* 正命题：固化产物调用。callee 为 mount 合成内部 id 叶（fixpoint
+     "$f$N"——键→id 映射在 fixpoint 表内，树上只见内部 id）；具体钩子
+     键（___add__ 等）由 main.c 文本互证锁定。 */
+  size_t synth_callees; /* callee 名字叶文本 "$f$" 前缀 */
+};
+
+/* 叶节点文本（location offset 区间）：覆盖 parser 源码区间与 sema
+   mount_arena 合成文本双通道；缺失区间返回空串（计数通道永不命中）。 */
+static std::string mount_tree_leaf_text(node_t *node) {
+  const location_t *loc = node ? node_get_location(node) : NULL;
+  if (!loc || !loc->begin.offset || !loc->end.offset ||
+      loc->end.offset < loc->begin.offset) {
+    return std::string();
+  }
+  return std::string(loc->begin.offset,
+                     (size_t)(loc->end.offset - loc->begin.offset));
+}
+
+/* 先序全树遍历：children 兼数组与具名槽（vec 下标即槽位），叶与内部
+   节点统一回调。 */
+static void
+mount_tree_walk(node_t *node, void (*fn)(node_t *, void *), void *ud) {
+  if (!node) {
+    return;
+  }
+  fn(node, ud);
+  vec_t *kids = node_get_children(node);
+  size_t n = kids ? vec_get_size(kids) : 0u;
+  for (size_t idx = 0; idx < n; idx++) {
+    mount_tree_walk((node_t *)vec_get(kids, idx), fn, ud);
+  }
+}
+
+/* 形态扫描回调：只计数本节点的 kind/callee/symbol 维度，判型不依赖
+   类型表（测试源已设计为钩子宿主独占相应消费点，kind 即残余判据）。 */
+static void mount_tree_count_residuals(node_t *node, void *ud) {
+  TreeResidualCounters *c = (TreeResidualCounters *)ud;
+  switch (node_get_kind(node)) {
+  case CLUX_NODE_EXPR_CALL: {
+    c->calls++;
+    node_t *callee = call_node_get_callee(node);
+    if (callee && node_get_kind(callee) == CLUX_NODE_EXPR_BINARY) {
+      c->binary_callees++;
+      std::string op = mount_tree_leaf_text(binary_node_get_symbol(callee));
+      if (op == "::") {
+        c->static_callee_residuals++;
+      }
+    } else if (callee &&
+               node_get_kind(callee) == CLUX_NODE_LITERAL_IDENTIFIER) {
+      c->id_callees++;
+      std::string name = mount_tree_leaf_text(callee);
+      if (name.rfind("$f$", 0) == 0) {
+        c->synth_callees++;
+      }
+    }
+    break;
+  }
+  case CLUX_NODE_EXPR_BINARY: {
+    std::string op = mount_tree_leaf_text(binary_node_get_symbol(node));
+    if (op == "+") {
+      c->native_add++;
+    } else if (op == "==") {
+      c->native_eq++;
+    } else if (op == "!=") {
+      c->native_ne++;
+    }
+    break;
+  }
+  case CLUX_NODE_EXPR_SUBSCRIPT:
+    c->subscripts++;
+    break;
+  case CLUX_NODE_EXPR_SLICE:
+    c->slices++;
+    break;
+  default:
+    break;
+  }
+}
+
+/* scan 回调适配器：从 final 树根做全树先序扫描。 */
+static void mount_tree_scan_residuals(node_t *final, void *ud) {
+  mount_tree_walk(final, mount_tree_count_residuals, ud);
+}
+
+/* 管线探针（树扫版）：mount_magic_main_c 资源协议镜像，在
+   pipeline_run 成功后、pipeline_output 之前把 final 树（输出期边界）
+   交给 scan 回调（树生命周期仅覆盖本次调用），随后继续 output+cbe
+   并返回 main.c 全文——树上断言与文本断言共用同一次管线运行互证。 */
+static std::string mount_magic_main_c_scan(const char *case_name,
+                                           const char *src,
+                                           void (*scan)(node_t *final,
+                                                        void *ud),
+                                           void *ud) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p = create_parser(a, case_name, src);
+  node_t *ast = parser_read_program(a, p);
+  std::string out;
+  do {
+    if (!ast || vec_get_size(parser_get_error(p)) != 0u) {
+      ADD_FAILURE() << case_name << ": parse failed";
+      break;
+    }
+    node_t *final = pipeline_run(sema, ast);
+    if (!final || clux_context_diag_has_error(ctx)) {
+      ADD_FAILURE() << case_name << ": pipeline failed";
+      break;
+    }
+    if (scan) {
+      scan(final, ud);
+    }
+    program_t *program = pipeline_output(sema, final);
+    if (!program) {
+      ADD_FAILURE() << case_name << ": pipeline_output returned NULL";
+      break;
+    }
+    std::string dir =
+        std::string(CLUX_TEST_TMP_DIR) + "/cbe_mount_magic/" + case_name;
+    cbe_result_t result;
+    if (!cbe_emit_program(program, dir.c_str(), a, &result)) {
+      ADD_FAILURE() << case_name << ": cbe failed";
+    } else {
+      out = read_file((dir + "/src/main.c").c_str());
+    }
+    cbe_result_destroy(&result);
+    delete_program(&program);
+  } while (0);
+  delete_parser(&p);
+  sema_destroy(&sema);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+  return out;
+}
+
+/* T5.3 断言面 1：输出期树上零 "::" binary callee 残余。`C::method(...)`
+   静态调用经批 2 固化后 callee 换方法 id 名字叶（receiver 不前置），
+   全树任何 EXPR_CALL 的 callee 位置不得再残留 EXPR_BINARY 形态——
+   残留即固化违约，测试承载快速失败。非 callee 位置的 binary（成员
+   访问 / 合成 .& 取址）合法存在，不在断言面内。正命题：固化调用
+   确实发生（id callee ≥ 1），防零断言空树伪绿；文本互证见下。 */
+TEST(CbeMountMagicTest, StaticCallSolidifyTreeZeroResidual) {
+  TreeResidualCounters c = {};
+  std::string main_c = mount_magic_main_c_scan("t_static_tree_zero.clux",
+                                               R"SRC(class C {
+  pub v: i32;
+  pub func mk(seed: C): C { return seed; }
+}
+func f(x: C): i32 { return C::mk(x).v; }
+)SRC",
+                                               mount_tree_scan_residuals,
+                                               &c);
+  /* 零残余：callee 位置无任何 binary 形态，"::" 特判归零。 */
+  EXPECT_EQ(c.binary_callees, 0u);
+  EXPECT_EQ(c.static_callee_residuals, 0u);
+  /* 正命题：静态调用已固化为合成 id 名字叶 callee 的普通调用。 */
+  EXPECT_GE(c.calls, 1u);
+  EXPECT_GE(c.id_callees, 1u);
+  EXPECT_GE(c.synth_callees, 1u);
+  /* 文本互证：源级 "::mk(" 消失，方法提升 id 调用渲出。 */
+  EXPECT_EQ(main_c.find("::mk("), std::string::npos);
+  EXPECT_NE(main_c.find("C_mk("), std::string::npos);
+}
+
+/* T5.3 断言面 2：输出期树上零钩子宿主原生二元残余。__add__/__eq__ 宿主
+   的 `a + b`/`a == b`/`a != b` 消费点经批 1 固化为钩子调用（NE 产物外
+   包前缀 "!"，是合法 binary 不入断言面），全树 symbol "+"/"=="/"!="
+   的 EXPR_BINARY 计数必须归零——测试源已让钩子宿主独占这些运算符的
+   全部消费点，kind+symbol 即残余判据。正命题：__add__ 调用 ≥ 1、
+   __eq__ 调用 ≥ 2（==/!= 共用）。 */
+TEST(CbeMountMagicTest, MagicBinarySolidifyTreeZeroResidual) {
+  TreeResidualCounters c = {};
+  std::string main_c = mount_magic_main_c_scan("t_magic_tree_zero.clux",
+                                               R"SRC(class A {
+  v: i32;
+  func __add__(self: *const A, o: *const A): i32 { return 0; }
+  func __eq__(self: *const A, o: *const A): bool { return true; }
+}
+func fa(a: A, b: A): i32 { return a + b; }
+func fe(a: A, b: A): bool { return a == b; }
+func fn(a: A, b: A): bool { return a != b; }
+)SRC",
+                                               mount_tree_scan_residuals,
+                                               &c);
+  /* 零残余：钩子宿主的原生二元消费点不残留。 */
+  EXPECT_EQ(c.native_add, 0u);
+  EXPECT_EQ(c.native_eq, 0u);
+  EXPECT_EQ(c.native_ne, 0u);
+  /* 正命题：三处消费点全部固化为钩子调用（树上合成 id callee ≥ 3，
+     文本锁定具体钩子键——==/!= 共用 __eq__ 各渲一次）。 */
+  EXPECT_GE(c.synth_callees, 3u);
+  EXPECT_NE(main_c.find("A___add__("), std::string::npos);
+  EXPECT_NE(main_c.find("A___eq__("), std::string::npos);
+  /* 文本互证：原生渲染消失（固化后残留即无效 C）。 */
+  EXPECT_EQ(main_c.find("a + b"), std::string::npos);
+  EXPECT_EQ(main_c.find("a == b"), std::string::npos);
+  EXPECT_EQ(main_c.find("a != b"), std::string::npos);
+}
+
+/* T5.3 断言面 3：输出期树上零 class 宿主 SUBSCRIPT/SLICE 残余。`a[i]`/
+   `a[lo:hi]` 经批 4 链族固化整节点替换为 __index__/__slice__ 调用包裹
+   （index 的 PTR 返回值在 cbe printer 侧加解引用渲染），全树
+   EXPR_SUBSCRIPT / EXPR_SLICE 计数必须归零——测试源中 class 宿主独占
+   下标/切片语法，kind 即残余判据。正命题：两只钩子调用各 ≥ 1。 */
+TEST(CbeMountMagicTest, SubscriptSliceSolidifyTreeZeroResidual) {
+  TreeResidualCounters c = {};
+  std::string main_c = mount_magic_main_c_scan("t_idx_slice_tree_zero.clux",
+                                               R"SRC(class Idx {
+  p: *i32;
+  func __index__(self: *const Idx, i: i32): *i32 { return self.p; }
+  func __slice__(self: *const Idx, lo: usize, hi: usize): i32 { return 0; }
+}
+func fi(a: Idx, i: i32): i32 { return a[i]; }
+func fs(a: Idx): i32 { return a[1usize:4usize]; }
+)SRC",
+                                               mount_tree_scan_residuals,
+                                               &c);
+  /* 零残余：class 宿主的下标/切片节点不残留。 */
+  EXPECT_EQ(c.subscripts, 0u);
+  EXPECT_EQ(c.slices, 0u);
+  /* 正命题：index/slice 消费点已固化为钩子调用（树上合成 id callee
+     ≥ 2，文本锁定具体钩子键）。 */
+  EXPECT_GE(c.synth_callees, 2u);
+  EXPECT_NE(main_c.find("Idx___index__("), std::string::npos);
+  EXPECT_NE(main_c.find("Idx___slice__("), std::string::npos);
+  /* 文本互证：原生下标/切片渲染消失。 */
+  EXPECT_EQ(main_c.find("a[i]"), std::string::npos);
+  EXPECT_EQ(main_c.find("a[1usize"), std::string::npos);
+}

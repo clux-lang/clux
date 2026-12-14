@@ -426,6 +426,66 @@ func apply_adder(a: Adder, v: i32): i32 {
     return a(v);
 }
 
+/* ---- 顶层消费函数：cbe 渲染覆盖（#546 批 5）----
+   test 块在 cbe 入口常驻趟被整体擦除（#529），magic 消费点只存在于
+   test 块内时 emit-c 产物中没有任何钩子调用体——渲染覆盖为零。
+   以下顶层非 test 消费函数使 §3.15.2 方法表逐族以固化后的普通调用
+   形态进入 cbe 产物（mount 挂载期固化，树上零 magic 派发形态）。 */
+
+func magic_consume_binary(a: Num, b: Num): i32 {
+    var s: Num = a + b;
+    s = s - b;
+    s = s * a;
+    s = s / a;
+    s = s % a;
+    s = a & b;
+    s = a | b;
+    s = a ^ b;
+    s = a << b;
+    s = a >> b;
+    return s.v;
+}
+
+func magic_consume_unary(a: Num): bool {
+    var n: Num = -a;
+    n = ~a;
+    return !n;
+}
+
+func magic_consume_compare(a: Num, b: Num): bool {
+    if (a < b) {
+        return a <= b;
+    }
+    if (a > b) {
+        return a >= b;
+    }
+    return a == a && a != b;
+}
+
+func magic_consume_assign(a: Counter, b: Counter): void {
+    a = b;
+}
+
+func magic_consume_len(b: Buf): usize {
+    return #len(b);
+}
+
+func magic_consume_index(b: Buf): i32 {
+    return b[1];
+}
+
+func magic_consume_slice(b: Buf): i32 {
+    var mid: []i32 = b[1usize:3usize];
+    if (#len(mid) != 2usize) {
+        return -1;
+    }
+    return mid[0];
+}
+
+func magic_consume_deref(w: Wrap): i32 {
+    return w.n; // member miss ⇒ __deref__ 回退链 ⇒ w.__deref__().n
+}
+
 test "magic.call" {
     var a: Adder = .Adder{ 40 };
     assert(a(2) == 42);
