@@ -1213,6 +1213,17 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       if (check_is_real_error(value)) {
         result = value;
       } else {
+        /* #546 batch 2 anchor: `::` left name leaf registers the
+           described type (type value raw deref — check_member_value
+           same protocol) rather than the TYPE type itself. mount
+           consumes this to solidify static method calls
+           (C::m → plain call, receiver not prepended). */
+        if (value &&
+            clux_type_get_kind(clux_value_get_type(value)) == CLUX_TYPE_TYPE) {
+          clux_type_t *described =
+              *(clux_type_t **)clux_value_get_raw(value, 0);
+          sema_record_node_type(sema, left, described);
+        }
         result = check_member_value(sema, value, right);
       }
     } else if (strcmp(op, "as") == 0) {

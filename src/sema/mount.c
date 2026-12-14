@@ -1248,15 +1248,19 @@ mnt_symbol_leaf(mnt_env_t *m, const char *text, const location_t *ref) {
 
 /* 成员方法调用固化（T9 路线 A，method 前移）：callee 为 "." binary（左
    receiver、右方法名叶）且 receiver 类型（typecheck 结果表，本 pass
-   输入 = 语义期 原树指针有效）unwrap 后为 struct、方法名在 method
+   输入 = 语义期 原树指针有效）unwrap 后为 class、方法名在 method
    名单（typecheck 已 install 三表）→ 改写为普通调用：callee 换方法
-   id 叶（键 "S.m" 与方法本体挂载键同源，sema_fixpoint_func_id 幂等
+   id 叶（键 "C.m" 与方法本体挂载键同源，sema_fixpoint_func_id 幂等
    ——先遇调用点后遇本体同号）、receiver 前置首参。self 形态判据与
    exec_member_call 对齐：值接收者包 .&（后缀 binary 无右叶），指针
-   接收者原样。非方法形态（func 值字段/attribute/非 struct 接收者/
-   "::" 命名空间/合成方法名）不动——func 值字段调用落通用 callee
-   求值路径，合成名（$）方法随 T4 实例化通道，本体不挂载（plain
-   判定对偶），固化反致调用点与本体脱钩。 */
+   接收者原样。非方法形态（func 值字段/attribute/非 class 接收者/
+   合成方法名）不动——func 值字段调用落通用 callee 求值路径，合成名
+   （$）方法随 T4 实例化通道，本体不挂载（plain 判定对偶），固化反致
+   调用点与本体脱钩。
+   #546 批 2（delta-design 2.3）："::" 静态方法调用固化——左叶为
+   class 名（typecheck :: 分支登记 described type 锚点）且方法在册时
+   callee 换同键 id 叶，receiver 不前置（静态方法无 self 语义）；
+   属性访问（Type::attr）不在 method 表，is_method 判据天然排除。 */
 static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
   node_t *callee = call_node_get_callee(node);
   if (!callee || node_get_kind(callee) != CLUX_NODE_EXPR_BINARY) {
@@ -1275,9 +1279,12 @@ static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
     m->failed = 1;
     return;
   }
+  /* "." member call vs "::" static call，文本判别（":"/"as" 等同形
+     binary 不入）。 */
   int is_member = strcmp(op, ".") == 0;
+  int is_static = strcmp(op, "::") == 0;
   allocator_free(m->scratch, (void **)&op);
-  if (!is_member) {
+  if (!is_member && !is_static) {
     return;
   }
   char *mname = mnt_leaf_text(m, method_ref);
@@ -1323,6 +1330,16 @@ static void mnt_fix_member_call(mnt_env_t *m, node_t *node) {
   }
   node_t *leaf =
       sema_ident_leaf(m->ctx, m->channel, id, node_get_location(method_ref));
+  if (!leaf) {
+    m->failed = 1;
+    return;
+  }
+  if (is_static) {
+    /* "::" 静态调用（#546 批 2）：receiver（类型名）不前置——静态方法
+       无 self 语义，前置即伪造签名。callee 换方法 id 叶，实参原位。 */
+    call_node_set_callee(node, leaf);
+    return;
+  }
   node_t *self_arg = receiver;
   if (leaf && !by_ptr) {
     /* 值接收者取址：后缀形态复用 binary（无右叶），符号 ".&"。 */

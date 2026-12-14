@@ -3987,3 +3987,71 @@ func f(a: Pos): i32 { return +a; }
   EXPECT_NE(diag.find("does not support operator"), std::string::npos)
       << "first diag: " << diag;
 }
+
+/* #546 batch 2: `::` static method call solidification golden. A class
+   method without a self parameter is static; `Calc::twice(a)` must be
+   solidified into a plain call whose callee is the "C.m" dot-key id
+   leaf (rendered as the module-prefixed method symbol), with the
+   receiver (type name) NOT prepended and arguments left in place — no
+   self slot, no .& wrapping. The same file keeps a `p.add(n)` instance
+   member call to pin the batch-1 "." channel side by side (receiver
+   prepended as first argument, value receiver wrapped with .&). */
+TEST(CbeMountMagicTest, StaticCallGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_static_call.clux", R"SRC(class Calc {
+  v: i32;
+  pub func add(self: *const Calc, n: i32): i32 { return n; }
+  pub func twice(x: i32): i32 { return x * 2; }
+  pub func zero(): i32 { return 0; }
+}
+func call_twice(a: i32): i32 { return Calc::twice(a); }
+func call_zero(): i32 { return Calc::zero(); }
+func call_member(p: Calc, n: i32): i32 { return p.add(n); }
+)SRC");
+  /* `::` static calls solidify to plain calls on the "C.m" dot-key id
+     leaf: args in place, receiver (type name) NOT prepended. */
+  EXPECT_NE(main_c.find("return fc0ecd69_Calc_twice(a);"), std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Calc_zero();"), std::string::npos);
+  /* Static method signatures carry no self parameter. */
+  EXPECT_NE(main_c.find("static int32_t fc0ecd69_Calc_twice(int32_t x);"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("static int32_t fc0ecd69_Calc_zero(void);"),
+            std::string::npos);
+  /* Member "." channel unregressed: receiver prepended as first arg,
+     value receiver wrapped with .& -> C-side &(p). */
+  EXPECT_NE(main_c.find("return fc0ecd69_Calc_add(&(p), n);"),
+            std::string::npos);
+  /* No receiver placeholder / address wrap leaked into static calls. */
+  EXPECT_EQ(main_c.find("fc0ecd69_Calc_twice(fc0ecd69_Calc"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("fc0ecd69_Calc_zero(fc0ecd69_Calc"), std::string::npos);
+  EXPECT_EQ(main_c.find("&(Calc)"), std::string::npos);
+  /* No unsolidified native forms left on the tree. */
+  EXPECT_EQ(main_c.find("return Calc::twice(a);"), std::string::npos);
+  EXPECT_EQ(main_c.find("return Calc::zero();"), std::string::npos);
+  EXPECT_EQ(main_c.find("return p.add(n);"), std::string::npos);
+}
+
+/* #546 batch 2 negative face: `Type::attr` attribute access is NOT
+   solidified. Attributes are not in the method table, so the is_method
+   gate excludes them; the `::` binary form stays on the tree and the
+   access keeps flowing through the existing classflat channel. */
+TEST(CbeMountMagicTest, StaticAttrNotSolidified) {
+  std::string main_c =
+      mount_magic_main_c("t_static_attr.clux", R"SRC(class Meta {
+  var factor: i32 = 3;
+}
+func use_attr(): i32 { return Meta::factor; }
+)SRC");
+  /* Attribute access flows through the classflat static-variable
+     channel: rendered as the module-prefixed static variable, both at
+     the definition and at the use site. */
+  EXPECT_NE(main_c.find("static int32_t fc0ecd69_Meta_factor = 3;"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Meta_factor;"), std::string::npos);
+  /* Not solidified: no call-form rewrite of the attribute (is_method
+     gate excludes non-method members) and no receiver/address wrap. */
+  EXPECT_EQ(main_c.find("fc0ecd69_Meta_factor("), std::string::npos);
+  EXPECT_EQ(main_c.find("&(Meta)"), std::string::npos);
+  EXPECT_EQ(main_c.find("Meta::factor"), std::string::npos);
+}
