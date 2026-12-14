@@ -305,11 +305,11 @@ flowchart TD
 
 ## 合并检查清单
 
-- [ ] 设计决策已添加到 DESIGN.md 第 2 节（§2.5.2 表 mount 行注释扩展）
-- [ ] fixpoint 键协议增量已合并到 §2.5.8
-- [ ] 树形态契约（§3.2）已合并到全量 DESIGN.md 数据模型节
-- [ ] 流程设计已合并到 DESIGN.md 第 5 节
-- [ ] mermaid 图表可正常渲染
+- [x] 设计决策已添加到 DESIGN.md 第 2 节（§2.5.2 表 mount 行注释扩展）
+- [x] fixpoint 键协议增量已合并到 §2.5.8
+- [x] 树形态契约（§3.2）已合并到全量 DESIGN.md 数据模型节
+- [x] 流程设计已合并到 DESIGN.md 第 5 节
+- [x] mermaid 图表可正常渲染
 
 ## 约束
 

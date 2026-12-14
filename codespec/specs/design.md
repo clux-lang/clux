@@ -231,7 +231,7 @@ install/wrap/fixpoint 组合 API，**层安装序即四段序**（语义期→�
 | 5 | classext | semantic | class extends 成员迁移展开 |
 | 6 | classhook | semantic | class 四钩子 AST 合成 + 构造门禁 |
 | 7 | classflat | semantic | class 成员平铺 + 引用改写 |
-| 8 | solidify | semantic | 固化树深克隆 + mount 挂载（do_rebuild 规范用例：clone 新包→旧包销毁） |
+| 8 | solidify | semantic | 固化树深克隆 + mount 挂载（do_rebuild 规范用例：clone 新包→旧包销毁）；mount 含 magic 形态空白补齐——五类 magic 调用点（二元/一元运算符、`::` 静态调用、类型判等折叠、index/slice/assign/deref 链）整节点固化（§4.8，US202612140001） |
 | 9 | typecheck | semantic | check-1 shadow 演算（单遍，拆文件不拆层） |
 | 10 | desugar | normalization | defer→func、foreach→for 脱糖 |
 | 11 | closure | normalization | 闭包退化 env+callee |
@@ -367,6 +367,12 @@ fixpoint 段内失败同样出段中止。下游段（检查期/输出期）不�
 id → 最终展示名写回，verify 扫描 `$t$`/`$f$` 残留。挂载点：TYPE 槽 id 叶
 回填（含推断显式化）、CONSTRUCT 根、CALL callee/函数定义名、无后缀整数
 字面量按绑定类型补齐后缀。
+
+magic 固化键协议增量（US202612140001，不变式新增非结构变更）：
+`"C.__add__"` 等点号键（钩子名即成员名，同 `"C.m"` mnt_fix_member_call
+先例）承载 magic 钩子调用点/本体同号；`"C.__eq__"`/`"C.__call__"` 判等/
+调用钩子（`__call__` 已有 mnt_fix_value_call 先例）；`$eq` 合成函数键
+承载无钩子类型判等按需合成体（fixpoint 幂等登记，同类型只合成一次）。
 
 #### 2.5.9 sema API（签名不变，内部重接线）
 
@@ -602,6 +608,59 @@ stateDiagram-v2
 批D 切换批（构造钩子 self 门禁硬切 `out *T` + lifecycle 层产物类型化 + 测试面同批
 改写）→ 批E 擦除趟 → 特判删除 → 文档收口。每批全量绿 + WSL ASAN 零泄漏；
 收口基线 3258 绿（批A-D 3252 + 擦除趟 6 新例；特判删除零新例零回归）。
+
+### 4.8 mount 形态空白补齐——magic 调用点完全消减（US202612140001）
+
+class+magic 程序可走 cbe：magic 钩子宿主上的全部隐式语义调用点在
+mount 挂载期（solidify 层）**整节点固化**为普通函数调用（fixpoint id
+名字叶 + 操作数前置），树上零 magic 派发形态残余——后端（cbe/exec）只
+消费普通调用与名字叶，cbe 源码零改动（#529 冻结白名单零触碰）。规格
+全文见 codespec/specs/spec.md §5.19；exec 运行期回退协议
+（exec_magic_*_view 族）原样保留仅作 CTFE 兜底。
+
+#### 4.8.1 设计决策（五项）
+
+| # | 决策 | 要点 |
+|---|------|------|
+| 1 | mount 整节点替换 EXPR_CALL（路径 B） | 五类调用点统一落 mount；与四先例协议统一（mnt_fix_member_call/mnt_fix_value_call/$str TYPE 槽/PTR_MEMBER 替换）；cbe 零感知零改动是采纳依据（路径 A printer 感知渲染/路径 C cbe 复刻派发均违反后端零感知原则） |
+| 2 | magic 二元/一元固化（F-01） | mnt_value EXPR_BINARY 分支追加固化段，判别次序 $str → magic → ptr_member（三候选前置取型，类型锚点取于替换前）；判据逐字对齐 magic.c:452/497（unwrap 后 CLASS + 15 二元/3 一元钩子映射 + EQ/NE 共用 `__eq__` NE 取反）；**无 const 矩阵分叉**（binary view 不走 magic_select_hook）;self 值接收者/rhs 非 PTR 包 `.&`，指针原样；合成钩子名（含 `$`）不固化 |
+| 3 | `::` 静态调用固化（F-02） | 放开 mnt_fix_member_call 的 `"."` 文本判别——`"::"` 左叶为 class 名且方法在册改写 `"C.m"` 键 id 叶普通调用；**receiver 不前置**（静态方法无 self）；`Type::attr` 属性侧仍走 classflat |
+| 4 | 类型判等编译期折叠（F-03） | `==`/`!=` 对复合类型：有 `__eq__` 固化钩子调用；无钩子按需合成 `$eq` 逐字段比较函数（签名 `(self: *const T, o: *const T) -> bool`；标量原生==/str 走 $str/指针按地址比较/复合递归——防环天然成立；fixpoint 幂等登记）；**行为级变更**：带 `__eq__` 的 class 判等从引擎内建逐字段（钩子被遮蔽）修正为钩子优先，exec/cbe 双路径统一 |
+| 5 | 链族固化（F-05）+ 测试基建（F-04） | index/slice/assign/deref 按 exec 协议固化；链族引入 **const 矩阵**（magic_select_hook 对齐：const 接收者仅认 `__const_*__` fallback）；slice hi 缺省固化时展开 `__len__` 调用；`__assign__` 消解为 void 语义；三层测试面=管线驱动 golden + 03-magic.cx 顶层消费函数 + e2e/cbe/04-magic 黑盒 |
+
+#### 4.8.2 固化判别次序（mnt_value EXPR_BINARY 分支）
+
+```mermaid
+flowchart TD
+    B[EXPR_BINARY 进入 mnt_value] --> T[三候选并行前置取型<br/>left/right 类型取于替换前]
+    T --> S{left unwrap 后 STR?}
+    S -- 是 --> STR[$str TYPE 槽回填<br/>既有批 22]
+    S -- 否 --> M{op 命中钩子映射<br/>且 CLASS 且钩子在册?}
+    M -- 是 --> FIX[整节点替换 EXPR_CALL<br/>callee=C.__x__ id 叶<br/>self 值接收者包 .& / rhs 非 PTR 包 .&<br/>NE 外包 ! / EQ 无 __eq__ 走 $eq 合成]
+    M -- 否 --> P{op == '.' 且 left unwrap PTR?}
+    P -- 是 --> PM[替换 PTR_MEMBER<br/>既有批 31]
+    P -- 否 --> KEEP[保持原生 binary]
+```
+
+全管线固化工件流：typecheck（第 9 层）对 left 节点登记类型 → mount
+固化产 EXPR_CALL + id 叶（$eq 合成体挂模块级声明）→ lift/method 层零
+新感知 → verify 扫 `$t$`/`$f$` 残照常（$eq 合成名不误报）→
+classdown/output 照常（固化产物无 class 概念）。
+
+#### 4.8.3 树形态契约
+
+固化工件全部为白名单在册形态：EXPR_CALL、名字叶、`.&` 后缀 binary、
+prefix `!` 包装、PTR_MEMBER（既有）。无新增节点 kind、无新增 TYPE 槽
+协议。
+
+#### 4.8.4 落地批次与风险
+
+五批落地（M1 运算符+静态调用 → M2 判等折叠+链固化 → M3 测试基建），
+收口 3391 绿 + WSL ASAN 零泄漏 + cbe 零改动门禁。核心风险：固化判据与
+exec 漂移（映射表/const 矩阵/取址协议三处最险，exec 63 用例回归 +
+golden 钉死）；`==` 行为级变更破裂断言（逐例归因纪律）；$eq 递归不
+终止（指针地址比较天然防环 + 幂等判重）；类型锚点悬空（前置取型纪律 +
+ASAN）。
 
 ## 5. 部署架构
 

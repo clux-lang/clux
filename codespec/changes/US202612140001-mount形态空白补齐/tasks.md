@@ -122,9 +122,9 @@
 
 ## 文档更新
 
-- [ ] **T6.1 合并 delta-spec.md 到全量 SPEC.md**（新增 §5.19 + §5.8/§6.7 修订，沿 T3.4 先例）
-- [ ] **T6.2 合并 delta-design.md 到全量 DESIGN.md**（§2.5.2 mount 行注释 + §2.5.8 键协议增量 + 流程图）
-- [ ] **T6.3 whitepaper/周边同步评估**（magic 消减时序注记是否入白皮书 §3.15；vscode 插件无需动）
+- [x] **T6.1 合并 delta-spec.md 到全量 SPEC.md**（新增 §5.19 + §5.8/§6.7 修订，沿 T3.4 先例）
+- [x] **T6.2 合并 delta-design.md 到全量 DESIGN.md**（§2.5.2 mount 行注释 + §2.5.8 键协议增量 + 流程图）
+- [x] **T6.3 whitepaper/周边同步评估**（magic 消减时序注记是否入白皮书 §3.15；vscode 插件无需动）
 
 ---
 
