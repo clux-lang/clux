@@ -38,14 +38,16 @@
 #include <string.h>
 
 #include "engine/class.h"
+#include "engine/error.h"
+#include "engine/func.h"
 #include "engine/optional.h"
 #include "engine/out.h"
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/slice.h"
 #include "engine/struct.h"
-#include "engine/class.h"
 #include "engine/type.h"
+#include "engine/value.h"
 #include "parser/node_assign.h"
 #include "parser/node_binary.h"
 #include "parser/node_builtin.h"
@@ -58,6 +60,7 @@
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
 #include "parser/node_func_type.h"
+#include "parser/node_literal.h"
 #include "parser/node_group.h"
 #include "parser/node_program.h"
 #include "parser/node_rest.h"
@@ -446,6 +449,94 @@ static node_t *mnt_addr_of(mnt_env_t *m, node_t *value) {
   return addr;
 }
 
+/* ======== #546 批 4：链族固化（index/slice，T4.1） ========
+   exec magic_index_view/magic_slice_view 的编译期同构：v[i] / a[lo:hi]
+   整节点换普通调用 `C.__index__(v.&, i)` / `C.__slice__(a.&, lo, hi)`
+   （点号键与方法本体挂载键同源，sema_fixpoint_func_id 幂等——先遇
+   调用点后遇本体同号）。 */
+
+/* 链族 const 矩阵选钩子（exec magic_select_hook 逐字镜像，check 层
+   check_magic_select_hook 同构）：const 接收者仅认 fallback 钩子名——
+   仅有 prefer 不固化（丢 const 的拒绝诊断归 check 层收口，mount 不产
+   错误，exec 兜底同形）；非 const prefer 优先、fallback 降级（加
+   const 安全，safe_cast 吸收）。链断返回 NULL（原形态保留）。 */
+static const char *mnt_select_chain_hook(clux_type_t *raw,
+                                         clux_type_t *host,
+                                         const char *prefer,
+                                         const char *fallback) {
+  int is_const = clux_type_is_const(raw);
+  int has_prefer = clux_class_is_method(host, prefer);
+  int has_fallback = clux_class_is_method(host, fallback);
+  if (is_const) {
+    return has_fallback ? fallback : NULL;
+  }
+  return has_prefer ? prefer : (has_fallback ? fallback : NULL);
+}
+
+/* 钩子返回类型判 PTR——index 固化的 .* 包裹判据（exec magic_index_view
+   补 deref 产元素视图的编译期等价）。查询通道与 check_magic_invoke_hook
+   同款：clux_context_class_attr 取 method 值 + clux_func_get_return_type。
+   返回类型 unwrap 后为 PTR 返回 1，非 PTR 返回 0，查询失败/签名未定
+   返回 -1（调用方整体降级不固化，保 exec 兜底）。 */
+static int mnt_hook_returns_ptr(mnt_env_t *m,
+                                clux_type_t *host,
+                                const char *hook,
+                                const location_t *ref) {
+  clux_value_t *method =
+      clux_context_class_attr(m->ctx->engine, host, hook, ref);
+  if (!method || clux_value_is_error(method)) {
+    return -1;
+  }
+  clux_type_t *rtype = clux_func_get_return_type(clux_value_get_type(method));
+  if (!rtype) {
+    return -1;
+  }
+  clux_type_t *base = clux_type_unwrap(rtype);
+  if (!base) {
+    base = rtype;
+  }
+  return clux_type_get_kind(base) == CLUX_TYPE_PTR ? 1 : 0;
+}
+
+/* "0usize" 数值叶（slice lo 缺省补全，exec magic_slice_view 同款值）：
+   文本用 static 串（跨 pass 天然存活，mnt_symbol_leaf 的 arena 复制仅
+   服务挂载 id/符号名），synthetic loc 与既有叶协议一致；usize 后缀供
+   输出期定类型（cbe 渲染期剥除，批 24c）。 */
+static node_t *mnt_usize_zero(mnt_env_t *m, const location_t *ref) {
+  static char k_zero[] = "0usize";
+  node_t *node = create_literal_numeric_node(m->channel);
+  if (!node) {
+    return NULL;
+  }
+  location_t loc = *ref;
+  loc.begin.offset = k_zero;
+  loc.end.offset = k_zero + strlen(k_zero);
+  location_mark_synthetic(&loc);
+  node_set_location(node, &loc);
+  return node;
+}
+
+/* 链族钩子调用 callee 叶：点号键（"C.__x__"，与方法本体挂载键同源）→
+   fixpoint id（幂等）→ id 叶。失败置 failed 返回 NULL（仅在确定固化
+   后调用，失败语义 = OOM 硬失败）。 */
+static node_t *mnt_chain_callee(mnt_env_t *m,
+                                clux_type_t *host,
+                                const char *hook,
+                                const location_t *ref) {
+  const char *class_name = clux_type_get_name(host);
+  char *key = class_name ? mnt_join_key(m, class_name, hook) : NULL;
+  if (!key) {
+    m->failed = 1;
+    return NULL;
+  }
+  const char *id = sema_fixpoint_func_id(m->fp, key);
+  if (!id) {
+    m->failed = 1;
+    return NULL;
+  }
+  return sema_ident_leaf(m->ctx, m->channel, id, ref);
+}
+
 /* ======== #546 批 3：$eq 按需合成（类型判等编译期折叠） ========
    无 __eq__ 钩子的 class 在 ==/!= 比较点按需合成
    `func C$$eq(self: *C, o: *C) -> bool { return <逐字段判等>; }`，
@@ -796,10 +887,72 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
   case CLUX_NODE_SYMBOL:
   case CLUX_NODE_LITERAL_IDENTIFIER:
     return mnt_value_leaf(m, node);
-  case CLUX_NODE_EXPR_ASSIGN:
+  case CLUX_NODE_EXPR_ASSIGN: {
+    /* #546 批 4 T4.2：class 赋值链固化（exec_magic_assign_view :537-586
+       协议编译期化，前置取型——type_results 键 = 原节点指针，改写前取）。
+       host = left unwrap（剥 OUT）后 CLASS 且带 __assign__、目标非
+       const（const 目标 exec 不派发，撕写保护报错归 check/exec）、rhs
+       存在才固化。rhs 传参形态镜像 exec :556-562——rhs 类型（不
+       unwrap）为 PTR 原样直传，否则包 .&。整节点移交 call 单一所有，
+       三槽清 NULL 成孤儿归 pass arena；__assign__ 必须返 void 的契约
+       检查归 check 层（mount 不重复校验）。 */
+    node_t *as_left = assign_node_get_left(node);
+    clux_type_t *as_raw = as_left ? sema_get_node_type(m->sema, as_left) : NULL;
+    clux_type_t *as_host = as_raw ? clux_type_unwrap(as_raw) : NULL;
+    if (as_host && clux_type_get_kind(as_host) == CLUX_TYPE_OUT) {
+      as_host = clux_type_out_unwrap(as_host);
+    }
+    node_t *as_rhs = assign_node_get_value(node);
+    clux_type_t *as_rhs_raw =
+        as_rhs ? sema_get_node_type(m->sema, as_rhs) : NULL;
+    int as_fix = as_host &&
+                 clux_type_get_kind(as_host) == CLUX_TYPE_CLASS &&
+                 !clux_type_is_const(as_raw) &&
+                 clux_class_is_method(as_host, "__assign__") && as_rhs;
     mnt_value_slot(m, node, CLUX_EXPR_ASSIGN_LEFT);
     mnt_value_slot(m, node, CLUX_EXPR_ASSIGN_VALUE);
+    if (as_fix && !m->failed) {
+      node_t *callee =
+          mnt_chain_callee(m, as_host, "__assign__", node_get_location(node));
+      node_t *call = callee ? create_call_node(m->channel) : NULL;
+      if (call) {
+        node_set_location(call, node_get_location(node));
+        call_node_set_callee(call, callee);
+      }
+      node_t *self_arg =
+          call ? mnt_addr_of(m, node_get_child(node, CLUX_EXPR_ASSIGN_LEFT))
+               : NULL;
+      node_t *rhs_arg = NULL;
+      if (call) {
+        rhs_arg = node_get_child(node, CLUX_EXPR_ASSIGN_VALUE);
+        if (rhs_arg &&
+            (!as_rhs_raw || clux_type_get_kind(as_rhs_raw) != CLUX_TYPE_PTR)) {
+          rhs_arg = mnt_addr_of(m, rhs_arg);
+        }
+      }
+      if (!call || !self_arg || !rhs_arg) {
+        if (self_arg) {
+          binary_node_set_left(self_arg, NULL); /* 槽产物防级联删除 */
+        }
+        if (rhs_arg &&
+            rhs_arg != node_get_child(node, CLUX_EXPR_ASSIGN_VALUE)) {
+          binary_node_set_left(rhs_arg, NULL);
+          delete_node(&rhs_arg);
+        }
+        delete_node(&self_arg);
+        delete_node(&call);
+        m->failed = 1;
+        return NULL;
+      }
+      call_node_add_arg(call, self_arg);
+      call_node_add_arg(call, rhs_arg);
+      node_set_child(node, CLUX_EXPR_ASSIGN_LEFT, NULL);
+      node_set_child(node, CLUX_EXPR_ASSIGN_SYMBOL, NULL);
+      node_set_child(node, CLUX_EXPR_ASSIGN_VALUE, NULL);
+      return call;
+    }
     return NULL;
+  }
   case CLUX_NODE_EXPR_BINARY: {
     /* 成员访问 binary 右侧不改写：字段/属性名（func 值字段的
        s.cb(...) 场景字段名与模块级函数同名时误换即破坏分派）。 */
@@ -884,6 +1037,21 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     int ptr_member = op && strcmp(op, ".") == 0 && take_left && eq_right;
     clux_type_t *member_type =
         ptr_member ? sema_get_node_type(m->sema, take_left) : NULL;
+    /* #546 批 4 T4.2：后缀 .* 解引用固化候选——left 类型 unwrap（剥
+       OUT，批 3 分叉同款；不剥 PTR——指针走引擎原生 deref 不固化）后
+       CLASS 且钩子在册。类型/判据全部取于 mnt_value_slot 改写前。 */
+    int deref_form = op && strcmp(op, ".*") == 0 && take_left && !eq_right;
+    clux_type_t *deref_raw =
+        deref_form ? sema_get_node_type(m->sema, take_left) : NULL;
+    clux_type_t *deref_host = deref_raw ? clux_type_unwrap(deref_raw) : NULL;
+    if (deref_host && clux_type_get_kind(deref_host) == CLUX_TYPE_OUT) {
+      deref_host = clux_type_out_unwrap(deref_host);
+    }
+    const char *deref_hook = NULL;
+    if (deref_host && clux_type_get_kind(deref_host) == CLUX_TYPE_CLASS) {
+      deref_hook = mnt_select_chain_hook(
+          deref_raw, deref_host, "__deref__", "__const_deref__");
+    }
     allocator_free(m->scratch, (void **)&op);
     mnt_value_slot(m, node, CLUX_EXPR_BINARY_LEFT);
     if (!member) {
@@ -1060,6 +1228,40 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
         }
       }
     }
+    if (deref_hook && !m->failed) {
+      /* #546 批 4 T4.2：后缀 .* 整节点固化——本 binary 替换为普通调用
+         `C.__deref__(left.&)`（exec magic_walk :185-221 的 struct/class
+         链编译期化；const 矩阵 mnt_select_chain_hook 镜像，指针形态不
+         入本分叉走引擎原生 deref）。self 包 .&（argv[0] 值形态判据对
+         齐）；整节点移交 call 单一所有，原 binary 四槽清 NULL 成孤儿
+         归 pass arena（RIGHT/TYPE 槽与本形态判据互斥必空，防御性一并
+         清）。 */
+      node_t *callee =
+          mnt_chain_callee(m, deref_host, deref_hook, node_get_location(node));
+      node_t *call = callee ? create_call_node(m->channel) : NULL;
+      if (call) {
+        node_set_location(call, node_get_location(node));
+        call_node_set_callee(call, callee);
+      }
+      node_t *self_arg =
+          call ? mnt_addr_of(m, node_get_child(node, CLUX_EXPR_BINARY_LEFT))
+               : NULL;
+      if (!call || !self_arg) {
+        if (self_arg) {
+          binary_node_set_left(self_arg, NULL); /* 槽产物防级联删除 */
+        }
+        delete_node(&self_arg);
+        delete_node(&call);
+        m->failed = 1;
+        return NULL;
+      }
+      call_node_add_arg(call, self_arg);
+      node_set_child(node, CLUX_EXPR_BINARY_LEFT, NULL);
+      node_set_child(node, CLUX_EXPR_BINARY_SYMBOL, NULL);
+      node_set_child(node, CLUX_EXPR_BINARY_RIGHT, NULL);
+      node_set_child(node, CLUX_EXPR_BINARY_TYPE, NULL);
+      return call;
+    }
     clux_type_t *member_base =
         member_type ? clux_type_unwrap(member_type) : NULL;
     if (member_base && clux_type_get_kind(member_base) == CLUX_TYPE_OUT) {
@@ -1150,13 +1352,43 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
       }
     }
     return NULL;
-  case CLUX_NODE_EXPR_SUBSCRIPT:
+  case CLUX_NODE_EXPR_SUBSCRIPT: {
+    /* #546 批 4 T4.1：class 下标链固化（前置取型——type_results 键 =
+       原节点指针，改写前取）。host 判据镜像 exec exec_magic_is_host：
+       base 类型 unwrap 后为 CLASS（指针不自动派发）；单实参（多实参是
+       实例化糖，值通道 class base 不可达，防御跳过）。const 矩阵
+       mnt_select_chain_hook 逐字对齐 exec magic_select_hook。钩子返回
+       指针 R 时外包后缀 .*（exec :304 补 deref 产元素视图的编译期等
+       价）；R 为带 __deref__ 的宿主等复杂形态 exec 走 deref_once 推
+       进，mount 侧签名查询返回非 PTR 即整体降级（保 exec 兜底，不做
+       宿主链递归固化）。 */
+    node_t *mag_base = subscript_node_get_base(node);
+    clux_type_t *mag_raw =
+        mag_base ? sema_get_node_type(m->sema, mag_base) : NULL;
+    clux_type_t *mag_host = mag_raw ? clux_type_unwrap(mag_raw) : NULL;
+    const char *mag_hook = NULL;
+    int mag_deref = 0;
+    if (mag_host && clux_type_get_kind(mag_host) == CLUX_TYPE_CLASS &&
+        subscript_node_get_arg_count(node) == 1) {
+      mag_hook = mnt_select_chain_hook(
+          mag_raw, mag_host, "__index__", "__const_index__");
+      if (mag_hook) {
+        int r = mnt_hook_returns_ptr(
+            m, mag_host, mag_hook, node_get_location(node));
+        if (r < 0) {
+          mag_hook = NULL;
+        } else {
+          mag_deref = r;
+        }
+      }
+    }
     /* M2-7b 批 22：下标判别通道 TYPE 槽回填（TYPE=1、FIRST_ARG=2）——
        clux 数组是值类型（传递即 copy），C 表示为 struct 包裹，base
        类型 unwrap 后为 ARRAY 填 $arr（cbe 渲 .data[i] 零开销）、为
        SLICE 填 $slice（渲 .ptr[cluxrt_check_index]，越界走确定性报错）。
        类型取于 mnt_value 替换前（type_results 键是原节点指针）。
-       其余（含类型位置的实例化糖）不强填，cbe 按缺槽显式拒绝。 */
+       其余（含类型位置的实例化糖）不强填，cbe 按缺槽显式拒绝。
+       class host 固化与 $arr/$slice 填槽类型维互斥。 */
     if (!subscript_node_get_type(node)) {
       node_t *sub_base = subscript_node_get_base(node);
       clux_type_t *sub_type =
@@ -1188,8 +1420,86 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
         }
       }
     }
+    if (mag_hook && !m->failed) {
+      /* 组装固化（批 1 magic_fix 同协议）：self 取改写后 BASE 槽（host
+         判据保证值形态，包 .&——exec magic_invoke_hook argv[0] 判据对
+         齐）；index 按值第二实参（槽产物直传，safe_cast 语义交验）。
+         整节点移交 call 单一所有，三槽清 NULL 成孤儿归 pass arena
+         （TYPE 槽与 host 判据互斥必空，防御性一并清）。 */
+      node_t *callee =
+          mnt_chain_callee(m, mag_host, mag_hook, node_get_location(node));
+      node_t *call = callee ? create_call_node(m->channel) : NULL;
+      if (call) {
+        node_set_location(call, node_get_location(node));
+        call_node_set_callee(call, callee);
+      }
+      node_t *self_arg =
+          call ? mnt_addr_of(m, node_get_child(node, CLUX_EXPR_SUBSCRIPT_BASE))
+               : NULL;
+      node_t *idx_arg =
+          call ? node_get_child(node, CLUX_EXPR_SUBSCRIPT_FIRST_ARG) : NULL;
+      if (!call || !self_arg || !idx_arg) {
+        if (self_arg) {
+          binary_node_set_left(self_arg, NULL); /* 槽产物防级联删除 */
+        }
+        delete_node(&self_arg);
+        delete_node(&call);
+        m->failed = 1;
+        return NULL;
+      }
+      call_node_add_arg(call, self_arg);
+      call_node_add_arg(call, idx_arg);
+      node_set_child(node, CLUX_EXPR_SUBSCRIPT_BASE, NULL);
+      node_set_child(node, CLUX_EXPR_SUBSCRIPT_TYPE, NULL);
+      node_set_child(node, CLUX_EXPR_SUBSCRIPT_FIRST_ARG, NULL);
+      if (mag_deref) {
+        /* R 为指针：外包后缀 .*（LEFT=call、".*" 符号叶、RIGHT 缺——
+           cbe 批 20 后缀渲染协议）。返回元素视图，写位置 b[i]=x 落
+           (call).* 作左值通用 assign 写穿。 */
+        node_t *deref = create_binary_node(m->channel);
+        node_t *sym =
+            deref ? mnt_symbol_leaf(m, ".*", node_get_location(node)) : NULL;
+        if (!deref || !sym) {
+          binary_node_set_left(deref, NULL); /* call 防级联 */
+          delete_node(&deref);
+          delete_node(&sym);
+          delete_node(&call);
+          m->failed = 1;
+          return NULL;
+        }
+        node_set_location(deref, node_get_location(node));
+        binary_node_set_left(deref, call);
+        binary_node_set_symbol(deref, sym);
+        return deref;
+      }
+      return call;
+    }
     return NULL;
+  }
   case CLUX_NODE_EXPR_SLICE: {
+    /* #546 批 4 T4.1：class 切片链固化（前置取型——type_results 键 =
+       原节点指针，改写前取）。host 判据/const 矩阵与下标固化同构
+       （mnt_select_chain_hook，prefer=__slice__/fallback=__const_slice__）。
+       lo 缺省固化时补 0usize（mnt_usize_zero，无语义风险无条件放行）；
+       hi 缺省固化时展开 __len__ 调用（exec magic.c:347-362 协议编译期
+       化）——仅 base 为纯名引用（复制名叶造第二 self 零求值副作用）且
+       host 有 __len__ 时放行，复杂 base 双求值有语义差异（exec 对同一
+       receiver 一次求值），整体降级保 exec 兜底。结果不补解引用
+       （exec magic_slice_view :363 同判据）。 */
+    node_t *mag_base = slice_node_get_base(node);
+    clux_type_t *mag_raw =
+        mag_base ? sema_get_node_type(m->sema, mag_base) : NULL;
+    clux_type_t *mag_host = mag_raw ? clux_type_unwrap(mag_raw) : NULL;
+    const char *mag_hook = NULL;
+    if (mag_host && clux_type_get_kind(mag_host) == CLUX_TYPE_CLASS) {
+      mag_hook = mnt_select_chain_hook(
+          mag_raw, mag_host, "__slice__", "__const_slice__");
+      if (mag_hook && !slice_node_get_hi(node) &&
+          (!mnt_is_plain_name(m, mag_base) ||
+           !clux_class_is_method(mag_host, "__len__"))) {
+        mag_hook = NULL;
+      }
+    }
     /* M2-7b 批 15：TYPE 槽回填（T7b 显式化协议扩展，mnt_var_fixup 同
        规则）——typecheck 对切片节点登记了产出类型（[]T 形态），取元素
        类型 T 的具名标量名造 id 叶回填；T 自身登记进不动点表；复合
@@ -1248,6 +1558,92 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     mnt_value_slot(m, node, CLUX_EXPR_SLICE_BASE);
     mnt_value_slot(m, node, CLUX_EXPR_SLICE_LO);
     mnt_value_slot(m, node, CLUX_EXPR_SLICE_HI);
+    if (mag_hook && !m->failed) {
+      /* 组装固化（下标同协议）：self 取改写后 BASE 槽包 .&；lo 取 LO 槽
+         或 mnt_usize_zero；hi 取 HI 槽或固化期展开 `C$__len__(b.&)`
+         子调用（复制 BASE 槽叶文本——前置判定保证纯名形态，mnt_value
+         改写后 id/原名叶皆可忠复制）。整节点移交 call 单一所有，五槽清
+         NULL 成孤儿归 pass arena（TYPE 槽可能已被批 15 填 elem 叶，
+         孤儿化后 fixpoint 登记无害）。结果直调返回（无 deref 包裹）。 */
+      const location_t *loc = node_get_location(node);
+      node_t *callee = mnt_chain_callee(m, mag_host, mag_hook, loc);
+      node_t *call = callee ? create_call_node(m->channel) : NULL;
+      if (call) {
+        node_set_location(call, loc);
+        call_node_set_callee(call, callee);
+      }
+      node_t *self_arg =
+          call ? mnt_addr_of(m, node_get_child(node, CLUX_EXPR_SLICE_BASE))
+               : NULL;
+      node_t *lo_node = self_arg ? slice_node_get_lo(node) : NULL;
+      node_t *lo_arg =
+          self_arg ? (lo_node ? lo_node : mnt_usize_zero(m, loc)) : NULL;
+      int lo_owned = self_arg && !lo_node; /* mnt_usize_zero 产物需手删 */
+      node_t *hi_node = (self_arg && lo_arg) ? slice_node_get_hi(node) : NULL;
+      node_t *hi_arg = hi_node;
+      if (self_arg && lo_arg && !hi_node) {
+        /* hi 缺省：展开 __len__ 子调用。 */
+        node_t *base_node = node_get_child(node, CLUX_EXPR_SLICE_BASE);
+        char *base_text = base_node ? mnt_leaf_text(m, base_node) : NULL;
+        node_t *dup = base_text ? sema_ident_leaf(m->ctx,
+                                                  m->channel,
+                                                  base_text,
+                                                  node_get_location(base_node))
+                                : NULL;
+        if (base_text) {
+          allocator_free(m->scratch, (void **)&base_text);
+        }
+        node_t *len_callee =
+            dup ? mnt_chain_callee(m, mag_host, "__len__", loc) : NULL;
+        if (dup && !len_callee) {
+          delete_node(&dup); /* len 展开 OOM 时局部产物回收 */
+        }
+        node_t *len_call = len_callee ? create_call_node(m->channel) : NULL;
+        node_t *len_self = (len_call && dup) ? mnt_addr_of(m, dup) : NULL;
+        if (!len_call || !len_self) {
+          if (len_self) {
+            binary_node_set_left(len_self, NULL); /* dup 防级联 */
+          }
+          delete_node(&len_self);
+          delete_node(&len_call);
+          if (lo_owned) {
+            delete_node(&lo_arg);
+          }
+          if (self_arg) {
+            binary_node_set_left(self_arg, NULL); /* 槽产物防级联 */
+          }
+          delete_node(&self_arg);
+          delete_node(&call);
+          m->failed = 1;
+          return NULL;
+        }
+        node_set_location(len_call, loc);
+        call_node_set_callee(len_call, len_callee);
+        call_node_add_arg(len_call, len_self);
+        hi_arg = len_call;
+      }
+      if (!call || !self_arg || !lo_arg || !hi_arg) {
+        if (lo_owned) {
+          delete_node(&lo_arg);
+        }
+        if (self_arg) {
+          binary_node_set_left(self_arg, NULL); /* 槽产物防级联 */
+        }
+        delete_node(&self_arg);
+        delete_node(&call);
+        m->failed = 1;
+        return NULL;
+      }
+      call_node_add_arg(call, self_arg);
+      call_node_add_arg(call, lo_arg);
+      call_node_add_arg(call, hi_arg);
+      node_set_child(node, CLUX_EXPR_SLICE_BASE, NULL);
+      node_set_child(node, CLUX_EXPR_SLICE_LO, NULL);
+      node_set_child(node, CLUX_EXPR_SLICE_HI, NULL);
+      node_set_child(node, CLUX_EXPR_SLICE_TYPE, NULL);
+      node_set_child(node, CLUX_EXPR_SLICE_CHANNEL, NULL);
+      return call;
+    }
     return NULL;
   }
   case CLUX_NODE_EXPR_GROUP:

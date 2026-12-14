@@ -307,7 +307,24 @@ bool flowcheck_field_path_build(flowcheck_env_t *env,
     *out_len = len;
     return true;
   }
-  if (node && node_get_kind(node) == CLUX_NODE_EXPR_BINARY) {
+  if (node && node_get_kind(node) == CLUX_NODE_EXPR_BINARY &&
+      !binary_node_get_right(node)) {
+    /* #546 批 4：后缀一元 deref（p.*）——mount assign 固化把
+       `dst.* = src.*` 改写为 __assign__(&(dst.*), src.*)，整体目标即
+       base 名叶本身（规则11 构造语义：指针指向整对象），path 递归
+       到 base 即止，不拼接。 */
+    node_t *symbol = binary_node_get_symbol(node);
+    if (symbol && location_is(node_get_location(symbol), ".*")) {
+      return flowcheck_field_path_build(
+          env, binary_node_get_left(node), out_text, out_len);
+    }
+    return false;
+  }
+  if (node && (node_get_kind(node) == CLUX_NODE_EXPR_BINARY ||
+               /* 批 31：PTR_MEMBER 专用节点（base 恒指针接收者）与
+                  binary "." 槽位同构，path 重建同规则（mount 固化合成
+                  的 self.f 终端即此形态）。 */
+               node_get_kind(node) == CLUX_NODE_EXPR_PTR_MEMBER)) {
     node_t *left = binary_node_get_left(node);
     node_t *symbol = binary_node_get_symbol(node);
     node_t *right = binary_node_get_right(node);
@@ -422,6 +439,25 @@ void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
   size_t pcount = func_params_node_get_param_count(params);
   if (pcount != call_node_get_arg_count(call)) {
     return; /* 签名不守恒（默认值等）非本层职责 */
+  }
+  /* mount assign 固化承接（#546 批4）：exec '=' 无条件派发 magic assign
+     且 TDZ 首赋值合法（构造语义，规则11）——固化后的 __assign__(&dst,&src)
+     对调用帧整体写穿 *dst。__assign__ self 按批D 裁决是纯 *T（读改写
+     语义，非义务通道），签名三通道不命中，改按 fixpoint key 尾段判别
+     （flowcheck_hook_frame_info 同款尾段协议）：命中即首实参走
+     flowcheck_out_ptr_target_clear 消除目标 FIELD TDZ（构造/拷贝钩子帧
+     内 self.f = f / self.f = o.f 固化后无 EXPR_ASSIGN 可置位，置位语义
+     由本通道按调用形态承接）。 */
+  {
+    sema_fixpoint_func_t *fn_info =
+        flowcheck_fixpoint_func_by_id(env, text, len);
+    if (fn_info && fn_info->key) {
+      const char *dot = strrchr(fn_info->key, '.');
+      const char *tail = dot ? dot + 1 : fn_info->key;
+      if (strcmp(tail, "__assign__") == 0) {
+        flowcheck_out_ptr_target_clear(env, call_node_get_arg(call, 0));
+      }
+    }
   }
   for (size_t idx = 0; idx < pcount; idx++) {
     node_t *param = func_params_node_get_param(params, idx);

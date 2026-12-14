@@ -1260,6 +1260,15 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
       } else if (strcmp(op, ".&") == 0) {
         result = clux_context_ref(ctx, value, node_get_location(node));
       } else if (strcmp(op, ".*") == 0) {
+        /* #546 批 4 T4.2：`.*` 操作数类型登记（批 20 `.!` 同模式）——
+           mount 据此判 left 是否 class 形态并整节点固化 __deref__ 调用
+           （__deref__/__const_deref__ const 矩阵）。操作数可能是无锚
+           点形态（名字叶），必须在检查点显式记录。 */
+        sema_record_node_type(
+            sema, left,
+            value && !check_is_real_error(value)
+                ? check_value_bind_type(value)
+                : NULL);
         result = clux_context_deref(ctx, value, node_get_location(node));
         if ((!result || check_is_real_error(result)) &&
             !check_is_real_error(value)) {
@@ -1403,6 +1412,20 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     if (check_is_real_error(value)) {
       return value;
     }
+    /* 类型结果表锚点：赋值双操作数（#546 批 4 T4.2）——mount 据此把带
+       __assign__ 的非 const class 目标整节点固化（left 判 CLASS/const、
+       rhs 判 PTR 传参形态）。操作数可能是无锚点形态（名字叶），必须在
+       检查点显式记录（批 1 二元登记同模式）。 */
+    sema_record_node_type(
+        sema, assign_node_get_left(node),
+        target && !check_is_real_error(target)
+            ? check_value_bind_type(target)
+            : NULL);
+    sema_record_node_type(
+        sema, assign_node_get_value(node),
+        value && !check_is_real_error(value)
+            ? check_value_bind_type(value)
+            : NULL);
     if (target &&
         location_is(node_get_location(assign_node_get_symbol(node)), "=")) {
       /* __assign__ 魔法回退影子验签（§3.15.2）：带钩子的 struct 目标改由

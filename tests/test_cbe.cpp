@@ -4194,3 +4194,277 @@ func eqp(p: *const Calc, q: *const Calc): bool { return p == q; }
   EXPECT_NE(main_c.find("return p == q;"), std::string::npos);
   EXPECT_EQ(main_c.find("Calc__eq"), std::string::npos);
 }
+
+/* 管线通过而 cbe 显式拒绝的负面探针：跑 parse+pipeline（任一段失败
+   ADD_FAILURE 并返回空串），随后 cbe_emit_program 须失败——返回首条
+   cbe 错误全文。意外成功 ADD_FAILURE 返回空串（调用方断言自然失败）。
+   资源协议镜像 mount_magic_main_c。 */
+static std::string mount_magic_cbe_error(const char *case_name,
+                                         const char *src) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p = create_parser(a, case_name, src);
+  node_t *ast = parser_read_program(a, p);
+  std::string out;
+  do {
+    if (!ast || vec_get_size(parser_get_error(p)) != 0u) {
+      ADD_FAILURE() << case_name << ": parse failed";
+      break;
+    }
+    node_t *final = pipeline_run(sema, ast);
+    if (!final || clux_context_diag_has_error(ctx)) {
+      ADD_FAILURE() << case_name << ": pipeline failed";
+      break;
+    }
+    program_t *program = pipeline_output(sema, final);
+    if (!program) {
+      ADD_FAILURE() << case_name << ": pipeline_output returned NULL";
+      break;
+    }
+    std::string dir =
+        std::string(CLUX_TEST_TMP_DIR) + "/cbe_mount_magic/" + case_name;
+    cbe_result_t result;
+    if (cbe_emit_program(program, dir.c_str(), a, &result)) {
+      ADD_FAILURE() << case_name << ": cbe unexpectedly succeeded";
+    } else if (!result.errors || vec_get_size(result.errors) == 0u) {
+      out = "<no cbe error>";
+    } else {
+      clux_error_t *e = (clux_error_t *)vec_get(result.errors, 0);
+      out = e ? error_get_message(e) : "?";
+    }
+    cbe_result_destroy(&result);
+    delete_program(&program);
+  } while (0);
+  delete_parser(&p);
+  sema_destroy(&sema);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+  return out;
+}
+
+/* ---- #546 批 4：mount 链族固化（index/slice/assign/deref，管线 golden） ---- */
+
+/* #546 batch 4 T4.1: subscript solidification golden + const matrix.
+   Mirror of the check/exec magic-index contract: __index__ returns the
+   element VIEW as a pointer (check_magic_index_once derefs a PTR hook
+   result; a plain-value return is a chain break, not an element view).
+   A class base therefore solidifies `a[i]` into a wrapped plain call
+   `(*C.__index__(&(a), i))` — value self wrapped with .& -> C-side &(a),
+   index arg passed by value, PTR hook result wrapped with ".*".
+   Const matrix quadrants: const receiver takes the __const_index__
+   fallback; a class with only __const_index__ degrades onto the fallback
+   for a non-const receiver too (adding const is safe). */
+TEST(CbeMountMagicTest, IndexSolidifyGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_idx_solidify.clux", R"SRC(class Idx {
+  p: *i32;
+  func __index__(self: *const Idx, i: i32): *i32 { return self.p; }
+  func __const_index__(self: *const Idx, i: i32): *i32 { return self.p; }
+}
+class IdxO {
+  p: *i32;
+  func __const_index__(self: *const IdxO, i: i32): *i32 { return self.p; }
+}
+func fi(a: Idx, i: i32): i32 { return a[i]; }
+func fc(a: const Idx): i32 { return a[1]; }
+func fd(a: IdxO): i32 { return a[2]; }
+)SRC");
+  /* Prefer hook wins on a non-const receiver; PTR result deref-wrapped. */
+  EXPECT_NE(main_c.find("return (*fc0ecd69_Idx___index__(&(a), i));"),
+            std::string::npos);
+  /* Const-receiver quadrant: fallback __const_index__. */
+  EXPECT_NE(main_c.find("return (*fc0ecd69_Idx___const_index__(&(a), 1));"),
+            std::string::npos);
+  /* Prefer-missing degrade: only the fallback hook is present. */
+  EXPECT_NE(main_c.find("return (*fc0ecd69_IdxO___const_index__(&(a), 2));"),
+            std::string::npos);
+  /* No unsolidified native subscript left on the tree. */
+  EXPECT_EQ(main_c.find("return a[i];"), std::string::npos);
+  EXPECT_EQ(main_c.find("a[1]"), std::string::npos);
+  EXPECT_EQ(main_c.find("a[2]"), std::string::npos);
+}
+
+/* #546 batch 4 T4.1: __index__ returning a pointer gets the solidified
+   call wrapped in the postfix ".*" deref (exec element-view equivalent):
+   `a[i]` -> (*C.__index__(&(a), i)) — LEFT=call, ".*" symbol leaf, RIGHT
+   absent, cbe renders (*<call>). */
+TEST(CbeMountMagicTest, IndexReturnsPtrDerefGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_idx_ptr_deref.clux", R"SRC(class Box {
+  p: *i32;
+  func __index__(self: *const Box, i: i32): *i32 { return self.p; }
+}
+func fx(a: Box, i: i32): i32 { return a[i]; }
+)SRC");
+  /* Solidified + wrapped: deref wraps the whole hook call. */
+  EXPECT_NE(main_c.find("return (*fc0ecd69_Box___index__(&(a), i));"),
+            std::string::npos);
+  /* The unwrapped call must not leak alone (wrap is the element view). */
+  EXPECT_EQ(main_c.find("return fc0ecd69_Box___index__"), std::string::npos);
+  EXPECT_EQ(main_c.find("return a[i];"), std::string::npos);
+}
+
+/* #546 batch 4 T4.1: slice solidification golden with both bounds present:
+   `a[lo:hi]` -> C.__slice__(&(a), lo, hi); result carries no extra deref. */
+TEST(CbeMountMagicTest, SliceSolidifyGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_slice_solidify.clux", R"SRC(class Sl {
+  v: i32;
+  func __slice__(self: *const Sl, lo: usize, hi: usize): i32 { return 0; }
+}
+func fs(a: Sl): i32 { return a[1usize:4usize]; }
+)SRC");
+  EXPECT_NE(main_c.find("return fc0ecd69_Sl___slice__(&(a), 1, 4);"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("return a[1usize:4usize];"), std::string::npos);
+  EXPECT_EQ(main_c.find("a[1usize"), std::string::npos);
+}
+
+/* #546 batch 4 T4.1: omitted upper bound on a plain-name base with __len__
+   expands into the `C.__len__(&(a))` sub-call at solidification time:
+   `a[0:]` -> C.__slice__(&(a), 0, C.__len__(&(a))). Contrast: a complex
+   base (member access) with an omitted hi is wholesale degraded — the
+   original SLICE stays on the tree and cbe rejects it (plain-name gate
+   prevents double evaluation of a non-trivial receiver). */
+TEST(CbeMountMagicTest, SliceHiDefaultLenExpandGolden) {
+  std::string main_c = mount_magic_main_c("t_slice_len.clux", R"SRC(class Sl {
+  v: i32;
+  func __slice__(self: *const Sl, lo: usize, hi: usize): i32 { return 0; }
+  func __len__(self: *const Sl): usize { return 0usize; }
+}
+func fl(a: Sl): i32 { return a[0usize:]; }
+)SRC");
+  /* hi defaults to the __len__ sub-call on the duplicated name leaf. */
+  EXPECT_NE(main_c.find("return fc0ecd69_Sl___slice__("
+                        "&(a), 0, fc0ecd69_Sl___len__(&(a)));"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("return a[0usize:];"), std::string::npos);
+
+  /* Degraded contrast: complex (non plain-name) base keeps the SLICE node
+     — hi stays absent and cbe explicitly rejects the bounds. */
+  std::string cbe_err =
+      mount_magic_cbe_error("t_slice_len_cx.clux", R"SRC(class Sl {
+  v: i32;
+  func __slice__(self: *const Sl, lo: usize, hi: usize): i32 { return 0; }
+  func __len__(self: *const Sl): usize { return 0usize; }
+}
+class Host {
+  pub s: Sl;
+}
+func fx(h: Host): i32 { return h.s[0usize:]; }
+)SRC");
+  EXPECT_NE(cbe_err.find("slice without explicit bounds or element type"),
+            std::string::npos)
+      << "cbe error: " << cbe_err;
+}
+
+/* #546 batch 4 T4.1: omitted lower bound solidifies with a synthesized
+   0usize literal (rendered as plain 0 — the usize suffix is stripped by
+   the cbe literal printer): `a[:hi]` -> C.__slice__(&(a), 0, hi). */
+TEST(CbeMountMagicTest, SliceLoDefaultZeroGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_slice_lo_zero.clux", R"SRC(class Sz {
+  v: i32;
+  func __slice__(self: *const Sz, lo: usize, hi: usize): i32 { return 0; }
+}
+func fz(a: Sz): i32 { return a[:3usize]; }
+)SRC");
+  EXPECT_NE(main_c.find("return fc0ecd69_Sz___slice__(&(a), 0, 3);"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("return a[:3usize];"), std::string::npos);
+}
+
+/* #546 batch 4 T4.2: assignment solidification. Bug #546-b4-1 fixed —
+   the typecheck EXPR_ASSIGN branch now registers the operand anchors,
+   so mount's assign solidify finds the name-leaf host and rewrites
+   `a = b` into the plain hook call. Value rhs is addressed on both
+   sides; a PTR rhs is passed raw. */
+TEST(CbeMountMagicTest, AssignSolidifyGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_assign_solidify.clux", R"SRC(class As {
+  v: i32;
+  func __assign__(self: *As, rhs: *const As): void { }
+}
+func fa(a: As, b: As): void { a = b; }
+func fp(a: As, q: *const As): void { a = q; }
+)SRC");
+  EXPECT_NE(main_c.find("fc0ecd69_As___assign__(&(a), &(b));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("fc0ecd69_As___assign__(&(a), q);"), std::string::npos);
+  /* The native assignment node is gone in both forms. */
+  EXPECT_EQ(main_c.find("a = b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("a = q;"), std::string::npos);
+  /* The rhs pointer parameter is never address-taken in either form. */
+  EXPECT_EQ(main_c.find("&(q)"), std::string::npos);
+}
+
+/* #546 batch 4 T4.2: assignment non-solidification faces. A const target
+   never dispatches through __assign__ (the write protection must not be
+   torn by the hook layer) — the check layer rejects the assignment.
+   A host without any __assign__ (a plain struct is the hookless magic
+   face) keeps the native assignment node. */
+TEST(CbeMountMagicTest, AssignNoSolidifyCases) {
+  /* Const target: hook dispatch is bypassed and the original channel
+     rejects the write (cast to the const-qualified value type first). */
+  std::string diag =
+      mount_magic_first_diag("t_assign_const.clux", R"SRC(class Cs {
+  v: i32;
+  func __assign__(self: *Cs, rhs: *const Cs): void { }
+}
+func fc(co: const Cs, y: Cs): void { co = y; }
+)SRC");
+  EXPECT_NE(diag.find("cannot be safely cast to 'const Cs'"), std::string::npos)
+      << "first diag: " << diag;
+
+  /* Hookless host: a struct has no hook table, the assignment is not
+     solidified and the native `a = b;` survives into main.c. */
+  std::string main_c =
+      mount_magic_main_c("t_assign_hookless.clux", R"SRC(struct St {
+  v: i32;
+}
+func fs(a: St, b: St): void { a = b; }
+)SRC");
+  EXPECT_NE(main_c.find("a = b;"), std::string::npos);
+  EXPECT_EQ(main_c.find("__assign__(&(a)"), std::string::npos);
+}
+
+/* #546 batch 4 T4.2: postfix deref solidification. Bug #546-b4-2 fixed —
+   the typecheck postfix ".*" branch now registers the operand anchor, so
+   bare name leaves solidify alongside call-left bases. Value self is
+   wrapped with .& -> C-side &(x), no deref wrap on the result (hook
+   return is the view itself, mirror of check_magic_deref_once). A call
+   base makes cbe lift the receiver into a temp and address it.
+   Pointer base stays native by design (pointer deref is engine-native,
+   hooks only dispatch on the class host) and renders ((*p)).v. */
+TEST(CbeMountMagicTest, DerefSolidifyGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_deref_solidify.clux", R"SRC(class Df {
+  pub w: i32;
+  func __deref__(self: *const Df): i32 { return 0; }
+  func __const_deref__(self: *const Df): i32 { return 0; }
+  pub func mk(seed: Df): Df { return seed; }
+}
+func fd(v: Df): i32 { return v.*; }
+func fc(w: const Df): i32 { return w.*; }
+func fp(p: *const Df): i32 { return p.*.w; }
+func fq(seed: Df): i32 { return Df::mk(seed).*; }
+)SRC");
+  /* Name-leaf solidified forms: const host routes to __const_deref__. */
+  EXPECT_NE(main_c.find("return fc0ecd69_Df___deref__(&(v));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Df___const_deref__(&(w));"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("return (*v);"), std::string::npos);
+  EXPECT_EQ(main_c.find("return (*w);"), std::string::npos);
+  /* Live solidified form: call-left deref rewrites into the plain hook
+     call; cbe lifts the receiver call into a temp and addresses it. */
+  EXPECT_NE(main_c.find("fc0ecd69_Df $tmp$0 = fc0ecd69_Df_mk(seed);"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("fc0ecd69_Df___deref__(&($tmp$0));"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("::mk("), std::string::npos);
+  /* Pointer base: engine-native deref, no hook call, no .& wrap. */
+  EXPECT_NE(main_c.find("return ((*p)).w;"), std::string::npos);
+  EXPECT_EQ(main_c.find("___deref__(&(p)"), std::string::npos);
+}
