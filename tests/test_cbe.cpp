@@ -4055,3 +4055,142 @@ func use_attr(): i32 { return Meta::factor; }
   EXPECT_EQ(main_c.find("&(Meta)"), std::string::npos);
   EXPECT_EQ(main_c.find("Meta::factor"), std::string::npos);
 }
+
+/* #546 batch 3: type-equality compile-time folding for hookless
+   classes. `x == y` on a class without __eq__ folds into a direct call
+   of the synthesized leaf `C$$eq` (cbe renders $ as _ -> C__eq symbol,
+   module-prefixed); != wraps the folded call with prefix `!`. The
+   synthesized definition is appended at the end of the program body.
+   Fields need pub (class members default private; batch-2 lesson). */
+TEST(CbeMountMagicTest, EqSynthGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_eqsynth_pair.clux", R"SRC(class Calc {
+  pub a: i32;
+  pub b: i32;
+}
+func eqc(x: Calc, y: Calc): bool { return x == y; }
+func nec(x: Calc, y: Calc): bool { return x != y; }
+)SRC");
+  /* Call sites fold to the synthesized "C$$eq" leaf (cbe renders $ as
+     _, closure-degraded dispatch form); == undecorated, != with
+     prefix `!`; value operands addressed with &(x)/&(y). */
+  EXPECT_NE(main_c.find("return fc0ecd69_Calc__eq_m.$callee("
+                        "&(fc0ecd69_Calc__eq_m), &(x), &(y));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return !fc0ecd69_Calc__eq_m.$callee("
+                        "&(fc0ecd69_Calc__eq_m), &(x), &(y));"),
+            std::string::npos);
+  /* Synthesized definition present: self/o pointer signature and a
+     left-associated && chain over the scalar fields (-> member form). */
+  EXPECT_NE(main_c.find("static bool fc0ecd69_Calc__eq("
+                        "fc0ecd69__closure_3 *$env, "
+                        "fc0ecd69_Calc *self, fc0ecd69_Calc *o) {"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return self->a == o->a && self->b == o->b;"),
+            std::string::npos);
+  /* No unsolidified native class == left at the call sites. */
+  EXPECT_EQ(main_c.find("return x == y;"), std::string::npos);
+  EXPECT_EQ(main_c.find("return x != y;"), std::string::npos);
+}
+
+/* #546 batch 3: __eq__ hook takes precedence — with a user hook the
+   == goes through the batch-1 "C.__eq__" dot key and NO $eq synthesis
+   must appear (neither a call site nor a synthesized definition). */
+TEST(CbeMountMagicTest, EqHookPrecedenceGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_eqsynth_hook.clux", R"SRC(class Hk {
+  pub v: i32;
+  pub func __eq__(self: *const Hk, o: *const Hk): bool { return true; }
+}
+func eqh(x: Hk, y: Hk): bool { return x == y; }
+)SRC");
+  /* Hook wins: call site goes through the batch-1 "C.__eq__" key. */
+  EXPECT_NE(main_c.find("return fc0ecd69_Hk___eq__(&(x), &(y));"),
+            std::string::npos);
+  /* No $eq synthesis at all: neither call site nor definition. */
+  EXPECT_EQ(main_c.find("fc0ecd69_Hk__eq"), std::string::npos);
+}
+
+/* #546 batch 3: multi-field synthesized body golden — str field via
+   explicit $str TYPE slot, pointer field native ==, class value field
+   recursing into the synthesized direct call (argument wrapped with
+   .&), scalar field native ==, left-associated && chain. */
+TEST(CbeMountMagicTest, EqSynthMixedFieldsGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_eqsynth_mixed.clux", R"SRC(class Inner {
+  pub v: i32;
+}
+class Outer {
+  pub s: str;
+  pub p: *const i32;
+  pub i: Inner;
+  pub n: i32;
+}
+func eqo(x: Outer, y: Outer): bool { return x == y; }
+)SRC");
+  /* Field-kind split inside one synthesized body, left-associated
+     && chain in declaration order: str via $str (cluxrt_str_eq),
+     pointer native ==, class value field recursing into the nested
+     synthesized call (args addressed with &(self->i)/&(o->i)),
+     scalar native ==. */
+  EXPECT_NE(main_c.find("return fc0ecd69_Outer__eq_m.$callee("
+                        "&(fc0ecd69_Outer__eq_m), &(x), &(y));"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return cluxrt_str_eq(self->s, o->s) && "
+                        "self->p == o->p && "
+                        "fc0ecd69_Inner__eq_m.$callee("
+                        "&(fc0ecd69_Inner__eq_m), "
+                        "&(self->i), &(o->i)) && "
+                        "self->n == o->n;"),
+            std::string::npos);
+  /* Nested hookless class gets its own synthesized definition. */
+  EXPECT_NE(main_c.find("return self->v == o->v;"), std::string::npos);
+  /* No native class comparison leaked at the call site. */
+  EXPECT_EQ(main_c.find("return x == y;"), std::string::npos);
+}
+
+/* #546 batch 3 negative: a class with an optional field is wholesale
+   unsupported — == stays native on the tree (exec channel owns the
+   runtime semantics) and no synthesis happens. */
+TEST(CbeMountMagicTest, EqSynthOptionalFieldUnsupported) {
+  std::string main_c =
+      mount_magic_main_c("t_eqsynth_opt.clux", R"SRC(class Opt {
+  pub v: ?i32;
+}
+func eqo(x: Opt, y: Opt): bool { return x == y; }
+)SRC");
+  /* Optional field is outside the whitelist: no folding, == stays
+     native (exec channel owns runtime semantics). */
+  EXPECT_NE(main_c.find("return x == y;"), std::string::npos);
+  EXPECT_EQ(main_c.find("Opt__eq"), std::string::npos);
+}
+
+/* #546 batch 3 negative: zero-field class — nothing to compare, no
+   synthesized $eq body is produced. */
+TEST(CbeMountMagicTest, EqSynthZeroFieldNoSynth) {
+  std::string main_c =
+      mount_magic_main_c("t_eqsynth_zero.clux", R"SRC(class Zp {}
+func eqz(x: Zp, y: Zp): bool { return x == y; }
+)SRC");
+  /* Zero fields: nothing to compare, no synthesized body. */
+  EXPECT_NE(main_c.find("return x == y;"), std::string::npos);
+  EXPECT_EQ(main_c.find("Zp__eq"), std::string::npos);
+}
+
+/* #546 batch 3 negative: pointer-form == does not fold — the eq_base
+   unwrap does not strip PTR, so comparing two *const Calc values stays
+   a native pointer equality. */
+TEST(CbeMountMagicTest, EqSynthPointerFormNative) {
+  std::string main_c =
+      mount_magic_main_c("t_eqsynth_ptr.clux", R"SRC(class Calc {
+  pub a: i32;
+  pub b: i32;
+}
+func eqp(p: *const Calc, q: *const Calc): bool { return p == q; }
+)SRC");
+  /* Pointer-form != folded: eq_base unwrap does not strip PTR, so a
+     native pointer equality stays (and no synthesis is emitted for a
+     class that is only compared via pointers). */
+  EXPECT_NE(main_c.find("return p == q;"), std::string::npos);
+  EXPECT_EQ(main_c.find("Calc__eq"), std::string::npos);
+}

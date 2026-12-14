@@ -59,10 +59,12 @@
 #include "parser/node_func_param.h"
 #include "parser/node_func_type.h"
 #include "parser/node_group.h"
+#include "parser/node_program.h"
 #include "parser/node_rest.h"
 #include "parser/node_slice.h"
 #include "parser/node_stmt_assert.h"
 #include "parser/node_stmt_class.h"
+#include "parser/node_stmt_block.h"
 #include "parser/node_stmt_defer.h"
 #include "parser/node_stmt_do_while.h"
 #include "parser/node_stmt_expr.h"
@@ -100,6 +102,15 @@ typedef struct {
   vec_t *bindings;
 } mnt_frame_t;
 
+/* $eq 合成登记（#546 批 3）：name 借用类型表（clux_type_get_name 持有），
+   id 借用不动点表；stmt 占位期 NULL（递归合成中/已回滚的条目不在表内，
+   占位 NULL 即值字段环——合成中再入，判 unsupported）。 */
+typedef struct {
+  const char *name;
+  const char *id;
+  node_t *stmt;
+} mnt_eq_entry_t;
+
 typedef struct {
   pipe_ctx_t *ctx;
   clux_sema_t *sema;
@@ -107,6 +118,7 @@ typedef struct {
   allocator_t *channel; /* 本 pass arena 门面：节点/vec 分配 */
   allocator_t *scratch; /* engine allocator：location_get 临时文本 */
   vec_t *frames;        /* mnt_frame_t* */
+  vec_t *eq_synthed;    /* mnt_eq_entry_t*：$eq 按需合成登记 */
   size_t scope_seq;     /* 块帧序号：键路径消歧（同级兄弟块同名函数） */
   int failed;
 } mnt_env_t;
@@ -434,6 +446,344 @@ static node_t *mnt_addr_of(mnt_env_t *m, node_t *value) {
   return addr;
 }
 
+/* ======== #546 批 3：$eq 按需合成（类型判等编译期折叠） ========
+   无 __eq__ 钩子的 class 在 ==/!= 比较点按需合成
+   `func C$$eq(self: *C, o: *C) -> bool { return <逐字段判等>; }`，
+   本比较点整节点固化为普通调用（NE 外包 "!"，批 1 同协议）：
+   - 钩子优先（delta-design 2.4）：__eq__ 在册走批 1 magic_fix 点号键
+     通道，本段不参与；
+   - 方案 B 直产终端形态：合成体在 mnt_visit 完成后追加挂载（不进树
+     内遍历，零重入），体内节点无 typecheck 锚点（sema_get_node_type
+     键 = 原节点指针）——字段访问直产 PTR_MEMBER（self/o 形参为 *C，
+     cbe 渲 left->field，批 31 节点协议）、str 字段比较显式带 $str
+     TYPE 槽（批 22 协议——cbe 缺槽渲原生指针判等，语义错误）、class
+     值字段产 id 叶调用（实参包 .&）；
+   - 指针字段白名单分流：PTR 走原生 ==（地址比较，白皮书 §5.5）——
+     分叉判据 unwrap + 剥 OUT 后不剥 PTR（与 magic_base 故意不同），
+     指针形态天然不命中 CLASS 分叉；标量族/枚举/BOOL 原生 ==；
+     白名单外字段类型（tuple/optional/array/slice/union/func 等）
+     整类降级 unsupported——本比较点不折叠，落 exec 通道兜底；
+   - 防环：eq_synthed 表占位协议——递归合成前 push stmt=NULL 条目，
+     嵌套合成命中 NULL 条目即值字段环（值环即无限大小，防御性）判
+     unsupported；unsupported 时 vec_pop 回滚占位（防后续同类的 ==
+     命中无体条目产生悬空调用点；fixpoint 孤儿 id 条目无害不清理）；
+   - display 定夺：mount 期显式 sema_fixpoint_set_display("C$$eq")——
+     若依赖 output 未定夺回退 key 尾段，多类合成会撞裸名 "$eq"；cbe
+     naming $→_ 逐字符映射得 C__eq，与 __eq__ 钩子（C___eq__）不冲突；
+   - 合成体定义名叶产自 sema_ident_leaf(id)：output 按叶前缀 $f$ 消解
+     display——未走挂载改写的定义名必须天然为 id 叶；
+   - 失败语义：返回 NULL 且 m->failed==0 = unsupported（整体降级）；
+     返回 NULL 且 failed==1 = OOM（上冒报错）。零字段 class 无比较
+     语义不合成。 */
+static const char *
+mnt_eq_callee_id(mnt_env_t *m, clux_type_t *type, const location_t *ref);
+
+/* 前缀指针类型 *name（classhook_ptr_type 同构）：节点 loc 完整跨越
+   合成文本 "*name"（mount_arena 自持）——TYPE 槽按 loc 原文判指针
+   形态是消费面判据。 */
+static node_t *
+mnt_eq_ptr_type(mnt_env_t *m, const char *name, const location_t *ref) {
+  node_t *sym = mnt_symbol_leaf(m, "*", ref);
+  node_t *inner = sym ? sema_ident_leaf(m->ctx, m->channel, name, ref) : NULL;
+  node_t *binary = inner ? create_binary_node(m->channel) : NULL;
+  if (!binary) {
+    return NULL;
+  }
+  size_t len = strlen(name);
+  pass_arena_t *text_arena = (m->ctx->sema && m->ctx->sema->mount_arena)
+                                 ? m->ctx->sema->mount_arena
+                                 : m->ctx->arena;
+  char *owned = pass_arena_alloc(text_arena, len + 2);
+  if (!owned) {
+    return NULL;
+  }
+  owned[0] = '*';
+  memcpy(owned + 1, name, len + 1);
+  location_t loc = *ref;
+  loc.begin.offset = owned;
+  loc.end.offset = owned + len + 1;
+  location_mark_synthetic(&loc);
+  node_set_location(binary, &loc);
+  binary_node_set_left(binary, NULL);
+  binary_node_set_symbol(binary, sym);
+  binary_node_set_right(binary, inner);
+  return binary;
+}
+
+/* <base>.<field>：PTR_MEMBER 终端形态（base 为指针形参，cbe 渲
+   left->field）；字段访问名叶每次新建（节点不可复挂）。 */
+static node_t *mnt_eq_member_of(mnt_env_t *m,
+                                const char *base,
+                                const char *field,
+                                const location_t *ref) {
+  node_t *base_leaf = sema_ident_leaf(m->ctx, m->channel, base, ref);
+  node_t *field_leaf =
+      base_leaf ? sema_ident_leaf(m->ctx, m->channel, field, ref) : NULL;
+  node_t *sym = field_leaf ? mnt_symbol_leaf(m, ".", ref) : NULL;
+  node_t *member = sym ? create_ptr_member_node(m->channel) : NULL;
+  if (!member) {
+    return NULL;
+  }
+  node_set_location(member, ref);
+  binary_node_set_left(member, base_leaf);
+  binary_node_set_symbol(member, sym);
+  binary_node_set_right(member, field_leaf);
+  return member;
+}
+
+/* 标量族白名单：整数/浮点/bool/isize/usize/enum——原生 == 直接可判。 */
+static int mnt_eq_scalar_kind(clux_type_kind_t kind) {
+  switch (kind) {
+  case CLUX_TYPE_I8:
+  case CLUX_TYPE_I16:
+  case CLUX_TYPE_I32:
+  case CLUX_TYPE_I64:
+  case CLUX_TYPE_U8:
+  case CLUX_TYPE_U16:
+  case CLUX_TYPE_U32:
+  case CLUX_TYPE_U64:
+  case CLUX_TYPE_F32:
+  case CLUX_TYPE_F64:
+  case CLUX_TYPE_BOOL:
+  case CLUX_TYPE_ISIZE:
+  case CLUX_TYPE_USIZE:
+  case CLUX_TYPE_ENUM:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+/* self.f == o.f 比较单元（白名单分类见段头）。返回 NULL = unsupported
+   （或 OOM，failed 已置）。 */
+static node_t *mnt_eq_field_unit(mnt_env_t *m,
+                                 const char *fname,
+                                 clux_type_t *ftype,
+                                 const location_t *ref) {
+  clux_type_t *base = ftype ? clux_type_unwrap(ftype) : NULL;
+  if (base && clux_type_get_kind(base) == CLUX_TYPE_OUT) {
+    base = clux_type_out_unwrap(base);
+  }
+  if (!base || !fname) {
+    return NULL; /* 类型不可达：unsupported 容错 */
+  }
+  clux_type_kind_t kind = clux_type_get_kind(base);
+  if (mnt_eq_scalar_kind(kind) || kind == CLUX_TYPE_PTR) {
+    /* 标量/枚举/指针：原生 ==（指针即地址比较）。 */
+    node_t *left = mnt_eq_member_of(m, "self", fname, ref);
+    node_t *right = left ? mnt_eq_member_of(m, "o", fname, ref) : NULL;
+    node_t *sym = right ? mnt_symbol_leaf(m, "==", ref) : NULL;
+    node_t *binary = sym ? create_binary_node(m->channel) : NULL;
+    if (!binary) {
+      return NULL;
+    }
+    node_set_location(binary, ref);
+    binary_node_set_left(binary, left);
+    binary_node_set_symbol(binary, sym);
+    binary_node_set_right(binary, right);
+    return binary;
+  }
+  if (kind == CLUX_TYPE_STR) {
+    /* str：内容比较（strcmp）显式带 $str TYPE 槽。 */
+    node_t *left = mnt_eq_member_of(m, "self", fname, ref);
+    node_t *right = left ? mnt_eq_member_of(m, "o", fname, ref) : NULL;
+    node_t *sym = right ? mnt_symbol_leaf(m, "==", ref) : NULL;
+    node_t *unit = sym ? create_binary_node(m->channel) : NULL;
+    node_t *str_leaf =
+        unit ? sema_ident_leaf(m->ctx, m->channel, "$str", ref) : NULL;
+    if (!str_leaf) {
+      return NULL;
+    }
+    node_set_location(unit, ref);
+    binary_node_set_left(unit, left);
+    binary_node_set_symbol(unit, sym);
+    binary_node_set_right(unit, right);
+    binary_node_set_type(unit, str_leaf);
+    return unit;
+  }
+  if (kind == CLUX_TYPE_CLASS) {
+    /* class 值字段：递归判等（$eq/__eq__ 同 id 通道），实参值形态包
+       .&（本分叉不剥 PTR——指针字段已走原生 == 不可达此处）。 */
+    const char *cid = mnt_eq_callee_id(m, base, ref);
+    if (!cid) {
+      return NULL; /* unsupported 降级 / OOM 上冒（failed 已置） */
+    }
+    node_t *callee = sema_ident_leaf(m->ctx, m->channel, cid, ref);
+    node_t *call = callee ? create_call_node(m->channel) : NULL;
+    node_t *self_arg = call ? mnt_eq_member_of(m, "self", fname, ref) : NULL;
+    if (self_arg) {
+      self_arg = mnt_addr_of(m, self_arg);
+    }
+    node_t *o_arg = self_arg ? mnt_eq_member_of(m, "o", fname, ref) : NULL;
+    if (o_arg) {
+      o_arg = mnt_addr_of(m, o_arg);
+    }
+    if (!call || !self_arg || !o_arg) {
+      m->failed = 1;
+      return NULL;
+    }
+    node_set_location(call, ref);
+    call_node_set_callee(call, callee);
+    call_node_add_arg(call, self_arg);
+    call_node_add_arg(call, o_arg);
+    return call;
+  }
+  return NULL; /* 白名单外字段类型：unsupported */
+}
+
+/* 左结合 && 折叠：acc && unit。失败置 failed 返回 NULL。 */
+static node_t *mnt_eq_fold_and(mnt_env_t *m,
+                               node_t *acc,
+                               node_t *unit,
+                               const location_t *ref) {
+  node_t *sym = mnt_symbol_leaf(m, "&&", ref);
+  node_t *binary = sym ? create_binary_node(m->channel) : NULL;
+  if (!binary) {
+    m->failed = 1;
+    return NULL;
+  }
+  node_set_location(binary, ref);
+  binary_node_set_left(binary, acc);
+  binary_node_set_symbol(binary, sym);
+  binary_node_set_right(binary, unit);
+  return binary;
+}
+
+/* $eq 函数体合成：逐字段单元 && 折叠 → return 语句 → 函数壳逐槽构造
+   （classhook_synth_method 先例）。定义名叶 = id 叶（段头协议）。
+   返回 STMT_FUNC；NULL 按 failed 语义上抛。 */
+static node_t *mnt_eq_build(mnt_env_t *m,
+                            clux_type_t *type,
+                            const char *id,
+                            const location_t *ref) {
+  const char *name = clux_type_get_name(type);
+  size_t count = clux_class_field_count(type);
+  if (!name || count == 0) {
+    return NULL; /* 零字段：无比较语义不合成 */
+  }
+  node_t *acc = NULL;
+  for (size_t idx = 0; idx < count; idx++) {
+    const clux_struct_field_t *field = clux_class_get_field(type, idx);
+    node_t *unit = field && field->name
+                       ? mnt_eq_field_unit(m, field->name, field->type, ref)
+                       : NULL;
+    if (!unit) {
+      return NULL; /* unsupported / OOM（failed 已置即上冒） */
+    }
+    acc = acc ? mnt_eq_fold_and(m, acc, unit, ref) : unit;
+    if (m->failed) {
+      return NULL;
+    }
+  }
+  node_t *keyword = mnt_symbol_leaf(m, "func", ref);
+  node_t *name_node =
+      keyword ? sema_ident_leaf(m->ctx, m->channel, id, ref) : NULL;
+  node_t *decl = name_node ? create_func_decl_node(m->channel) : NULL;
+  node_t *self_name =
+      decl ? sema_ident_leaf(m->ctx, m->channel, "self", ref) : NULL;
+  node_t *self_ptr = self_name ? mnt_eq_ptr_type(m, name, ref) : NULL;
+  node_t *self_param = self_ptr ? create_func_param_node(m->channel) : NULL;
+  node_t *params = self_param ? create_func_params_node(m->channel) : NULL;
+  node_t *o_name =
+      params ? sema_ident_leaf(m->ctx, m->channel, "o", ref) : NULL;
+  node_t *o_ptr = o_name ? mnt_eq_ptr_type(m, name, ref) : NULL;
+  node_t *o_param = o_ptr ? create_func_param_node(m->channel) : NULL;
+  node_t *ret =
+      o_param ? sema_ident_leaf(m->ctx, m->channel, "bool", ref) : NULL;
+  node_t *body = ret ? create_stmt_block_node(m->channel) : NULL;
+  node_t *rtn = body ? create_stmt_return_node(m->channel) : NULL;
+  node_t *stmt = rtn ? create_stmt_func_node(m->channel) : NULL;
+  if (!stmt) {
+    m->failed = 1;
+    return NULL;
+  }
+  node_set_location(rtn, ref);
+  stmt_return_node_set_value(rtn, acc);
+  stmt_block_node_add_stmt(body, rtn);
+  node_set_location(decl, ref);
+  func_decl_node_set_keyword(decl, keyword);
+  func_decl_node_set_name(decl, name_node);
+  func_decl_node_set_generics(decl, NULL); /* 合成体非泛型 */
+  func_decl_node_set_captures(decl, NULL);
+  func_param_node_set_name(self_param, self_name);
+  func_param_node_set_type(self_param, self_ptr);
+  func_params_node_add_param(params, self_param);
+  func_param_node_set_name(o_param, o_name);
+  func_param_node_set_type(o_param, o_ptr);
+  func_params_node_add_param(params, o_param);
+  func_decl_node_set_params(decl, params);
+  func_decl_node_set_return(decl, ret);
+  func_decl_node_set_body(decl, body);
+  node_set_location(stmt, ref);
+  stmt_func_node_set_func_decl(stmt, decl);
+  stmt_func_node_set_export(stmt, NULL);
+  stmt_func_node_set_comptime(stmt, NULL);
+  return stmt;
+}
+
+/* 判等 callee id 取号（钩子优先 → 登记表命中 → 按需合成）：
+   返回 id；NULL = unsupported（failed==0）或 OOM（failed==1）。 */
+static const char *
+mnt_eq_callee_id(mnt_env_t *m, clux_type_t *type, const location_t *ref) {
+  const char *name = clux_type_get_name(type);
+  if (!name) {
+    m->failed = 1;
+    return NULL;
+  }
+  if (clux_class_is_method(type, "__eq__")) {
+    /* 钩子优先：批 1 点号键同源——调用点与本体同号，无需合成。 */
+    char *key = mnt_join_key(m, name, "__eq__");
+    const char *id = key ? sema_fixpoint_func_id(m->fp, key) : NULL;
+    if (!id) {
+      m->failed = 1;
+      return NULL;
+    }
+    return id;
+  }
+  for (size_t idx = 0; idx < vec_get_size(m->eq_synthed); idx++) {
+    mnt_eq_entry_t *entry = (mnt_eq_entry_t *)vec_get(m->eq_synthed, idx);
+    if (entry && strcmp(entry->name, name) == 0) {
+      if (!entry->stmt) {
+        return NULL; /* 占位命中 = 值字段环：unsupported */
+      }
+      return entry->id;
+    }
+  }
+  char *key = mnt_join_key(m, name, "$eq");
+  const char *id = key ? sema_fixpoint_func_id(m->fp, key) : NULL;
+  if (!id) {
+    m->failed = 1;
+    return NULL;
+  }
+  /* display 定夺 "C$$eq"（pass arena 文本仅供本次 fp_dup 拷贝）。 */
+  size_t len = strlen(name);
+  char *display = mnt_alloc(m, len + 5);
+  if (display) {
+    memcpy(display, name, len);
+    memcpy(display + len, "$$eq", 5); /* 含 NUL */
+  }
+  if (!display || sema_fixpoint_set_display(m->fp, id, display) != 0) {
+    m->failed = 1;
+    return NULL;
+  }
+  mnt_eq_entry_t *entry = mnt_alloc(m, sizeof(mnt_eq_entry_t));
+  if (!entry) {
+    m->failed = 1;
+    return NULL;
+  }
+  entry->name = name; /* 借用类型表（clux_type_get_name 持有） */
+  entry->id = id;
+  entry->stmt = NULL;
+  vec_push(m->eq_synthed, entry);
+  node_t *stmt = mnt_eq_build(m, type, id, ref);
+  if (!stmt) {
+    vec_pop(m->eq_synthed); /* 回滚占位：无体条目不可被后续命中 */
+    return NULL;
+  }
+  entry->stmt = stmt;
+  return id;
+}
+
 /* 值位置表达式遍历（mnt_visit 的表达式半边，镜像 flowcheck flowcheck_walk_value
    分派）：名字叶按作用域栈解析命中函数绑定换 id 叶；容器改子槽返回
    NULL、名字叶返回替换叶。"."/"::" 右侧为成员名（字段/成员访问）非
@@ -635,6 +985,80 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
         return not;
       }
       return call;
+    }
+    /* #546 批 3：类型判等编译期折叠——无 __eq__ 钩子的 class 的 ==/!=
+       固化为 $eq 调用（有钩子已由批 1 magic_fix 承接）。分叉判据与
+       magic_base 故意不同：unwrap + 剥 OUT 后不剥 PTR——指针形态不
+       命中 CLASS 分叉，原生指针 ==（地址比较）语义由 cbe 原生渲染；
+       $eq 按需合成（mnt_eq_callee_id）：unsupported（白名单外字段/
+       值字段环/零字段）返回 NULL 不折叠，本节点落 exec 通道兜底。 */
+    if (str_eq && str_eq_base && !magic_fix && !m->failed) {
+      clux_type_t *eq_base = str_eq_base;
+      if (clux_type_get_kind(eq_base) == CLUX_TYPE_OUT) {
+        eq_base = clux_type_out_unwrap(eq_base);
+      }
+      if (eq_base && clux_type_get_kind(eq_base) == CLUX_TYPE_CLASS &&
+          !clux_class_is_method(eq_base, "__eq__")) {
+        const char *eq_id =
+            mnt_eq_callee_id(m, eq_base, node_get_location(node));
+        if (m->failed) {
+          return NULL;
+        }
+        if (eq_id) {
+          node_t *callee = sema_ident_leaf(
+              m->ctx,
+              m->channel,
+              eq_id,
+              node_get_location(node_get_child(node, CLUX_EXPR_BINARY_SYMBOL)));
+          node_t *call = callee ? create_call_node(m->channel) : NULL;
+          if (call) {
+            node_set_location(call, node_get_location(node));
+            call_node_set_callee(call, callee);
+          }
+          /* 双操作数均 class 值形态（PTR 不入本分叉）：一律包 .&
+             （exec 判等传参按值取址语义）。 */
+          node_t *self_arg =
+              call ? mnt_addr_of(m, node_get_child(node, CLUX_EXPR_BINARY_LEFT))
+                   : NULL;
+          node_t *rhs_arg =
+              call
+                  ? mnt_addr_of(m, node_get_child(node, CLUX_EXPR_BINARY_RIGHT))
+                  : NULL;
+          if (!call || !self_arg || !rhs_arg) {
+            delete_node(&self_arg);
+            delete_node(&rhs_arg);
+            delete_node(&call);
+            m->failed = 1;
+            return NULL;
+          }
+          call_node_add_arg(call, self_arg);
+          call_node_add_arg(call, rhs_arg);
+          /* 整节点移交 call 单一所有，原 binary 四槽清 NULL 成孤儿归
+             pass arena（magic_fix 同协议）。 */
+          node_set_child(node, CLUX_EXPR_BINARY_LEFT, NULL);
+          node_set_child(node, CLUX_EXPR_BINARY_SYMBOL, NULL);
+          node_set_child(node, CLUX_EXPR_BINARY_RIGHT, NULL);
+          node_set_child(node, CLUX_EXPR_BINARY_TYPE, NULL);
+          if (magic_ne) {
+            /* != 取反：$eq 的 bool 结果外包前缀 "!"（批 1 NE 同协议）。 */
+            node_t *not = create_binary_node(m->channel);
+            node_t *sym = mnt_symbol_leaf(
+                m, "!", node_get_location(call_node_get_callee(call)));
+            if (!not || !sym) {
+              delete_node(&not);
+              delete_node(&sym);
+              delete_node(&call);
+              m->failed = 1;
+              return NULL;
+            }
+            node_set_location(not, node_get_location(node));
+            binary_node_set_symbol(not, sym);
+            binary_node_set_right(not, call);
+            return not;
+          }
+          return call;
+        }
+      }
     }
     clux_type_t *member_base =
         member_type ? clux_type_unwrap(member_type) : NULL;
@@ -1788,7 +2212,8 @@ int mount_ids(pipe_ctx_t *ctx, node_t *tree) {
   env.scope_seq = 0;
   env.failed = 0;
   env.frames = create_vec(facade);
-  if (!env.frames || mnt_push_frame(&env, "") != 0) {
+  env.eq_synthed = create_vec(facade);
+  if (!env.frames || !env.eq_synthed || mnt_push_frame(&env, "") != 0) {
     clux_context_diag(
         ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
     return -1;
@@ -1842,6 +2267,14 @@ int mount_ids(pipe_ctx_t *ctx, node_t *tree) {
     clux_context_diag(
         ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
     return -1;
+  }
+  /* $eq 合成体挂载（#546 批 3）：walk 后追加——不进树内遍历，self/o
+     形参名不会被叶解析误换，零重入；unsupported 条目已回滚不在表内。 */
+  for (size_t idx = 0; idx < vec_get_size(env.eq_synthed); idx++) {
+    mnt_eq_entry_t *entry = (mnt_eq_entry_t *)vec_get(env.eq_synthed, idx);
+    if (entry && entry->stmt) {
+      program_node_add_stmt(tree, entry->stmt);
+    }
   }
   return 0;
 }
