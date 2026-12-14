@@ -552,6 +552,13 @@ bool cbe_transform(cbe_ctx_t *ctx, vec_t *decls) {
         return false;
       }
       break;
+    case CLUX_NODE_STMT_BITFIELD:
+      /* #520：位域声明——C 位域 typedef（printer 渲段消费，
+         与引擎 C 分仓布局逐位一致，白皮书 §10.7）。 */
+      if (!tr_bitfield(ctx, stmt)) {
+        return false;
+      }
+      break;
     case CLUX_NODE_STMT_VAR:
       /* M2-7b 批 26：函数值挂载条目（闭包退化产物）落 C static
          struct——挂载渲段消费 c_symbol_var，机械渲染不再跳过。 */

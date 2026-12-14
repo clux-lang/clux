@@ -67,7 +67,7 @@ clux_type_t *clux_bitfield_get_underlying(clux_type_t *type) {
   return meta ? meta->underlying : NULL;
 }
 
-/* 位流读：小端逐位（LSB 起连续排布，跨字由语言定义，无 C 位域 UB）。
+/* 位流读：小端逐位（LSB 起排布，C 分仓保证字段不跨存储单元）。
    存储是底层字的数组——按字节流统一处理即可（底层字即主机端序
    整数，位 i 落在 byte i/8 的位 i%8，恰与小端位流一致）。 */
 uint64_t clux_bitfield_extract(clux_type_t *type, void *raw, size_t idx) {
@@ -271,13 +271,20 @@ clux_type_t *create_clux_bitfield_type(allocator_t *allocator,
                                        clux_type_t *underlying,
                                        const clux_bitfield_field_def_t *fields,
                                        size_t count) {
-  /* 布局按隐藏存储数组：word_count = ceil(total_bits/word_bits) 个底层
-     字（至少一字——空表已被创建路径拒绝，防御性兜底取 1）。 */
+  /* 布局按隐藏存储数组，排布规则与 C11 6.7.2.1 对齐（gcc/clang/MSVC 一致）：
+     字段优先填入当前存储单元的剩余位，容纳不下则整体推到下一单元起点，
+     不跨单元。word_count 按最后字段结束位重算（至少一字——空表已被创建
+     路径拒绝，防御性兜底取 1）。 */
   size_t word_bits = clux_type_get_size(underlying) * 8;
-  size_t total_bits = 0;
+  size_t bit_offset = 0;
   for (size_t idx = 0; idx < count; idx++) {
-    total_bits += fields[idx].width;
+    size_t width = fields[idx].width;
+    if (width > word_bits - bit_offset % word_bits) {
+      bit_offset = (bit_offset / word_bits + 1) * word_bits;
+    }
+    bit_offset += width;
   }
+  size_t total_bits = bit_offset;
   size_t word_count = total_bits ? (total_bits + word_bits - 1) / word_bits : 1;
   size_t word_size = clux_type_get_size(underlying);
   clux_type_t *type = create_clux_type(allocator,
@@ -287,21 +294,27 @@ clux_type_t *create_clux_bitfield_type(allocator_t *allocator,
                                        word_size,
                                        get_clux_bitfield_vtable());
   /* meta 与字段表连体成单块分配：delete_clux_type 释放 meta 本体即整块
-     释放（delete_meta 为 NULL）。bit_offset 按声明序从 LSB 连续累计。 */
+     释放（delete_meta 为 NULL）。bit_offset 按声明序从 LSB 累计，放不下
+     当前单元剩余位时推到下一单元（C 分仓，不跨单元）。 */
   clux_bitfield_meta_t *meta = clux_type_create_meta(
       type,
       sizeof(clux_bitfield_meta_t) + sizeof(clux_bitfield_field_t) * count);
   meta->underlying = underlying;
   meta->fields =
       (clux_bitfield_field_t *)((char *)meta + sizeof(clux_bitfield_meta_t));
-  size_t bit_offset = 0;
+  bit_offset = 0;
   for (size_t idx = 0; idx < count; idx++) {
+    size_t width = fields[idx].width;
+    if (width > word_bits - bit_offset % word_bits) {
+      bit_offset = (bit_offset / word_bits + 1) * word_bits;
+    }
     meta->fields[idx].name = fields[idx].name;
     meta->fields[idx].bit_offset = bit_offset;
-    meta->fields[idx].width = fields[idx].width;
-    bit_offset += fields[idx].width;
+    meta->fields[idx].width = width;
+    bit_offset += width;
   }
   meta->count = count;
+  /* total_bits 记布局结束位（含分仓单元间空隙），非字段宽度和。 */
   meta->total_bits = total_bits;
   clux_type_seal(type); /* 布局即时定局：构造完成即完整 */
   return type;

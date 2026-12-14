@@ -1,0 +1,12 @@
+// 03-bitfields — 位域端到端（#520）：声明 + 构造 + 字段读写。
+bitfield Flags: u32 {
+    a: 3;
+    b: 5;
+}
+
+export func main(args: []str): i32 {
+    var f: Flags = .Flags{ .a = 1u32, .b = 2u32 };
+    f.a = 5u32;
+    var total: u32 = f.a + f.b;
+    return total as i32;
+}

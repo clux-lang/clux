@@ -82,6 +82,11 @@ static bool va_kind_allowed(node_kind_t kind) {
   case CLUX_NODE_STMT_UNION:
   case CLUX_NODE_STMT_ENUM:
   case CLUX_NODE_STMT_TYPE:
+  /* #520：位域声明族（STMT_BITFIELD → DECL → FIELDS → FIELD）。 */
+  case CLUX_NODE_STMT_BITFIELD:
+  case CLUX_NODE_EXPR_BITFIELD_DECL:
+  case CLUX_NODE_BITFIELD_FIELDS:
+  case CLUX_NODE_BITFIELD_FIELD:
     return true;
   default:
     return false;

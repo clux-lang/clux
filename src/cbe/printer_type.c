@@ -16,6 +16,8 @@
    与类型通道共用注册）。 */
 #include "cbe/printer_internal.h"
 #include "parser/node_binary.h"
+#include "parser/node_bitfield_decl.h"
+#include "parser/node_bitfield_field.h"
 #include "parser/node_class_decl.h"
 #include "parser/node_class_member.h"
 #include "parser/node_enum_decl.h"
@@ -23,6 +25,7 @@
 #include "parser/node_field.h"
 #include "parser/node_func_param.h"
 #include "parser/node_func_type.h"
+#include "parser/node_stmt_bitfield.h"
 #include "parser/node_stmt_class.h"
 #include "parser/node_stmt_enum.h"
 #include "parser/node_stmt_type.h"
@@ -912,6 +915,62 @@ static bool pr_enum_def(pr_t *pr, node_t *stmt) {
   return pr_out_str(pr, "};\n\n");
 }
 
+/* bitfield 定义（#520）：typedef struct { <underlying> <name>: <width>;
+   ... } <前缀名>;——C 位域与引擎 C 分仓布局逐位一致（白皮书 §10.7：
+   字段不跨存储单元，与 gcc/clang/MSVC 分仓同型；clux 构造/写入保证
+   空隙位恒零，无 C padding 不定值问题）。underlying 在 u8/u16/u32/
+   u64 白名单内（transform 已收口），pr_type 走 PR_MAP 映射；宽度数字
+   字面量原文直出（transform 已收口）。匿名 struct typedef（位域无
+   递归字段形态，无需 tag 分离）。零字段 transform 已拒绝（防御性
+   占位渲染）。 */
+static bool pr_bitfield_def(pr_t *pr, node_t *stmt) {
+  node_t *decl = stmt_bitfield_node_get_bitfield_decl(stmt);
+  if (!decl) {
+    return cbe_fail_unsupported(pr->ctx, stmt, cbe_kind_desc(stmt));
+  }
+  node_t *name = bitfield_decl_node_get_name(decl);
+  node_t *underlying = bitfield_decl_node_get_underlying(decl);
+  if (!name || !underlying) {
+    return cbe_fail_unsupported(pr->ctx, stmt, cbe_kind_desc(stmt));
+  }
+  if (!pr_out_str(pr, "typedef struct {\n")) {
+    return false;
+  }
+  node_t *body = bitfield_decl_node_get_body(decl);
+  size_t fields = 0;
+  if (body) {
+    size_t count = bitfield_fields_node_get_field_count(body);
+    for (size_t i = 0; i < count; i++) {
+      node_t *field = bitfield_fields_node_get_field(body, i);
+      if (!field || node_get_kind(field) != CLUX_NODE_BITFIELD_FIELD) {
+        return cbe_fail_unsupported(
+            pr->ctx, field ? field : stmt, cbe_kind_desc(field ? field : stmt));
+      }
+      node_t *fname = bitfield_field_node_get_name(field);
+      node_t *width = bitfield_field_node_get_width(field);
+      if (!fname || !width) {
+        return cbe_fail_unsupported(
+            pr->ctx, field, "bitfield field missing name or width");
+      }
+      if (!pr_out_str(pr, "  ") || !pr_type(pr, underlying) ||
+          !pr_out_str(pr, " ") || !pr_append_loc(pr, fname) ||
+          !pr_out_str(pr, ": ") || !pr_append_loc(pr, width) ||
+          !pr_out_str(pr, ";\n")) {
+        return false;
+      }
+      fields++;
+    }
+  }
+  if (fields == 0) {
+    /* 零字段占位（C 空结构体非法；transform 已拒绝，防御性兜底）。 */
+    if (!pr_out_str(pr, "  char _clux_placeholder;\n")) {
+      return false;
+    }
+  }
+  return pr_out_str(pr, "} ") && pr_append_type_symbol(pr, name) &&
+         pr_out_str(pr, ";\n\n");
+}
+
 bool pr_type_def(pr_t *pr, node_t *stmt) {
   switch (node_get_kind(stmt)) {
   case CLUX_NODE_STMT_STRUCT:
@@ -922,6 +981,8 @@ bool pr_type_def(pr_t *pr, node_t *stmt) {
     return pr_union_def(pr, stmt);
   case CLUX_NODE_STMT_ENUM:
     return pr_enum_def(pr, stmt);
+  case CLUX_NODE_STMT_BITFIELD:
+    return pr_bitfield_def(pr, stmt);
   case CLUX_NODE_STMT_TYPE: {
     /* 类型别名（M2-7b）：typedef <value> <name>;——value 走 pr_type
        typedef 通道（嵌套 slice/fn 先注册），名字用消解表前缀名，

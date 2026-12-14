@@ -15301,8 +15301,9 @@ static node_t *make_big_fields(allocator_t *allocator) {
 
 /* 场景: 位域声明端到端——bitfield Big: u8 { a:4; b:8; c:5 }（白皮书 §10）
    预期: 产出 type value 且具名定义进当前作用域；被描述类型 kind BITFIELD、
-         名 "Big"、底层恒等 u8 builtin；LSB 起连续布局 a@0 w4 / b@4 w8 /
-         c@12 w5；总 17 位跨 3 个 u8 字 → size 3 / align 1；find_field
+         名 "Big"、底层恒等 u8 builtin；C 分仓布局（C11 6.7.2.1 对齐）
+         a@0 w4 / b@8 w8 / c@16 w5——b 放不下首字节剩余 4 位整体推到
+         下一单元；存储结束位 21 → size 3 / align 1；find_field
          按名命中、未知名查无、越界下标查无 */
 TEST_F(ExecLiteralTest, BitfieldDeclWhitepaperBigEndToEnd) {
   node_t *decl = make_bitfield_decl_of(a, "Big", "u8", make_big_fields(a));
@@ -15320,7 +15321,7 @@ TEST_F(ExecLiteralTest, BitfieldDeclWhitepaperBigEndToEnd) {
   EXPECT_EQ(clux_bitfield_get_underlying(described),
             clux_context_builtin_type(ctx, CLUX_TYPE_U8));
   EXPECT_EQ(clux_type_get_size(described), 3u)
-      << "17 bits must span ceil(17/8)=3 underlying u8 words";
+      << "the packed layout ends at bit 21 and spans ceil(21/8)=3 u8 words";
   EXPECT_EQ(clux_type_get_align(described), 1u);
 
   EXPECT_EQ(clux_bitfield_field_count(described), 3u);
@@ -15332,16 +15333,18 @@ TEST_F(ExecLiteralTest, BitfieldDeclWhitepaperBigEndToEnd) {
   const clux_bitfield_field_t *fb = clux_bitfield_get_field(described, 1);
   ASSERT_NE(fb, nullptr);
   EXPECT_STREQ(fb->name, "b");
-  EXPECT_EQ(fb->bit_offset, 4u);
+  EXPECT_EQ(fb->bit_offset, 8u)
+      << "b must be pushed to the next unit: 8 bits do not fit the 4 bits "
+         "left in the first u8";
   EXPECT_EQ(fb->width, 8u);
   const clux_bitfield_field_t *fc = clux_bitfield_get_field(described, 2);
   ASSERT_NE(fc, nullptr);
   EXPECT_STREQ(fc->name, "c");
-  EXPECT_EQ(fc->bit_offset, 12u);
+  EXPECT_EQ(fc->bit_offset, 16u);
   EXPECT_EQ(fc->width, 5u);
   const clux_bitfield_field_t *found = clux_bitfield_find_field(described, "b");
   ASSERT_NE(found, nullptr);
-  EXPECT_EQ(found->bit_offset, 4u);
+  EXPECT_EQ(found->bit_offset, 8u);
   EXPECT_EQ(clux_bitfield_find_field(described, "zzz"), nullptr)
       << "unknown field lookup must not match";
   EXPECT_EQ(clux_bitfield_get_field(described, 3), nullptr)
@@ -15763,11 +15766,11 @@ TEST_F(ExecLiteralTest, BitfieldDeclRedefineReportsDuplicateDeclaration) {
       << "the duplicate must not clobber the first definition";
 }
 
-/* 场景: 底层类型矩阵——u16（单字/跨字）、u32、u64 各一条快乐路径 +
+/* 场景: 底层类型矩阵——u16（单字/分仓推入）、u32、u64 各一条快乐路径 +
         u32 构造/字段读往返
-   预期: u16{a:9;b:7} size 2/align 2；u16{x:10;y:9} 总 19 位跨 2 字
-         size 4/align 2；u32{lo:12;hi:20} size 4/align 4（偏移 0/12）；
-         u64{lo:33;hi:31} size 8/align 8（偏移 0/33）；
+   预期: u16{a:9;b:7} size 2/align 2；u16{x:10;y:9} 分仓推入 y@16，
+         结束位 25 → size 4/align 2；u32{lo:12;hi:20} size 4/align 4
+         （偏移 0/12）；u64{lo:33;hi:31} size 8/align 8（偏移 0/33）；
          .M32{ .lo=4095u32, .hi=1048575u32 } 往返读回精确值 */
 TEST_F(ExecLiteralTest, BitfieldDeclUnderlyingMatrixU16U32U64) {
   struct {
@@ -15784,7 +15787,7 @@ TEST_F(ExecLiteralTest, BitfieldDeclUnderlyingMatrixU16U32U64) {
     clux_type_kind_t kind;
   } cases[] = {
       {"M16", "u16", "a", "9", "b", "7", 2u, 2u, 9u, 7u, CLUX_TYPE_U16},
-      {"M16X", "u16", "x", "10", "y", "9", 4u, 2u, 10u, 9u, CLUX_TYPE_U16},
+      {"M16X", "u16", "x", "10", "y", "9", 4u, 2u, 16u, 9u, CLUX_TYPE_U16},
       {"M32", "u32", "lo", "12", "hi", "20", 4u, 4u, 12u, 20u, CLUX_TYPE_U32},
       {"M64", "u64", "lo", "33", "hi", "31", 8u, 8u, 33u, 31u, CLUX_TYPE_U64},
   };
@@ -15840,14 +15843,14 @@ TEST_F(ExecLiteralTest, BitfieldDeclUnderlyingMatrixU16U32U64) {
   delete_node(&packed);
 }
 
-/* 场景: 跨字读写与字节布局——Big（u8{a:4;b:8;c:5}，总 17 位跨 3 字）：
+/* 场景: C 分仓读写与字节布局——Big（u8{a:4;b:8;c:5}，a@0/b@8/c@16）：
         引擎位流原语逐字节精确验证 + 端到端构造/读回 + 空构造全零 +
         set_field 按宽度掩码 RMW（写入/清零不污染邻接字段）
-   预期: store a=9,b=200,c=17 后字节 {0x89,0x1C,0x01}（LSB 起小端位流，
-         b 跨 byte0/byte1，c 跨 byte1/byte2）；extract 逐字段读回 9/200/17；
+   预期: store a=9,b=200,c=17 后字节 {0x09,0xC8,0x11}（分仓后 b 独占
+         byte1、c 落 byte2 低 5 位）；extract 逐字段读回 9/200/17；
          端到端构造存储字节一致；.Big{} 全零；set_field 写 b=200 后
-         byte0=0x81（a 低半字节保留）、byte1=0x0C，再写 b=0 后 a 原样保留 */
-TEST_F(ExecLiteralTest, BitfieldCrossWordStoreExtractAndEmptyConstruct) {
+         byte0=0x01（a 低半字节保留）、byte1=0xC8，再写 b=0 后 a 原样保留 */
+TEST_F(ExecLiteralTest, BitfieldPackedLayoutStoreExtractAndEmptyConstruct) {
   node_t *decl = make_bitfield_decl_of(a, "Big", "u8", make_big_fields(a));
   clux_value_t *declared = exec_expr_bitfield_decl(ctx, decl);
   delete_node(&decl);
@@ -15855,14 +15858,14 @@ TEST_F(ExecLiteralTest, BitfieldCrossWordStoreExtractAndEmptyConstruct) {
   clux_type_t *described = type_described_by(declared);
   ASSERT_NE(described, nullptr);
 
-  /* 引擎位流原语：跨字 store 后字节流与 extract 精确匹配。 */
+  /* 引擎位流原语：分仓 store 后字节流与 extract 精确匹配。 */
   uint8_t raw[3] = {0, 0, 0};
   clux_bitfield_store(described, raw, 0, 9);
   clux_bitfield_store(described, raw, 1, 200);
   clux_bitfield_store(described, raw, 2, 17);
-  EXPECT_EQ(raw[0], 0x89) << "byte0 = a(4 bits) | low nibble of b";
-  EXPECT_EQ(raw[1], 0x1C) << "byte1 = high nibble of b | low nibble of c";
-  EXPECT_EQ(raw[2], 0x01) << "byte2 = top bit of c";
+  EXPECT_EQ(raw[0], 0x09) << "byte0 = a(4 bits)";
+  EXPECT_EQ(raw[1], 0xC8) << "byte1 = b(unit-aligned after promotion)";
+  EXPECT_EQ(raw[2], 0x11) << "byte2 = c(5 bits)";
   EXPECT_EQ(clux_bitfield_extract(described, raw, 0), 9u);
   EXPECT_EQ(clux_bitfield_extract(described, raw, 1), 200u);
   EXPECT_EQ(clux_bitfield_extract(described, raw, 2), 17u);
@@ -15874,9 +15877,9 @@ TEST_F(ExecLiteralTest, BitfieldCrossWordStoreExtractAndEmptyConstruct) {
   EXPECT_FALSE(clux_value_is_error(value)) << error_message_of(value);
   const uint8_t *bytes = (const uint8_t *)clux_value_get_raw(value, 0);
   ASSERT_NE(bytes, nullptr);
-  EXPECT_EQ(bytes[0], 0x89);
-  EXPECT_EQ(bytes[1], 0x1C);
-  EXPECT_EQ(bytes[2], 0x01);
+  EXPECT_EQ(bytes[0], 0x09);
+  EXPECT_EQ(bytes[1], 0xC8);
+  EXPECT_EQ(bytes[2], 0x11);
   EXPECT_EQ(read_u8(clux_context_field(ctx, value, "a", NULL)), 9);
   EXPECT_EQ(read_u8(clux_context_field(ctx, value, "b", NULL)), 200);
   EXPECT_EQ(read_u8(clux_context_field(ctx, value, "c", NULL)), 17);
@@ -15919,18 +15922,87 @@ TEST_F(ExecLiteralTest, BitfieldCrossWordStoreExtractAndEmptyConstruct) {
   EXPECT_EQ(written, pv) << "set_field must return the bitfield value itself";
   const uint8_t *pv_bytes = (const uint8_t *)clux_value_get_raw(pv, 0);
   ASSERT_NE(pv_bytes, nullptr);
-  EXPECT_EQ(pv_bytes[0], 0x81) << "a=1 low nibble must survive the b write";
-  EXPECT_EQ(pv_bytes[1], 0x0C);
+  EXPECT_EQ(pv_bytes[0], 0x01) << "a=1 low nibble must survive the b write";
+  EXPECT_EQ(pv_bytes[1], 0xC8);
   EXPECT_EQ(read_u8(clux_context_field(ctx, pv, "b", NULL)), 200);
 
   clux_value_t *cleared =
       clux_context_bitfield_set_field(ctx, pv, "b", rhs0, NULL);
   EXPECT_EQ(cleared, pv);
   EXPECT_EQ(pv_bytes[0], 0x01)
-      << "clearing b must clear its high nibble while keeping a intact";
+      << "clearing b must leave the promoted unit bytes of a intact";
   EXPECT_EQ(pv_bytes[1], 0x00);
   EXPECT_EQ(read_u8(clux_context_field(ctx, pv, "a", NULL)), 1);
   EXPECT_EQ(read_u8(clux_context_field(ctx, pv, "b", NULL)), 0);
+}
+
+/* 场景: C 分仓布局专项——u8{a:5;b:5;c:5}（连续位流语义下仅 2 字节，
+        分仓引入单元间空隙）、u8{a:4;b:4}（同单元相邻拼排不推入）、
+        u16{a:8;b:3}（首字剩余 8 位恰好容下 8 宽字段，不推入）
+   预期: u8{5,5,5} 偏移 0/8/16、结束位 21 → size 3/align 1（比连续
+         位流多一字，体现 C11 分仓语义）；u8{4,4} 偏移 0/4 → size 1；
+         u16{8,3} 偏移 0/8 → size 2/align 2 */
+TEST_F(ExecLiteralTest, BitfieldC11UnitPackingPromotesFieldsThatDoNotFit) {
+  /* u8{5,5,5}：每个 5 宽字段后剩余 3 位容不下下一字段，逐个推入新单元。 */
+  node_t *gap_fields = create_bitfield_fields_node(a);
+  bitfield_fields_node_add_field(gap_fields,
+                                 make_bitfield_field_of(a, "a", "5"));
+  bitfield_fields_node_add_field(gap_fields,
+                                 make_bitfield_field_of(a, "b", "5"));
+  bitfield_fields_node_add_field(gap_fields,
+                                 make_bitfield_field_of(a, "c", "5"));
+  node_t *gap_decl = make_bitfield_decl_of(a, "Gap", "u8", gap_fields);
+  clux_value_t *gap_result = exec_expr_bitfield_decl(ctx, gap_decl);
+  delete_node(&gap_decl);
+  ASSERT_NE(gap_result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(gap_result)) << error_message_of(gap_result);
+  clux_type_t *gap_type = type_described_by(gap_result);
+  ASSERT_NE(gap_type, nullptr);
+  EXPECT_EQ(clux_type_get_size(gap_type), 3u)
+      << "each 5-bit field must occupy its own u8 unit: 3 bytes, one more "
+         "than the continuous bit-stream layout";
+  EXPECT_EQ(clux_type_get_align(gap_type), 1u);
+  EXPECT_EQ(clux_bitfield_get_field(gap_type, 0)->bit_offset, 0u);
+  EXPECT_EQ(clux_bitfield_get_field(gap_type, 1)->bit_offset, 8u)
+      << "b cannot fit the 3 bits left after a and must be promoted";
+  EXPECT_EQ(clux_bitfield_get_field(gap_type, 2)->bit_offset, 16u);
+
+  /* u8{4,4}：b 恰好落在首字节剩余 4 位，不推入。 */
+  node_t *pair_fields = create_bitfield_fields_node(a);
+  bitfield_fields_node_add_field(pair_fields,
+                                 make_bitfield_field_of(a, "a", "4"));
+  bitfield_fields_node_add_field(pair_fields,
+                                 make_bitfield_field_of(a, "b", "4"));
+  node_t *pair_decl = make_bitfield_decl_of(a, "Pair", "u8", pair_fields);
+  clux_value_t *pair_result = exec_expr_bitfield_decl(ctx, pair_decl);
+  delete_node(&pair_decl);
+  ASSERT_NE(pair_result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(pair_result))
+      << error_message_of(pair_result);
+  clux_type_t *pair_type = type_described_by(pair_result);
+  ASSERT_NE(pair_type, nullptr);
+  EXPECT_EQ(clux_type_get_size(pair_type), 1u);
+  EXPECT_EQ(clux_bitfield_get_field(pair_type, 0)->bit_offset, 0u);
+  EXPECT_EQ(clux_bitfield_get_field(pair_type, 1)->bit_offset, 4u)
+      << "b fits the 4 bits left after a and must stay in the same unit";
+
+  /* u16{8,3}：首字剩余 8 位恰好容下 8 宽 a，随后 b 落位 8。 */
+  node_t *fit_fields = create_bitfield_fields_node(a);
+  bitfield_fields_node_add_field(fit_fields,
+                                 make_bitfield_field_of(a, "a", "8"));
+  bitfield_fields_node_add_field(fit_fields,
+                                 make_bitfield_field_of(a, "b", "3"));
+  node_t *fit_decl = make_bitfield_decl_of(a, "Fit", "u16", fit_fields);
+  clux_value_t *fit_result = exec_expr_bitfield_decl(ctx, fit_decl);
+  delete_node(&fit_decl);
+  ASSERT_NE(fit_result, nullptr);
+  ASSERT_FALSE(clux_value_is_error(fit_result)) << error_message_of(fit_result);
+  clux_type_t *fit_type = type_described_by(fit_result);
+  ASSERT_NE(fit_type, nullptr);
+  EXPECT_EQ(clux_type_get_size(fit_type), 2u);
+  EXPECT_EQ(clux_type_get_align(fit_type), 2u);
+  EXPECT_EQ(clux_bitfield_get_field(fit_type, 0)->bit_offset, 0u);
+  EXPECT_EQ(clux_bitfield_get_field(fit_type, 1)->bit_offset, 8u);
 }
 
 /* 场景: 位域判等/不等——同内容构造 ==true/!=false；异内容 ==false/!=true；

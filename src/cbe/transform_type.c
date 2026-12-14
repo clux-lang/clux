@@ -8,6 +8,8 @@
    本身显式拒绝）；未覆盖 kind 显式报错，禁止静默跳过。 */
 #include "cbe/transform_internal.h"
 #include "parser/node_binary.h"
+#include "parser/node_bitfield_decl.h"
+#include "parser/node_bitfield_field.h"
 #include "parser/node_class_decl.h"
 #include "parser/node_enum_decl.h"
 #include "parser/node_enum_variant.h"
@@ -17,6 +19,7 @@
 #include "parser/node_func_type.h"
 #include "parser/node_stmt_class.h"
 #include "parser/node_stmt_enum.h"
+#include "parser/node_stmt_bitfield.h"
 #include "parser/node_stmt_struct.h"
 #include "parser/node_stmt_type.h"
 #include "parser/node_stmt_union.h"
@@ -427,6 +430,66 @@ bool tr_enum(cbe_ctx_t *ctx, node_t *stmt) {
     if (value && node_get_kind(value) != CLUX_NODE_LITERAL_NUMERIC) {
       return cbe_fail_unsupported(
           ctx, value, "enum variant with non-numeric value");
+    }
+  }
+  return true;
+}
+
+/* bitfield（#520）：具名、底层限无符号整型（u8/u16/u32/u64，白皮书
+   §10.2）、字段有名+数字宽度（宽度范围检查归 sema，与 enum variant
+   值只查 numeric 同先例）、至少一字段。C 表示 = typedef struct
+   { <underlying> <name>: <width>; } 定夺于 printer，与引擎 C 分仓
+   布局逐位一致（§10.7，gcc/clang/MSVC 分仓同型）。 */
+bool tr_bitfield(cbe_ctx_t *ctx, node_t *stmt) {
+  node_t *decl = stmt_bitfield_node_get_bitfield_decl(stmt);
+  if (!decl) {
+    return cbe_fail_unsupported(ctx, stmt, cbe_kind_desc(stmt));
+  }
+  if (stmt_bitfield_node_get_decorator_count(stmt) > 0) {
+    return cbe_fail_unsupported(ctx, stmt, "decorated bitfield declaration");
+  }
+  node_t *name = bitfield_decl_node_get_name(decl);
+  if (!name) {
+    return cbe_fail_unsupported(ctx, stmt, "anonymous bitfield declaration");
+  }
+  node_t *underlying = bitfield_decl_node_get_underlying(decl);
+  if (!underlying) {
+    return cbe_fail_unsupported(ctx, stmt, "bitfield without underlying type");
+  }
+  static const char *const kUIntTypes[] = {"u8", "u16", "u32", "u64"};
+  bool is_uint = false;
+  for (size_t i = 0; i < sizeof(kUIntTypes) / sizeof(kUIntTypes[0]); i++) {
+    if (loc_text_is(underlying, kUIntTypes[i])) {
+      is_uint = true;
+      break;
+    }
+  }
+  if (!is_uint) {
+    return cbe_fail_unsupported(
+        ctx, underlying, "bitfield with non-unsigned underlying type");
+  }
+  if (!tr_register_type_name(ctx, name, stmt_bitfield_node_get_export(stmt))) {
+    return false;
+  }
+  node_t *body = bitfield_decl_node_get_body(decl);
+  if (!body || node_get_kind(body) != CLUX_NODE_BITFIELD_FIELDS ||
+      bitfield_fields_node_get_field_count(body) == 0) {
+    return cbe_fail_unsupported(ctx, stmt, "bitfield without fields");
+  }
+  size_t count = bitfield_fields_node_get_field_count(body);
+  for (size_t i = 0; i < count; i++) {
+    node_t *field = bitfield_fields_node_get_field(body, i);
+    if (!field || node_get_kind(field) != CLUX_NODE_BITFIELD_FIELD) {
+      return cbe_fail_unsupported(
+          ctx, field ? field : stmt, cbe_kind_desc(field ? field : stmt));
+    }
+    if (!bitfield_field_node_get_name(field)) {
+      return cbe_fail_unsupported(ctx, field, "bitfield field without name");
+    }
+    node_t *width = bitfield_field_node_get_width(field);
+    if (!width || node_get_kind(width) != CLUX_NODE_LITERAL_NUMERIC) {
+      return cbe_fail_unsupported(
+          ctx, field, "bitfield field without numeric width");
     }
   }
   return true;

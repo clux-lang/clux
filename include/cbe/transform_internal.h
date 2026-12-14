@@ -43,6 +43,10 @@ bool tr_union(cbe_ctx_t *ctx, node_t *stmt);
 bool tr_enum(cbe_ctx_t *ctx, node_t *stmt);
 bool tr_type_alias(cbe_ctx_t *ctx, node_t *stmt);
 
+/* bitfield 声明验证（#520）：底层限 u8/u16/u32/u64、字段有名+数字
+   宽度、至少一字段；C 表示 = C 位域 typedef（printer 渲段定夺）。 */
+bool tr_bitfield(cbe_ctx_t *ctx, node_t *stmt);
+
 /* 泛型类型声明模板原式判据（M2-7b 批 10）：struct/class/union 带
    generics 槽即模板——solidify 已物化具体实例，原式零 C 足迹；
    transform 主循环与 printer pass1 须同判据跳过（双层跳过原则）。 */

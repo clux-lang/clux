@@ -19,6 +19,7 @@
 #include "parser/node_func_param.h"
 #include "parser/node_group.h"
 #include "parser/node_stmt_class.h"
+#include "parser/node_stmt_bitfield.h"
 #include "parser/node_stmt_enum.h"
 #include "parser/node_stmt_type.h"
 #include "parser/node_stmt_func.h"
@@ -695,6 +696,8 @@ static node_t *pr_type_export(node_t *stmt) {
     return stmt_enum_node_get_export(stmt);
   case CLUX_NODE_STMT_TYPE:
     return stmt_type_node_get_export(stmt);
+  case CLUX_NODE_STMT_BITFIELD:
+    return stmt_bitfield_node_get_export(stmt);
   default:
     return NULL;
   }

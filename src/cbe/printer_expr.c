@@ -272,9 +272,14 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
   case CLUX_NODE_EXPR_CONSTRUCT: {
     /* M2-7b 批 9：构造初始化器 → C 聚合字面量 { ... }（初始化器语境；
        TYPE 槽由 var 声明承担，不重复渲）。具名字段渲 C11 具名初始化器
-       .name = value，位置元素直渲。 */
-    string_push(pr->out, '{');
+       .name = value，位置元素直渲。零元素构造渲 {0}（#520：空构造
+       .Flags{} 全零——C 聚合首成员零初始化即全零；`{}` 是 GNU 扩展
+       非标准 C11）。 */
     size_t count = construct_node_get_elem_count(node);
+    if (count == 0) {
+      return pr_out_str(pr, "{0}");
+    }
+    string_push(pr->out, '{');
     for (size_t i = 0; i < count; i++) {
       if (i > 0) {
         string_append_cstr(pr->out, ", ");

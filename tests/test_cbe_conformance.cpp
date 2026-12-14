@@ -3,7 +3,7 @@
    cbe_emit_program：前三段为硬门禁——语料须与当前语言形态同步，
    parse 与 pipeline 零错误；cbe 段仅报告，失败不阻塞门禁。
    cbe 失败分两类（2026-12-11 裁决）：已知缓议面（模板 rest/参数包、
-   metadata 装饰器/反射、位域——实现与设计有 gap，各自后续单独立项，
+   metadata 装饰器/反射——实现与设计有 gap，各自后续单独立项，
    命中预期诊断打印 known deferred face，见 kDeferredFaces）与其余
    unexpected face（新失败面，回归信号）。
    08-modules 排除：多文件 import 语义归 M3-2 build 聚合，单文件
@@ -46,9 +46,6 @@ static const DeferredFace kDeferredFaces[] = {
         的常量初始化器拒绝），错误文本随拦截点前移同步。 */
      "decorator",
      "metadata: decorator initializer / reflection C channel"},
-    {"10-bitfields.cx",
-     "bitfield statement",
-     "bitfields: storage+accessor C channel (design-impl gap)"},
 };
 
 static const DeferredFace *find_deferred(const std::string &rel) {
