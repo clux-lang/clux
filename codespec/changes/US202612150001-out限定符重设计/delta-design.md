@@ -309,11 +309,26 @@ stateDiagram-v2
 
 ## 7. 待解决问题
 
-- [ ] qualifier 字段编码形态（位标志 vs 独立 bool vs 并入既有 bitmask）：实现批
+- [x] qualifier 字段编码形态（位标志 vs 独立 bool vs 并入既有 bitmask）：实现批
       M1 起手时按 type_t 现有 qualifier 布局定夺，不阻塞设计。
-- [ ] 隐式 TDZ 改写门的改写点落 check-1 实参演算还是 check-2 签名交验：
+      **定夺（2026-12-15 M1-1 落地）**：独立 bool 字段（type_t.is_out，
+      accessor 对 clux_type_is_out_qualified/mark_out_qualified），置位仅
+      发生在 PTR 类型对象（`*out T`，clux_type_get_out_ptr_type 构造并
+      mark）；不并入既有位标志，保持与 const/volatile vtable 包装通道
+      正交（qualifier 语义走正交字段而非包装 kind 是本 story 决策 2.1/2.2
+      本体）。
+- [x] 隐式 TDZ 改写门的改写点落 check-1 实参演算还是 check-2 签名交验：
       与签名清除现有实现位对齐后定夺（M1 内）。
-- [ ] conformance 语料中旧形态的逐例归因清单（M3 收口时产出）。
+      **定夺（2026-12-15 M2-1 落地）**：check-1 实参演算前置借用——
+      typecheck.c check_implicit_tdz_out_slot 在实参 walk 时借形参类型
+      （sema->addr_of_out_slot 槽），签名清除维持 check-2 调用返回无条件
+      清除（沿批 C-3 双层落点先例：置位在演算前、清位在校验后）。
+- [x] conformance 语料中旧形态的逐例归因清单（M3 收口时产出）。
+      **产出（2026-12-15 M3-2 收口）**：见 tasks.md M3-2 归因清单——
+      改写面共 5 处（03-declarations.cx:31 / 03-magic.cx:203·330·335·395，
+      全部 `out *T` → `*out T`，发生于 M1-2 硬切批 commit 64ed981）；
+      其余旧形态（`#out`/形参直接 out/无初始化器）语料中从未出现，
+      零改写归因；四类 pattern 复核 grep 零残留，门禁全绿。
 
 ---
 

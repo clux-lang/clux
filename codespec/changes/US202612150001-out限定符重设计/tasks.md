@@ -209,10 +209,29 @@
     InitializedVarKeepsDispose（验收②）/BranchAssignedVarKeepsDispose
     （ever 单调位分野固化）；CLI 黑盒冒烟 m31a/m31b/m31c（C 产物调用
     有无双向核实）；全量 3407 绿 + WSL e2e 4/4 + WSL ASAN 零泄漏。
-- [ ] **M3-2 conformance 逐例归因（F-14 收口面）**
+- [x] **M3-2 conformance 逐例归因（F-14 收口面）**
   - conformance 语料中旧形态（三形态/`#out`/形参 out/无初始化器）逐例
     归因改写；产出归因清单（design §7 待解决问题 3）
   - 验收：conformance 全绿
+  - **归因清单（2026-12-15 收口，design §7 待解决问题 3 交付）**：
+    旧形态改写实际发生在 M1-2 硬切批（commit 64ed981），语料级改写面
+    经 M3-2 复核确认共 5 处，其余旧形态（`#out` 内建调用、形参直接
+    `out <type>`、无初始化器 `var x: T;`、`out out T`）在 conformance
+    语料中从未出现，零改写归因：
+    | # | 文件:行 | 旧形态 | 新形态 | 归因 |
+    |---|---------|--------|--------|------|
+    | 1 | 03-declarations.cx:31 | `__init__(self: out *Counter, ...)` | `__init__(self: *out Counter, ...)` | REMOVED R1 整体级 `out *T` → 指针中缀修饰符槽 `*out T`（构造钩子 self 新签名为 M2-3 门禁硬切面） |
+    | 2 | 03-magic.cx:203 | `__init__(self: out *Counter, ...)` | `__init__(self: *out Counter, ...)` | 同 #1 |
+    | 3 | 03-magic.cx:330 | `__init__(self: out *Mover, ...)` | `__init__(self: *out Mover, ...)` | 同 #1 |
+    | 4 | 03-magic.cx:335 | `__init_copy__(self: out *Mover, ...)` | `__init_copy__(self: *out Mover, ...)` | 同 #1（__init_copy__ 目标签名随合成体签名统一） |
+    | 5 | 03-magic.cx:395 | `__init__(self: out *PtrHold, ...)` | `__init__(self: *out PtrHold, ...)` | 同 #1 |
+    - 零残留复核：`#out` / `out \*`（整体级）/ 形参直接位 `out <type>` /
+      无初始化器 `var x: T;` 四类 pattern 全语料 grep 零命中；
+      `= undefined` 初始化器唯一命中（01-lexical.cx:104）已是新合法形态
+    - 门禁验证：CbeConformanceGate.ParseAndPipelineClean PASS（parse +
+      pipeline 零错误；cbe 段 06-generics/09-metadata 两缓议面命中
+      预期诊断，与 out 无关，维持 #518/#519 立项态）；08-modules/lib
+      依赖模块同步零残留
 - [ ] **M3-3 文档链同步（F-15）**
   - `docs/` 白皮书：out/TDZ/生命周期钩子章节按两轴正交改述
     （02-types 修饰符家族、03-declarations 钩子签名 `*out T` + var
