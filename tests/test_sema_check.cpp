@@ -6198,6 +6198,162 @@ TEST(SemaCheckTest, UninitializedFieldAddrOfToPlainPtrParamRejected) {
   delete_allocator(&a);
 }
 
+/* 规则9 逃逸门第三源（US202612150001 M2-5）：构造钩子内 TDZ self 传
+   plain `*T` 形参拒（裸名轨 out_param 未消解即 TDZ）；末尾 self.v
+   已消解故无二级 must-init，恰剩逃逸门一条。 */
+TEST(SemaCheckTest, CtorTdzSelfToPlainPtrParamRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class D {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *out D): void {\n"
+                           "    g(self);\n"
+                           "    self.v = 1;\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func g(p: *D): void {\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "cannot pass address of uninitialized value 'self' to "
+                    "*T parameter (expected *out T)");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则9 调用点放行面：TDZ self 传 `*out T` 形参合法（整体视为 TDZ
+   传入）；被调方 p.v=1 字段级赋值不清整体位，must-init 在 g 帧末
+   报错——两级粒度委托正证（调用点零逃逸门错误）。 */
+TEST(SemaCheckTest, CtorTdzSelfToOutPtrParamGranularityRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class D {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *out D): void {\n"
+                           "    g(self);\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func g(p: *out D): void {\n"
+                           "  p.v = 1;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  /* g 帧末整体 must-init（p.v=1 不清整体位）+ 钩子帧 self 转传未消解
+     级联报错——调用点自身零逃逸门错误（TDZ 传 *out 合法的正证）。 */
+  expect_diag_count(
+      ctx, 2u, 0, "out target 'p' must be initialized before return");
+  expect_diag_count(
+      ctx, 2u, 1, "field 'self.v' is not initialized at end of '__init__'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则10 降级门（M2-5，typecheck 层消费）：钩子内 self 整体赋值
+   （TDZ 整体赋值=构造语义，M2-3）消解后传 plain `*D` 形参放行。 */
+TEST(SemaCheckTest, CtorSelfDowngradeAfterFulfillClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class D {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *out D, src: *D): void {\n"
+                           "    self.* = src.*;\n"
+                           "    g(self);\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func g(p: *D): void {\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则10 降级门两级粒度侧：字段级赋值全清 FIELD 即消解（无整体位
+   要求），随后 self 传 plain `*D` 放行（m25d 冒烟钉死）。 */
+TEST(SemaCheckTest, CtorSelfDowngradeAfterFieldInitClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class D {\n"
+                           "  v: i32;\n"
+                           "  func __init__(self: *out D): void {\n"
+                           "    self.v = 1;\n"
+                           "    g(self);\n"
+                           "    return;\n"
+                           "  }\n"
+                           "}\n"
+                           "func g(p: *D): void {\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则10 窄门负例：降级门仅 base 严格判等放行——`*out S` 实参传
+   `*D` 形参拒绝（不泛化 extends，跨类型不吸收）。 */
+TEST(SemaCheckTest, OutPtrDowngradeBaseMismatchRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class S { a: i32; }\n"
+                           "class D { v: i32; }\n"
+                           "func g(p: *D): void {\n"
+                           "  return;\n"
+                           "}\n"
+                           "func f(s: *out S): void {\n"
+                           "  s.a = 1;\n"
+                           "  g(s);\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "function argument 0 requires type '*D', got '*out S'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
 /* 规则9 验收④固化：局部 TDZ 不允许 return——`var x = undefined;
    return x;` 读语义天然拦截（零新检查，use before assignment）。 */
 TEST(SemaCheckTest, LocalTdzReturnRejected) {

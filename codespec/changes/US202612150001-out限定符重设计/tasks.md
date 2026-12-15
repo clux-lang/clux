@@ -160,13 +160,20 @@
   - 验收：spec 规则 12 验收（`p.* = 1` 合法 + 再赋值拒）+ 规则 14 验收
     （擦除后输出期类型文本与无标注版本一致）；erase_out 既有测试套适配
     后全绿
-- [ ] **M2-5 新用例补齐 + M2 收口（F-14 后半）**
+- [x] **M2-5 新用例补齐 + M2 收口（F-14 后半）**
   - 新用例全清单：qualifier 传播 / 委托两级粒度 / 别名洗白拒绝 /
     局部 out 指针拒绝 / TDZ 整体赋值派发 `__init_copy__`（含部分字段
     赋值变体）/ 局部 TDZ 逃逸门（undefined 变量/未消解字段/构造钩子
     self 三源）/ return 拒绝 / 显式 out vs 隐式 TDZ 离场分野
   - 验收：全量 gtest 绿 + WSL ASAN 零泄漏 + e2e 黑盒零 diff；
     delta-spec §5.17 验收条件全映射复核（一正一负）
+  - 实现补缺（2026-12-15）：规则10 降级门在 check 侧落地——
+    typecheck_call.c 新增 `check_out_downgrade_ok`（*out T 实参传
+    *T 形参放行，base 严格判等窄门，不泛化 extends），接入
+    check_call_value/check_member_call_value/check_magic_call_value
+    三处实参交验；新用例 5 条（构造钩子 self 三源逃逸门正负 +
+    整体/字段两种消解后降级 + base 失配窄门负例），全量 3404 绿、
+    WSL ASAN 零泄漏、e2e 黑盒 4/4 PASS
 
 ## M3：收口（F-13~F-15）
 

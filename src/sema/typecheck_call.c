@@ -23,6 +23,20 @@ clux_value_t *check_safe_cast_gap(clux_sema_t *sema,
   return check_is_real_error(cast) ? cast : NULL;
 }
 
+/* 规则10 降级门（US202612150001 delta-spec §5.17）：*out T 实参传 *T
+   形参放行（已履行/已消解 out 指针降级读）；base 严格判等——不泛化
+   clux_type_extends（struct 向下兼容/const 协变/*void 吸收不连带放
+   开，维持既有严格判等负例）；TDZ 拒绝由 flowcheck 逃逸门单独把关
+   （flowcheck_out.c 分工注释锚定：降级门归 typecheck 层消费）。 */
+static int check_out_downgrade_ok(clux_type_t *atype, clux_type_t *ptype) {
+  return atype && ptype && clux_type_is_out_qualified(atype) &&
+         !clux_type_is_out_qualified(ptype) &&
+         clux_type_kind_unwrap(atype) == CLUX_TYPE_PTR &&
+         clux_type_kind_unwrap(ptype) == CLUX_TYPE_PTR &&
+         clux_type_equal(clux_type_get_ptr_base(atype),
+                         clux_type_get_ptr_base(ptype));
+}
+
 /* 隐式构造资格（白皮书 §3.15 统一钩子协议，批F-3 裁决三：有钩子必须
    用钩子，与 raii raii_implicit_init_hook 同谓词）：目标为 class 且带
    指针 self 的 __init__ method 即命中退化（#420 三表删除后钩子宿主
@@ -444,8 +458,10 @@ clux_value_t *check_call_value(clux_sema_t *sema,
     clux_type_t *ptype = clux_func_get_param(ftype, idx);
     clux_type_t *atype = clux_value_get_type(arg);
     /* 异型实参命中单参 __init__ 隐式构造（raii args plan 名字 callee 直调
-       退化面内）免报；member call/__call__ 派发点不退不放行。 */
+       退化面内）免报；member call/__call__ 派发点不退不放行；
+       *out T → *T 规则10 降级门放行（US202612150001）。 */
     if (!ptype || (!clux_type_equal(atype, ptype) &&
+                   !check_out_downgrade_ok(atype, ptype) &&
                    !check_implicit_init_hit(
                        ptype, atype, call_node_get_arg(node, idx)))) {
       const char *pname = ptype ? clux_type_get_name(ptype) : NULL;
@@ -626,7 +642,8 @@ clux_value_t *check_member_call_value(clux_sema_t *sema, node_t *node) {
         break;
       }
     }
-    /* 其余实参严格判等（与 check_call_value 同规则，锚定形参 idx+1）。 */
+    /* 其余实参严格判等（与 check_call_value 同规则，锚定形参 idx+1；
+       *out T → *T 规则10 降级门放行，US202612150001）。 */
     int mism = 0;
     for (size_t idx = 0; idx < argc; idx++) {
       clux_value_t *arg = argv[idx];
@@ -635,7 +652,8 @@ clux_value_t *check_member_call_value(clux_sema_t *sema, node_t *node) {
       }
       clux_type_t *ptype = clux_func_get_param(ftype, idx + 1);
       clux_type_t *atype = clux_value_get_type(arg);
-      if (!ptype || !clux_type_equal(atype, ptype)) {
+      if (!ptype || (!clux_type_equal(atype, ptype) &&
+                     !check_out_downgrade_ok(atype, ptype))) {
         const char *pname = ptype ? clux_type_get_name(ptype) : NULL;
         const char *aname = clux_type_get_name(atype);
         clux_context_diag(ctx,
@@ -722,7 +740,8 @@ clux_value_t *check_magic_call_value(clux_sema_t *sema,
       return gap;
     }
   }
-  /* 其余实参严格判等（与 check_call_value 同规则，锚定形参 idx+1）。 */
+  /* 其余实参严格判等（与 check_call_value 同规则，锚定形参 idx+1；
+     *out T → *T 规则10 降级门放行，US202612150001）。 */
   for (size_t idx = 0; idx < argc; idx++) {
     clux_value_t *arg = argv[idx];
     if (!arg || check_is_opaque_value(arg)) {
@@ -730,7 +749,8 @@ clux_value_t *check_magic_call_value(clux_sema_t *sema,
     }
     clux_type_t *ptype = clux_func_get_param(ftype, idx + 1);
     clux_type_t *atype = clux_value_get_type(arg);
-    if (!ptype || !clux_type_equal(atype, ptype)) {
+    if (!ptype || (!clux_type_equal(atype, ptype) &&
+                   !check_out_downgrade_ok(atype, ptype))) {
       const char *pname = ptype ? clux_type_get_name(ptype) : NULL;
       const char *aname = clux_type_get_name(atype);
       clux_context_diag(ctx,
