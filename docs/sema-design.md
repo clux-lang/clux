@@ -75,7 +75,7 @@ after，栈游标驱动），安装序即四段序（语义期→归一期→检
 | 15 | lifecycle | normalization | 构造源二分（lc_*）+ assign 改写 + dispose 调用退化 |
 | 16 | hoist | normalization | $tmp 临时提升 + unwind 展开 + 循环降维 |
 | 17 | flowcheck | verification | check-2 控制流/DFA/TDZ/遮蔽（单遍，拆文件不拆层） |
-| 18 | erase_out | verification | OUT 编译期标注擦除（检查期后/输出前） |
+| 18 | erase_out | verification | out qualifier 编译期标注擦除（检查期后/输出前，US202612150001） |
 | 19 | classdown | classdown | class→struct 固化后机械转写（整树重建；sema 结束时 class 退化为 struct + function，下游 cbe 零 class 可见） |
 | 20 | output | output | id 消解 + 纯克隆 → program_t |
 
@@ -331,10 +331,11 @@ PROGRAM 声明表（**代码生成提升**——emit 产物 C 形态要求模块
 由语义期 check-1 在源码形态上检查；defer 退化形态（普通 func + 退出点
 调用）全量进入 check-2 的控制流/DFA/TDZ/作用域检查，禁止特判跳检或降级。
 
-**erase_out 层（US202612080001）**：out 是纯编译期标注，检查通过后由
-本层整趟剥除——OUT(PTR(T))/PTR(OUT(T))/OUT(T) → PTR(T)/T、`#out(a)` →
-`a.&`；verify 契约：输出前零 OUT/零 #out 残留。下游 output 层看到的类型
-不含 out。
+**erase_out 层（US202612150001 out 限定符重设计）**：out 是纯编译期标注
+（type_t qualifier 正交字段 is_out，检查期存活），检查通过后由本层整趟
+擦除——type 对象 out 标注位清零（`*out T` → `*T`）；verify 契约：输出前
+零 out 限定符残留（管线边界形态契约，§6.7 检查期边界之后加验）。下游
+output 层看到的类型不含 out。
 
 **classdown 层（#547 class 纯化，2026-12-14 裁决）**：class 是纯 sema 侧
 概念——exec-1/CTFE 已完成后（engine 的 CLUX_TYPE_CLASS/vtable/三表永续
@@ -527,7 +528,7 @@ internal error，快速失败并命名层。
 | lifecycle | var/实参/return/字段槽 dispose/copy 调用已退化为显式调用形态 |
 | hoist | $tmp/unwind 已展开（RAII dispose/lift/unwind 完成） |
 | flowcheck | 树完整通过控制流/DFA/TDZ/作用域结构检查（含 defer 退化形态） |
-| erase_out | 零 OUT 类型前缀 / 零 #out 节点残留 |
+| erase_out | 零 out 限定符残留（type 对象 out 标注位已清，`*out T` → `*T`） |
 | classdown | 零 class 四 kind 残留（STMT_CLASS/EXPR_CLASS_DECL/CLASS_MEMBERS/CLASS_MEMBER 已转写为 struct 宿主同构形态；字段集仅 FIELD + STRUCT_EMBED 存活，其他 kind 即 internal error） |
 | output | program_t 形态与下游契约一致；id 前缀残留扫描（`$t$`/`$f$` 叶逃逸报形态违约） |
 
@@ -621,7 +622,7 @@ internal error，快速失败并命名层。
 | lifecycle.c | lifecycle 层：构造源二分（lc_*）+ assign 改写 + dispose 调用退化 |
 | hoist.c | hoist 层：$tmp 临时提升 + unwind 展开 + 循环降维 |
 | flowcheck.c + flowcheck_dfa/flowcheck_out/flowcheck_walk.c | flowcheck 层（check-2）：控制流/DFA/TDZ/作用域树遮蔽（拆文件不拆层） |
-| erase_out.c | erase_out 层：OUT 编译期标注擦除 |
+| erase_out.c | erase_out 层：out qualifier 编译期标注擦除 |
 | classdown.c | classdown 层：class→struct 固化后机械转写（STMT_CLASS 六槽重建 STMT_STRUCT；extends 残留报 internal error） |
 | output.c | output 层：id 消解 + 纯克隆 → program_t（带错守卫） |
 | mount.c | 不动点 id 挂载 + 显式化回填（TYPE 槽 id 叶、字面量后缀、函数 id） |

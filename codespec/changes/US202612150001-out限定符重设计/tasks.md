@@ -232,7 +232,7 @@
       pipeline 零错误；cbe 段 06-generics/09-metadata 两缓议面命中
       预期诊断，与 out 无关，维持 #518/#519 立项态）；08-modules/lib
       依赖模块同步零残留
-- [ ] **M3-3 文档链同步（F-15）**
+- [x] **M3-3 文档链同步（F-15）**
   - `docs/` 白皮书：out/TDZ/生命周期钩子章节按两轴正交改述
     （02-types 修饰符家族、03-declarations 钩子签名 `*out T` + var
     undefined 迁移、05-expressions 删 `#out` 条目）
@@ -242,6 +242,38 @@
   - vscode 插件文档/关键字表面终验（`#out` 零残留）
   - 验收：SDD 五文档链 validation 通过；grep `#out`/`CLUX_TYPE_OUT`/
     `out \*`（整体级形态）全仓零残留
+  - **实现记录（2026-12-15 收口）**：
+    - **spec.md 合并**（delta 合并检查清单全落地）：术语表（增 out 限定符
+      条目；改 TDZ/must-init/时序门/签名清除；删字段级 TDZ 指针、`#out`
+      内建条目）→ §5.14 规则 2「var 定义形态统一」（无初始化器语法删除
+      /never defined 对 var 消亡/TDZ 边界）+ 规则 5（闭包前向声明
+      `= undefined` 迁移）+ 5.14.2 场景 2/3 触发条件同步 → §5.16.5 条款 8
+      （构造钩子 self `*out T` + TDZ 整体赋值=构造语义派发 `__init_copy__`）
+      + 条款 9（raii 产物 `*out T` 统一）→ §5.17 整章替换（十四规则 +
+      5.17.2 两 mermaid 图 + 5.17.3 八异常场景）→ §5.2 DFA 概览行 + §6.2
+      类型系统约束表 + §6.7 erase_out 行 + §6.8 全文替换（qualifier 正交
+      字段六条）。修复中定位两处隐藏残留（§5.2「never defined」行、
+      §6.2「out 修饰维度」行）。
+    - **design.md 合并**：§2.5.2 表位 18（OUT 标注擦除 → out qualifier
+      标注擦除）→ §3.2 type_t 行（CLUX_TYPE_OUT 包装 kind → is_out
+      qualifier 正交字段）+ pc_bind 行（TDZ 动态轴/out 静态契约分轴
+      表述）→ §4.7 整章重写（七项决策含 M1-1/M2-1 定夺注记 + 4.7.2
+      sequenceDiagram + 4.7.3 TDZ 四通道 stateDiagram + M1~M3 里程碑序
+      替换批 A~E）。
+    - **docs/sema-design.md**：层表 18 行 + erase_out 层描述
+      （US202612080001 → US202612150001，qualifier 位清零口径）+ verify
+      表行 + 文件清单行四处同步。
+    - **whitepaper 三文件**：02-types §2.3 修饰符示例 + §2.14 整节重写
+      （两轴正交/两合法位置/传播/单向门/封闭位置集/qualifier 擦除）；
+      03-declarations 钩子签名 `out *T` → `*out T` 全量（含 Fatal[T]
+      泛型示例）；05-expressions §5.15 删 `#out(x)` 条目与说明。
+    - **vscode 终验**：本仓无 TextMate/插件资产（插件在外部仓库）；
+      全仓 grep `#out`/`CLUX_TYPE_OUT` 残留全部为墓碑注释/残留断言
+      （描述删除事件的合法注记），`out \*` 整体级形态在 spec/design/
+      whitepaper/sema-design 文档面零残留；src 内命中均为 R3 范围
+      排除的注释文本。
+    - 验收：grep 终验通过；validation 待走 sdd-validation 技能
+      （五文档链一致性验证，story 收口最后一步）。
 
 ---
 
