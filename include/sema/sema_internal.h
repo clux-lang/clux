@@ -50,6 +50,12 @@ struct _clux_sema_t {
                                          STMT_VAR 检查初值前置=标注类型、
                                          检查完清 NULL；EXPR_CONSTRUCT 捕获
                                          即清——位置构造只有第一层可判位。 */
+  clux_type_t *addr_of_out_slot; /* M2-1 隐式 TDZ 改写门槽（US202612150001
+                                     规则 9）：调用点实参位 *out 形参且实参
+                                     是隐式 TDZ 名字根成员链取址时前置借
+                                     用，`.&` 检查点据此把 plain *T 产物
+                                     升级 *out T（ptr base 判等才放行）；
+                                     实参演算完即清，逐实参独立判位。 */
   clux_type_t *current_class_type; /* 类内上下文（#412 可见性判定）：检查
                                       中的 class 方法体所属类型（借用）。
                                       typecheck 现行不 walk class 方法体，

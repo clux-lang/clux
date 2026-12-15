@@ -5822,6 +5822,97 @@ TEST(SemaCheckTest, OutAddrOfToPlainPtrParamIsTdzExempt) {
   delete_allocator(&a);
 }
 
+/* M2-1 规则9·隐式 TDZ 改写门 + 规则6 通道④整体委托：隐式 TDZ 变量
+   `x.&` 传 `*out` 形参——门在 `.&` 检查点把 plain *T 产物升级 *out T
+   （判等放行），调用点签名清除整体 TDZ，随后读 x 合法。被调方 g 履行
+   must-init（p.* = 1）保证 flowcheck 通过。 */
+TEST(SemaCheckTest, OutImplicitTdzWholeDelegateClearsTdz) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func g(p: *out i32): void {\n"
+                           "  p.* = 1;\n"
+                           "  return;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var x: i32 = undefined;\n"
+                           "  g(x.&);\n"
+                           "  var y: i32 = x;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* M2-1 规则6 通道④字段级委托（两级粒度）：`x.a.&` 只清子目标 a，整体
+   条目不动——随后读其它未消解字段 b 仍报 use before assignment。同时
+   验证隐式 TDZ 字段链取址走改写门（判等放行不报类型错）。 */
+TEST(SemaCheckTest, OutImplicitTdzFieldDelegateKeepsSiblingTdz) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S { a: i32; b: i32; }\n"
+                           "func g(p: *out i32): void {\n"
+                           "  p.* = 1;\n"
+                           "  return;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var x: S = undefined;\n"
+                           "  g(x.a.&);\n"
+                           "  var y: i32 = x.b;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use before assignment 'x'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* M2-1 规则10·判等严格维持：非 TDZ 变量 `x.&` 产 plain *i32，不进门
+   不升级——传 `*out i32` 形参报类型错（改写门只对隐式 TDZ 放行）。 */
+TEST(SemaCheckTest, OutNonTdzAddrOfToOutParamTypeMismatch) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func g(p: *out i32): void {\n"
+                           "  p.* = 1;\n"
+                           "  return;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var x: i32 = 5;\n"
+                           "  g(x.&);\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "function argument 0 requires type '*out i32', got "
+                    "'*i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
 /* 规则4·转传履行（C-1 移交项）：帧内 *out 形参裸名转传给另一 *out 形参
    ——转传即履行，return 汇合点 must-init 通过（履行封闭集 = .*= ∪ 转传）。 */
 TEST(SemaCheckTest, OutTransmitFulfillmentMustInitClean) {

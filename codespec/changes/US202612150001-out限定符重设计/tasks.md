@@ -90,7 +90,7 @@
 
 ## M2：TDZ 消解 + 生命周期 + 擦除（F-08~F-12）
 
-- [ ] **M2-1 TDZ 四通道 + 签名清除单通道 + 两级粒度委托（F-08；design 决策 2.5；spec 规则 6/9）**
+- [x] **M2-1 TDZ 四通道 + 签名清除单通道 + 两级粒度委托（F-08；design 决策 2.5；spec 规则 6/9）**
   - `src/sema/flowcheck*.c`（check-2 帧内 DFA）+ `src/sema/typecheck*.c`
     （实参演算点，双层落点沿批 C-3 先例：置位在实参 walk/演算前）：
     - 四通道消解收口：①逐字段赋值（field_tdz 逐位清）②整体赋值（全位清）

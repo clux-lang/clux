@@ -582,6 +582,35 @@ static int check_type_is_value_out_form(node_t *type) {
   return symbol && location_is(node_get_location(symbol), "out");
 }
 
+/* M2-1 隐式 TDZ 改写门探针（规则 9）：实参位 `*out T` 形参且实参是
+   `.&` 名字根成员链取址、链根 DFA 条目是隐式 TDZ（assigned==0）时，
+   返回形参类型供 `.&` 检查点借用（addr_of_out_slot）——产物按槽 base
+   升级 `*out T`。实参循环中在 check_out_signature_clear 之前调用（其
+   会置位整体条目，晚调用探不到 TDZ 态）。非 TDZ / 形态不符返回
+   NULL，规则 10 判等严格维持。 */
+static clux_type_t *check_implicit_tdz_out_slot(clux_sema_t *sema,
+                                                clux_type_t *param,
+                                                node_t *arg) {
+  if (!param || !clux_type_is_out_qualified(param) || !arg ||
+      node_get_kind(arg) != CLUX_NODE_EXPR_BINARY ||
+      binary_node_get_right(arg)) {
+    return NULL;
+  }
+  node_t *symbol = binary_node_get_symbol(arg);
+  if (!symbol || !location_is(node_get_location(symbol), ".&")) {
+    return NULL;
+  }
+  node_t *root = check_name_chain_root(binary_node_get_left(arg));
+  if (!root || !sema->dfa_frames) {
+    return NULL;
+  }
+  allocator_t *allocator = clux_context_get_allocator(sema->ctx);
+  char *name = check_name_of(allocator, root);
+  sema_dfa_entry_t *entry = name ? check_dfa_find(sema, name) : NULL;
+  allocator_free(allocator, (void **)&name);
+  return entry && !entry->assigned ? param : NULL;
+}
+
 /* 捕获消费检查：FUNC_CAPTURE 名字按定义点外层条目做消费点检查
    （捕获即拷贝，捕获点即消费点）。帧换栈/defer 隔离前调用。
    FUNC_PARAMS 容错形态与 check_captures 一致地展开。 */
@@ -1336,12 +1365,21 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
         result = clux_context_ref(ctx, value, node_get_location(node));
         /* M1-4 qualifier 传播（规则 5 覆盖①）：链根是 out 绑定时取址
            产物升级 *out <字段类型>——静态契约沿成员访问递归传导，读
-           检查独立生效（两轴正交）。 */
-        if (result && !check_is_real_error(result) &&
-            check_dfa_root_is_out(sema, chain_root)) {
+           检查独立生效（两轴正交）。
+           M2-1 隐式 TDZ 改写门（规则 9）：实参位 *out 形参借用槽命中
+           （addr_of_out_slot）且 ptr base 与槽 base 判等时同样升级——
+           判等双方同为 *out T 自然通过，规则 10 严格性在 check_call_value
+           零改动维持（非 TDZ / base 不等不升级，类型错照报）。 */
+        if (result && !check_is_real_error(result)) {
+          int upgrade = check_dfa_root_is_out(sema, chain_root);
           clux_type_t *field =
               clux_type_get_ptr_base(clux_value_get_type(result));
-          if (field) {
+          if (!upgrade && field && sema->addr_of_out_slot) {
+            clux_type_t *slot_base =
+                clux_type_get_ptr_base(sema->addr_of_out_slot);
+            upgrade = slot_base && clux_type_equal(field, slot_base);
+          }
+          if (upgrade && field) {
             result = clux_context_create_shadow_value(
                 ctx, clux_type_get_out_ptr_type(field));
           }
@@ -1705,11 +1743,17 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
           node_get_kind(arg_node) == CLUX_NODE_EXPR_CONSTRUCT) {
         sema->construct_slot_target = param;
       }
+      /* M2-1 改写门探针先于签名清除（规则 9）：check_out_signature_clear
+         会置位整体条目，晚调用探不到隐式 TDZ 态。命中即借用形参类型，
+         `.&` 检查点据此升级产物，check_expr 后即清。 */
+      sema->addr_of_out_slot =
+          check_implicit_tdz_out_slot(sema, param, arg_node);
       /* C-3 签名清除（规则9）：*out 形参的 TDZ 目标实参在演算前清除
          DFA 登记——取址/委托两轨，时序即解法。 */
       check_out_signature_clear(sema, param, arg_node);
       argv[idx] = check_expr(sema, arg_node);
       sema->construct_slot_target = NULL; /* 捕获即清——逐实参独立判位 */
+      sema->addr_of_out_slot = NULL;      /* 同款逐实参独立判位 */
     }
     /* 错误全收集后按序传播：callee 先于实参。 */
     clux_value_t *result = NULL;

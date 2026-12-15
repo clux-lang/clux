@@ -39,7 +39,9 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->return_type = NULL;
   sema->construct_in_var_value = 0;   /* typecheck 按槽位置位/清零（批F-2） */
   sema->construct_slot_target = NULL; /* 批F-3 到位判定：捕获即清 */
-  sema->current_class_type = NULL;    /* #412 可见性：方法体检查接入前恒 NULL */
+  sema->addr_of_out_slot = NULL; /* M2-1 改写门槽：实参位 *out 形参借
+                                        用，实参演算完即清（typecheck.c） */
+  sema->current_class_type = NULL; /* #412 可见性：方法体检查接入前恒 NULL */
   sema->dfa_entries = create_vec(allocator);
   sema->dfa_marks = create_vec(allocator);
   sema->dfa_frames = 0;

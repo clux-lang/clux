@@ -343,6 +343,25 @@ bool flowcheck_field_path_build(flowcheck_env_t *env,
   return false;
 }
 
+/* M2-1：按文本精确+前缀消除未消解 FIELD 条目（从 flowcheck_out_ptr_
+   target_clear 循环提取，供整体委托（f(x.&) 清 x.* FIELD 残余）与
+   字段级委托（f(x.a.&) 只清子目标）两级粒度共用）。 */
+static void flowcheck_field_entries_clear(flowcheck_env_t *env,
+                                          const char *text,
+                                          size_t len) {
+  for (size_t eidx = 0; eidx < vec_get_size(env->entries); eidx++) {
+    flowcheck_bind_t *entry = (flowcheck_bind_t *)vec_get(env->entries, eidx);
+    if (entry->kind_tag != CLUX_NODE_FIELD || entry->assigned) {
+      continue;
+    }
+    if ((entry->len == len && memcmp(entry->text, text, len) == 0) ||
+        (entry->len > len + 1 && memcmp(entry->text, text, len) == 0 &&
+         entry->text[len] == '.')) {
+      entry->assigned = 1;
+    }
+  }
+}
+
 /* out *T 实参目标 FIELD 条目消除（批D，C-3 勘误③）：构造义务转交
    callee，调用点消除目标前缀 p.<field> FIELD 条目——帧退出终态校验
    不误报。三轨目标：x.&（整体取址）/ 裸名（转传，只清 FIELD 条目
@@ -375,17 +394,7 @@ void flowcheck_out_ptr_target_clear(flowcheck_env_t *env, node_t *arg) {
     }
     text = built;
   }
-  for (size_t eidx = 0; eidx < vec_get_size(env->entries); eidx++) {
-    flowcheck_bind_t *entry = (flowcheck_bind_t *)vec_get(env->entries, eidx);
-    if (entry->kind_tag != CLUX_NODE_FIELD || entry->assigned) {
-      continue;
-    }
-    if ((entry->len == len && memcmp(entry->text, text, len) == 0) ||
-        (entry->len > len + 1 && memcmp(entry->text, text, len) == 0 &&
-         entry->text[len] == '.')) {
-      entry->assigned = 1;
-    }
-  }
+  flowcheck_field_entries_clear(env, text, len);
   if (!bare) {
     /* 取址/委托轨：callee 签名承诺到位构造，整对象同 *out 签名
        清除置位（义务通道条目本就 assigned=1，此处置位覆盖普通
@@ -479,6 +488,24 @@ void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
         flowcheck_bind_t *target = flowcheck_find(env->entries, text, len);
         if (target && !target->is_type && (target->out_param || !bare)) {
           target->assigned = 1;
+          /* M2-1 两级粒度（规则 6 通道④）：整体委托 f(x.&) 置位整体
+             后连带消除 x.<field> FIELD 残余——callee 对整对象到位构造，
+             字段级 TDZ 随整体消解。字段级委托走下方 else 轨只清子目标，
+             整体条目不动（验收 A：读其它未消解字段仍报）。 */
+          flowcheck_field_entries_clear(env, text, len);
+        }
+      } else if (leaf == NULL && arg &&
+                 node_get_kind(arg) == CLUX_NODE_EXPR_BINARY &&
+                 !binary_node_get_right(arg)) {
+        node_t *symbol = binary_node_get_symbol(arg);
+        if (symbol && location_is(node_get_location(symbol), ".&")) {
+          char *built = NULL;
+          size_t blen = 0;
+          if (flowcheck_field_path_build(
+                  env, binary_node_get_left(arg), &built, &blen) &&
+              !flowcheck_text_has_dollar(built, blen)) {
+            flowcheck_field_entries_clear(env, built, blen);
+          }
         }
       }
       continue;
