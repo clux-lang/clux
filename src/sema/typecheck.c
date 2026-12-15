@@ -368,6 +368,7 @@ void check_captures(clux_sema_t *sema, node_t *captures) {
     if (node_get_kind(child) == CLUX_NODE_FUNC_CAPTURE) {
       clux_type_t *type =
           check_type_eval(sema, func_capture_node_get_type(child), 1);
+      check_out_position_gate(sema, func_capture_node_get_type(child), type);
       check_define_value_name(sema, func_capture_node_get_name(child), type, 1);
     } else if (node_get_kind(child) == CLUX_NODE_FUNC_PARAMS) {
       size_t count = func_params_node_get_param_count(child);
@@ -375,6 +376,7 @@ void check_captures(clux_sema_t *sema, node_t *captures) {
         node_t *param = func_params_node_get_param(child, pidx);
         clux_type_t *type =
             check_type_eval(sema, func_param_node_get_type(param), 1);
+        check_out_position_gate(sema, func_param_node_get_type(param), type);
         check_define_value_name(sema, func_param_node_get_name(param), type, 1);
       }
     }
@@ -600,6 +602,8 @@ void check_func_decl(clux_sema_t *sema, node_t *decl) {
      出体恢复外层（嵌套函数互不串扰）。 */
   clux_type_t *saved_return = sema->return_type;
   sema->return_type = check_type_eval(sema, func_decl_node_get_return(decl), 1);
+  check_out_position_gate(
+      sema, func_decl_node_get_return(decl), sema->return_type);
   if (body) {
     check_stmt(sema, body);
   }
@@ -686,6 +690,7 @@ void check_stmt(clux_sema_t *sema, node_t *stmt) {
                         "cannot be declared");
     }
     clux_type_t *type = check_type_eval(sema, stmt_var_node_get_type(stmt), 1);
+    check_out_position_gate(sema, stmt_var_node_get_type(stmt), type);
     node_t *value_node = stmt_var_node_get_value(stmt);
     /* 批F-2/F-3（#402 修复）：初值上下文标志仅在初值本身是构造时置位
        （CONSTRUCT 字段槽放行面见 EXPR_CONSTRUCT）——非构造初值（如
@@ -827,6 +832,7 @@ void check_stmt(clux_sema_t *sema, node_t *stmt) {
     check_dfa_mark_push(sema);
     clux_type_t *type =
         check_type_eval(sema, stmt_foreach_node_get_type(stmt), 1);
+    check_out_position_gate(sema, stmt_foreach_node_get_type(stmt), type);
     clux_type_t *bind = type;
     if (!bind && iterable) {
       clux_type_t *source = clux_value_get_type(iterable);
@@ -1743,6 +1749,7 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     clux_type_t *slot_target = sema->construct_slot_target;
     sema->construct_slot_target = NULL; /* 捕获即清——只有第一层可判位 */
     clux_type_t *type = check_type_eval(sema, construct_node_get_type(node), 1);
+    check_out_position_gate(sema, construct_node_get_type(node), type);
     clux_value_t *first_error = NULL;
     size_t elem_count = construct_node_get_elem_count(node);
     clux_value_t *values[elem_count ? elem_count : 1];

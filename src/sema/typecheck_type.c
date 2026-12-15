@@ -13,6 +13,28 @@ clux_type_t *check_type_find(clux_sema_t *sema, const char *name) {
   return *(clux_type_t **)clux_value_get_raw(found, 0);
 }
 
+/* M1-3 out 位置门禁（US202612150001 spec 规则 3/4）：类型求值后结构
+   判定——type 对象带 out 限定符（*out T，M1-1 is_out 正交字段）合法
+   位置仅函数形参类型（typecheck 走查的形参位不接此门）。其余位置
+   （局部/模块级 var、字段、返回值、闭包捕获、foreach、构造、extern
+   var）一拒了之；别名不洗白——`type P = *out i32` 定义合法（TYPE
+   声明位不接门），使用点解析到同一 type 对象即在此 Intercept。
+   诊断文案 = spec §5.17.3 场景 4/5。O(1) 结构检查，零别名分析。 */
+void check_out_position_gate(clux_sema_t *sema,
+                             node_t *node,
+                             clux_type_t *type) {
+  if (!node || !type || !clux_type_is_out_qualified(type)) {
+    return;
+  }
+  const char *tname = clux_type_get_name(type);
+  clux_context_diag(sema->ctx,
+                    CLUX_DIAG_ERROR,
+                    node_get_location(node),
+                    "'*out T' is only allowed as a function parameter type "
+                    "(alias does not bypass: resolved type is %s)",
+                    tname ? tname : "*out <unknown>");
+}
+
 /* 类型表达式 → clux_type_t。report=1 时未声明类型报 diag（形参/返回/
    局部 var/构造/标注等类型位置）；模块级与预扫描一律 report=0（求值
    失败降级占位即可，未声明的引用由名字检查通道兜底）。前缀 * / [] /
@@ -64,10 +86,9 @@ clux_type_t *check_type_eval(clux_sema_t *sema, node_t *node, int report) {
         }
         allocator_free(allocator, (void **)&rop);
       }
-      result = !base
-                   ? NULL
-                   : (is_out_form ? clux_type_get_out_ptr_type(base)
-                                  : clux_context_get_ptr_type(ctx, base));
+      result = !base ? NULL
+                     : (is_out_form ? clux_type_get_out_ptr_type(base)
+                                    : clux_context_get_ptr_type(ctx, base));
     } else if (op && op[0] == '[' && op[strlen(op) - 1] == ']') {
       /* '[]' 切片与 '[N]' 数组共用二元形态：SYMBOL location 区间跨越
          方括号（长度居中时 location_get 读出 "[2]" 而非 "[]"），按
@@ -246,6 +267,7 @@ clux_type_t *check_build_struct(clux_sema_t *sema, node_t *stmt) {
     }
     char *name = check_name_of(allocator, field_node_get_name(member));
     clux_type_t *type = check_type_eval(sema, field_node_get_type(member), 0);
+    check_out_position_gate(sema, field_node_get_type(member), type);
     /* §8.13 P16：字段装饰器 eval-only（exec 端以 type value 为实参
        invoke，check 层不可模拟同一形态——opaque gate）；求值诊断
        只报告，不影响字段表构建。 */
@@ -332,6 +354,7 @@ clux_type_t *check_build_class(clux_sema_t *sema, node_t *stmt) {
     }
     char *fname = check_name_of(allocator, field_node_get_name(member));
     clux_type_t *ftype = check_type_eval(sema, field_node_get_type(member), 0);
+    check_out_position_gate(sema, field_node_get_type(member), ftype);
     if (fname && ftype) {
       fields[filled].name = fname;
       fields[filled].type = ftype;
@@ -594,6 +617,7 @@ clux_type_t *check_build_union(clux_sema_t *sema, node_t *stmt) {
     }
     char *mname = check_name_of(allocator, field_node_get_name(member));
     clux_type_t *type = check_type_eval(sema, field_node_get_type(member), 0);
+    check_out_position_gate(sema, field_node_get_type(member), type);
     if (mname && type) {
       /* 域门禁（§5.16.4-5，2026-12-05 裁决）：cunion 无判别信息，class
          值形态成员的钩子派发无正确解，类型构造期拒绝——[N]A/?A 等容器
@@ -721,6 +745,7 @@ clux_type_t *check_func_signature(clux_sema_t *sema, node_t *decl, int report) {
     return NULL; /* 缺返回类型：exec 报硬错误，check 侧 P8 降级 */
   }
   clux_type_t *return_type = check_type_eval(sema, return_node, report);
+  check_out_position_gate(sema, return_node, return_type);
   if (!return_type) {
     return NULL;
   }
@@ -756,6 +781,7 @@ clux_type_t *check_func_signature(clux_sema_t *sema, node_t *decl, int report) {
       node_t *ctype_node = func_capture_node_get_type(child);
       clux_type_t *ctype =
           ctype_node ? check_type_eval(sema, ctype_node, report) : NULL;
+      check_out_position_gate(sema, ctype_node, ctype);
       if (!ctype && !ctype_node && cname) {
         /* |f| 无标注捕获：类型取定义点作用域现值。 */
         clux_value_t *found =
@@ -897,6 +923,7 @@ void check_module_register(clux_sema_t *sema, node_t *stmt) {
        失败回退未装饰类型登记防级联。 */
     clux_type_t *annotated =
         check_type_eval(sema, stmt_var_node_get_type(stmt), 0);
+    check_out_position_gate(sema, stmt_var_node_get_type(stmt), annotated);
     node_t *value_node = stmt_var_node_get_value(stmt);
     clux_type_t *bound = annotated;
     if (value_node &&
@@ -1104,6 +1131,7 @@ void check_module_register(clux_sema_t *sema, node_t *stmt) {
     }
     node_t *rnode = stmt_extern_cfunc_node_get_return(stmt);
     clux_type_t *rtype = rnode ? check_type_eval(sema, rnode, 0) : NULL;
+    check_out_position_gate(sema, rnode, rtype);
     if (rtype && !clux_type_is_trivial(rtype)) {
       const char *tname = clux_type_get_name(rtype);
       if (!tname) {
@@ -1127,6 +1155,7 @@ void check_module_register(clux_sema_t *sema, node_t *stmt) {
        非平凡。 */
     node_t *tnode = stmt_extern_var_node_get_type(stmt);
     clux_type_t *type = tnode ? check_type_eval(sema, tnode, 0) : NULL;
+    check_out_position_gate(sema, tnode, type);
     if (type && !clux_type_is_trivial(type)) {
       const char *tname = clux_type_get_name(type);
       if (!tname) {

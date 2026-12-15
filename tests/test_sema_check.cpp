@@ -2673,6 +2673,180 @@ TEST(SemaCheckTest, OutParamDoWhileFirstIterationFulfills) {
   delete_allocator(&a);
 }
 
+/* ---- §5.17 规则 3/规则 4：M1-3 check-1 位置门禁（US202612150001）----
+   合法位置白名单两处（局部 var 值位 out / 函数形参指针间接位 *out）；
+   其余位置结构判决拒——判决看 type 对象（is_out），别名不洗白。 */
+
+/* 规则 3 正例（合法位置一）：局部 var 值位 out 形态——值语义 x 就是
+   T，类型求值透传 base，门禁按 is_out=0 放行。 */
+TEST(SemaCheckTest, OutValueVarPositionIsClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  var x: out i32 = undefined;\n"
+                           "  x = 1;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则 3 负例（字段位）：struct 字段 *out 拒——字段是存储位，非形参。 */
+TEST(SemaCheckTest, OutPtrStructFieldIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S {\n"
+                           "  p: *out i32;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "'*out T' is only allowed as a function parameter type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则 3 负例（字段位·class 宿主）：class 字段 *out 同拒。 */
+TEST(SemaCheckTest, OutPtrClassFieldIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "class C {\n"
+                           "  p: *out i32;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "'*out T' is only allowed as a function parameter type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则 3 负例（返回值位）：签名返回 *out 拒（无体声明走签名通道）。 */
+TEST(SemaCheckTest, OutPtrReturnTypeIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a, &p, "func f(v: i32): *out i32;\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "'*out T' is only allowed as a function parameter type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则 3 负例（闭包捕获位）：类型化捕获 |q: *out i32| 拒。 */
+TEST(SemaCheckTest, OutPtrClosureCaptureIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  func |(q: *out i32)| inner(): i32 { return 0; }\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "'*out T' is only allowed as a function parameter type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则 3/规则 4 负例（别名洗白 + 局部定义拒）：type P = *out i32 定义
+   本身合法（TYPE 声明位不接门禁）；使用点 var b: P 解析到同一 is_out=1
+   type 对象——局部 var 位结构性拒绝，判决不看词法形态。 */
+TEST(SemaCheckTest, OutPtrAliasDoesNotBypassGate) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "type P = *out i32;\n"
+                           "func f(): void {\n"
+                           "  var b: P = undefined;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "'*out T' is only allowed as a function parameter type "
+                    "(alias does not bypass");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则 4 负例（局部 out 指针）：var b: *out i32 直接形态拒。 */
+TEST(SemaCheckTest, OutPtrLocalVarIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  var b: *out i32 = undefined;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "'*out T' is only allowed as a function parameter type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则 3 负例（模块级 var 位）：var g: *out i32 在模块级同样拒。 */
+TEST(SemaCheckTest, OutPtrModuleVarIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a, &p, "var g: *out i32 = undefined;\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "'*out T' is only allowed as a function parameter type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
 
 /* §3.15.5 __deref__ 链 check 影子层负测：const 接收者（*const Outer 的
    字段访问，const 随 pointee 保留）仅有 __deref__ 时，静态同构即产出
@@ -5617,5 +5791,3 @@ TEST(SemaCheckTest, OutConstLocalReassignRejected) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
-
-

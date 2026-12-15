@@ -143,6 +143,11 @@ void check_define_template(clux_sema_t *sema,
                            int is_func);
 clux_type_t *check_type_find(clux_sema_t *sema, const char *name);
 clux_type_t *check_type_eval(clux_sema_t *sema, node_t *node, int report);
+/* M1-3 out 位置门禁（US202612150001 规则 3/4）：类型求值后结构判定，
+   *out T 仅函数形参位合法，其余位置拒绝（别名不洗白）。 */
+void check_out_position_gate(clux_sema_t *sema,
+                             node_t *node,
+                             clux_type_t *type);
 clux_type_t *check_build_struct(clux_sema_t *sema, node_t *stmt);
 clux_type_t *check_build_class(clux_sema_t *sema, node_t *stmt);
 void check_class_install_methods(clux_sema_t *sema,

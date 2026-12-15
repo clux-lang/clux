@@ -113,59 +113,95 @@ TEST(EraseOutTest, LocalVarValueTypeErased) {
                        "}\n");
 }
 
-/* 模块级 var 初始化器类型位置擦除：*out T 地址常量初始化。 */
-TEST(EraseOutTest, ModuleVarPtrOutErased) {
-  eo_expect_isomorphic("var s: i32 = 1;\n"
-                       "var r: *i32 = s.&;\n",
-                       "var s: i32 = 1;\n"
-                       "var r: *out i32 = s.&;\n");
-}
+/* 模块级 var r: *out i32 形态已随 US202612150001 M1-3 check-1 位置门禁
+   拒绝（*out T 仅函数形参位合法；拒绝用例见 test_sema_check.cpp
+   OutPtrModuleVarIsRejected）——本用例（12-08 旧稿正例）随裁决删除，
+   擦除同构的合法覆盖由形参位/局部值位两用例维持。 */
 
 /* #out(a) 内建已删除（US202612150001 R3）：委托坍缩单通道 x.&，
    f(#out(x)) → f(x.&) 的改写用例随 M1-2 parser 硬切清除，M2-1 按
    x.& 单通道 + 隐式 TDZ 改写门重建。 */
 
-/* ---- 擦除后产物 roundtrip（经输出期，$f 消解后可再解析） ---- */
+/* ---- 擦除后产物（经输出期）：out 函数擦除面 + plain roundtrip ---- */
 
-/* 表位 16 截断树仍是输出前形态（$closure$ 协议名未消解），roundtrip
-   须走完整链：管线全表（含擦除趟）→ pipeline_output → decls unparse
-   → 再解析幂等。函数经 closure 退化后产物保留 $closure$/$callee 协议名
-   （消解归后续批次），故 roundtrip 取模块级 var 源码。 */
-TEST(EraseOutTest, ErasedOutputRoundTrips) {
-  golden_env_t env;
-  golden_env_create(&env);
-  parser_t *p = create_parser(env.a,
-                              "rt.clux",
-                              "var s: i32 = 1;\n"
-                              "var r: *out i32 = s.&;\n");
-  ASSERT_NE(p, nullptr);
-  node_t *ast = parser_read_program(env.a, p);
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
-  delete_parser(&p);
-  node_t *final = pipeline_run(env.sema, ast);
-  ASSERT_NE(final, nullptr);
-  program_t *program = pipeline_output(env.sema, final);
-  ASSERT_NE(program, nullptr);
-  node_t *decls = program_get_decls(program);
-  ASSERT_NE(decls, nullptr);
-  string_t *text = node_unparse(decls, env.a, nullptr);
-  ASSERT_NE(text, nullptr);
-  EXPECT_EQ(strstr(string_get_data(text), "#out"), nullptr);
-  parser_t *rt_p = create_parser(env.a, "rt2.clux", string_get_data(text));
-  ASSERT_NE(rt_p, nullptr);
-  node_t *rt_ast = parser_read_program(env.a, rt_p);
-  ASSERT_NE(rt_ast, nullptr) << "erased output must re-parse";
-  EXPECT_EQ(vec_get_size(parser_get_error(rt_p)), 0u);
-  string_t *rt_text = node_unparse(rt_ast, env.a, nullptr);
-  ASSERT_NE(rt_text, nullptr);
-  EXPECT_STREQ(string_get_data(rt_text), string_get_data(text));
-  delete_string(&rt_text);
-  delete_node(&rt_ast);
-  delete_parser(&rt_p);
-  delete_string(&text);
-  delete_program(&program);
-  golden_env_destroy(&env);
+/* 两段结构：
+   A 段：带体 out 函数过全链 + 输出期，产物断言零 out/#out 残留、形参
+   类型以 *i32 呈现（out 前缀在擦除趟剥除）。函数产物保留
+   $closure$/$callee 协议名（消解归后续批次），不可再解析，故 out 面
+   只做残留断言不做 roundtrip；
+   B 段：plain 模块级源码（12-15 裁决后 *out 仅函数形参/局部值位合法，
+   均在函数产物内）维持 roundtrip 机制覆盖：全链 + 输出 → 再解析
+   零错误 → unparse 幂等。 */
+TEST(EraseOutTest, ErasedOutputResidueAndPlainRoundTrips) {
+  /* A 段：out 函数输出期擦除面。 */
+  {
+    golden_env_t env;
+    golden_env_create(&env);
+    parser_t *p = create_parser(env.a,
+                                "rt.clux",
+                                "var s: i32 = 1;\n"
+                                "func g(p: *out i32): void {\n"
+                                "  p.* = s;\n"
+                                "  return;\n"
+                                "}\n");
+    ASSERT_NE(p, nullptr);
+    node_t *ast = parser_read_program(env.a, p);
+    ASSERT_NE(ast, nullptr);
+    EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+    delete_parser(&p);
+    node_t *final = pipeline_run(env.sema, ast);
+    ASSERT_NE(final, nullptr);
+    program_t *program = pipeline_output(env.sema, final);
+    ASSERT_NE(program, nullptr);
+    node_t *decls = program_get_decls(program);
+    ASSERT_NE(decls, nullptr);
+    string_t *text = node_unparse(decls, env.a, nullptr);
+    ASSERT_NE(text, nullptr);
+    /* 零 out 残留：形参位 out 前缀剥除后以 *i32 呈现。 */
+    EXPECT_EQ(strstr(string_get_data(text), "#out"), nullptr);
+    EXPECT_EQ(strstr(string_get_data(text), " out "), nullptr);
+    EXPECT_NE(strstr(string_get_data(text), "p: *i32"), nullptr)
+        << "out param must surface as plain *i32 in erased output";
+    delete_string(&text);
+    delete_program(&program);
+    golden_env_destroy(&env);
+  }
+  /* B 段：plain 模块级 roundtrip（机制覆盖，out 面与 roundtrip 解耦）。 */
+  {
+    golden_env_t env;
+    golden_env_create(&env);
+    parser_t *p = create_parser(env.a,
+                                "rt.clux",
+                                "var s: i32 = 1;\n"
+                                "var t: *i32 = s.&;\n");
+    ASSERT_NE(p, nullptr);
+    node_t *ast = parser_read_program(env.a, p);
+    ASSERT_NE(ast, nullptr);
+    EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+    delete_parser(&p);
+    node_t *final = pipeline_run(env.sema, ast);
+    ASSERT_NE(final, nullptr);
+    program_t *program = pipeline_output(env.sema, final);
+    ASSERT_NE(program, nullptr);
+    node_t *decls = program_get_decls(program);
+    ASSERT_NE(decls, nullptr);
+    string_t *text = node_unparse(decls, env.a, nullptr);
+    ASSERT_NE(text, nullptr);
+    parser_t *rt_p = create_parser(env.a, "rt2.clux", string_get_data(text));
+    ASSERT_NE(rt_p, nullptr);
+    node_t *rt_ast = parser_read_program(env.a, rt_p);
+    ASSERT_NE(rt_ast, nullptr) << "plain output must re-parse";
+    EXPECT_EQ(vec_get_size(parser_get_error(rt_p)), 0u);
+    string_t *rt_text = node_unparse(rt_ast, env.a, nullptr);
+    ASSERT_NE(rt_text, nullptr);
+    EXPECT_STREQ(string_get_data(rt_text), string_get_data(text));
+    delete_string(&rt_text);
+    delete_node(&rt_ast);
+    delete_parser(&rt_p);
+    delete_string(&text);
+    delete_program(&program);
+    golden_env_destroy(&env);
+  }
 }
 
 /* ---- 泛型实例化 × out（validation §9.3）----
