@@ -6,7 +6,7 @@
 #include "engine/context.h"
 #include "engine/error.h"
 #include "engine/interface.h"
-#include "engine/out.h"
+#include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/scope.h"
 #include "engine/struct.h"
@@ -290,6 +290,15 @@ static const struct {
     {"?", clux_context_get_optional_type},
 };
 
+/* *out T 的 out 前缀形态判别（US202612150001 M1-1）：EXPR_BINARY "out"
+   单右子（一元前缀=binary LEFT 缺失）即 out 前缀词法形态——out 自身
+   静默透传 base，* 前缀在此感知并改产 out-ptr。 */
+static bool is_out_type_prefix(node_t *node) {
+  return node && node_get_kind(node) == CLUX_NODE_EXPR_BINARY &&
+         !binary_node_get_left(node) &&
+         location_is(node_get_location(binary_node_get_symbol(node)), "out");
+}
+
 /* 整数类型族判定：数组长度只接受整数（读取宽度随 kind 变化，
    见 clux_context_index_to_i64）。 */
 static bool is_integer_kind(clux_type_kind_t kind) {
@@ -342,6 +351,18 @@ clux_value_t *exec_expr_binary(clux_context_t *ctx, node_t *node) {
       }
       return result;
     }
+    /* *out T 感知（US202612150001 M1-1）：right 是 out 前缀形态时产
+       out-ptr（is_out 正交字段），在通用前缀表之先单判——表内 "*"
+       表项只见 base，无 out 信息。 */
+    if (location_is(op_loc, "*") && is_out_type_prefix(right_node)) {
+      clux_value_t *err = NULL;
+      clux_type_t *base = exec_operand_type(ctx, right_node, &err);
+      if (!base) {
+        return err;
+      }
+      return clux_context_create_type_value(
+          ctx, clux_type_get_out_ptr_type(base), NULL, op_loc);
+    }
     /* 类型定义前缀（*T / []T / ?T，白皮书 §2）：操作数须为 type value，
        经引擎 interning 后包装成 type value 返回（var x: *i32 由此落地）。 */
     for (size_t i = 0;
@@ -358,16 +379,16 @@ clux_value_t *exec_expr_binary(clux_context_t *ctx, node_t *node) {
       clux_type_t *composite = k_type_prefix_ops[i].build(ctx, base);
       return clux_context_create_type_value(ctx, composite, NULL, op_loc);
     }
-    /* out 未初始化态前缀（§5.17）：构造器无 ctx 参数，单独成支。
-       位置决定通道：OUT(T) 值 TDZ / *OUT(T) 整体通道 / OUT(*T) 义务通道。 */
+    /* out 限定符静默透传（US202612150001 M1-1）：值位 out T 的类型层
+       职责为零（值语义 x 就是 T），透传 base 的 type value；*out T 由
+       * 前缀感知产 out-ptr。位置收窄归 M1-2/M1-3。 */
     if (location_is(op_loc, "out")) {
       clux_value_t *err = NULL;
       clux_type_t *base = exec_operand_type(ctx, right_node, &err);
       if (!base) {
         return err;
       }
-      clux_type_t *out = clux_type_get_out_type(base);
-      return clux_context_create_type_value(ctx, out, NULL, op_loc);
+      return clux_context_create_type_value(ctx, base, NULL, op_loc);
     }
     /* 限定类型前缀（const T / volatile T）：经 qualifier 通道叠加限定，
        支持 const volatile T 链式叠加。 */

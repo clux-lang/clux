@@ -41,7 +41,6 @@
 #include "engine/error.h"
 #include "engine/func.h"
 #include "engine/optional.h"
-#include "engine/out.h"
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/slice.h"
@@ -653,9 +652,6 @@ static node_t *mnt_eq_field_unit(mnt_env_t *m,
                                  clux_type_t *ftype,
                                  const location_t *ref) {
   clux_type_t *base = ftype ? clux_type_unwrap(ftype) : NULL;
-  if (base && clux_type_get_kind(base) == CLUX_TYPE_OUT) {
-    base = clux_type_out_unwrap(base);
-  }
   if (!base || !fname) {
     return NULL; /* 类型不可达：unsupported 容错 */
   }
@@ -912,9 +908,6 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     node_t *as_left = assign_node_get_left(node);
     clux_type_t *as_raw = as_left ? sema_get_node_type(m->sema, as_left) : NULL;
     clux_type_t *as_host = as_raw ? clux_type_unwrap(as_raw) : NULL;
-    if (as_host && clux_type_get_kind(as_host) == CLUX_TYPE_OUT) {
-      as_host = clux_type_out_unwrap(as_host);
-    }
     node_t *as_rhs = assign_node_get_value(node);
     clux_type_t *as_rhs_raw =
         as_rhs ? sema_get_node_type(m->sema, as_rhs) : NULL;
@@ -1020,9 +1013,6 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
             ? sema_get_node_type(m->sema, take_left ? take_left : eq_right)
             : NULL;
     clux_type_t *magic_base = magic_type ? clux_type_unwrap(magic_type) : NULL;
-    if (magic_base && clux_type_get_kind(magic_base) == CLUX_TYPE_OUT) {
-      magic_base = clux_type_out_unwrap(magic_base);
-    }
     int magic_by_ptr =
         magic_base && clux_type_get_kind(magic_base) == CLUX_TYPE_PTR;
     if (magic_by_ptr) {
@@ -1040,12 +1030,7 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
        PTR 时将本节点替换为 PTR_MEMBER 专用节点（cbe 渲 left->field；
        clux 的 p.x 指针自动解引用语义与 C 的 -> 同构）。类型取于替换
        前；非指针/无类型不替换，维持 binary "."（struct 值接收者原
-       形态）。
-       批 28：OUT 包裹再剥链——clux_type_unwrap 只走 qualified_base
-       （CONST/VOLATILE），OUT kind 不在表内；合成钩子（__init__/
-       __init_copy__）self 形参为 out *T（批D 义务通道），unwrap 后
-       kind=OUT，须 clux_type_out_unwrap 剥 OUT 链后才能判到 PTR，
-       否则钩子体 self.f 漏替换。 */
+       形态）。 */
     int ptr_member = op && strcmp(op, ".") == 0 && take_left && eq_right;
     clux_type_t *member_type =
         ptr_member ? sema_get_node_type(m->sema, take_left) : NULL;
@@ -1056,9 +1041,6 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     clux_type_t *deref_raw =
         deref_form ? sema_get_node_type(m->sema, take_left) : NULL;
     clux_type_t *deref_host = deref_raw ? clux_type_unwrap(deref_raw) : NULL;
-    if (deref_host && clux_type_get_kind(deref_host) == CLUX_TYPE_OUT) {
-      deref_host = clux_type_out_unwrap(deref_host);
-    }
     const char *deref_hook = NULL;
     if (deref_host && clux_type_get_kind(deref_host) == CLUX_TYPE_CLASS) {
       deref_hook = mnt_select_chain_hook(
@@ -1174,9 +1156,6 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
        值字段环/零字段）返回 NULL 不折叠，本节点落 exec 通道兜底。 */
     if (str_eq && str_eq_base && !magic_fix && !m->failed) {
       clux_type_t *eq_base = str_eq_base;
-      if (clux_type_get_kind(eq_base) == CLUX_TYPE_OUT) {
-        eq_base = clux_type_out_unwrap(eq_base);
-      }
       clux_type_kind_t eq_kind =
           eq_base ? clux_type_get_kind(eq_base) : CLUX_TYPE_VOID;
       /* struct 宿主运算全部内建（#421 终态）无 __eq__ 方法表，直入
@@ -1317,9 +1296,6 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     }
     clux_type_t *member_base =
         member_type ? clux_type_unwrap(member_type) : NULL;
-    if (member_base && clux_type_get_kind(member_base) == CLUX_TYPE_OUT) {
-      member_base = clux_type_out_unwrap(member_base);
-    }
     if (ptr_member && member_base &&
         clux_type_get_kind(member_base) == CLUX_TYPE_PTR && !m->failed) {
       /* M2-7b 批 31：$ptr TYPE 槽回填协议切换为 PTR_MEMBER 专用节点

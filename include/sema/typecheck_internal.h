@@ -50,7 +50,6 @@
 #include "engine/union.h"
 #include "engine/array.h"
 #include "engine/optional.h"
-#include "engine/out.h"
 #include "engine/slice.h"
 #include "engine/tuple.h"
 #include "engine/value.h"
@@ -278,7 +277,6 @@ clux_value_t *check_cast_value(clux_sema_t *sema,
                                clux_value_t *value,
                                node_t *type_node,
                                node_t *node);
-int check_out_arg_gate(clux_type_t *ptype, clux_type_t *atype);
 void check_out_signature_clear(clux_sema_t *sema,
                                clux_type_t *param,
                                node_t *arg);

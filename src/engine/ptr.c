@@ -155,6 +155,12 @@ static bool ptr_type_extends(clux_type_t *self, clux_type_t *base) {
       !clux_type_is_const(base_meta->base)) {
     return false;
   }
+  /* out 限定符单向门（US202612150001 M1-1）：plain 指针不可 extends
+     out 指针——out 是 must-init 契约，隐式上行会绕过契约；反向
+     （*out T → *T）由末行 unwrap 比较天然放行（降级丢契约安全）。 */
+  if (!clux_type_is_out_qualified(self) && clux_type_is_out_qualified(base)) {
+    return false;
+  }
   /* 底层兼容：unwrap 两侧限定后比较——目标带 const 的方向（*T →
      *const U）由此天然放行，与两侧同 const 状态、volatile 交互一致。 */
   return clux_type_extends(clux_type_unwrap(self_meta->base),
@@ -272,10 +278,18 @@ clux_type_t *clux_type_get_ptr_base(clux_type_t *type) {
 }
 
 /* 桶去重判据：base 语义相等即视为同一 ptr 类型（跨实例、递归复合均命中），
-   由 clux_type_equal 回答。 */
+   由 clux_type_equal 回答。out-ptr 与 plain ptr 同桶（均 PTR kind），
+   以 is_out 正交字段区分，谓词各自只命中本形态。 */
 static bool ptr_child_base_matches(clux_type_t *child, void *user_data) {
   clux_ptr_meta_t *meta = clux_type_get_meta(child);
-  return meta && clux_type_equal(meta->base, (clux_type_t *)user_data);
+  return meta && !clux_type_is_out_qualified(child) &&
+         clux_type_equal(meta->base, (clux_type_t *)user_data);
+}
+
+static bool out_ptr_child_base_matches(clux_type_t *child, void *user_data) {
+  clux_ptr_meta_t *meta = clux_type_get_meta(child);
+  return meta && clux_type_is_out_qualified(child) &&
+         clux_type_equal(meta->base, (clux_type_t *)user_data);
 }
 
 clux_type_t *clux_type_get_ptr_type(clux_type_t *base) {
@@ -296,6 +310,41 @@ clux_type_t *clux_type_get_ptr_type(clux_type_t *base) {
                                        sizeof(ptr_handle_t),
                                        alignof(ptr_handle_t),
                                        get_clux_ptr_vtable());
+  clux_ptr_meta_t *meta = clux_type_create_meta(type, sizeof(clux_ptr_meta_t));
+  meta->base = base;
+  clux_type_add_child(base, CLUX_TYPE_PTR, type);
+  /* 指针定宽，base 未 seal（递归壳）也定局：构造完成即完整 */
+  clux_type_seal(type);
+  return type;
+}
+
+/* 取指向 base 的 out 指针类型（"*out <base>"，US202612150001 M1-1）：
+   out 是静态 must-init 契约限定符，编码为 PTR 类型对象的 is_out 正交
+   字段（无独立 kind/壳对象）。与共享 base 的 plain "*<base>" 同桶双
+   interned，恒等返回同一实例；判等严格区分（*out T ≠ *T），
+   extends 单向（*out T extends *T 放行，反向拒绝）。 */
+clux_type_t *clux_type_get_out_ptr_type(clux_type_t *base) {
+  if (!base) {
+    return NULL;
+  }
+  clux_type_t *existing = clux_type_find_child(
+      base, CLUX_TYPE_PTR, out_ptr_child_base_matches, base);
+  if (existing) {
+    return existing;
+  }
+  const char *base_name = clux_type_get_name(base);
+  base_name = base_name == NULL ? "<unknown>" : base_name;
+  size_t len = strlen(base_name) + strlen("*out ") + 1;
+  char name[len];
+  (void)snprintf(name, len, "*out %s", base_name);
+  allocator_t *allocator = clux_type_get_allocator(base);
+  clux_type_t *type = create_clux_type(allocator,
+                                       CLUX_TYPE_PTR,
+                                       name,
+                                       sizeof(ptr_handle_t),
+                                       alignof(ptr_handle_t),
+                                       get_clux_ptr_vtable());
+  clux_type_mark_out_qualified(type);
   clux_ptr_meta_t *meta = clux_type_create_meta(type, sizeof(clux_ptr_meta_t));
   meta->base = base;
   clux_type_add_child(base, CLUX_TYPE_PTR, type);

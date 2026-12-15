@@ -7,7 +7,6 @@
 #include "engine/cunion.h"
 #include "engine/interface.h"
 #include "engine/optional.h"
-#include "engine/out.h"
 #include "engine/qualifier.h"
 #include "engine/struct.h"
 #include "engine/tuple.h"
@@ -23,6 +22,8 @@ struct _clux_type_t {
   size_t size;
   size_t align;
   bool seal;
+  bool is_out; /* out 限定符正交字段（US202612150001 M1-1）：仅 PTR 对象
+                  置位，*out T 与共享 base 的 *T 同桶双 interned */
   clux_type_trivial_t trivial; /* seal 时急切推导固化，前值 UNKNOWN */
   clux_vtable_t *vtable;
   void *meta;
@@ -47,6 +48,7 @@ clux_type_t *create_clux_type(allocator_t *allocator,
   type->meta = NULL;
   type->children = create_rbtree(allocator);
   type->seal = false;
+  type->is_out = false;
   type->trivial = CLUX_TYPE_TRIVIAL_UNKNOWN;
   return type;
 }
@@ -157,6 +159,10 @@ bool clux_type_equal(clux_type_t *self, clux_type_t *other) {
   if (self == other) {
     return true;
   }
+  /* out 限定符判等严格参与比较（*out T ≠ *T），US202612150001 M1-1 */
+  if (self->is_out != other->is_out) {
+    return false;
+  }
   if (type_pair_assumed(TYPE_PAIR_EQUAL, self, other)) {
     return true; /* 回边：比较路径上的祖先对，bisimulation 假设相等 */
   }
@@ -265,9 +271,6 @@ static clux_type_trivial_t derive_trivial(clux_type_t *self) {
   case CLUX_TYPE_CONST:
   case CLUX_TYPE_VOLATILE:
     return member_trivial(clux_type_get_qualified_base(self));
-  /* OUT 是纯编译期状态标记：平凡性透传被包装类型（运行期值同构） */
-  case CLUX_TYPE_OUT:
-    return member_trivial(clux_type_get_out_base(self));
   case CLUX_TYPE_TUPLE:
     for (size_t idx = 0; idx < clux_tuple_elem_count(self); idx++) {
       if (!clux_type_is_trivial(clux_tuple_get_elem(self, idx))) {
@@ -338,6 +341,16 @@ void clux_type_seal(clux_type_t *self) {
   self->trivial = derive_trivial(self);
 }
 bool clux_type_is_seal(clux_type_t *self) { return self->seal; }
+/* out 限定符正交字段访问器（US202612150001 M1-1）：is_out 置位仅发生在
+   PTR 类型对象（*out T），由 ptr.c 的 out-ptr 构造器经 mark 通道置位。
+   值位 `out T` 的类型层职责为零（值语义 x 就是 T），must-init 契约由
+   parser 位置白名单（M1-2/M1-3）与 flowcheck 帧内 DFA（M2）承载。 */
+bool clux_type_is_out_qualified(clux_type_t *self) {
+  return self && self->is_out;
+}
+void clux_type_mark_out_qualified(clux_type_t *self) {
+  self->is_out = true;
+}
 bool clux_type_is_trivial(clux_type_t *self) {
   /* void 永不 seal（不完整类型，#133 架构），但语义恒平凡：无对象、
      无析构，平凡性不依赖布局定局。签名位置（FFI 返回类型等，#424）

@@ -63,6 +63,14 @@ typedef enum _clux_type_trivial_t {
   CLUX_TYPE_NON_TRIVIAL,
 } clux_type_trivial_t;
 bool clux_type_is_trivial(clux_type_t *self);
+/* out 限定符正交字段（US202612150001 M1-1）：is_out 置位仅发生在 PTR
+   类型对象（*out T，由 clux_type_get_out_ptr_type 构造并 mark 置位）。
+   判等严格参与比较（*out T ≠ *T），extends 单向（*out T extends *T）。
+   值位 `out T` 的类型层职责为零（值语义 x 就是 T），must-init 契约由
+   parser 位置白名单与 flowcheck 帧内 DFA 承载。mark 仅限引擎内构造器
+   使用，外部只读。 */
+bool clux_type_is_out_qualified(clux_type_t *self);
+void clux_type_mark_out_qualified(clux_type_t *self);
 #ifdef __cplusplus
 }
 #endif

@@ -53,7 +53,21 @@ clux_type_t *check_type_eval(clux_sema_t *sema, node_t *node, int report) {
     clux_type_t *result = NULL;
     if (op && strcmp(op, "*") == 0) {
       clux_type_t *base = check_type_eval(sema, right, report);
-      result = base ? clux_context_get_ptr_type(ctx, base) : NULL;
+      /* *out T 感知（US202612150001 M1-1）：right 是 out 前缀形态
+         （EXPR_BINARY "out" 单右子）时产 out-ptr（is_out 正交字段），
+         否则 plain ptr。out 分支自身静默透传 base，out 信息在此接续。 */
+      int is_out_form = 0;
+      if (base && right && node_get_kind(right) == CLUX_NODE_EXPR_BINARY) {
+        char *rop = check_name_of(allocator, binary_node_get_symbol(right));
+        if (rop && strcmp(rop, "out") == 0 && !binary_node_get_left(right)) {
+          is_out_form = 1;
+        }
+        allocator_free(allocator, (void **)&rop);
+      }
+      result = !base
+                   ? NULL
+                   : (is_out_form ? clux_type_get_out_ptr_type(base)
+                                  : clux_context_get_ptr_type(ctx, base));
     } else if (op && op[0] == '[' && op[strlen(op) - 1] == ']') {
       /* '[]' 切片与 '[N]' 数组共用二元形态：SYMBOL location 区间跨越
          方括号（长度居中时 location_get 读出 "[2]" 而非 "[]"），按
@@ -81,11 +95,10 @@ clux_type_t *check_type_eval(clux_sema_t *sema, node_t *node, int report) {
       result =
           base ? clux_type_get_qualified_type(base, CLUX_TYPE_VOLATILE) : NULL;
     } else if (op && strcmp(op, "out") == 0) {
-      /* out 前缀（§5.17）：构造 OUT(T) 状态标记——位置决定通道
-         （OUT(T) 值 TDZ / *out T 整体通道 / out *T 义务通道）；
-         运行期值与 base 同构（out vtable 静态委托）。 */
-      clux_type_t *base = check_type_eval(sema, right, report);
-      result = base ? clux_type_get_out_type(base) : NULL;
+      /* out 限定符静默透传（US202612150001 M1-1）：值位 out T 的类型
+         层职责为零（值语义 x 就是 T）；*out T 由 * 分支感知产
+         out-ptr。位置收窄（值位 out 报错）归 M1-2/M1-3。 */
+      result = check_type_eval(sema, right, report);
     } else if (op && strcmp(op, "as") == 0) {
       result = check_type_eval(sema, right, report);
     }

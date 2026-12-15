@@ -1264,11 +1264,11 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
            mount 据此判 left 是否 class 形态并整节点固化 __deref__ 调用
            （__deref__/__const_deref__ const 矩阵）。操作数可能是无锚
            点形态（名字叶），必须在检查点显式记录。 */
-        sema_record_node_type(
-            sema, left,
-            value && !check_is_real_error(value)
-                ? check_value_bind_type(value)
-                : NULL);
+        sema_record_node_type(sema,
+                              left,
+                              value && !check_is_real_error(value)
+                                  ? check_value_bind_type(value)
+                                  : NULL);
         result = clux_context_deref(ctx, value, node_get_location(node));
         if ((!result || check_is_real_error(result)) &&
             !check_is_real_error(value)) {
@@ -1416,16 +1416,16 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
        __assign__ 的非 const class 目标整节点固化（left 判 CLASS/const、
        rhs 判 PTR 传参形态）。操作数可能是无锚点形态（名字叶），必须在
        检查点显式记录（批 1 二元登记同模式）。 */
-    sema_record_node_type(
-        sema, assign_node_get_left(node),
-        target && !check_is_real_error(target)
-            ? check_value_bind_type(target)
-            : NULL);
-    sema_record_node_type(
-        sema, assign_node_get_value(node),
-        value && !check_is_real_error(value)
-            ? check_value_bind_type(value)
-            : NULL);
+    sema_record_node_type(sema,
+                          assign_node_get_left(node),
+                          target && !check_is_real_error(target)
+                              ? check_value_bind_type(target)
+                              : NULL);
+    sema_record_node_type(sema,
+                          assign_node_get_value(node),
+                          value && !check_is_real_error(value)
+                              ? check_value_bind_type(value)
+                              : NULL);
     if (target &&
         location_is(node_get_location(assign_node_get_symbol(node)), "=")) {
       /* __assign__ 魔法回退影子验签（§3.15.2）：带钩子的 struct 目标改由
@@ -1743,16 +1743,13 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
          NULL 不硬报（与 exec_expr_builtin 的 "len" 分支同构）。 */
       result = check_len_value(sema, node, first);
     } else if (bname && strcmp(bname, "out") == 0 && argc == 1 && first) {
-      /* 5.17.1 规则12：#out(x) 显式委托内建——产 *out T 影子
-         （PTR(OUT(T))：x: out T 直通剥 OUT 回包 / x: T 重写门语义
-         加冕同形）；操作数 DFA 豁免在实参 walk 环（locate_exempt）。
-         运行期擦除同构于 x.&（delta-design §2.6），exec 通道同 ref。 */
+      /* 5.17.1 规则12（US202612150001 M1-1 最小适配）：#out(x) 产
+         *out T 影子（PTR + is_out 限定符字段）；#out 内建本体在
+         M1-2 随 parser 硬切整体删除。 */
       clux_type_t *atype = clux_value_get_type(first);
-      clux_type_t *base =
-          clux_type_is_out(atype) ? clux_type_get_out_base(atype) : atype;
-      if (base) {
+      if (atype) {
         result = clux_context_create_shadow_value(
-            ctx, clux_context_get_ptr_type(ctx, clux_type_get_out_type(base)));
+            ctx, clux_type_get_out_ptr_type(atype));
       }
     }
     allocator_free(allocator, (void **)&bname);

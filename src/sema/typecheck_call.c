@@ -1,7 +1,6 @@
-/* typecheck 层——call/member/out 门/构造协议（T2.4 拆分）：
+/* typecheck 层——call/member/构造协议（T2.4 拆分）：
    名字查找与泛型使用判定、safe_cast 缝隙、构造到位协议（隐式
-   __init__/槽位覆盖检查）、函数与成员调用检查、out 实参门与签名
-   清除。 */
+   __init__/槽位覆盖检查）、函数与成员调用检查、out 签名清除。 */
 #include "sema/typecheck_internal.h"
 
 /* ---- P9：语句级检查 ---- */
@@ -17,13 +16,6 @@ clux_value_t *check_safe_cast_gap(clux_sema_t *sema,
     return NULL;
   }
   clux_type_t *source = clux_value_get_type(value);
-  /* OUT 目标吸收 base 值（§5.17 规则1 写通道）：TDZ 首赋值/履行写
-     （p.* = v / out T 目标首写）按剥离 OUT 的 base 目标判兼容；OUT 值
-     源侧读/转传经 out vtable safe_cast 委托 base 读通道——两侧同构
-     由委托+剥离合围，类型判等不受影响（OUT(T)≠T 严格）。 */
-  if (clux_type_get_kind(target) == CLUX_TYPE_OUT) {
-    target = clux_type_out_unwrap(target);
-  }
   if (clux_type_equal(source, target)) {
     return NULL;
   }
@@ -61,7 +53,7 @@ int check_implicit_init_hit(clux_type_t *target,
       clux_func_param_count(ftype) != 2) {
     return 0;
   }
-  clux_type_t *self_param = clux_type_out_unwrap(clux_func_get_param(ftype, 0));
+  clux_type_t *self_param = clux_func_get_param(ftype, 0);
   if (!self_param || clux_type_get_kind(self_param) != CLUX_TYPE_PTR) {
     return 0;
   }
@@ -86,7 +78,7 @@ int check_construct_init_hit(clux_type_t *target) {
       clux_func_param_count(ftype) < 2) {
     return 0;
   }
-  clux_type_t *self_param = clux_type_out_unwrap(clux_func_get_param(ftype, 0));
+  clux_type_t *self_param = clux_func_get_param(ftype, 0);
   clux_type_t *param = clux_func_get_param(ftype, 1);
   if (!self_param || !param ||
       clux_type_get_kind(self_param) != CLUX_TYPE_PTR) {
@@ -112,7 +104,7 @@ int check_init_hook_present(clux_type_t *target) {
       clux_func_param_count(ftype) < 1) {
     return 0;
   }
-  clux_type_t *self_param = clux_type_out_unwrap(clux_func_get_param(ftype, 0));
+  clux_type_t *self_param = clux_func_get_param(ftype, 0);
   if (!self_param || clux_type_get_kind(self_param) != CLUX_TYPE_PTR) {
     return 0;
   }
@@ -379,47 +371,6 @@ clux_value_t *check_cast_value(clux_sema_t *sema,
   return clux_context_cast(sema->ctx, value, target, node_get_location(node));
 }
 
-/* out 兼容四向表（5.17.1 规则6，delta-design §2.2）：判等严格
-   （OUT(T) ≠ T）之外的 PTR 转换槽单向偏序。只发生在实参交验位
-   （check_call_value），不进类型层 extends——递归点单向门：OUT 剥离
-   仅在顶层 PTR 槽内一次，不经容器递归传播（防 const 协变同款
-   复合递归泄漏，风险表 §6 第一行）。
-   降级门 *out T（已履行）→ *T / 重写门 *T → *out T（同 C# out 收
-   已初始化）/ 单向吸收 out *T → *out T（整体赋值必消全字段）；
-   out *T 值形参（OUT 包装）天然全拒。 */
-int check_out_arg_gate(clux_type_t *ptype, clux_type_t *atype) {
-  if (!ptype || clux_type_get_kind(ptype) != CLUX_TYPE_PTR) {
-    return 0; /* 非 *形参无转换槽；out *T 值形参（OUT 包装）全拒 */
-  }
-  clux_type_t *pbase = clux_type_get_ptr_base(ptype);
-  if (!pbase || !atype) {
-    return 0;
-  }
-  int p_out = clux_type_is_out(pbase);
-  if (clux_type_get_kind(atype) == CLUX_TYPE_OUT) {
-    /* 单向吸收：out *T 实参 → *out T 形参（OUT 基须为 PTR，其余 OUT
-       值形态不进本门） */
-    clux_type_t *abase = clux_type_get_out_base(atype);
-    return p_out && abase && clux_type_get_kind(abase) == CLUX_TYPE_PTR &&
-           clux_type_equal(clux_type_get_out_base(pbase),
-                           clux_type_get_ptr_base(abase));
-  }
-  if (clux_type_get_kind(atype) != CLUX_TYPE_PTR) {
-    return 0;
-  }
-  clux_type_t *abase = clux_type_get_ptr_base(atype);
-  if (!abase || p_out == clux_type_is_out(abase)) {
-    return 0; /* 同侧（都 plain/都 *out）：判等主通道已裁决，不重复放行 */
-  }
-  if (p_out) {
-    /* 重写门：*T 实参 → *out T 形参 */
-    return clux_type_equal(clux_type_get_out_base(pbase), abase);
-  }
-  /* 降级门：*out T 实参 → *T 形参（"已履行"的状态约束由 flowcheck DFA
-     承载——TDZ 名字的地址进 plain 通道走 tdz-to-plain-ptr，本层只认类型） */
-  return clux_type_equal(pbase, clux_type_get_out_base(abase));
-}
-
 /* 批C-3 签名清除（5.17.1 规则9，用例2）：*out T 形参 + TDZ 目标实参
    （双轨——x.& 取址 / #out(x) 委托）→ 实参演算前置位本层 DFA 条目。
    时序即解法（与 flowcheck 帧表清除双层同款）：x.& 的操作数叶消费检查
@@ -430,11 +381,7 @@ int check_out_arg_gate(clux_type_t *ptype, clux_type_t *atype) {
 void check_out_signature_clear(clux_sema_t *sema,
                                clux_type_t *param,
                                node_t *arg) {
-  if (!param || clux_type_get_kind(param) != CLUX_TYPE_PTR) {
-    return;
-  }
-  clux_type_t *base = clux_type_get_ptr_base(param);
-  if (!base || !clux_type_is_out(base)) {
+  if (!clux_type_is_out_qualified(param)) {
     return;
   }
   node_t *target = NULL;
@@ -507,10 +454,9 @@ clux_value_t *check_call_value(clux_sema_t *sema,
     clux_type_t *atype = clux_value_get_type(arg);
     /* 异型实参命中单参 __init__ 隐式构造（raii args plan 名字 callee 直调
        退化面内）免报；member call/__call__ 派发点不退不放行。 */
-    if (!ptype ||
-        (!clux_type_equal(atype, ptype) &&
-         !check_implicit_init_hit(ptype, atype, call_node_get_arg(node, idx)) &&
-         !check_out_arg_gate(ptype, atype))) {
+    if (!ptype || (!clux_type_equal(atype, ptype) &&
+                   !check_implicit_init_hit(
+                       ptype, atype, call_node_get_arg(node, idx)))) {
       const char *pname = ptype ? clux_type_get_name(ptype) : NULL;
       const char *aname = clux_type_get_name(atype);
       clux_context_diag(ctx,
