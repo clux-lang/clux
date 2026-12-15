@@ -372,12 +372,13 @@ clux_value_t *check_cast_value(clux_sema_t *sema,
 }
 
 /* 批C-3 签名清除（5.17.1 规则9，用例2）：*out T 形参 + TDZ 目标实参
-   （双轨——x.& 取址 / #out(x) 委托）→ 实参演算前置位本层 DFA 条目。
-   时序即解法（与 flowcheck 帧表清除双层同款）：x.& 的操作数叶消费检查
-   （check_dfa_consume）发生在 check_expr 实参演算中，置位先行则
-   天然无报错，无需豁免机制。只看签名零函数体回溯；模块级 var 无
-   DFA 条目天然不适用；裸名形态不置位（普通值裸传 *out 是类型层
-   错误，转传履行的帧表侧由 flowcheck guard 承载）。 */
+   （取址轨——x.&；#out 委托轨已随内建删除，US202612150001 R3——残余
+   '#out' 在本层前方已走 unknown-builtin 诊断，不进清除通道）→
+   实参演算前置位本层 DFA 条目。时序即解法（与 flowcheck 帧表清除双层
+   同款）：x.& 的操作数叶消费检查（check_dfa_consume）发生在 check_expr
+   实参演算中，置位先行则天然无报错，无需豁免机制。只看签名零函数体
+   回溯；模块级 var 无 DFA 条目天然不适用；裸名形态不置位（普通值裸传
+   *out 是类型层错误，转传履行的帧表侧由 flowcheck guard 承载）。 */
 void check_out_signature_clear(clux_sema_t *sema,
                                clux_type_t *param,
                                node_t *arg) {
@@ -394,16 +395,6 @@ void check_out_signature_clear(clux_sema_t *sema,
     node_t *left = binary_node_get_left(arg);
     if (is_addr && check_is_name_form(left)) {
       target = left;
-    }
-  } else if (node_get_kind(arg) == CLUX_NODE_EXPR_BUILTIN &&
-             builtin_node_get_arg_count(arg) == 1) {
-    allocator_t *allocator = clux_context_get_allocator(sema->ctx);
-    char *bname = check_name_of(allocator, builtin_node_get_name(arg));
-    int is_out = bname && strcmp(bname, "out") == 0;
-    allocator_free(allocator, (void **)&bname);
-    node_t *operand = builtin_node_get_arg(arg, 0);
-    if (is_out && check_is_name_form(operand)) {
-      target = operand;
     }
   }
   if (!target) {

@@ -109,22 +109,19 @@ TEST(UnparseTest, TypePrefixes) {
   expect_unparse("var a: [4]u8 = b;", "var a: [4]u8 = b;\n");
 }
 
-/* out 类型前缀三形态（delta-spec §5.17）：
-   out T（值 TDZ）/ out *T（义务通道）/ *out T（整体通道）。
-   out 与操作数之间空格分隔（同 const/volatile）。 */
+/* out 类型前缀两位置（US202612150001 M1-2 白名单）：out T（var 声明
+   类型位，R5 要求显式 = undefined）/ *out T（指针中缀修饰符槽）。
+   out *T 已删除（R1）。out 与操作数之间空格分隔（同 const/volatile）。 */
 TEST(UnparseTest, OutTypePrefix) {
-  expect_unparse("var x: out i32;", "var x: out i32;\n");
-  expect_unparse("var p: out *i32 = q;", "var p: out *i32 = q;\n");
+  expect_unparse("var x: out i32 = undefined;", "var x: out i32 = undefined;\n");
   expect_unparse("var r: *out i32 = s;", "var r: *out i32 = s;\n");
   expect_unparse("var c: out const i8 = v;", "var c: out const i8 = v;\n");
 }
 
-/* *out 形参调用实参双轨（批C-3 签名清除，规则9）：x.&（取址轨）与
-   #out(x)（委托轨）——擦除同构的两形态（#out(a) 擦除后就是 a.&），
-   round-trip 各自保形。 */
-TEST(UnparseTest, OutArgDualTrackCall) {
+/* *out 形参调用实参单通道（US202612150001 R3：#out 委托轨已删除，
+   委托坍缩为 x.& 取址轨），round-trip 保形。 */
+TEST(UnparseTest, OutArgAddressofCall) {
   expect_unparse("var r = f(x.&);", "var r = f(x.&);\n");
-  expect_unparse("var r = f(#out(x));", "var r = f(#out(x));\n");
 }
 
 TEST(UnparseTest, TupleType) {
@@ -218,9 +215,9 @@ TEST(UnparseTest, TypeAlias) {
 }
 
 /* 无体声明 = 前向声明（L 批，delta-spec 5.14）：文本化必须输出 ';'，
-   绝不可回退成 ' {}' 空体定义（会把声明翻转成定义的语义颠倒）。 */
+   绝不可回退成 ' {}' 空体定义（会把声明翻转成定义的语义颠倒）。
+   US202612150001 R5：var 无初始化器声明已删除，var 不再有无体形态。 */
 TEST(UnparseTest, BodylessForwardDeclarations) {
-  expect_unparse("var x: i32;", "var x: i32;\n");
   expect_unparse("type T;", "type T;\n");
   expect_unparse("type Box[T];", "type Box[T];\n");
   expect_unparse("func g(x: i32): void;", "func g(x: i32): void;\n");

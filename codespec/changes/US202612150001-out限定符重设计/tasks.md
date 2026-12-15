@@ -34,7 +34,7 @@
   - 验收：qualifier 字段构造/判等/clone 单测；`*out T` extends `*T` 正例 +
     `*T` → `*out T` 拒绝负例；grep `CLUX_TYPE_OUT`/`clux_type_is_out`/
     `clux_type_get_out_base` 零残留；全量测试零回归
-- [ ] **M1-2 parser 面：两位置白名单 + 旧语法硬切删除（F-02/F-03/F-04/F-06 前半；spec §5.14/规则 3）**
+- [x] **M1-2 parser 面：两位置白名单 + 旧语法硬切删除（F-02/F-03/F-04/F-06 前半；spec §5.14/规则 3）**
   - `src/parser/`（lexer 关键字表维持 out；解析路径收窄）：
     - 合法两位置：局部 var 声明类型位 `var x: out T = undefined;`（必须显式
       `= undefined`）+ 指针中缀修饰符槽 `*out T`（与 `*const`/`*volatile`

@@ -200,7 +200,7 @@ class Counter {
     var assigns: i32 = 0;
     var disposes: i32 = 0;
 
-    func __init__(self: out *Counter, start: i32): void {
+    func __init__(self: *out Counter, start: i32): void {
         self.n = start;
     }
 
@@ -327,12 +327,12 @@ class Mover {
     pub ptr: ?*i32;
 
     /* 裸指针构造 */
-    func __init__(self: out *Mover, p: *i32): void {
+    func __init__(self: *out Mover, p: *i32): void {
         self.ptr = #some(*i32, p);
     }
 
     /* 同类型初始化 = move（参数传递、返回值、var 初始化、构造都走这里） */
-    func __init_copy__(self: out *Mover, o: *Mover): void {
+    func __init_copy__(self: *out Mover, o: *Mover): void {
         self.ptr = o.take();
     }
 
@@ -392,7 +392,7 @@ test "magic.initCopy" {
 class PtrHold {
     pub ptr: ?*i32;
 
-    func __init__(self: out *PtrHold, src: *i32): void {
+    func __init__(self: *out PtrHold, src: *i32): void {
         self.ptr = #some(*i32, src);
     }
 }

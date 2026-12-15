@@ -28,7 +28,7 @@ class Counter {
     }
 
     // 魔法方法：具名构造被禁用，`.Counter{ start }` = 零初始化 + __init__
-    func __init__(self: out *Counter, start: i32): void {
+    func __init__(self: *out Counter, start: i32): void {
         self.value = start;
     }
 }

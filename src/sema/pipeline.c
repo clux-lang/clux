@@ -131,9 +131,10 @@ char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
    15 flowcheck、16 erase_out、17 classdown——typecheck
    从 语义期 内部直调出列为独立层（T5 编排遗留形态解除），执行序
    与旧直调逐字同序（批3 命名迁移）。表位 16 擦除趟
-   （US202612080001 E-0）：out 修饰与 #out 仅 typecheck/flowcheck
-   检查期存活，DFA 结束后整树擦除——检查后产物零 OUT/零 #out 残留
-   （运行期零变化的编译期延伸）。表位 17 退化趟（#547 class 纯化）：
+   （US202612080001 E-0，US202612150001 M1-2 收窄）：out 修饰仅
+   typecheck/flowcheck 检查期存活，DFA 结束后整树擦除——检查后产物
+   零 out 前缀残留（运行期零变化的编译期延伸；#out 内建已删除，残余
+   '#out' 在 typecheck 走 unknown-builtin 报错）。表位 17 退化趟（#547 class 纯化）：
    固化后 STMT_CLASS→STMT_STRUCT 机械性语法糖转写——产出树零 class
    形态，cbe 消费面零 class 可见。golden 截断位 1..17 经 onion_run_upto
    点名截断落地（T1.6：层表恒全量安装，表位→层名映射后运行期截断，

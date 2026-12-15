@@ -603,10 +603,11 @@ static int verify_typecheck_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* 擦除趟出口细则（US202612080001 E-0，delta-design §2.6）：检查后
-   产物零 OUT/零 #out 残留——类型表达式 out 前缀节点（BINARY + LEFT
-   NULL + SYMBOL 'out'）与 #out 内建（EXPR_BUILTIN + NAME 'out'）
-   均不得存活（零分配区间比较，scan_lifecycle 同风格）。 */
+/* 擦除趟出口细则（US202612080001 E-0 → US202612150001 M1-2 收窄）：
+   检查后产物零 out 前缀残留——类型表达式 out 前缀节点（BINARY + LEFT
+   NULL + SYMBOL 'out'）不得存活（零分配区间比较，scan_lifecycle 同
+   风格）。#out 内建已删除（R3）：干净树中 '#out' 在 typecheck 走
+   unknown-builtin 诊断不进本趟，原 EXPR_BUILTIN 残留段删除。 */
 static int scan_out_residue(node_t *node) {
   if (!node) {
     return 0;
@@ -618,15 +619,6 @@ static int scan_out_residue(node_t *node) {
     if (sym_loc && sym_loc->begin.offset && sym_loc->end.offset &&
         (size_t)(sym_loc->end.offset - sym_loc->begin.offset) == 3 &&
         memcmp(sym_loc->begin.offset, "out", 3) == 0) {
-      return 1;
-    }
-  }
-  if (node_get_kind(node) == CLUX_NODE_EXPR_BUILTIN) {
-    node_t *name = builtin_node_get_name(node);
-    const location_t *name_loc = name ? node_get_location(name) : NULL;
-    if (name_loc && name_loc->begin.offset && name_loc->end.offset &&
-        (size_t)(name_loc->end.offset - name_loc->begin.offset) == 3 &&
-        memcmp(name_loc->begin.offset, "out", 3) == 0) {
       return 1;
     }
   }
@@ -729,10 +721,10 @@ static const pass_verify_fn g_pass_verify[] = {
                             树契约同 raii 出口；名字/类型/DFA/$ 检查零错误
                             经 diag 通道，pipeline_output 出口守卫拒绝
                             带错树 */
-    verify_erase_out_exit, /* 擦除趟: OUT/#out 标注零残留（E-0 实装，
-                            US202612080001 delta-design §2.6）——out
-                            修饰与 #out 仅检查期存活，产物与无标注
-                            版本同构（运行期零变化的编译期延伸） */
+    verify_erase_out_exit, /* 擦除趟: out 前缀标注零残留（E-0 实装，
+                            US202612080001 delta-design §2.6，M1-2 收窄
+                            删 #out 段）——out 修饰仅检查期存活，产物与
+                            无标注版本同构（运行期零变化的编译期延伸） */
     verify_classdown_exit, /* 退化趟: class 形态零残留（#547）——
                             STMT_CLASS/EXPR_CLASS_DECL/CLASS_MEMBERS/
                             CLASS_MEMBER 四 kind 均不得存活，class

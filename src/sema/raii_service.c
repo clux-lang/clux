@@ -1847,17 +1847,20 @@ node_t *raii_synth_copy_assign(raii_env_t *env,
   }
   /* 参数类型 *T：前缀一元形态（SYMBOL="*"，RIGHT=类型表达式）。跨型
      条目 self: *dst / o: *src（字段类型鸭子相等，字段转交面同型）。
-     批D 裁决（2026-12-09）：COPY 模式首参改义务通道 out *T——copy
-     构造目标未初始化，字段级 TDZ 由帧机制按签名承载；ASSIGN 保持
-     *T（读改写语义）。外层 out 前缀链与 parser 产 out *T 同构。 */
+     批D 裁决（2026-12-09）：COPY 模式首参改义务通道——copy 构造
+     目标未初始化，字段级 TDZ 由帧机制按签名承载；ASSIGN 保持 *T
+     （读改写语义）。US202612150001 M1-2：义务通道正身是 *out T
+     （out *T 叠加已删除——R1），AST 形态为 * 外层包 out 前缀内层，
+     与 parser 产 *out T 同构（unparse/typecheck_type 同款感知）。 */
   node_t *base = raii_render_type(env, type, loc);
-  node_t *star = base ? raii_prefix_expr(env, "*", base, loc) : NULL;
-  node_t *ptr = star;
-  if (star && mode == RAII_LIFE_COPY) {
-    ptr = raii_prefix_expr(env, "out", star, loc);
-  }
-  node_t *src_ptr = star;
-  if (star && entry->src_type) {
+  node_t *inner = (mode == RAII_LIFE_COPY && base)
+                      ? raii_prefix_expr(env, "out", base, loc)
+                      : base;
+  node_t *star = inner ? raii_prefix_expr(env, "*", inner, loc) : NULL;
+  /* 源参 o 恒为纯 *T（源对象已初始化，读语义）——义务通道 *out T 仅
+     首参 self，不得共用 star（M1-2 回归：$copy$T 源参漂移 *out T）。 */
+  node_t *src_ptr = base ? raii_prefix_expr(env, "*", base, loc) : NULL;
+  if (src_ptr && entry->src_type) {
     node_t *src_base = raii_render_type(env, entry->src_type, loc);
     src_ptr = src_base ? raii_prefix_expr(env, "*", src_base, loc) : NULL;
   }
@@ -1865,7 +1868,7 @@ node_t *raii_synth_copy_assign(raii_env_t *env,
   for (size_t p = 0; p < 2; p++) {
     node_t *param = create_func_param_node(env->facade);
     node_t *param_name = param ? raii_ident(env, param_names[p], loc) : NULL;
-    node_t *param_ptr = p == 0 ? ptr : src_ptr;
+    node_t *param_ptr = p == 0 ? star : src_ptr;
     if (!param || !param_name || !param_ptr) {
       return NULL;
     }

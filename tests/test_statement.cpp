@@ -1158,15 +1158,16 @@ TEST(StmtVarTest, DoesNotStealComptimeIf) {
   delete_allocator(&a);
 }
 
-/* ---- out 类型前缀（delta-spec §5.17）----
-   out 只在 var 声明类型位合法（值 TDZ 形态 `out T`）。 */
+/* ---- out 类型前缀（US202612150001 M1-2 两位置白名单）----
+   合法位置仅两处：局部 var 声明类型位 `var x: out T = undefined;`
+   （R5：必须显式初始化器）+ 指针中缀修饰符槽 `*out T`。
+   `out *T` 直接叠加已删除（REMOVED R1）——位置违约诊断。 */
 
-/* var x: out i32; —— 值 TDZ 形态，类型位零错误。 */
+/* var x: out i32 = undefined; —— 类型位合法，零错误。 */
 TEST(StmtVarTest, OutTypeAnnotationIsAllowed) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
-  node_t *node = parse_stmt(a, &p, "var x: out i32;");
-  /* 声明形态无初值（VALUE 为 NULL，L 批），不走 expect_var_stmt。 */
+  node_t *node = parse_stmt(a, &p, "var x: out i32 = undefined;");
   ASSERT_NE(node, nullptr);
   EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_VAR);
   node_t *name = node_get_child(node, CLUX_STMT_VAR_NAME);
@@ -1183,14 +1184,14 @@ TEST(StmtVarTest, OutTypeAnnotationIsAllowed) {
   delete_allocator(&a);
 }
 
-/* var x: out *i32; —— 义务通道；var x: *out i32; —— 整体通道。 */
+/* var x: *out i32 = undefined; —— 指针中缀修饰符槽合法；
+   var x: out *i32 = undefined; —— R1 删除形态，位置违约诊断。 */
 TEST(StmtVarTest, OutPointerFormsAreAllowed) {
-  const char *sources[] = {"var x: out *i32;", "var x: *out i32;", nullptr};
+  const char *sources[] = {"var x: *out i32 = undefined;", nullptr};
   for (size_t i = 0; sources[i] != nullptr; i++) {
     allocator_t *a = create_allocator(malloc, free);
     parser_t *p;
     node_t *node = parse_stmt(a, &p, sources[i]);
-    /* 声明形态无初值（VALUE 为 NULL，L 批），不走 expect_var_stmt。 */
     ASSERT_NE(node, nullptr) << "src=" << sources[i];
     EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_VAR) << "src=" << sources[i];
     ASSERT_NE(node_get_child(node, CLUX_STMT_VAR_NAME), nullptr)
@@ -1202,6 +1203,19 @@ TEST(StmtVarTest, OutPointerFormsAreAllowed) {
     delete_parser(&p);
     delete_allocator(&a);
   }
+  /* R1 删除形态：out 与指针前缀直接叠加即位置违约（容错：节点仍挂接）。 */
+  allocator_t *a = create_allocator(malloc, free);
+  parser_t *p;
+  node_t *node = parse_stmt(a, &p, "var x: out *i32 = undefined;");
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_kind(node), CLUX_NODE_STMT_VAR);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_EQ(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "out is not allowed in this position");
+  delete_node(&node);
+  delete_parser(&p);
+  delete_allocator(&a);
 }
 
 TEST(StmtVarTest, SingleDecorator) {
@@ -1360,10 +1374,12 @@ TEST(StmtVarTest, MissingSemicolonReportsError) {
   delete_allocator(&a);
 }
 
-/* ---- 声明/定义分离（L 批，delta-spec 5.14 规则 2）---- */
+/* ---- 声明/定义分离（L 批，delta-spec 5.14 规则 2）----
+   US202612150001 R5：无初始化器声明已删除——`var x: T;` 报引导诊断，
+   未初始化用 `= undefined` 显式表达。 */
 
-/* var 声明：带类型标注、无初值，value 槽 NULL = 声明（TDZ 交给语义层）。 */
-TEST(StmtVarTest, DeclarationWithoutInitializer) {
+/* var x: i32; —— R5 删除形态，引导诊断（节点容错仍可释放）。 */
+TEST(StmtVarTest, DeclarationWithoutInitializerReportsGuidance) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
   node_t *node = parse_stmt(a, &p, "var x: i32;");
@@ -1373,15 +1389,20 @@ TEST(StmtVarTest, DeclarationWithoutInitializer) {
   EXPECT_NE(node_get_child(node, CLUX_STMT_VAR_NAME), nullptr);
   EXPECT_NE(node_get_child(node, CLUX_STMT_VAR_TYPE), nullptr);
   EXPECT_EQ(node_get_child(node, CLUX_STMT_VAR_VALUE), nullptr);
-  EXPECT_EQ(parser_get_position(p), vec_get_size(parser_get_tokens(p)));
-  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_GE(vec_get_size(errors), 1u);
+  EXPECT_STREQ(
+      error_get_message((clux_error_t *)vec_get(errors, 0)),
+      "variable declaration requires an initializer "
+      "(use '= undefined' to declare without initializing)");
   delete_node(&node);
   delete_parser(&p);
   delete_allocator(&a);
 }
 
-/* 无类型无初值的 `var x;` 非法：声明必须携带类型标注。
-   报错路径不消费 ';'，残缺节点仍可安全释放。 */
+/* 无类型无初值的 `var x;` 非法（US202612150001 R5）：声明必须携带
+   初始化器（缺类型时引导 '= undefined'）。报错路径不消费 ';'，
+   残缺节点仍可安全释放。 */
 TEST(StmtVarTest, BareDeclarationWithoutTypeReportsError) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
@@ -1391,7 +1412,8 @@ TEST(StmtVarTest, BareDeclarationWithoutTypeReportsError) {
   vec_t *errors = parser_get_error(p);
   ASSERT_GE(vec_get_size(errors), 1u);
   EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
-               "variable declaration requires a type annotation");
+               "variable declaration requires an initializer "
+               "(use '= undefined' to declare without initializing)");
   delete_node(&node);
   delete_parser(&p);
   delete_allocator(&a);
@@ -2422,7 +2444,9 @@ TEST(StmtClassTest, PubWithoutMemberReportsError) {
 }
 
 /* 属性（var 成员）必须有初始化器：class 内 `var x: i32;` 无 init 报错
-   （属性是类型命名空间全局值，无值可注册；实例字段须用 `x: i32;`）。 */
+   （属性是类型命名空间全局值，无值可注册；实例字段须用 `x: i32;`）。
+   US202612150001 R5 后 var 语句本身先报引导诊断，class 属性检查追加为
+   第二条。 */
 TEST(StmtClassTest, AttributeWithoutInitializerReportsError) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
@@ -2433,8 +2457,12 @@ TEST(StmtClassTest, AttributeWithoutInitializerReportsError) {
   ASSERT_NE(body, nullptr);
   EXPECT_EQ(class_members_node_get_member_count(body), 1u);
   vec_t *errors = parser_get_error(p);
-  ASSERT_GE(vec_get_size(errors), 1u);
-  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+  ASSERT_GE(vec_get_size(errors), 2u);
+  EXPECT_STREQ(
+      error_get_message((clux_error_t *)vec_get(errors, 0)),
+      "variable declaration requires an initializer "
+      "(use '= undefined' to declare without initializing)");
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 1)),
                "class attribute requires an initializer");
   delete_node(&node);
   delete_parser(&p);

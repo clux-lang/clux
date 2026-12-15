@@ -74,10 +74,11 @@ static void eo_expect_isomorphic(const char *plain, const char *annotated) {
   golden_env_destroy(&plain_env);
 }
 
-/* ---- 类型表达式 out 前缀剥除：三形态编码全覆盖 ---- */
+/* ---- 类型表达式 out 前缀剥除 ---- */
 
-/* 整体通道 *out T 与义务通道 out *T 的形参类型擦除。义务通道 h(o)
-   转传场景一并覆盖（out *T 基为 PTR 吸收路径的源侧形态）。 */
+/* 义务通道唯一正身 *out T 的形参类型擦除（US202612150001 M1-2 后：
+   out *T 形态已删除——R1；#out 轨已删除——R3，委托坍缩单通道 x.&）。
+   h(o) 转传场景一并覆盖（转传即履行）。 */
 TEST(EraseOutTest, ParamTypePrefixesErased) {
   eo_expect_isomorphic("func g(p: *i32): void {\n"
                        "  p.* = 1;\n"
@@ -91,7 +92,7 @@ TEST(EraseOutTest, ParamTypePrefixesErased) {
                        "  p.* = 1;\n"
                        "  return;\n"
                        "}\n"
-                       "func h(o: out *i32): void {\n"
+                       "func h(o: *out i32): void {\n"
                        "  g(o);\n"
                        "  return;\n"
                        "}\n");
@@ -120,30 +121,9 @@ TEST(EraseOutTest, ModuleVarPtrOutErased) {
                        "var r: *out i32 = s.&;\n");
 }
 
-/* ---- #out(a) 内建改写回 a.&：双通道合法性验收 ---- */
-
-/* 擦除同构断言核心用例：f(#out(x)) 与 f(x.&) 两通道源码产物文本
-   相同（§5.17 八用例之用例1/2 的合并验收）。 */
-TEST(EraseOutTest, BuiltinCallRewrittenToAddressof) {
-  eo_expect_isomorphic("func g(p: *out i32): void {\n"
-                       "  p.* = 1;\n"
-                       "  return;\n"
-                       "}\n"
-                       "func f(): void {\n"
-                       "  var x: i32 = undefined;\n"
-                       "  g(x.&);\n"
-                       "  return;\n"
-                       "}\n",
-                       "func g(p: *out i32): void {\n"
-                       "  p.* = 1;\n"
-                       "  return;\n"
-                       "}\n"
-                       "func f(): void {\n"
-                       "  var x: i32 = undefined;\n"
-                       "  g(#out(x));\n"
-                       "  return;\n"
-                       "}\n");
-}
+/* #out(a) 内建已删除（US202612150001 R3）：委托坍缩单通道 x.&，
+   f(#out(x)) → f(x.&) 的改写用例随 M1-2 parser 硬切清除，M2-1 按
+   x.& 单通道 + 隐式 TDZ 改写门重建。 */
 
 /* ---- 擦除后产物 roundtrip（经输出期，$f 消解后可再解析） ---- */
 
@@ -188,32 +168,12 @@ TEST(EraseOutTest, ErasedOutputRoundTrips) {
   golden_env_destroy(&env);
 }
 
-/* ---- 泛型实例化 × out：OUT 走类型重放器零改动透传（validation §9.3） ---- */
+/* ---- 泛型实例化 × out（validation §9.3）----
 
-/* 泛型形参 *out T 物化：显式下标实例化 fill[i32] 绑定 T=i32 后实例体
-   签名携带 *out i32（T 代换进 OUT 包装——类型重放器透传），履行后过
-   擦除趟剥前缀——与 plain *T 版实例产物同构。已初始化 x.& 传 *out T
-   走重写门（收已初始化变量）。 */
-TEST(EraseOutTest, GenericParamOutTypeMaterializesErased) {
-  eo_expect_isomorphic("func fill[T](p: *T, v: T): void {\n"
-                       "  p.* = v;\n"
-                       "  return;\n"
-                       "}\n"
-                       "func main(): void {\n"
-                       "  var x: i32 = 1;\n"
-                       "  fill[i32](x.&, x);\n"
-                       "  return;\n"
-                       "}\n",
-                       "func fill[T](p: *out T, v: T): void {\n"
-                       "  p.* = v;\n"
-                       "  return;\n"
-                       "}\n"
-                       "func main(): void {\n"
-                       "  var x: i32 = 1;\n"
-                       "  fill[i32](x.&, x);\n"
-                       "  return;\n"
-                       "}\n");
-}
+   泛型形参 *out T 物化用例（fill[i32](x.&, x) 传 *out T 形参）已随
+   M1-2 清除：已初始化 x.& 的 *i32 传入 *out i32 依赖隐式 TDZ 改写门
+   （M2-1 范围，M1-1 删四向表后该调用点暂被类型拒绝）。M2-1 落地后按
+   x.& 单通道形态重建。泛型体内 out T 值局部的物化擦除仍有效（下例）。 */
 
 /* 泛型体内 out T 值局部：实例化后代换为 out i32 局部 TDZ 声明，
    首赋值消费后擦除为 i32——与 plain T 版同构。 */

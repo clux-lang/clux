@@ -96,12 +96,9 @@ void flowcheck_walk_value(flowcheck_env_t *env, node_t *node) {
   }
   case CLUX_NODE_EXPR_CALL: {
     flowcheck_walk_value(env, call_node_get_callee(node));
-    /* C-2：#out(tdz) 传 plain *T 形参的 tdz-to-plain-ptr 签名级拦截
-       （5.17.3 场景3），须在实参 walk 前报（豁免位使其不触发
-       use-before-assignment，本守卫是唯一诊断来源）。
-       E-1（US202612080001）：层1 调用点豁免已删——退化形首实参
+    /* E-1（US202612080001）：层1 调用点豁免已删——退化形首实参
        x.& 的目标置位由 C-3 类型驱动通道（flowcheck_out_call_guard 按
-       callee 签名 out *T / *out T）在实参 walk 前承接。 */
+       callee 签名 *out T）在实参 walk 前承接。 */
     flowcheck_out_call_guard(env, node);
     size_t count = call_node_get_arg_count(node);
     for (size_t idx = 0; idx < count; idx++) {
@@ -150,24 +147,11 @@ void flowcheck_walk_value(flowcheck_env_t *env, node_t *node) {
     return;
   }
   case CLUX_NODE_EXPR_BUILTIN: {
-    /* NAME 是内建指令名（#typeof 等），非引用。#out(x)（5.17.1
-       规则12）名字叶操作数是地址转交非读消费——豁免位置位使其经
-       flowcheck_reference 不报 use-before-assignment（TDZ 变量可直接
-       委托；成员访问形态 base 是正常消费，不豁免）。 */
-    node_t *bname = builtin_node_get_name(node);
-    int is_out = bname && location_is(node_get_location(bname), "out") &&
-                 builtin_node_get_arg_count(node) == 1 &&
-                 flowcheck_is_name_leaf(builtin_node_get_arg(node, 0));
+    /* NAME 是内建指令名（#typeof 等），非引用。#out 已删除
+       （US202612150001 R3）——残余 '#out' 只按普通实参 walk。 */
     size_t count = builtin_node_get_arg_count(node);
     for (size_t idx = 0; idx < count; idx++) {
-      node_t *arg = builtin_node_get_arg(node, idx);
-      if (is_out) {
-        env->locate_exempt = 1;
-      }
-      flowcheck_walk_value(env, arg);
-      if (is_out) {
-        env->locate_exempt = 0;
-      }
+      flowcheck_walk_value(env, builtin_node_get_arg(node, idx));
     }
     return;
   }
@@ -381,18 +365,25 @@ void flowcheck_walk_func_decl(flowcheck_env_t *env, node_t *decl) {
     node_t *ptype = func_param_node_get_type(param);
     /* *out T 整体通道（5.17.1 规则1/4）：assigned=0 入帧（out_pending），
        履行经 flowcheck_out_deref_fulfill 置位（转传置位批C-3 承担），all-paths
-       汇合由既有确定性赋值框架免费获得。out_param 位豁免名字叶读。 */
+       汇合由既有确定性赋值框架免费获得。out_param 位豁免名字叶读。
+       US202612150001 M1-2 勘误：构造钩子 self（*out T）不进整体通道——
+       履行形态是帧体内逐字段 self.<field> 赋值，走下方钩子帧 FIELD 登记
+       （字段级 TDZ 终态校验），整体 must-init 会把全部合成钩子误报成
+       "must be initialized"。语义融合归 M2。 */
+    int is_hook_self = hook_def && len == hook_self_len &&
+                       memcmp(text, hook_self, len) == 0;
     int is_out_ptr = flowcheck_param_type_is_out_ptr(ptype);
+    int out_whole = is_out_ptr && !is_hook_self;
     flowcheck_bind_t *pentry = flowcheck_bind_name(env,
                                                    env->entries,
                                                    text,
                                                    len,
                                                    0,
-                                                   is_out_ptr ? 0 : 1,
+                                                   out_whole ? 0 : 1,
                                                    PC_CHAN_VALUE,
                                                    CLUX_NODE_FUNC_PARAM,
                                                    0);
-    if (pentry && is_out_ptr) {
+    if (pentry && out_whole) {
       pentry->out_param = 1;
       /* *out const T（规则3）：const 锁定标记入帧，二次履行由
          flowcheck_out_deref_fulfill 时序门拒绝（场景4 文案）。 */

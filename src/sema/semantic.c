@@ -2395,18 +2395,23 @@ static node_t *classhook_ptr_type(pipe_ctx_t *ctx,
   return binary;
 }
 
-/* out *name（义务通道前缀链：out → *name，批D 裁决 2026-12-09）：构造
-   钩子合成 self 的 TYPE 槽形态——__init__/__init_copy__ 构造目标无旧值
-   可析构，self 语义是"指向未初始化 T 的义务通道"（out *T）。外层节点
-   loc 完整跨越合成文本 "out *name"（消费面按结构+前缀 "out *" 识别：
-   raii_param_is_ptr / flowcheck_hook_frame_info），文本投 mount_arena 同协议。 */
+/* *out name（义务通道中缀限定符链：* → out → name，US202612150001
+   M1-2/R1）：构造钩子合成 self 的 TYPE 槽形态——__init__/__init_copy__
+   构造目标无旧值可析构，self 语义是"指向未初始化 T 的义务通道"
+   （*out T）。AST 形态与 parser 产 *out T 同构（* 外层包 out 前缀内层，
+   typecheck_type/unparse 同款感知）。外层节点 loc 完整跨越合成文本
+   "*out name"（消费面按结构+首字符 '*' 识别：raii_param_is_ptr /
+   flowcheck_hook_frame_info），文本投 mount_arena 同协议。 */
 static node_t *classhook_out_ptr_type(pipe_ctx_t *ctx,
                                       allocator_t *channel,
                                       const char *name,
                                       const location_t *ref) {
-  node_t *inner = classhook_ptr_type(ctx, channel, name, ref);
-  node_t *sym = inner ? symbol_leaf(ctx, channel, "out", ref) : NULL;
-  node_t *binary = sym ? create_binary_node(channel) : NULL;
+  node_t *out_sym = symbol_leaf(ctx, channel, "out", ref);
+  node_t *name_leaf = out_sym ? sema_ident_leaf(ctx, channel, name, ref) : NULL;
+  node_t *out_binary =
+      (out_sym && name_leaf) ? create_binary_node(channel) : NULL;
+  node_t *star_sym = out_binary ? symbol_leaf(ctx, channel, "*", ref) : NULL;
+  node_t *binary = star_sym ? create_binary_node(channel) : NULL;
   if (!binary) {
     return NULL;
   }
@@ -2418,16 +2423,20 @@ static node_t *classhook_out_ptr_type(pipe_ctx_t *ctx,
   if (!owned) {
     return NULL;
   }
-  memcpy(owned, "out *", 5);
+  memcpy(owned, "*out ", 5);
   memcpy(owned + 5, name, len + 1);
   location_t loc = *ref;
   loc.begin.offset = owned;
   loc.end.offset = owned + len + 5;
   location_mark_synthetic(&loc);
+  node_set_location(out_binary, &loc);
+  binary_node_set_left(out_binary, NULL);
+  binary_node_set_symbol(out_binary, out_sym);
+  binary_node_set_right(out_binary, name_leaf);
   node_set_location(binary, &loc);
   binary_node_set_left(binary, NULL);
-  binary_node_set_symbol(binary, sym);
-  binary_node_set_right(binary, inner);
+  binary_node_set_symbol(binary, star_sym);
+  binary_node_set_right(binary, out_binary);
   return binary;
 }
 
@@ -2560,15 +2569,16 @@ classhook_is_explicit(allocator_t *channel, node_t *members, const char *hook) {
   return 0;
 }
 
-/* 义务通道类型形态判定（批D 门禁）：TYPE 槽前缀链 out→*（右无操作数
-   形态，symbol 叶 loc 全等匹配，与 flowcheck flowcheck_type_prefix_is 同构）。 */
+/* 义务通道类型形态判定（批D 门禁；US202612150001 M1-2/R1 改判）：
+   TYPE 槽中缀限定符链 *→out（* 外层包 out 前缀内层，右无操作数形态，
+   symbol 叶 loc 全等匹配，与 parser 产 *out T 同构）。 */
 static int type_is_out_ptr(node_t *ptype) {
   if (!ptype || node_get_kind(ptype) != CLUX_NODE_EXPR_BINARY ||
       binary_node_get_left(ptype)) {
     return 0;
   }
-  node_t *osym = binary_node_get_symbol(ptype);
-  if (!osym || !location_is(node_get_location(osym), "out")) {
+  node_t *ssym = binary_node_get_symbol(ptype);
+  if (!ssym || !location_is(node_get_location(ssym), "*")) {
     return 0;
   }
   node_t *inner = binary_node_get_right(ptype);
@@ -2577,7 +2587,7 @@ static int type_is_out_ptr(node_t *ptype) {
     return 0;
   }
   node_t *star = binary_node_get_symbol(inner);
-  return star && location_is(node_get_location(star), "*");
+  return star && location_is(node_get_location(star), "out");
 }
 
 /* 批D 门禁（2026-12-09 裁决）：构造钩子 self 强制 out *T。__init__/
@@ -2641,9 +2651,9 @@ int classhook_gate_ctors(pipe_ctx_t *ctx,
       clux_context_diag(ctx->engine,
                         CLUX_DIAG_ERROR,
                         loc,
-                        "constructor hook '%s' of class '%s' must take an "
-                        "'out *%s' self parameter (construction target is "
-                        "uninitialized; write 'self: out *%s')",
+                        "constructor hook '%s' of class '%s' must take a "
+                        "'*out %s' self parameter (construction target is "
+                        "uninitialized; write 'self: *out %s')",
                         hook_hit,
                         class_name,
                         class_name,

@@ -33,6 +33,10 @@ node_t *parser_read_expr_type(allocator_t *allocator, parser_t *parser);
    delta-spec §5.17 规则 8）。 */
 bool parser_type_chain_contains_out(node_t *expr);
 
+/* 类型表达式根节点是否为直接 out 前缀（US202612150001 R4：
+   形参位 `out T` 报错判定，`*out T` 根是指针前缀不误伤）。 */
+bool parser_type_root_is_out(node_t *expr);
+
 /* 函数类型 func |captures|(params) -> ret。 */
 node_t *parser_read_expr_func_type(allocator_t *allocator, parser_t *parser);
 

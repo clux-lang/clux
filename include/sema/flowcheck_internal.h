@@ -151,9 +151,6 @@ typedef struct _pc_env_t {
   vec_t *struct_defs;  /* flowcheck_struct_def_t*（Phase 0 收集，层2 字段表） */
   int in_frame;        /* 1 = 函数/测试帧：模块表仅可见性，DFA 豁免 */
   int loop_depth;      /* while/do-while/for 深度（switch 不入栈） */
-  int locate_exempt; /* #out(x) 名字叶操作数 DFA 豁免（5.17.1 规则12）：
-                         1 = walk 中的 #out 名字叶实参不算读消费；实参
-                         walk 环置位、走完即清零（与 typecheck 同构） */
   int failed;        /* 本 pass 已产诊断 */
   int oom;           /* 分配失败（出口统一报 OOM） */
 } flowcheck_env_t;

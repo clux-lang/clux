@@ -423,9 +423,8 @@ void check_dfa_define(clux_sema_t *sema, node_t *name_node, int assigned) {
 /* 消费点：名字引用命中未赋条目即报（与运行期 TDZ 消息分离的静态消息，
    §8.6）。 */
 void check_dfa_consume(clux_sema_t *sema, node_t *node, const char *name) {
-  if (!sema->dfa_frames || !name || sema->locate_exempt) {
-    return; /* locate_exempt：#out(x) 名字叶操作数不算读消费（5.17.1
-               规则12——委托是地址转交非值读取，TDZ 变量直接委托） */
+  if (!sema->dfa_frames || !name) {
+    return;
   }
   sema_dfa_entry_t *entry = check_dfa_find(sema, name);
   if (entry && !entry->assigned) {
@@ -1665,7 +1664,6 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     /* §4.17 #dispose 单实参：实参演算类型登记进类型结果表——emit
        脱糖改写 $dispose$T 时按实参节点取 T。 */
     int is_dispose = 0;
-    int is_out_builtin = 0;
     /* M2-7b 批 16：is_none/take 实参 0 类型登记（dispose 同先例）——
        mount 据此回填 EXPR_BUILTIN TYPE 槽判别通道合成叶（$ptr/$opt）。 */
     int is_channel_builtin = 0;
@@ -1678,7 +1676,6 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     if (builtin_node_get_arg_count(node) == 1) {
       char *bname = check_name_of(allocator, builtin_node_get_name(node));
       is_dispose = bname && strcmp(bname, "dispose") == 0;
-      is_out_builtin = bname && strcmp(bname, "out") == 0;
       is_channel_builtin = bname && (strcmp(bname, "is_none") == 0 ||
                                      strcmp(bname, "take") == 0);
       is_len_builtin = bname && strcmp(bname, "len") == 0;
@@ -1686,17 +1683,7 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     }
     for (size_t idx = 0; idx < builtin_node_get_arg_count(node); idx++) {
       node_t *arg_node = builtin_node_get_arg(node, idx);
-      /* #out(x) 名字叶操作数不算 DFA 读消费（5.17.1 规则12）：委托是
-         地址转交非值读取——豁免位只在名字叶形态置位（成员访问形态
-         base 是正常消费），求值完即清零。 */
-      int exempt = is_out_builtin && check_is_name_form(arg_node);
-      if (exempt) {
-        sema->locate_exempt = 1;
-      }
       clux_value_t *arg = check_expr(sema, arg_node);
-      if (exempt) {
-        sema->locate_exempt = 0;
-      }
       if (check_is_real_error(arg)) {
         return arg;
       }
@@ -1742,16 +1729,9 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
          struct 带 __len__ 走钩子签名交验产 rtype 影子；不可演算降级
          NULL 不硬报（与 exec_expr_builtin 的 "len" 分支同构）。 */
       result = check_len_value(sema, node, first);
-    } else if (bname && strcmp(bname, "out") == 0 && argc == 1 && first) {
-      /* 5.17.1 规则12（US202612150001 M1-1 最小适配）：#out(x) 产
-         *out T 影子（PTR + is_out 限定符字段）；#out 内建本体在
-         M1-2 随 parser 硬切整体删除。 */
-      clux_type_t *atype = clux_value_get_type(first);
-      if (atype) {
-        result = clux_context_create_shadow_value(
-            ctx, clux_type_get_out_ptr_type(atype));
-      }
     }
+    /* #out 内建已删除（US202612150001 R3）：此处不再有 "out" 影子分支，
+       残余 '#out' 到达时产 NULL 走 unknown 诊断（exec 同构）。 */
     allocator_free(allocator, (void **)&bname);
     return result;
   }

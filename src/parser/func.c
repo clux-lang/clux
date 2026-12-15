@@ -361,6 +361,15 @@ static void read_func_decl_param_list(allocator_t *allocator,
         func_params_node_add_param(owner, param);
         break;
       }
+      /* US202612150001 R4：形参类型不允许直接 out 前缀（`o: out T`），
+         义务通道正身是 `*out T`（指针前缀内嵌 out，根不是 out 不误伤）。 */
+      if (parser_type_root_is_out(type)) {
+        location_t loc = expression_error_location(parser,
+                                                   node_get_location(name));
+        parser_push_error(
+            parser,
+            create_error(allocator, &loc, "out is not allowed in this position"));
+      }
       func_param_node_set_type(param, type);
       node_set_location_span(
           param, node_get_location(name), node_get_location(type));

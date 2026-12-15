@@ -46,9 +46,11 @@ void flowcheck_collect_struct_fields(flowcheck_env_t *env, node_t *stmt) {
                      ? (wraps ? class_members_node_get_member_count(members)
                               : struct_members_node_get_member_count(members))
                      : 0;
-  if (!count) {
-    return;
-  }
+  /* 零字段类型同样登记（空字段表）：钩子帧判定 flowcheck_hook_frame_info
+     按 key 反查宿主，缺登记会让零字段 class 的合成构造钩子 self（*out T）
+     漏判钩子帧、误入 *out 整体 must-init 通道（US202612150001 M1-2：
+     class B {} 零字段 + 合成 __init__/__init_copy__ 实证）。空表 =
+     钩子帧 FIELD 零条目 = 天然零诊断，行为与有字段宿主一致。 */
   flowcheck_struct_def_t *def = pass_arena_alloc(env->ctx->arena, sizeof(*def));
   if (!def) {
     env->oom = 1;
@@ -174,20 +176,9 @@ node_t *pass_flowcheck(pipe_ctx_t *ctx, node_t *tree_in) {
   for (size_t idx = 0; idx < vec_get_size(tops); idx++) {
     flowcheck_walk_module_stmt(&env, (node_t *)vec_get(tops, idx));
   }
-  /* Phase 3：模块级 never-defined 清扫（仅 var——func 走 fixpoint、
-     type 走 Phase 2 声明点检查，均不重复报）。 */
-  for (size_t idx = 0; idx < vec_get_size(env.module); idx++) {
-    flowcheck_bind_t *entry = (flowcheck_bind_t *)vec_get(env.module, idx);
-    if (!entry->is_type && !entry->defined) {
-      clux_context_diag(ctx->engine,
-                        CLUX_DIAG_ERROR,
-                        NULL,
-                        "variable '%.*s' is declared but never defined",
-                        (int)entry->len,
-                        entry->text);
-      env.failed = 1;
-    }
-  }
+  /* Phase 3（模块级 never-defined var 清扫）已删除（US202612150001
+     R5）：无初始化器声明在 parser 层拒绝（引导 '= undefined'），模块级
+     var 一律定义到位，该检查失去对象。 */
   if (env.oom) {
     clux_context_diag(
         ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");

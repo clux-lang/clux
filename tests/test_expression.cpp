@@ -5474,15 +5474,19 @@ TEST(ExpressionOutTest, WrapsIdentifier) {
   delete_allocator(&a);
 }
 
-/* out 套指针：out *T => out (*T) —— 义务通道。 */
-TEST(ExpressionOutTest, OutWrapsPointer) {
+/* out 套指针：out *T 已删除（US202612150001 R1）——义务通道正身是
+   *out T（指针中缀修饰符槽）。位置违约诊断，节点容错仍完整挂接。 */
+TEST(ExpressionOutTest, OutWrapsPointerIsRemoved) {
   allocator_t *a = create_allocator(malloc, free);
   parser_t *p;
   node_t *expr = parse_postfix(a, &p, "out *T");
   expect_qualifier(expr, "out", CLUX_NODE_EXPR_BINARY);
   node_t *operand = node_get_child(expr, CLUX_EXPR_BINARY_RIGHT);
   expect_unary(operand, "*", CLUX_NODE_LITERAL_IDENTIFIER);
-  EXPECT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  vec_t *errors = parser_get_error(p);
+  ASSERT_EQ(vec_get_size(errors), 1u);
+  EXPECT_STREQ(error_get_message((clux_error_t *)vec_get(errors, 0)),
+               "out is not allowed in this position");
   delete_node(&expr);
   delete_parser(&p);
   delete_allocator(&a);

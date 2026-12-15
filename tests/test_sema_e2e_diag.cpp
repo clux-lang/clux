@@ -200,7 +200,7 @@ TEST(SemaE2eDiagTest, GenericConstraintUnsatisfied) {
                   "func g[T extends A](t: T): void {\n"
                   "  var z: i32 = t.x;\n"
                   "}\n"
-                  "var b: B;\n"
+                  "var b: B = undefined;\n"
                   "var i: i32 = 0;\n"
                   "func main(): void {\n"
                   "  var use1 = g[B](b);\n"

@@ -289,13 +289,15 @@ TEST(PhaseCDiagTest, DeclDefPairsAreClean) {
   golden_env_destroy(&env);
 }
 
-/* ---- never-defined：模块级 var 清扫（Phase 3） ---- */
+/* ---- never-defined：模块级 var 清扫已消亡（US202612150001 REMOVED R5）----
+   无初始化器声明在 parser 层拒绝（引导 '= undefined'），模块级 var 一律
+   定义到位，never-defined 检查失去对象。`var x: i32 = undefined;` 现为
+   干净路径（TDZ 消解归 M2 DFA 通道）。 */
 
-TEST(PhaseCDiagTest, ModuleVarDeclaredNeverDefinedReports) {
+TEST(PhaseCDiagTest, ModuleVarUndefinedInitIsClean) {
   golden_env_t env;
   golden_env_create(&env);
-  const char *subs[] = {"variable 'x' is declared but never defined"};
-  flowcheck_expect_diag(&env, "var x: i32 = undefined;\n", 1, subs, 1);
+  flowcheck_expect_clean(&env, "var x: i32 = undefined;\n");
   golden_env_destroy(&env);
 }
 

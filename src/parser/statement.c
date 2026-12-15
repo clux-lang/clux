@@ -472,24 +472,17 @@ node_t *parser_read_stmt_var(allocator_t *allocator, parser_t *parser) {
     token = parser_peek_token(parser);
   }
 
-  /* 无初值形态：有类型标注 = var 声明（L 批，delta-spec 5.14 规则 2，
-     TDZ 注册由语义层重释）；无类型标注 = 解析错误（声明必须带类型）。 */
+  /* 无初值声明已删除（US202612150001 R5）：变量语句必须有显式初始化器，
+     未初始化声明用 `= undefined` 显式表达（exec_stmt_var 落 TDZ）。 */
   if (token_is(token, CLUX_TOKEN_SYMBOL, ";")) {
-    if (!stmt_var_node_get_type(node)) {
-      location_t loc = stmt_error_location(parser, node_get_location(name));
-      parser_push_error(
-          parser,
-          create_error(allocator,
-                       &loc,
-                       "variable declaration requires a type annotation"));
-      return node;
-    }
-    location_t decl_loc = begin_loc;
-    decl_loc.end = token_get_location(token)->end;
-    parser_next(parser); /* ';' */
-    decl_loc.filename = parser_get_filename(parser);
-    node_set_location(node, &decl_loc);
-    return node; /* value 保持 NULL = 声明。 */
+    location_t loc = stmt_error_location(parser, node_get_location(name));
+    parser_push_error(
+        parser,
+        create_error(allocator,
+                     &loc,
+                     "variable declaration requires an initializer "
+                     "(use '= undefined' to declare without initializing)"));
+    return node;
   }
 
   /* 初值必须显式给出。 */

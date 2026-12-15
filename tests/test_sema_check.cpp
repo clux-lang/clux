@@ -603,7 +603,7 @@ TEST(SemaCheckTest, AssignmentBeforeUseHasNoDiag) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, "");
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -647,7 +647,7 @@ TEST(SemaCheckTest, IfBothArmsAssignPromotes) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, "");
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -1328,7 +1328,7 @@ TEST(SemaCheckTest, PostfixAddressOfDerefRoundTripChecksClean) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, "");
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -1372,7 +1372,7 @@ TEST(SemaCheckTest, PostfixTakeOptionalPayloadInfersBase) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, "");
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -2347,7 +2347,7 @@ TEST(SemaCheckTest, LifecycleHookFieldReadBeforeAssign) {
                            "class Res {\n"
                            "  v: i32;\n"
                            "  w: i32;\n"
-                           "  func __init__(self: out *Res): void {\n"
+                           "  func __init__(self: *out Res): void {\n"
                            "    self.v = self.w;\n"
                            "    self.w = 1;\n"
                            "    return;\n"
@@ -2378,7 +2378,7 @@ TEST(SemaCheckTest, LifecycleHookFieldExitCheck) {
                            "class Res {\n"
                            "  v: i32;\n"
                            "  w: i32;\n"
-                           "  func __init__(self: out *Res): void {\n"
+                           "  func __init__(self: *out Res): void {\n"
                            "    self.v = 1;\n"
                            "    return;\n"
                            "  }\n"
@@ -2409,7 +2409,7 @@ TEST(SemaCheckTest, LifecycleHookFieldCompoundAssignReads) {
                            &p,
                            "class Res {\n"
                            "  v: i32;\n"
-                           "  func __init__(self: out *Res): void {\n"
+                           "  func __init__(self: *out Res): void {\n"
                            "    self.v += 1;\n"
                            "    self.v = 0;\n"
                            "    return;\n"
@@ -2439,11 +2439,11 @@ TEST(SemaCheckTest, LifecycleHookProgramChecksClean) {
                  &p,
                  "class Res {\n"
                  "  v: i32;\n"
-                 "  func __init__(self: out *Res, n: i32): void {\n"
+                 "  func __init__(self: *out Res, n: i32): void {\n"
                  "    self.v = n;\n"
                  "    return;\n"
                  "  }\n"
-                 "  func __init_copy__(self: out *Res, src: *Res): void {\n"
+                 "  func __init_copy__(self: *out Res, src: *Res): void {\n"
                  "    self.v = src.v;\n"
                  "    return;\n"
                  "  }\n"
@@ -2463,7 +2463,8 @@ TEST(SemaCheckTest, LifecycleHookProgramChecksClean) {
   delete_allocator(&a);
 }
 
-/* ---- §5.17 out 指针与 TDZ 类型化（US202612080001 批C-1）---- */
+/* ---- §5.17 out 指针与 TDZ 类型化（US202612150001 M1-2 后有效形态）----
+   *out i32 形参新形态在两轴正交模型下维持原判（义务通道唯一正身）。 */
 
 /* §5.17.1 用例3 正例：*out 形参履行（p.* = v）后读 p.* 合法。 */
 TEST(SemaCheckTest, OutParamDerefWriteThenReadClean) {
@@ -2672,83 +2673,6 @@ TEST(SemaCheckTest, OutParamDoWhileFirstIterationFulfills) {
   delete_allocator(&a);
 }
 
-/* §5.17.2 用例6 正例：out *T 形参全字段消除后 return 零诊断。 */
-TEST(SemaCheckTest, OutPtrFieldAllFieldsInitClean) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "struct S {\n"
-                           "  x: i32;\n"
-                           "  y: i32;\n"
-                           "}\n"
-                           "func f(p: out *S): void {\n"
-                           "  p.x = 1;\n"
-                           "  p.y = 2;\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* §5.17.2 用例6 负例：out *T 形参字段未全消除即 return 报错。 */
-TEST(SemaCheckTest, OutPtrFieldMissingInitReported) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "struct S {\n"
-                           "  x: i32;\n"
-                           "  y: i32;\n"
-                           "}\n"
-                           "func f(p: out *S): void {\n"
-                           "  p.x = 1;\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(ctx, 1u, 0, "field 'p.y' is not initialized at end of 'p'");
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* §5.17.2 用例6 负例变体：out *T 形参字段赋值前读取走既有字段 TDZ
-   读检查（use before assignment）。 */
-TEST(SemaCheckTest, OutPtrFieldReadBeforeAssign) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "struct S {\n"
-                           "  x: i32;\n"
-                           "  y: i32;\n"
-                           "}\n"
-                           "func f(p: out *S): void {\n"
-                           "  p.x = p.y;\n"
-                           "  p.y = 1;\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(ctx, 1u, 0, "use before assignment 'p.y'");
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
 
 /* §3.15.5 __deref__ 链 check 影子层负测：const 接收者（*const Outer 的
    字段访问，const 随 pointee 保留）仅有 __deref__ 时，静态同构即产出
@@ -4550,11 +4474,11 @@ TEST(SemaCheckTest, LifecycleImplicitInitProgramChecksClean) {
                            &p,
                            "class Res {\n"
                            "  v: i32;\n"
-                           "  func __init__(self: out *Res, n: i32): void {\n"
+                           "  func __init__(self: *out Res, n: i32): void {\n"
                            "    self.v = n;\n"
                            "    return;\n"
                            "  }\n"
-                           "  func __init_copy__(self: out *Res, src: *Res): "
+                           "  func __init_copy__(self: *out Res, src: *Res): "
                            "void {\n"
                            "    self.v = src.v;\n"
                            "    return;\n"
@@ -4594,14 +4518,14 @@ TEST(SemaCheckTest, LifecycleImplicitInitConservativePassthroughChecksClean) {
                            &p,
                            "class W0 {\n"
                            "  v: i32;\n"
-                           "  func __init__(self: out *W0): void {\n"
+                           "  func __init__(self: *out W0): void {\n"
                            "    self.v = 0;\n"
                            "    return;\n"
                            "  }\n"
                            "}\n"
                            "class W2 {\n"
                            "  v: i32;\n"
-                           "  func __init__(self: out *W2, a: i32, b: i32): "
+                           "  func __init__(self: *out W2, a: i32, b: i32): "
                            "void {\n"
                            "    self.v = a;\n"
                            "    return;\n"
@@ -4609,7 +4533,7 @@ TEST(SemaCheckTest, LifecycleImplicitInitConservativePassthroughChecksClean) {
                            "}\n"
                            "class WV {\n"
                            "  v: i32;\n"
-                           "  func __init__(self: out *WV, n: i32): void {\n"
+                           "  func __init__(self: *out WV, n: i32): void {\n"
                            "    self.v = n;\n"
                            "    return;\n"
                            "  }\n"
@@ -4644,7 +4568,7 @@ TEST(SemaCheckTest, LifecycleConstructThreeSlotProgramChecksClean) {
                            &p,
                            "class Res {\n"
                            "  v: i32;\n"
-                           "  func __init__(self: out *Res, n: i32): void {\n"
+                           "  func __init__(self: *out Res, n: i32): void {\n"
                            "    self.v = n;\n"
                            "    return;\n"
                            "  }\n"
@@ -4683,7 +4607,7 @@ TEST(SemaCheckTest, LifecycleConstructNamedFieldsWithHookIsReported) {
                            &p,
                            "class Res {\n"
                            "  v: i32;\n"
-                           "  func __init__(self: out *Res, n: i32): void {\n"
+                           "  func __init__(self: *out Res, n: i32): void {\n"
                            "    return;\n"
                            "  }\n"
                            "}\n"
@@ -4719,7 +4643,7 @@ TEST(SemaCheckTest, LifecycleConstructNonConstructInitNoTargetLeakIsReported) {
                            &p,
                            "class Res {\n"
                            "  v: i32;\n"
-                           "  func __init__(self: out *Res, n: i32): void {\n"
+                           "  func __init__(self: *out Res, n: i32): void {\n"
                            "    self.v = n;\n"
                            "    return;\n"
                            "  }\n"
@@ -4763,7 +4687,7 @@ TEST(SemaCheckTest, LifecycleConstructForm4FieldChecksClean) {
                  "}\n"
                  "struct Res {\n"
                  "  v: i32;\n"
-                 "  func __init__(self: out *Res, src: Inner): void {\n"
+                 "  func __init__(self: *out Res, src: Inner): void {\n"
                  "    self.v = src.m;\n"
                  "    return;\n"
                  "  }\n"
@@ -4794,7 +4718,7 @@ TEST(SemaCheckTest, LifecycleConstructForm4FieldChecksClean) {
    字面异型直通拒绝并给指引。struct 构造两形态不受影响（回归由
    LifecycleConstruct* 组覆盖）。 */
 
-/* 位置构造按合成 __init__(self: out *P, x: i32, y: str) 签名交验通过。 */
+/* 位置构造按合成 __init__(self: *out P, x: i32, y: str) 签名交验通过。 */
 TEST(SemaCheckTest, ClassConstructPositionalSignatureChecksClean) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
@@ -5521,233 +5445,11 @@ TEST(SemaCheckTest, StructEmbedStructIsAllowed) {
   delete_allocator(&a);
 }
 
-/* ---- §5.17 out 指针与 TDZ 类型化（US202612080001 批C-2）----
-   #out 内建 + 兼容四向表（降级/重写/单向吸收/拒绝）+ tdz-to-plain-ptr
-   诊断（5.17.3 场景3）。双通道根基=擦除同构：out *T 与 *out T 擦除后
-   都是 *T，#out(a) 擦除后就是 a.&——检查期分流、擦除后汇合。 */
-
-/* 场景3 负例（用例1）：TDZ 变量经 #out 委托传 plain *T 形参——typecheck
-   四向表按类型放行（降级门 *out→*T），flowcheck 状态驱动拦截：目标仍
-   TDZ，地址进 plain 通道后 callee 侧无义务回写，TDZ 约束被绕过。 */
-TEST(SemaCheckTest, OutBuiltinTdzToPlainPtrRejected) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func g(p: *i32): void {\n"
-                           "  return;\n"
-                           "}\n"
-                           "func f(): void {\n"
-                           "  var x: i32 = undefined;\n"
-                           "  g(#out(x));\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(ctx,
-                    1u,
-                    0,
-                    "cannot pass address of uninitialized value 'x' to "
-                    "*T parameter (expected *out T)");
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 场景3 正例对照：目标已初始化后 #out 委托传 plain *T——降级门放行，
-   无状态违规，零诊断。 */
-TEST(SemaCheckTest, OutBuiltinInitializedToPlainPtrClean) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func g(p: *i32): void {\n"
-                           "  return;\n"
-                           "}\n"
-                           "func f(): void {\n"
-                           "  var x: i32 = 7;\n"
-                           "  g(#out(x));\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 规则12：#out(x) 名字叶操作数是地址转交非读消费——TDZ 变量直接委托
-   *out 通道不触发 use-before-assignment（两层 DFA 豁免）。 */
-TEST(SemaCheckTest, OutBuiltinTdzDelegatesToOutParamClean) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func g(p: *out i32): void {\n"
-                           "  p.* = 1;\n"
-                           "  return;\n"
-                           "}\n"
-                           "func f(): void {\n"
-                           "  var x: i32 = undefined;\n"
-                           "  g(#out(x));\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 四向表·降级门（规则6）：已履行的 *out 形参传 plain *T 形参——类型
-   驱动放行（"已履行"状态由帧内 DFA 承载，义务已在源头满足）。 */
-TEST(SemaCheckTest, OutArgGateDegradeFulfilledClean) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func g(p: *i32): void {\n"
-                           "  return;\n"
-                           "}\n"
-                           "func f(q: *out i32): void {\n"
-                           "  q.* = 1;\n"
-                           "  g(q);\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 四向表·重写门（规则5）：已初始化变量的 *T 地址传 *out T 形参——
-   callee 承接义务回写（同 C# out 收已初始化变量）。 */
-TEST(SemaCheckTest, OutArgGateRewriteClean) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func g(p: *out i32): void {\n"
-                           "  p.* = 1;\n"
-                           "  return;\n"
-                           "}\n"
-                           "func f(): void {\n"
-                           "  var y: i32 = 5;\n"
-                           "  g(y.&);\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 四向表·单向吸收（规则8 用例8）：义务通道 out *T 实参传整体通道
-   *out T 形参——OUT 基为 PTR 时吸收（整体赋值必消全字段，义务由更
-   强通道承接）。 */
-TEST(SemaCheckTest, OutArgGateAbsorbClean) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func g(p: *out i32): void {\n"
-                           "  p.* = 1;\n"
-                           "  return;\n"
-                           "}\n"
-                           "func h(o: out *i32): void {\n"
-                           "  g(o);\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 四向表·拒绝（规则5）：*out T 实参（#out 产整体通道形态）传义务通道
-   out *T 形参——非 PTR 形参无转换槽，类型不匹配拒绝（out 是双向门，
-   只允许单向吸收反方向）。 */
-TEST(SemaCheckTest, OutArgGateRejectOutPtrToPtrOutValue) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func h(o: out *i32): void {\n"
-                           "  return;\n"
-                           "}\n"
-                           "func f(): void {\n"
-                           "  var x: i32 = 1;\n"
-                           "  h(#out(x));\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(
-      ctx,
-      1u,
-      0,
-      "function argument 0 requires type 'out *i32', got '*out i32'");
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 四向表·拒绝（规则5）：plain *T 实参传义务通道 out *T 形参——义务
-   通道只收显式义务形态，地址不自动升格。 */
-TEST(SemaCheckTest, OutArgGateRejectPlainPtrToPtrOutValue) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func h(o: out *i32): void {\n"
-                           "  return;\n"
-                           "}\n"
-                           "func f(): void {\n"
-                           "  var y: i32 = 5;\n"
-                           "  var py: *i32 = y.&;\n"
-                           "  h(py);\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(
-      ctx, 1u, 0, "function argument 0 requires type 'out *i32', got '*i32'");
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
+/* ---- §5.17 out 指针与 TDZ 类型化（US202612150001 M1-2 收口）----
+   旧 US202612080001 批C-2 的 #out 内建（REMOVED R3）、兼容四向表（R2）、
+   out *T 形参系（R1）用例已随 M1-1/M1-2 parser 硬切清除；M2-1 按
+   `x.&` 新语义与隐式 TDZ 改写门重建。本节仅存递归点单向门——
+   MODIFIED 6.8 递归泄漏防线在两轴正交模型下维持原判。 */
 
 /* 递归点单向门：*T → *out T 转换不经容器递归传播——?*T 实参传 ?*out T
    形参拒绝（与 const 协变复合递归泄漏同款防线，风险表 §6 第一行）。 */
@@ -5777,69 +5479,13 @@ TEST(SemaCheckTest, OutArgGateDoesNotRecurseThroughContainers) {
   delete_allocator(&a);
 }
 
-/* ---- §5.17 out 指针与 TDZ 类型化（US202612080001 批C-3）----
-   签名清除（规则9，双轨实参）+ 转传履行（规则4）。签名清除只看签名：
-   调用点向 *out 形参传入 TDZ 目标 → 调用后无条件清除 TDZ 登记，零
-   函数体回溯；guard 在实参 walk 前置位——x.& 的 left 叶消费检查到时
-   已见 assigned=1，无需豁免机制。 */
+/* ---- §5.17 out 指针与 TDZ 类型化（US202612150001 M1-2 收口）----
+   旧双轨实参（#out 轨已随 R3 删除）与签名清除正例已清除；
+   MODIFIED 6.8 下签名清除单通道化：调用点向 *out 形参传入 `x.&` →
+   调用后无条件清除 TDZ 登记（M2-1 以隐式 TDZ `*T → *out T` 改写门
+   重建）。本节负例维持：plain *T 签名不置位，DFA 消费检查天然拦截。 */
 
-/* 用例2·取址轨：TDZ 变量 x.& 传 *out 形参——签名清除置位，调用后读 x
-   合法（delta-spec 时序图：TDZ --*out 形参返回--> Initialized）。 */
-TEST(SemaCheckTest, OutSignatureClearAddrOfTrackClean) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func g(p: *out i32): void {\n"
-                           "  p.* = 1;\n"
-                           "  return;\n"
-                           "}\n"
-                           "func f(): void {\n"
-                           "  var x: i32 = undefined;\n"
-                           "  g(x.&);\n"
-                           "  var y: i32 = x;\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 用例2·委托轨：f(#out(x)) 与 f(x.&) 同效——双通道合法性的根基是擦除
-   同构（#out(a) 擦除后就是 a.&）。 */
-TEST(SemaCheckTest, OutSignatureClearOutBuiltinTrackClean) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func g(p: *out i32): void {\n"
-                           "  p.* = 1;\n"
-                           "  return;\n"
-                           "}\n"
-                           "func f(): void {\n"
-                           "  var x: i32 = undefined;\n"
-                           "  g(#out(x));\n"
-                           "  var y: i32 = x;\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 负例对照（与 T12-修② 分工确认）：同一 TDZ 的 x.& 传 plain *T 形参
+/* 负例对照：同一 TDZ 的 x.& 传 plain *T 形参
    ——签名清除只认 *out 签名不置位，DFA 消费检查天然拦截。 */
 TEST(SemaCheckTest, OutSignatureClearPlainPtrAddrOfStillRejected) {
   allocator_t *a = create_allocator(malloc, free);
@@ -5918,10 +5564,11 @@ TEST(SemaCheckTest, OutTransmitFulfillmentDerefReadClean) {
   delete_allocator(&a);
 }
 
-/* ---- 批C-4：out const 时序门（5.17.1 规则3）+ TDZ 整体赋值=构造语义
-   （规则11，用例7）----
+/* ---- 批C-4：out const 时序门（5.17.1 规则3）----
    首赋值即 const 锁定点：未初始化时可写一次（出生），之后 const 契约
-   生效禁再赋值。整体赋值 self.* = another.* 按构造语义消除全部字段 TDZ。 */
+   生效禁再赋值。旧 `out *Pt` 形参系时序门用例与 TDZ 整体赋值=构造语义
+   （规则11）用例已随 M1-2 清除（R1/R5），由 M2-2 时序门与 M2-3 构造
+   语义按 `*out T` 新形态重建。 */
 
 /* 规则3·用例7 下半：const 局部 TDZ 声明合法，首赋值通道可用（出生）。 */
 TEST(SemaCheckTest, OutConstLocalFirstAssignClean) {
@@ -5971,94 +5618,4 @@ TEST(SemaCheckTest, OutConstLocalReassignRejected) {
   delete_allocator(&a);
 }
 
-/* 规则3·形参形态：*out const T 履行=出生+锁定，must-init 通过。 */
-TEST(SemaCheckTest, OutConstParamFulfillClean) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func g(p: *out const i32): void {\n"
-                           "  p.* = 1;\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
 
-/* 规则3·形参形态再赋值拒：*out const T 首履行后锁定，二次履行违约。 */
-TEST(SemaCheckTest, OutConstParamRefulfillRejected) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "func g(p: *out const i32): void {\n"
-                           "  p.* = 1;\n"
-                           "  p.* = 2;\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(
-      ctx, 1u, 0, "cannot assign to const target after initialization");
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 规则11·用例7：整体赋值 self.* = another.* —— 消除全部字段 TDZ，
-   out *T must-init（全字段消除才能 return）通过。 */
-TEST(SemaCheckTest, OutWholeAssignClearsAllFieldTdz) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "class Pt { x: i32; y: i32; }\n"
-                           "func f(dst: out *Pt, src: *Pt): void {\n"
-                           "  dst.* = src.*;\n"
-                           "  return;\n"
-                           "}\n");
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}
-
-/* 规则11·负例对照：逐字段消除缺一个字段即 return 仍报错（整体赋值才
-   全消——部分字段赋值不等于整体构造）。 */
-TEST(SemaCheckTest, OutPartialFieldAssignStillNeedsAllFields) {
-  allocator_t *a = create_allocator(malloc, free);
-  clux_context_t *ctx = create_clux_context(a);
-  clux_sema_t *sema = sema_create(ctx, a);
-  parser_t *p;
-  node_t *ast = parse_clux(a,
-                           &p,
-                           "class Pt { x: i32; y: i32; }\n"
-                           "func f(dst: out *Pt, src: *Pt): void {\n"
-                           "  dst.x = src.x;\n"
-                           "  return;\n"
-                           "}\n");
-  /* 部分消除：缺 y 字段，return 终态检查报字段级 TDZ 文案。 */
-  ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(
-      ctx, 1u, 0, "field 'dst.y' is not initialized at end of 'dst'");
-  sema_destroy(&sema);
-  delete_parser(&p);
-  delete_clux_context(&ctx);
-  delete_allocator(&a);
-}

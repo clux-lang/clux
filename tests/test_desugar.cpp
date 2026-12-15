@@ -209,11 +209,11 @@ TEST(PassN1GoldenTest, ForeachVarFormDesugars) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "var items: [3]i32;\n"
+              "var items: [3]i32 = undefined;\n"
               "func f(): void {\n"
               "  foreach (var x of items) { var y = x; }\n"
               "}\n",
-              "var items: [3]i32;\n"
+              "var items: [3]i32 = undefined;\n"
               "func $f$1(): void {\n"
               "  {\n"
               "    var $iter: [3]i32 = items;\n"
@@ -233,12 +233,12 @@ TEST(PassN1GoldenTest, ForeachBareNameFormDesugars) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "var items: [3]i32;\n"
+              "var items: [3]i32 = undefined;\n"
               "func f(): void {\n"
               "  var x: i32 = 0;\n"
               "  foreach (x of items) { var y = x; }\n"
               "}\n",
-              "var items: [3]i32;\n"
+              "var items: [3]i32 = undefined;\n"
               "func $f$1(): void {\n"
               "  var x: i32 = 0;\n"
               "  {\n"
@@ -260,14 +260,14 @@ TEST(PassN1GoldenTest, ForeachBodyDeferUnwindsAtLoopWater) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "var items: [3]i32;\n"
+              "var items: [3]i32 = undefined;\n"
               "func f(): void {\n"
               "  foreach (var x of items) {\n"
               "    defer { var a = 1; }\n"
               "    break;\n"
               "  }\n"
               "}\n",
-              "var items: [3]i32;\n"
+              "var items: [3]i32 = undefined;\n"
               "func $f$1(): void {\n"
               "  {\n"
               "    var $iter: [3]i32 = items;\n"

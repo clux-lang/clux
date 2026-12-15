@@ -80,9 +80,9 @@ static node_t *read_qualifier(allocator_t *allocator, parser_t *parser) {
   return expr;
 }
 
-/* out 前缀符号判定：符号语义由 location 指向的源码文本决定
+/* 前缀符号文本判定：符号语义由 location 指向的源码文本决定
    （节点头注释），按区间长度 + 文本比较（同 unparse 的 up_sym_is 模式）。 */
-static bool sym_is_out(node_t *symbol) {
+static bool sym_text_is(node_t *symbol, const char *text, size_t len) {
   if (!symbol) {
     return false;
   }
@@ -91,13 +91,26 @@ static bool sym_is_out(node_t *symbol) {
       loc->end.offset < loc->begin.offset) {
     return false;
   }
-  size_t len = (size_t)(loc->end.offset - loc->begin.offset);
-  return len == 3 && memcmp(loc->begin.offset, "out", 3) == 0;
+  return (size_t)(loc->end.offset - loc->begin.offset) == len &&
+         memcmp(loc->begin.offset, text, len) == 0;
+}
+
+static bool sym_is_out(node_t *symbol) {
+  return sym_text_is(symbol, "out", 3);
 }
 
 /* out 前缀节点判定：read_out 的产物形态——复用一元二元节点形态，
    LEFT 为 NULL，SYMBOL 存 'out'，RIGHT 存操作数。 */
 static bool node_is_out_prefix(node_t *expr) {
+  return expr && node_get_kind(expr) == CLUX_NODE_EXPR_BINARY &&
+         binary_node_get_left(expr) == NULL &&
+         sym_is_out(binary_node_get_symbol(expr));
+}
+
+/* 类型表达式根节点是否为直接 out 前缀（US202612150001 R4）：
+   只看根节点，供形参位报错判定——`out T` 命中，`*out T` 根是
+   指针前缀不误伤。 */
+bool parser_type_root_is_out(node_t *expr) {
   return expr && node_get_kind(expr) == CLUX_NODE_EXPR_BINARY &&
          binary_node_get_left(expr) == NULL &&
          sym_is_out(binary_node_get_symbol(expr));
@@ -347,12 +360,13 @@ static node_t *read_optional_type(allocator_t *allocator, parser_t *parser) {
   return expr;
 }
 
-/* out 类型前缀 out <postfix>（delta-spec §5.17）：TDZ 的类型化包装。
-   与修饰前缀同构：操作数只取后缀层，因此 out *T 解析为 out (*T)，
-   out T * x 解析为 (out T) * x；后缀层回到值层，支持 out *T、
-   out ?T 形态。*out T 由指针前缀的操作数经值层回到本函数自然形成。
-   叠加禁止（规则 8）：out out T 在此报 out-position 诊断
-   （文案见 delta-design §3.3），节点仍完整挂接（容错惯例）。 */
+/* out 类型前缀 out <postfix>（US202612150001 delta-spec §5.17）：TDZ 的
+   类型化包装。与修饰前缀同构：操作数只取后缀层，因此 out T * x 解析为
+   (out T) * x；后缀层回到值层，支持 out ?T 形态。*out T 由指针前缀的
+   操作数经值层回到本函数自然形成；out 直接叠加指针前缀（out *T 整体
+   形态）按新裁决删除——规则 1 在此报 out-position 诊断（文案见
+   delta-design §3.3），节点仍完整挂接（容错惯例）。叠加禁止（规则 8）：
+   out out T 在此报同款诊断。 */
 static node_t *read_out(allocator_t *allocator, parser_t *parser) {
   token_t *token = parser_peek_token(parser);
   if (!token_is(token, CLUX_TOKEN_KEYWORD, "out")) {
@@ -381,6 +395,17 @@ static node_t *read_out(allocator_t *allocator, parser_t *parser) {
   }
   if (node_is_out_prefix(operand)) {
     /* out 不叠加：out out T —— 位置违约诊断（规则 8）。 */
+    location_t loc = expression_error_location(parser, &keyword_loc);
+    parser_push_error(
+        parser,
+        create_error(allocator, &loc, "out is not allowed in this position"));
+  }
+  /* 规则 1（US202612150001）：out 与指针前缀直接叠加即旧义务通道整形态
+     out *T——parser 不再承载该形态，正身是 *out T（指针前缀操作数经值层
+     回到本函数形成）。位置违约诊断（delta-design §3.3）。 */
+  if (node_get_kind(operand) == CLUX_NODE_EXPR_BINARY &&
+      binary_node_get_left(operand) == NULL &&
+      sym_text_is(binary_node_get_symbol(operand), "*", 1)) {
     location_t loc = expression_error_location(parser, &keyword_loc);
     parser_push_error(
         parser,

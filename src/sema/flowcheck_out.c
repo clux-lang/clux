@@ -219,11 +219,6 @@ flowcheck_struct_def_t *flowcheck_hook_frame_info(flowcheck_env_t *env,
   return def;
 }
 
-/* C-2 tdz-to-plain-ptr（5.17.3 场景3）：#out(tdz) 传 plain *T 形参拦截。
-   typecheck 兼容四向表按类型驱动放行 *T→*T（#out 重写门加冕后判等匹配），
-   "目标已初始化"这一状态约束由本层承载：#out 操作数名字仍 TDZ（未
-   assigned 且非 *out 形参——后者是义务通道）时，其地址进 plain 通道后
-   callee 侧无义务回写，TDZ 约束被绕过，签名级拒绝。 */
 /* 调用点 callee 定义名提取（C-2）：两形态——直接名字叶（帧内局部
    函数等未退化路径）；闭包协议调用形态 `$f$N.$callee`（closure 退化后
    模块级函数调用，定义名挂 fixpoint id 叶，left 即定义 id）。 */
@@ -246,10 +241,10 @@ bool flowcheck_callee_def_name(node_t *callee, const char **text, size_t *len) {
 }
 
 /* *out 形参实参目标叶提取（C-3 签名清除/转传履行，5.17.1 规则4/9）：
-   三形态——x.&（取址轨，postfix binary）；#out(x)（委托轨，内建）；
-   裸名字叶（转传轨，实参即指针值本身）。命中回传目标叶，bare 回传
-   是否裸名形态（签名清除只认取址/委托两轨——裸名仅转传履行合法，
-   普通值裸传是类型层错误，不在此置位）。 */
+   两形态——x.&（取址轨，postfix binary）；裸名字叶（转传轨，实参即
+   指针值本身）。命中回传目标叶，bare 回传是否裸名形态（签名清除只认
+   取址轨——裸名仅转传履行合法，普通值裸传是类型层错误，不在此置位）。
+   #out 内建已删除（US202612150001 R3），原委托轨不复存在。 */
 node_t *flowcheck_out_arg_target(node_t *arg, int *bare) {
   *bare = 0;
   if (!arg) {
@@ -268,15 +263,6 @@ node_t *flowcheck_out_arg_target(node_t *arg, int *bare) {
       return base;
     }
     return NULL;
-  }
-  if (node_get_kind(arg) == CLUX_NODE_EXPR_BUILTIN &&
-      builtin_node_get_arg_count(arg) == 1) {
-    node_t *bname = builtin_node_get_name(arg);
-    node_t *operand = builtin_node_get_arg(arg, 0);
-    if (bname && location_is(node_get_location(bname), "out") &&
-        flowcheck_is_name_leaf(operand)) {
-      return operand;
-    }
   }
   return NULL;
 }
@@ -359,9 +345,9 @@ bool flowcheck_field_path_build(flowcheck_env_t *env,
 
 /* out *T 实参目标 FIELD 条目消除（批D，C-3 勘误③）：构造义务转交
    callee，调用点消除目标前缀 p.<field> FIELD 条目——帧退出终态校验
-   不误报。四轨目标：x.&（整体取址）/ #out(x)（委托）/ 裸名（转传，
-   只清 FIELD 条目——义务通道整对象入帧即 assigned）；复合字段目标
-   x.f.&（raii $copy$ 体内递归直调）按重建文本精确/前缀消除。 */
+   不误报。三轨目标：x.&（整体取址）/ 裸名（转传，只清 FIELD 条目
+   ——义务通道整对象入帧即 assigned）；复合字段目标 x.f.&（raii
+   $copy$ 体内递归直调）按重建文本精确/前缀消除。 */
 void flowcheck_out_ptr_target_clear(flowcheck_env_t *env, node_t *arg) {
   int bare = 0;
   node_t *leaf = flowcheck_out_arg_target(arg, &bare);
@@ -468,11 +454,11 @@ void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
     node_t *arg = call_node_get_arg(call, idx);
     /* C-3 签名清除 + 转传履行（5.17.1 规则4/9，用例2）：形参 *out T 时
        调用点无条件置位目标（实参 walk 前执行——x.& 的 left 叶消费检查
-       到时已见 assigned=1，天然无报错，无需豁免机制）。三轨分派：
-       取址/委托（x.& 与 #out(x)）对帧内普通 TDZ 条目置位（签名清除，
-       只看签名零函数体回溯）；裸名仅当 target 自身是 *out 形参（out_param）
-       时置位（转传履行）——普通值裸传 *out 是类型层错误，不在此置位。
-       模块表条目不动（帧内执行不改模块时序，同 flowcheck_assign_target 原则）。 */
+       到时已见 assigned=1，天然无报错，无需豁免机制）。两轨分派：
+       取址（x.&）对帧内普通 TDZ 条目置位（签名清除，只看签名零函数体
+       回溯）；裸名仅当 target 自身是 *out 形参（out_param）时置位（转传
+       履行）——普通值裸传 *out 是类型层错误，不在此置位。模块表条目
+       不动（帧内执行不改模块时序，同 flowcheck_assign_target 原则）。 */
     /* 批D（C-3 勘误③）：out *T 义务通道形参——实参目标的构造义务转交
        callee，调用点消除其 FIELD 条目（帧退出终态校验不误报），支撑
        $copy$T(self: out *T) 钩子帧体内转传与 self.f.& 复合字段递归
@@ -496,41 +482,6 @@ void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
         }
       }
       continue;
-    }
-    /* plain 指针形参：*T 且非 *out T（义务通道放行）。 */
-    if (!flowcheck_type_prefix_is(ptype, "*")) {
-      continue;
-    }
-    if (!arg || node_get_kind(arg) != CLUX_NODE_EXPR_BUILTIN ||
-        builtin_node_get_arg_count(arg) != 1) {
-      continue;
-    }
-    node_t *bname = builtin_node_get_name(arg);
-    if (!bname || !location_is(node_get_location(bname), "out")) {
-      continue;
-    }
-    node_t *operand = builtin_node_get_arg(arg, 0);
-    if (!flowcheck_is_name_leaf(operand) ||
-        !flowcheck_name_text(node_get_location(operand), &text, &len) ||
-        flowcheck_text_has_dollar(text, len)) {
-      continue;
-    }
-    flowcheck_bind_t *target = flowcheck_find(env->entries, text, len);
-    int from_module = 0;
-    if (!target && env->in_frame) {
-      target = flowcheck_find(env->module, text, len);
-      from_module = 1;
-    }
-    if (target && !target->is_type && !from_module && !target->assigned &&
-        !target->out_param) {
-      clux_context_diag(env->ctx->engine,
-                        CLUX_DIAG_ERROR,
-                        node_get_location(operand),
-                        "cannot pass address of uninitialized value '%.*s' "
-                        "to *T parameter (expected *out T)",
-                        (int)len,
-                        text);
-      env->failed = 1;
     }
   }
 }
