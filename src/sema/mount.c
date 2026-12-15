@@ -122,6 +122,13 @@ typedef struct {
   vec_t *frames;        /* mnt_frame_t* */
   vec_t *eq_synthed;    /* mnt_eq_entry_t*：$eq 按需合成登记 */
   size_t scope_seq;     /* 块帧序号：键路径消歧（同级兄弟块同名函数） */
+  /* 构造钩子帧跟踪（US202612150001 M2-3，spec 规则 11）：__init__/
+     __init_copy__ 帧内 self 整体处于 TDZ，p.* = 整体赋值派发
+     __init_copy__（构造出生），整体固化成功后离开 TDZ。self 名经
+     location_get 借用，挂 channel arena 副本（pass 期存续）。NULL =
+     非构造钩子帧，零分流。 */
+  const char *hook_self;
+  int hook_tdz;
   int failed;
 } mnt_env_t;
 
@@ -888,6 +895,36 @@ mnt_eq_callee_id(mnt_env_t *m, clux_type_t *type, const location_t *ref) {
    分派）：名字叶按作用域栈解析命中函数绑定换 id 叶；容器改子槽返回
    NULL、名字叶返回替换叶。"."/"::" 右侧为成员名（字段/成员访问）非
    引用点不改写；CALL 入口先过 mnt_fix_member_call（嵌套调用同规）。 */
+/* US202612150001 M2-3（spec 规则 11）：构造钩子帧内 self.* 整体解引用
+   且 self 尚处 TDZ（无整体固化）。命中时 class 赋值链固化改派
+   __init_copy__（构造出生）而非 __assign__；整体固化成功即离开 TDZ。
+   形态判据镜像 flowcheck_out_deref_fulfill：EXPR_BINARY + ".*" +
+   RIGHT 为 NULL（一元后缀）+ base 名叶。base 名叶非名字形态 /
+   非构造钩子帧零命中（hook_self NULL 短路）。 */
+static int mnt_ctor_tdz_hit(mnt_env_t *m, node_t *left) {
+  if (!m->hook_self || !m->hook_tdz ||
+      node_get_kind(left) != CLUX_NODE_EXPR_BINARY ||
+      binary_node_get_right(left)) {
+    return 0;
+  }
+  node_t *symbol = binary_node_get_symbol(left);
+  if (!symbol || !location_is(node_get_location(symbol), ".*")) {
+    return 0;
+  }
+  node_t *base = binary_node_get_left(left);
+  if (!mnt_is_name_form(base)) {
+    return 0;
+  }
+  char *text = mnt_leaf_text(m, base);
+  if (!text) {
+    m->failed = 1; /* location_get 失败：按 pass 失败处理 */
+    return 0;
+  }
+  int hit = strcmp(text, m->hook_self) == 0;
+  allocator_free(m->scratch, (void **)&text);
+  return hit;
+}
+
 static node_t *mnt_value(mnt_env_t *m, node_t *node) {
   if (!node) {
     return NULL;
@@ -904,7 +941,11 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
        存在才固化。rhs 传参形态镜像 exec :556-562——rhs 类型（不
        unwrap）为 PTR 原样直传，否则包 .&。整节点移交 call 单一所有，
        三槽清 NULL 成孤儿归 pass arena；__assign__ 必须返 void 的契约
-       检查归 check 层（mount 不重复校验）。 */
+       检查归 check 层（mount 不重复校验）。
+       US202612150001 M2-3（spec 规则 11）：构造钩子帧内 TDZ 态
+       self.* 整体赋值改派 __init_copy__（构造出生，不进 $assign$），
+       整体固化成功后 self 离开 TDZ（后续整体赋值回 __assign__）；无
+       __init_copy__ 方法回退 __assign__；字段赋值不影响整体 TDZ 位。 */
     node_t *as_left = assign_node_get_left(node);
     clux_type_t *as_raw = as_left ? sema_get_node_type(m->sema, as_left) : NULL;
     clux_type_t *as_host = as_raw ? clux_type_unwrap(as_raw) : NULL;
@@ -914,11 +955,16 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
     int as_fix = as_host && clux_type_get_kind(as_host) == CLUX_TYPE_CLASS &&
                  !clux_type_is_const(as_raw) &&
                  clux_class_is_method(as_host, "__assign__") && as_rhs;
+    int as_ctor = as_fix && mnt_ctor_tdz_hit(m, as_left) &&
+                  clux_class_is_method(as_host, "__init_copy__");
     mnt_value_slot(m, node, CLUX_EXPR_ASSIGN_LEFT);
     mnt_value_slot(m, node, CLUX_EXPR_ASSIGN_VALUE);
     if (as_fix && !m->failed) {
       node_t *callee =
-          mnt_chain_callee(m, as_host, "__assign__", node_get_location(node));
+          mnt_chain_callee(m,
+                           as_host,
+                           as_ctor ? "__init_copy__" : "__assign__",
+                           node_get_location(node));
       node_t *call = callee ? create_call_node(m->channel) : NULL;
       if (call) {
         node_set_location(call, node_get_location(node));
@@ -954,6 +1000,9 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
       node_set_child(node, CLUX_EXPR_ASSIGN_LEFT, NULL);
       node_set_child(node, CLUX_EXPR_ASSIGN_SYMBOL, NULL);
       node_set_child(node, CLUX_EXPR_ASSIGN_VALUE, NULL);
+      if (as_ctor) {
+        m->hook_tdz = 0; /* 整体固化成功：self 离开 TDZ */
+      }
       return call;
     }
     return NULL;
@@ -2569,6 +2618,10 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
   if (!text) {
     return -1;
   }
+  /* M2-3（spec 规则 11）：构造钩子帧判据在 text 释放前捕获——帧内
+     self 整体 TDZ，整体赋值派发 __init_copy__（构造出生）。 */
+  int is_ctor =
+      strcmp(text, "__init__") == 0 || strcmp(text, "__init_copy__") == 0;
   mnt_frame_t *frame = mnt_top_frame(m);
   char *key = mnt_join_key(m, frame ? frame->prefix : "", text);
   allocator_free(m->scratch, (void **)&text);
@@ -2600,12 +2653,44 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
   if (mnt_push_frame(m, key) != 0) {
     return -1;
   }
-  /* 捕获名/形参名登记为体帧遮蔽绑定——同名函数被内层形参/捕获遮蔽时
-     引用不改写（closure 条目/捕获文本匹配正确性的前置）。仅用户源码名。 */
+  /* M2-3（spec 规则 11）：构造钩子帧状态——嵌套帧保存外层、退出恢复
+     （嵌套闭包帧天然隔离不误分流）。self 名取首参，借 channel arena
+     副本（pass 期存续）；非构造帧 / 首参非名字形态 → hook_self NULL
+     短路零分流。 */
+  const char *saved_self = m->hook_self;
+  int saved_tdz = m->hook_tdz;
+  int hook_fail = 0;
+  m->hook_self = NULL;
+  m->hook_tdz = 0;
   node_t *captures = func_decl_node_get_captures(decl);
   node_t *params = func_decl_node_get_params(decl);
-  if (mnt_register_shadow(m, captures, params) != 0) {
+  if (is_ctor) {
+    node_t *first = func_params_node_get_param_count(params) > 0
+                        ? func_params_node_get_param(params, 0)
+                        : NULL;
+    node_t *self_name = first ? func_param_node_get_name(first) : NULL;
+    if (self_name && mnt_is_name_form(self_name)) {
+      char *self_text = mnt_leaf_text(m, self_name);
+      if (self_text) {
+        m->hook_self = mnt_text(m, self_text, strlen(self_text));
+        allocator_free(m->scratch, (void **)&self_text);
+      }
+      if (m->hook_self) {
+        m->hook_tdz = 1;
+      } else {
+        hook_fail = 1;
+      }
+    }
+  }
+  /* 捕获名/形参名登记为体帧遮蔽绑定——同名函数被内层形参/捕获遮蔽时
+     引用不改写（closure 条目/捕获文本匹配正确性的前置）。仅用户源码名。 */
+  if (!hook_fail && mnt_register_shadow(m, captures, params) != 0) {
+    hook_fail = 1;
+  }
+  if (hook_fail) {
     mnt_pop_frame(m);
+    m->hook_self = saved_self;
+    m->hook_tdz = saved_tdz;
     return -1;
   }
   /* 签名分槽：捕获/形参类型槽走类型位置（DEFAULT 值位置）、返回类型
@@ -2614,21 +2699,21 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
   mnt_params(m, params);
   mnt_type(m, func_decl_node_get_return(decl));
   rc = mnt_visit(m, func_decl_node_get_body(decl));
-  if (rc != 0) {
-    mnt_pop_frame(m);
-    return -1;
-  }
-  /* STMT_FUNC 装饰器子（slot≥1，本批未收编）：保留原 child 遍历
-     行为（与切换前的 callee 改写一致，收编后随 语义期 出口消解）。 */
-  vec_t *children = node_get_children(node);
-  for (size_t idx = 1; idx < vec_get_size(children); idx++) {
-    if (mnt_visit(m, node_get_child(node, idx)) != 0) {
-      mnt_pop_frame(m);
-      return -1;
+  if (rc == 0) {
+    /* STMT_FUNC 装饰器子（slot≥1，本批未收编）：保留原 child 遍历
+       行为（与切换前的 callee 改写一致，收编后随 语义期 出口消解）。 */
+    vec_t *children = node_get_children(node);
+    for (size_t idx = 1; idx < vec_get_size(children); idx++) {
+      if (mnt_visit(m, node_get_child(node, idx)) != 0) {
+        rc = -1;
+        break;
+      }
     }
   }
   mnt_pop_frame(m);
-  return 0;
+  m->hook_self = saved_self;
+  m->hook_tdz = saved_tdz;
+  return rc;
 }
 
 static int mnt_visit(mnt_env_t *m, node_t *node) {
@@ -2740,6 +2825,8 @@ int mount_ids(pipe_ctx_t *ctx, node_t *tree) {
   env.channel = facade;
   env.scratch = clux_context_get_allocator(ctx->engine);
   env.scope_seq = 0;
+  env.hook_self = NULL;
+  env.hook_tdz = 0;
   env.failed = 0;
   env.frames = create_vec(facade);
   env.eq_synthed = create_vec(facade);

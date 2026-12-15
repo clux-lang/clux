@@ -4429,6 +4429,87 @@ func fs(a: St, b: St): void { a = b; }
   EXPECT_EQ(main_c.find("__assign__(&(a)"), std::string::npos);
 }
 
+/* ---- US202612150001 M2-3：TDZ 整体赋值 = 构造语义（mount 帧分流 golden） ---- */
+
+/* M2-3 spec 规则 11（design 决策 2.6）：mount 挂载层静态跟踪构造钩子帧
+   ——__init__/__init_copy__ 帧内 self 整体处于 TDZ，帧内 `self.* = src.*`
+   整体赋值固化改派 __init_copy__（构造出生，不进 $assign$）；整体固化
+   成功后离开 TDZ，后续整体赋值回 __assign__；字段赋值不清整体位；
+   非钩子帧同形态仍走 __assign__（AssignSolidifyGolden 对照面）。 */
+TEST(CbeMountMagicTest, CtorFrameTdzIntegralAssignGolden) {
+  std::string main_c =
+      mount_magic_main_c("t_ctor_tdz_assign.clux", R"SRC(class D {
+  v: i32;
+  func __init__(self: *out D, src: *D): void {
+    self.* = src.*;
+    self.* = src.*;
+    return;
+  }
+  func __init_copy__(self: *out D, src: *D): void {
+    self.v = src.v;
+    return;
+  }
+  func __assign__(self: *D, src: *D): void {
+    self.v = src.v;
+    return;
+  }
+}
+class E {
+  v: i32;
+  func __init__(self: *out E, src: *E): void {
+    self.v = src.v;
+    self.* = src.*;
+    return;
+  }
+  func __assign__(self: *E, src: *E): void {
+    self.v = src.v;
+    return;
+  }
+}
+)SRC");
+  /* 验收1：TDZ 整体赋值固化派发 __init_copy__（构造出生）。 */
+  EXPECT_NE(main_c.find("fc0ecd69_D___init_copy__(&((*self)), &((*src)));"),
+            std::string::npos);
+  /* 验收2：整体固化成功后离开 TDZ，第二次整体赋值回 __assign__。 */
+  EXPECT_NE(main_c.find("fc0ecd69_D___assign__(&((*self)), &((*src)));"),
+            std::string::npos);
+  /* 验收3：字段赋值不消整体位——E 的字段赋值后再整体赋值仍派发
+     __init_copy__（E 无用户 __init_copy__，classhook 默认合成体承接）。 */
+  EXPECT_NE(main_c.find("fc0ecd69_E___init_copy__(&((*self)), &((*src)));"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("fc0ecd69_E___assign__(&((*self)), &((*src)));"),
+            std::string::npos);
+  /* 固化后原生整体赋值形态不残留（两条语句均被改写）。 */
+  EXPECT_EQ(main_c.find("(*self) = (*src);"), std::string::npos);
+}
+
+/* M2-3 非钩子帧对照：普通函数帧内同形态整体赋值（指针解引用目标）不走
+   构造分流，__assign__ 固化维持（hook_tdz 帧外零改写，回归面）。 */
+TEST(CbeMountMagicTest, NonCtorFrameIntegralAssignStaysAssign) {
+  std::string main_c =
+      mount_magic_main_c("t_nonctor_assign.clux", R"SRC(class D {
+  v: i32;
+  func __init_copy__(self: *out D, src: *D): void {
+    self.v = src.v;
+    return;
+  }
+  func __assign__(self: *D, src: *D): void {
+    self.v = src.v;
+    return;
+  }
+}
+func f(d: *D, s: *D): void {
+  d.* = s.*;
+  return;
+}
+)SRC");
+  EXPECT_NE(main_c.find("fc0ecd69_D___assign__(&((*d)), &((*s)));"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("fc0ecd69_D___init_copy__(&((*d)), &((*s)));"),
+            std::string::npos);
+  EXPECT_EQ(main_c.find("(*d) = (*s);"), std::string::npos);
+}
+
 /* #546 batch 4 T4.2: postfix deref solidification. Bug #546-b4-2 fixed —
    the typecheck postfix ".*" branch now registers the operand anchor, so
    bare name leaves solidify alongside call-left bases. Value self is

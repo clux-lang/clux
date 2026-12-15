@@ -128,7 +128,7 @@
     - 局部 TDZ 不允许 return：走既有 TDZ 读检查天然拦截（零新检查），
       测试固化（`var x: T = undefined; return x;` → 编译错误）
   - 验收：spec 规则 7 三验收 + 规则 8 三验收 + 规则 9 逃逸门四验收
-- [ ] **M2-3 生命周期合成体：签名统一 + TDZ 整体赋值=构造语义（F-10；design 决策 2.6；spec 规则 11/§5.16.5）**
+- [x] **M2-3 生命周期合成体：签名统一 + TDZ 整体赋值=构造语义（F-10；design 决策 2.6；spec 规则 11/§5.16.5）**
   - `src/sema/`（N5 合成 + 钩子门禁）：
     - 合成体签名：`$init$`/`$copy$`/`$copy$<dst>$<src>` 目标签名 `*out T`；
       `$assign$`/`$dispose$` 首参保持 `*T`；`$tmp$` 退化 var 类型保持 T
