@@ -107,6 +107,7 @@ flowcheck_bind_t *flowcheck_bind_name(flowcheck_env_t *env,
   entry->declared_only = declared_only;
   entry->out_param = 0;
   entry->out_const = 0;
+  entry->out_explicit = 0;
   entry->decl = NULL; /* FUNC 条目由注册方（flowcheck_declare_module）回填 */
   vec_push(entries, entry);
   return entry;
@@ -244,6 +245,12 @@ void flowcheck_assign_target(flowcheck_env_t *env, node_t *left) {
      未履行态，return 汇合点 must-init 拦截——履行仅 p.* = v 与转传。 */
   if (hit && !hit->out_param) {
     hit->assigned = 1;
+    /* M2-2 TDZ 整体赋值=构造语义：显式 out var 整体赋值时字段义务
+       整体消解——清除其 FIELD 窗口（f(t.a.&) 字段级委托/字段赋值逐
+       字段消解，t = expr 整体构造全消解，两级粒度一致）。 */
+    if (hit->out_explicit) {
+      flowcheck_field_entries_clear(env, hit->text, hit->len);
+    }
   }
 }
 
@@ -505,13 +512,25 @@ int flowcheck_field_member_split(node_t *node,
 }
 
 /* 层2 读检查：帧内 <base>.<field> 读取命中未赋 FIELD 条目即报
-   （字段名叶 loc 精确指位；5.17.1 规则10 义务通道同款）。 */
+   （字段名叶 loc 精确指位；5.17.1 规则10 义务通道同款）。
+   M2-2 两道前置跳过：`.&` 豁免窗口内成员访问是地址转交非值读取
+   （规则5 覆盖② 同款，f(t.a.&) 不误报）；base 根条目未赋时根名读
+   已由 flowcheck_reference 报 "use before assignment"，字段级检查
+   跳过防双报（*out 形参根不受此限——out_param 位豁免，义务通道
+   字段 TDZ 检查维持）。 */
 void flowcheck_hook_field_read(flowcheck_env_t *env, node_t *node) {
+  if (env->addr_of_exempt) {
+    return;
+  }
   const char *btext = NULL;
   size_t blen = 0;
   const char *ftext = NULL;
   size_t flen = 0;
   if (!flowcheck_field_member_split(node, &btext, &blen, &ftext, &flen)) {
+    return;
+  }
+  flowcheck_bind_t *root = flowcheck_find(env->entries, btext, blen);
+  if (root && !root->is_type && !root->assigned && !root->out_param) {
     return;
   }
   flowcheck_bind_t *hit =

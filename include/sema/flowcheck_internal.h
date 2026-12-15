@@ -122,9 +122,13 @@ typedef struct _pc_bind_t {
   int out_param;        /* *out T 形参（5.17.1 规则1/4）：assigned 承载
                            must-init 履行态（0=out_pending）；名字叶读
                            豁免（指针值本身有效可读可传，仅解引用读受限） */
-  int out_const; /* *out const T 形参（5.17.1 规则3 时序门）：首
+  int out_const;    /* *out const T 形参（5.17.1 规则3 时序门）：首
                            履行即 const 锁定点，之后再赋值违约（场景4） */
-  node_t *decl;  /* 借用：FUNC 通道条目的 EXPR_FUNC_DECL 本体
+  int out_explicit; /* 显式 out 局部 var（5.17.1 规则7，`var x: out T =
+                         undefined`）：帧退出 must-init 宿主——与隐式
+                         TDZ 分野（隐式离场免检），全路径未消解即报
+                         （场景1 文案） */
+  node_t *decl;     /* 借用：FUNC 通道条目的 EXPR_FUNC_DECL 本体
                            （调用点守卫的形参类型可达性，C-2 用例1：
                            tdz-to-plain-ptr 签名级拦截） */
 } flowcheck_bind_t;
@@ -153,6 +157,10 @@ typedef struct _pc_env_t {
   int loop_depth;      /* while/do-while/for 深度（switch 不入栈） */
   int failed;          /* 本 pass 已产诊断 */
   int oom;             /* 分配失败（出口统一报 OOM） */
+  vec_t *explicit_hosts; /* M2-2 显式 out var 宿主表（帧级）：`var x: out T =
+                            undefined` 注册时压入条目指针（arena 条目在块
+                            水位截断后仍存活）；帧退出终态校验遍历本表
+                            （env->entries 届时已被 body 块 mark_pop 截断） */
   int addr_of_exempt; /* M1-4 取址豁免标志（US202612150001 规则 5 覆盖②）：
                          `.&` 操作数是名字根成员链时置 1，链根名字的
                          use-before-assignment 报错跳过（地址转交非值
@@ -263,6 +271,9 @@ bool flowcheck_field_path_build(flowcheck_env_t *env,
                                 char **out_text,
                                 size_t *out_len);
 void flowcheck_out_ptr_target_clear(flowcheck_env_t *env, node_t *arg);
+void flowcheck_field_entries_clear(flowcheck_env_t *env,
+                                   const char *text,
+                                   size_t len);
 void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call);
 void flowcheck_walk_value(flowcheck_env_t *env, node_t *node);
 void flowcheck_walk_params(flowcheck_env_t *env, node_t *params);

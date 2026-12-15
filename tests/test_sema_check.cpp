@@ -2586,7 +2586,7 @@ TEST(SemaCheckTest, OutParamDerefReadBeforeFulfill) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(
-      ctx, 1u, 0, "cannot read *out target before initialization");
+      ctx, 1u, 0, "cannot read out target before initialization");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -2610,7 +2610,7 @@ TEST(SemaCheckTest, OutParamDerefCompoundAssignReadsBeforeFulfill) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(
-      ctx, 1u, 0, "cannot read *out target before initialization");
+      ctx, 1u, 0, "cannot read out target before initialization");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -2633,7 +2633,7 @@ TEST(SemaCheckTest, OutParamMustInitOnReturn) {
   expect_diag_count(ctx,
                     1u,
                     0,
-                    "out parameter 'p' must be initialized before return "
+                    "out target 'p' must be initialized before return "
                     "(assign p.* or pass to another *out parameter)");
   sema_destroy(&sema);
   delete_parser(&p);
@@ -2700,7 +2700,7 @@ TEST(SemaCheckTest, OutParamIfOneArmFulfillStillPending) {
   expect_diag_count(ctx,
                     1u,
                     0,
-                    "out parameter 'p' must be initialized before return "
+                    "out target 'p' must be initialized before return "
                     "(assign p.* or pass to another *out parameter)");
   sema_destroy(&sema);
   delete_parser(&p);
@@ -2725,7 +2725,7 @@ TEST(SemaCheckTest, OutParamWhileBodyFulfillNotPropagated) {
   expect_diag_count(ctx,
                     1u,
                     0,
-                    "out parameter 'p' must be initialized before return "
+                    "out target 'p' must be initialized before return "
                     "(assign p.* or pass to another *out parameter)");
   sema_destroy(&sema);
   delete_parser(&p);
@@ -5795,10 +5795,10 @@ TEST(SemaCheckTest, OutArgGateDoesNotRecurseThroughContainers) {
    x.& 不再报 use before assignment；must-init 义务与读检查两轴正交，
    TDZ 地址流向 plain 指针的约束由 M2-1 规则 9 改写门另行收口。 */
 
-/* M1-4 翻转正例：同一 TDZ 的 x.& 传 plain *T 形参——取址豁免生效，
-   不算 DFA 读消费，0 diag（签名清除只认 *out 签名不置位 TDZ，但
-   取址本身不再构成消费点）。 */
-TEST(SemaCheckTest, OutAddrOfToPlainPtrParamIsTdzExempt) {
+/* M2-2 规则9·局部 TDZ 逃逸门：TDZ 变量 `x.&` 传 plain `*T` 形参——
+   取址豁免仍生效（不报 use before assignment），但逃逸门拒绝 TDZ
+   地址流向普通指针（`*out T` 形参是唯一合法逃逸通道，义务转移）。 */
+TEST(SemaCheckTest, OutAddrOfToPlainPtrParamHitsEscapeGate) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
@@ -5814,8 +5814,12 @@ TEST(SemaCheckTest, OutAddrOfToPlainPtrParamIsTdzExempt) {
                            "  return;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), 0);
-  expect_diag_count(ctx, 0u, -1, NULL);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "cannot pass address of uninitialized value 'x' to "
+                    "*T parameter (expected *out T)");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -5960,6 +5964,159 @@ TEST(SemaCheckTest, OutTransmitFulfillmentDerefReadClean) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* ---- M2-2：显式 out 与隐式 TDZ 分野 + 局部 TDZ 逃逸门（F-09/F-10，
+   spec 规则 7/8/9）---- */
+
+/* 规则7 验收①：隐式 TDZ（plain undefined）函数结束未初始化——离场
+   免检，0 diag（与显式 out 的 must-init 分野）。 */
+TEST(SemaCheckTest, ImplicitTdzLeavingScopeNoMustInit) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  var x: i32 = undefined;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则7 验收②：显式 out var（`var x: out T = undefined`）return 前
+   未初始化——帧退出 must-init 拒（场景1 文案，与 *out 形参统一）。 */
+TEST(SemaCheckTest, ExplicitOutVarMustInitOnReturn) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): void {\n"
+                           "  var x: out i32 = undefined;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "out target 'x' must be initialized before return "
+                    "(assign x.* or pass to another *out parameter)");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则7 验收③：显式 out var 全路径消解——if/else 双臂各赋值，合流后
+   必然已初始化，离场放行。 */
+TEST(SemaCheckTest, ExplicitOutVarIfElseBothAssignClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(c: bool): void {\n"
+                           "  var x: out i32 = undefined;\n"
+                           "  if (c) { x = 1; } else { x = 2; }\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则9 逃逸门正例：已初始化变量 `y.&` 传 plain `*T` 形参——非 TDZ
+   地址自由流动，0 diag。 */
+TEST(SemaCheckTest, InitializedAddrOfToPlainPtrParamClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func g(p: *i32): void {\n"
+                           "  return;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var y: i32 = 5;\n"
+                           "  g(y.&);\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则9 逃逸门复合负例：复合 TDZ 字段取址 `x.f.&` 传 plain `*T`
+   形参——FIELD 未消解即拒（整体条目 root 同样 TDZ）。 */
+TEST(SemaCheckTest, UninitializedFieldAddrOfToPlainPtrParamRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S { f: i32; }\n"
+                           "func g(p: *i32): void {\n"
+                           "  return;\n"
+                           "}\n"
+                           "func f(): void {\n"
+                           "  var x: S = undefined;\n"
+                           "  g(x.f.&);\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "cannot pass address of uninitialized value 'x.f' to "
+                    "*T parameter (expected *out T)");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* 规则9 验收④固化：局部 TDZ 不允许 return——`var x = undefined;
+   return x;` 读语义天然拦截（零新检查，use before assignment）。 */
+TEST(SemaCheckTest, LocalTdzReturnRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(): i32 {\n"
+                           "  var x: i32 = undefined;\n"
+                           "  return x;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use before assignment 'x'");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);

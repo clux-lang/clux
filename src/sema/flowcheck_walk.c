@@ -346,6 +346,51 @@ void flowcheck_walk_type(flowcheck_env_t *env, node_t *node) {
   }
 }
 
+/* M2-2 显式 out var 帧退出终态校验（规则7，函数帧/测试帧共用）：
+   宿主整体已赋（整体构造）→ 跳过；标量（无 FIELD 窗口）未赋 → 报；
+   struct 窗口全消解 → 干净；有未消解字段 → 报一条（整体场景1 文案，
+   不逐字段报）。宿主名是标识符不含 '.'，前缀精确匹配不跨宿主误命中。 */
+static void flowcheck_explicit_out_check(flowcheck_env_t *env,
+                                         const location_t *loc) {
+  for (size_t idx = 0; idx < vec_get_size(env->explicit_hosts); idx++) {
+    flowcheck_bind_t *entry =
+        (flowcheck_bind_t *)vec_get(env->explicit_hosts, idx);
+    if (!entry->out_explicit || entry->assigned) {
+      continue;
+    }
+    int window = 0;
+    int unresolved = 0;
+    for (size_t fidx = 0; fidx < vec_get_size(env->explicit_hosts); fidx++) {
+      flowcheck_bind_t *fentry =
+          (flowcheck_bind_t *)vec_get(env->explicit_hosts, fidx);
+      if (fentry->kind_tag != CLUX_NODE_FIELD ||
+          fentry->len <= entry->len + 1 ||
+          memcmp(fentry->text, entry->text, entry->len) != 0 ||
+          fentry->text[entry->len] != '.') {
+        continue;
+      }
+      window = 1;
+      if (!fentry->assigned) {
+        unresolved = 1;
+        break;
+      }
+    }
+    if (!window || unresolved) {
+      clux_context_diag(env->ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        loc,
+                        "out target '%.*s' must be initialized "
+                        "before return (assign %.*s.* or pass to "
+                        "another *out parameter)",
+                        (int)entry->len,
+                        entry->text,
+                        (int)entry->len,
+                        entry->text);
+      env->failed = 1;
+    }
+  }
+}
+
 /* 函数体帧（STMT_FUNC 定义 / 匿名 EXPR_FUNC_DECL 防御共用）：
    换空白帧（嵌套帧不查外层自由名的 DFA，首版保守）→ 捕获（消费点
    检查 + 帧内登记）→ 形参（先全部登记再查默认值）→ 签名类型槽 →
@@ -357,13 +402,16 @@ void flowcheck_walk_func_decl(flowcheck_env_t *env, node_t *decl) {
     return;
   }
   vec_t *saved_entries = env->entries;
+  vec_t *saved_explicit_hosts = env->explicit_hosts;
   int saved_in_frame = env->in_frame;
   int saved_loop_depth = env->loop_depth;
   env->entries = create_vec(env->facade);
   vec_t *out_hosts = create_vec(env->facade);
-  if (!env->entries || !out_hosts) {
+  env->explicit_hosts = create_vec(env->facade);
+  if (!env->entries || !out_hosts || !env->explicit_hosts) {
     env->oom = 1;
     env->entries = saved_entries;
+    env->explicit_hosts = saved_explicit_hosts;
     return;
   }
   env->in_frame = saved_in_frame; /* 捕获消费点按定义点外层表检查 */
@@ -473,7 +521,7 @@ void flowcheck_walk_func_decl(flowcheck_env_t *env, node_t *decl) {
           clux_context_diag(env->ctx->engine,
                             CLUX_DIAG_ERROR,
                             host->loc,
-                            "out parameter '%.*s' must be initialized "
+                            "out target '%.*s' must be initialized "
                             "before return (assign %.*s.* or pass to "
                             "another *out parameter)",
                             (int)host->entry->len,
@@ -508,8 +556,14 @@ void flowcheck_walk_func_decl(flowcheck_env_t *env, node_t *decl) {
         env->failed = 1;
       }
     }
+    /* M2-2 显式 out var 终态校验（规则7）：宿主表统一走
+       flowcheck_explicit_out_check（标量整体判定 / struct 字段窗口
+       两级粒度）；隐式 TDZ var 无 out_explicit 位，离场免检维持。 */
+    flowcheck_explicit_out_check(
+        env, node_get_location(func_decl_node_get_body(decl)));
   }
   env->entries = saved_entries;
+  env->explicit_hosts = saved_explicit_hosts;
   env->in_frame = saved_in_frame;
   env->loop_depth = saved_loop_depth;
 }
@@ -543,15 +597,47 @@ void flowcheck_walk_stmt(flowcheck_env_t *env, node_t *stmt) {
     int assigned =
         value_node && node_get_kind(value_node) != CLUX_NODE_LITERAL_UNDEFINED;
     if (name_node && flowcheck_name_text(loc, &text, &len)) {
-      flowcheck_bind_name(env,
-                          env->entries,
-                          text,
-                          len,
-                          0,
-                          assigned,
-                          PC_CHAN_VALUE,
-                          CLUX_NODE_STMT_VAR,
-                          0);
+      flowcheck_bind_t *entry = flowcheck_bind_name(env,
+                                                    env->entries,
+                                                    text,
+                                                    len,
+                                                    0,
+                                                    assigned,
+                                                    PC_CHAN_VALUE,
+                                                    CLUX_NODE_STMT_VAR,
+                                                    0);
+      /* M2-2 显式 out var（规则7）：值位 `out T` 标注 + undefined 起底
+         → 帧 must-init 宿主（与隐式 TDZ 分野——隐式离场免检）；帧退出
+         终态校验按 assigned 全路径合流判定。条目压宿主表（entries 会被
+         块水位截断，arena 条目指针存活）。 */
+      if (entry && !assigned && env->in_frame &&
+          flowcheck_type_prefix_is(stmt_var_node_get_type(stmt), "out")) {
+        entry->out_explicit = 1;
+        vec_push(env->explicit_hosts, entry);
+        /* M2-2 字段粒度窗口：基类型为 struct 时登记 t.<field> FIELD
+           条目（复用钩子帧字段机制），一并压宿主表——帧退出终态校验按
+           窗口判定（f(t.a.&) 字段级委托/t.a = v 字段赋值逐字段消解，
+           全消解即义务履行；t = expr 整体赋值清窗口，两级粒度一致）。
+           out *T / out const T 值位形态 right 非名叶 → 无字段登记，
+           按标量处理。 */
+        node_t *base = binary_node_get_right(stmt_var_node_get_type(stmt));
+        const char *base_text = NULL;
+        size_t base_len = 0;
+        if (base && flowcheck_is_name_leaf(base) &&
+            flowcheck_name_text(
+                node_get_location(base), &base_text, &base_len)) {
+          flowcheck_struct_def_t *odef =
+              flowcheck_struct_find(env, base_text, base_len);
+          if (odef && !env->oom) {
+            size_t base_size = vec_get_size(env->entries);
+            flowcheck_hook_bind_fields(env, odef, text, len);
+            for (size_t fidx = base_size; fidx < vec_get_size(env->entries);
+                 fidx++) {
+              vec_push(env->explicit_hosts, vec_get(env->entries, fidx));
+            }
+          }
+        }
+      }
     }
     return;
   }
@@ -970,17 +1056,27 @@ void flowcheck_walk_module_stmt(flowcheck_env_t *env, node_t *stmt) {
   case CLUX_NODE_STMT_TEST: {
     /* 测试块体按函数帧处理（执行期独立调用单元）。 */
     vec_t *saved_entries = env->entries;
+    vec_t *saved_explicit_hosts = env->explicit_hosts;
     int saved_in_frame = env->in_frame;
     int saved_loop_depth = env->loop_depth;
     env->entries = create_vec(env->facade);
-    if (!env->entries) {
+    env->explicit_hosts = create_vec(env->facade);
+    if (!env->entries || !env->explicit_hosts) {
       env->oom = 1;
+      env->entries = saved_entries;
+      env->explicit_hosts = saved_explicit_hosts;
       return;
     }
     env->in_frame = 1;
     env->loop_depth = 0;
     flowcheck_walk_stmt(env, stmt_test_node_get_body(stmt));
+    /* 帧退出终态校验（与函数帧同款，规则7）：显式 out var 终态判定
+       统一走 flowcheck_explicit_out_check。 */
+    if (!env->oom) {
+      flowcheck_explicit_out_check(env, node_get_location(stmt));
+    }
     env->entries = saved_entries;
+    env->explicit_hosts = saved_explicit_hosts;
     env->in_frame = saved_in_frame;
     env->loop_depth = saved_loop_depth;
     return;

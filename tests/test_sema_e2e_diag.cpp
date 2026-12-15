@@ -133,7 +133,7 @@ TEST(SemaE2eDiagTest, OutParamObligationUnfulfilled) {
   golden_env_create(&env);
   const e2e_diag_t diags[] = {
       {CLUX_DIAG_ERROR,
-       "out parameter 'p' must be initialized before "
+       "out target 'p' must be initialized before "
        "return",
        0,
        7},
@@ -152,7 +152,7 @@ TEST(SemaE2eDiagTest, OutTargetReadBeforeInit) {
   golden_env_t env;
   golden_env_create(&env);
   const e2e_diag_t diags[] = {
-      {CLUX_DIAG_ERROR, "cannot read *out target before initialization", 1, 16},
+      {CLUX_DIAG_ERROR, "cannot read out target before initialization", 1, 16},
   };
   e2e_expect_diag(&env,
                   "func f(p: *out i32): void {\n"

@@ -149,7 +149,7 @@ void flowcheck_out_deref_read(flowcheck_env_t *env, node_t *node) {
     clux_context_diag(env->ctx->engine,
                       CLUX_DIAG_ERROR,
                       node_get_location(node),
-                      "cannot read *out target before initialization");
+                      "cannot read out target before initialization");
     env->failed = 1;
   }
 }
@@ -345,10 +345,12 @@ bool flowcheck_field_path_build(flowcheck_env_t *env,
 
 /* M2-1：按文本精确+前缀消除未消解 FIELD 条目（从 flowcheck_out_ptr_
    target_clear 循环提取，供整体委托（f(x.&) 清 x.* FIELD 残余）与
-   字段级委托（f(x.a.&) 只清子目标）两级粒度共用）。 */
-static void flowcheck_field_entries_clear(flowcheck_env_t *env,
-                                          const char *text,
-                                          size_t len) {
+   字段级委托（f(x.a.&) 只清子目标）两级粒度共用）。M2-2 起公开：
+   flowcheck_assign_target 对显式 out var 整体赋值（TDZ 整体赋值=
+   构造语义）同款复用。 */
+void flowcheck_field_entries_clear(flowcheck_env_t *env,
+                                   const char *text,
+                                   size_t len) {
   for (size_t eidx = 0; eidx < vec_get_size(env->entries); eidx++) {
     flowcheck_bind_t *entry = (flowcheck_bind_t *)vec_get(env->entries, eidx);
     if (entry->kind_tag != CLUX_NODE_FIELD || entry->assigned) {
@@ -406,6 +408,91 @@ void flowcheck_out_ptr_target_clear(flowcheck_env_t *env, node_t *arg) {
   }
 }
 
+/* M2-2 FIELD 条目残留探针（规则9 逃逸门）：text 精确命中或 <text>.<field>
+   前缀命中任一未消解 FIELD 条目 → 目标处于字段级 TDZ。 */
+static int flowcheck_out_field_tdz_live(flowcheck_env_t *env,
+                                        const char *text,
+                                        size_t len) {
+  for (size_t idx = 0; idx < vec_get_size(env->entries); idx++) {
+    flowcheck_bind_t *entry = (flowcheck_bind_t *)vec_get(env->entries, idx);
+    if (entry->kind_tag != CLUX_NODE_FIELD || entry->assigned) {
+      continue;
+    }
+    if ((entry->len == len && memcmp(entry->text, text, len) == 0) ||
+        (entry->len > len + 1 && memcmp(entry->text, text, len) == 0 &&
+         entry->text[len] == '.')) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* M2-2 局部 TDZ 逃逸门（规则9，2026-12-15 二次裁决）：`*T` 形参契约 =
+   非 TDZ 值地址——TDZ 值地址的唯一合法逃逸通道是 `*out T` 形参。任意
+   局部 TDZ 源（undefined 起底变量 / 复合未消解字段 / 构造钩子内处于
+   局部 TDZ 的 self）传普通 `*T` 形参 → 拒（场景3 文案，变量名插值沿
+   use-before-assignment 先例）。两轨实参：
+   - 取址轨 x.&：帧内整体条目未赋（out_param 条目承载履行态，其取址
+     是指针变量的地址另行分派）即 TDZ；复合轨 x.f.& 另查根整体 TDZ
+     （普通 undefined 局部无 FIELD 条目）与 FIELD 残留。
+   - 裸名轨 p（指针值本身）：仅限定量位——*out 形参未履行（指针指向
+     TDZ 目标）或 FIELD 残留（钩子帧 self / out *T 义务通道宿主）。
+   已消解目标（整体已赋且 FIELD 全清）放行——规则10 降级门不在此层。 */
+static void flowcheck_out_escape_gate(flowcheck_env_t *env, node_t *arg) {
+  int bare = 0;
+  node_t *leaf = flowcheck_out_arg_target(arg, &bare);
+  const char *text = NULL;
+  size_t len = 0;
+  char *built = NULL;
+  if (leaf) {
+    if (!flowcheck_name_text(node_get_location(leaf), &text, &len) ||
+        flowcheck_text_has_dollar(text, len)) {
+      return;
+    }
+  } else {
+    if (!arg || node_get_kind(arg) != CLUX_NODE_EXPR_BINARY ||
+        binary_node_get_right(arg)) {
+      return;
+    }
+    node_t *symbol = binary_node_get_symbol(arg);
+    if (!symbol || !location_is(node_get_location(symbol), ".&") ||
+        !flowcheck_field_path_build(
+            env, binary_node_get_left(arg), &built, &len) ||
+        flowcheck_text_has_dollar(built, len)) {
+      return;
+    }
+    text = built;
+  }
+  flowcheck_bind_t *target = flowcheck_find(env->entries, text, len);
+  int tdz = 0;
+  if (target && !target->is_type) {
+    tdz = (!target->assigned &&
+           (bare ? target->out_param : !target->out_param)) ||
+          flowcheck_out_field_tdz_live(env, text, len);
+  } else if (!bare) {
+    /* 复合路径 x.f.& 无整体条目：根整体 TDZ（undefined 局部复合值）或
+       FIELD 精确条目未消解（钩子/义务通道宿主的子字段）。 */
+    size_t root_len = 0;
+    while (root_len < len && text[root_len] != '.') {
+      root_len++;
+    }
+    flowcheck_bind_t *root =
+        root_len < len ? flowcheck_find(env->entries, text, root_len) : NULL;
+    tdz = (root && !root->is_type && !root->assigned && !root->out_param) ||
+          flowcheck_out_field_tdz_live(env, text, len);
+  }
+  if (tdz) {
+    clux_context_diag(env->ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(arg),
+                      "cannot pass address of uninitialized value "
+                      "'%.*s' to *T parameter (expected *out T)",
+                      (int)len,
+                      text);
+    env->failed = 1;
+  }
+}
+
 void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
   node_t *callee = call_node_get_callee(call);
   const char *text = NULL;
@@ -443,6 +530,7 @@ void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
      flowcheck_out_ptr_target_clear 消除目标 FIELD TDZ（构造/拷贝钩子帧
      内 self.f = f / self.f = o.f 固化后无 EXPR_ASSIGN 可置位，置位语义
      由本通道按调用形态承接）。 */
+  int assign_fixup = 0;
   {
     sema_fixpoint_func_t *fn_info =
         flowcheck_fixpoint_func_by_id(env, text, len);
@@ -451,6 +539,9 @@ void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
       const char *tail = dot ? dot + 1 : fn_info->key;
       if (strcmp(tail, "__assign__") == 0) {
         flowcheck_out_ptr_target_clear(env, call_node_get_arg(call, 0));
+        /* M2-2：TDZ 首赋值经 assign 固化合法（规则11 构造语义）——
+           self 形参虽是 *T，目标可能整体 TDZ，逃逸门对本调用豁免。 */
+        assign_fixup = 1;
       }
     }
   }
@@ -509,6 +600,13 @@ void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
         }
       }
       continue;
+    }
+    /* M2-2 局部 TDZ 逃逸门（规则9）：普通 `*T` 形参（`*` 前缀、非
+       out 内衬）收 TDZ 目标地址 → 拒；`*out T` 形参是 TDZ 地址唯一
+       合法逃逸通道（接收即义务转移）。assign 固化调用已豁免。 */
+    if (!assign_fixup && flowcheck_type_prefix_is(ptype, "*") &&
+        !flowcheck_type_prefix_is(binary_node_get_right(ptype), "out")) {
+      flowcheck_out_escape_gate(env, arg);
     }
   }
 }

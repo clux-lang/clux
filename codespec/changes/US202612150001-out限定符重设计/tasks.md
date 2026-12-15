@@ -107,7 +107,7 @@
     - 签名清除维持「只看签名、零跨函数分析、调用返回无条件清除」
   - 验收：spec 规则 6 两验收（字段级委托只清目标位、整体委托消解整体）+
     规则 9 验收前两条（隐式 TDZ `f(x.&)` 返回后读合法等）
-- [ ] **M2-2 must-init 全路径 + out_pending 改写 + 局部 TDZ 逃逸门（F-09/F-10 逃逸门；spec 规则 7/8/9）**
+- [x] **M2-2 must-init 全路径 + out_pending 改写 + 局部 TDZ 逃逸门（F-09/F-10 逃逸门；spec 规则 7/8/9）**
   - `src/sema/flowcheck*.c`：
     - out_pending 按 qualifier 模型改写：`*out` 形参入帧 assigned=0；
       履行封闭集合（`p.* = v` / 转传 `*out` 形参）维持；all-paths 语义
