@@ -78,8 +78,28 @@ void flowcheck_out_host_push(flowcheck_env_t *env,
   vec_push(hosts, host);
 }
 
+/* M2-4 出生写 cast base 解包：mount 把 out const 出生写 p.* = v 改写为
+   (p as *T).* = v（cast away const，规则 12 / 擦除规则 14 收敛 *const T）。
+   flowcheck 晚于 typecheck 运行，deref base 须穿透 `as` 二元节点取左
+   名字叶；裸名字叶形态原样返回。非名字叶返回 NULL。 */
+static node_t *flowcheck_deref_base_name(node_t *deref) {
+  node_t *base = binary_node_get_left(deref);
+  if (flowcheck_is_name_leaf(base)) {
+    return base;
+  }
+  if (base && node_get_kind(base) == CLUX_NODE_EXPR_BINARY) {
+    node_t *symbol = binary_node_get_symbol(base);
+    if (symbol && location_is(node_get_location(symbol), "as") &&
+        flowcheck_is_name_leaf(binary_node_get_left(base))) {
+      return binary_node_get_left(base);
+    }
+  }
+  return NULL;
+}
+
 /* *out 履行（规则4 封闭集）：纯 '=' 且目标为 p.*（后缀一元 deref，
-   base 名叶）→ 置位。先置位再求值左侧，目标求值不再误报读检查；
+   base 名叶——M2-4 出生写经 flowcheck_deref_base_name 兼容 cast 包裹
+   形态）→ 置位。先置位再求值左侧，目标求值不再误报读检查；
    复合赋值不置位——隐含读取走 flowcheck_out_deref_read 报错。
    C-4 扩展①（规则3 时序门）：*out const T 的首履行即 const 锁定点，
    已履行再赋值违约（5.17.3 场景4）。
@@ -96,8 +116,8 @@ void flowcheck_out_deref_fulfill(flowcheck_env_t *env, node_t *left) {
   if (!symbol || !location_is(node_get_location(symbol), ".*")) {
     return;
   }
-  node_t *base = binary_node_get_left(left);
-  if (!flowcheck_is_name_leaf(base)) {
+  node_t *base = flowcheck_deref_base_name(left);
+  if (!base) {
     return;
   }
   const location_t *loc = node_get_location(base);
@@ -134,8 +154,8 @@ void flowcheck_out_deref_fulfill(flowcheck_env_t *env, node_t *left) {
    （5.17.3 异常场景2 文案）。履行后视作 *T 可读（规则7 帧内降级，
    类型不变，仅帧内 DFA 状态迁移）。 */
 void flowcheck_out_deref_read(flowcheck_env_t *env, node_t *node) {
-  node_t *base = binary_node_get_left(node);
-  if (!flowcheck_is_name_leaf(base)) {
+  node_t *base = flowcheck_deref_base_name(node);
+  if (!base) {
     return;
   }
   const location_t *loc = node_get_location(base);

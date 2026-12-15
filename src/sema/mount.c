@@ -925,6 +925,61 @@ static int mnt_ctor_tdz_hit(mnt_env_t *m, node_t *left) {
   return hit;
 }
 
+/* US202612150001 M2-4（spec 规则 12）：out 出生写目标形态——后缀 .*
+   整体解引用（形态判据镜像 mnt_ctor_tdz_hit 前半）。命中 + 解引用结果
+   带 const 即出生写：检查期 const 静态拒绝只对 out 出生豁免放行 const
+   pointee 的写（普通 const 写在 check 即拒，零到达 mount）。 */
+static int mnt_out_const_deref_shape(node_t *left) {
+  if (node_get_kind(left) != CLUX_NODE_EXPR_BINARY ||
+      binary_node_get_right(left)) {
+    return 0;
+  }
+  node_t *symbol = binary_node_get_symbol(left);
+  return symbol && location_is(node_get_location(symbol), ".*");
+}
+
+/* M2-4（规则 12 出生写 cast）：擦除规则 14 只擦 out——*out const T 收敛
+   *const T，C 签名保留 const（规则 2 禁写契约对 FFI 存活）。出生写在 C 层
+   经 cast away const 完成等价语义：base 包 (base as *<pointee>) 再外包
+   .*，cbe 渲 (*(<T> *)(base)) = v（目标本体是调用方非 const 内存，非
+   UB）。原 deref 节点三槽清 NULL 孤儿化（as_fix 固化同协议）。失败返回
+   0（调用方置 failed——OOM 与不支持不再区分，const pointee 无名即不
+   可渲）。 */
+static int
+mnt_birth_write_cast(mnt_env_t *m, node_t *assign, clux_type_t *pointee) {
+  node_t *old = assign_node_get_left(assign);
+  const location_t *ref = node_get_location(old);
+  const char *name = clux_type_get_name(pointee);
+  node_t *as_sym = name ? mnt_symbol_leaf(m, "as", ref) : NULL;
+  node_t *as_type = as_sym ? mnt_eq_ptr_type(m, name, ref) : NULL;
+  node_t *as_node = as_type ? create_binary_node(m->channel) : NULL;
+  node_t *deref_sym = as_node ? mnt_symbol_leaf(m, ".*", ref) : NULL;
+  node_t *deref = deref_sym ? create_binary_node(m->channel) : NULL;
+  if (!deref) {
+    if (as_node) {
+      binary_node_set_left(as_node, NULL);
+      delete_node(&as_node);
+    }
+    delete_node(&deref_sym);
+    delete_node(&as_type);
+    delete_node(&as_sym);
+    return 0;
+  }
+  node_set_location(as_node, ref);
+  binary_node_set_left(as_node, binary_node_get_left(old));
+  binary_node_set_symbol(as_node, as_sym);
+  binary_node_set_right(as_node, as_type);
+  node_set_location(deref, ref);
+  binary_node_set_left(deref, as_node);
+  binary_node_set_symbol(deref, deref_sym);
+  binary_node_set_right(deref, NULL);
+  binary_node_set_left(old, NULL);
+  binary_node_set_symbol(old, NULL);
+  binary_node_set_right(old, NULL);
+  assign_node_set_left(assign, deref);
+  return 1;
+}
+
 static node_t *mnt_value(mnt_env_t *m, node_t *node) {
   if (!node) {
     return NULL;
@@ -959,6 +1014,17 @@ static node_t *mnt_value(mnt_env_t *m, node_t *node) {
                   clux_class_is_method(as_host, "__init_copy__");
     mnt_value_slot(m, node, CLUX_EXPR_ASSIGN_LEFT);
     mnt_value_slot(m, node, CLUX_EXPR_ASSIGN_VALUE);
+    /* US202612150001 M2-4（规则 12 出生写 cast）：slot 递归后 left 未被替换
+       （deref 固化路径归 as_fix 通道，指针校验互斥）+ 解引用结果带 const +
+       后缀 .* 整体解引用形态即 out const 出生写——包 cast away const。
+       与 as_fix 互斥：固化要求非 const，出生写要求 const。 */
+    node_t *live_left = node_get_child(node, CLUX_EXPR_ASSIGN_LEFT);
+    if (!as_fix && !m->failed && live_left == as_left && as_raw &&
+        clux_type_is_const(as_raw) && mnt_out_const_deref_shape(live_left)) {
+      if (!mnt_birth_write_cast(m, node, as_host) && !m->failed) {
+        m->failed = 1;
+      }
+    }
     if (as_fix && !m->failed) {
       node_t *callee =
           mnt_chain_callee(m,

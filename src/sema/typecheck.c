@@ -611,6 +611,33 @@ static clux_type_t *check_implicit_tdz_out_slot(clux_sema_t *sema,
   return entry && !entry->assigned ? param : NULL;
 }
 
+/* M2-4（规则 12 出生豁免探针）：赋值目标 p.*（后缀整体解引用）且
+   base 名叶绑定类型带 out 限定符（*out [const] T 形参）——const 静态
+   拒绝豁免（out 出生语义：未初始化可写一次）。首赋值/再赋值的时序
+   判定全部交 flowcheck 时序门（out_const 帧位，
+   flowcheck_out_deref_fulfill）。仅在 const 拒绝即将触发时求值（条件
+   短路天然保证，不进热路径）。 */
+static int check_assign_target_is_out_deref(clux_sema_t *sema, node_t *left) {
+  if (!left || node_get_kind(left) != CLUX_NODE_EXPR_BINARY ||
+      binary_node_get_right(left)) {
+    return 0;
+  }
+  node_t *symbol = binary_node_get_symbol(left);
+  if (!symbol || !location_is(node_get_location(symbol), ".*")) {
+    return 0;
+  }
+  node_t *base = binary_node_get_left(left);
+  if (!base || !check_is_name_form(base)) {
+    return 0;
+  }
+  allocator_t *allocator = clux_context_get_allocator(sema->ctx);
+  char *name = check_name_of(allocator, base);
+  clux_value_t *found =
+      name ? clux_scope_get(clux_context_get_scope(sema->ctx), name) : NULL;
+  allocator_free(allocator, (void **)&name);
+  return found && clux_type_is_out_qualified(clux_value_get_type(found));
+}
+
 /* 捕获消费检查：FUNC_CAPTURE 名字按定义点外层条目做消费点检查
    （捕获即拷贝，捕获点即消费点）。帧换栈/defer 隔离前调用。
    FUNC_PARAMS 容错形态与 check_captures 一致地展开。 */
@@ -1369,19 +1396,31 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
            M2-1 隐式 TDZ 改写门（规则 9）：实参位 *out 形参借用槽命中
            （addr_of_out_slot）且 ptr base 与槽 base 判等时同样升级——
            判等双方同为 *out T 自然通过，规则 10 严格性在 check_call_value
-           零改动维持（非 TDZ / base 不等不升级，类型错照报）。 */
+           零改动维持（非 TDZ / base 不等不升级，类型错照报）。
+           M2-4（规则 12 const 变体）：槽 base 带 const 时按剥除后比对
+           放行——*out const T 的 const 属出生锁定契约，TDZ 实参地址
+           转交合法；命中产物直接借用槽类型（保留完整限定链，重建
+           out_ptr_type 会丢 const）。 */
         if (result && !check_is_real_error(result)) {
-          int upgrade = check_dfa_root_is_out(sema, chain_root);
           clux_type_t *field =
               clux_type_get_ptr_base(clux_value_get_type(result));
-          if (!upgrade && field && sema->addr_of_out_slot) {
+          clux_type_t *upgrade_type =
+              check_dfa_root_is_out(sema, chain_root) && field
+                  ? clux_type_get_out_ptr_type(field)
+                  : NULL;
+          if (!upgrade_type && field && sema->addr_of_out_slot) {
             clux_type_t *slot_base =
                 clux_type_get_ptr_base(sema->addr_of_out_slot);
-            upgrade = slot_base && clux_type_equal(field, slot_base);
+            int hit = slot_base && clux_type_equal(field, slot_base);
+            if (!hit && slot_base && clux_type_is_const(slot_base)) {
+              hit = clux_type_equal(field, clux_type_unwrap(slot_base));
+            }
+            if (hit) {
+              upgrade_type = sema->addr_of_out_slot;
+            }
           }
-          if (upgrade && field) {
-            result = clux_context_create_shadow_value(
-                ctx, clux_type_get_out_ptr_type(field));
+          if (upgrade_type) {
+            result = clux_context_create_shadow_value(ctx, upgrade_type);
           }
         }
       } else if (strcmp(op, ".*") == 0) {
@@ -1571,9 +1610,12 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
     /* const 静态拒绝（与运行期 context_assign 同语义同文案，顺序同样在
        safe_cast 之后）：目标限定链含 const 即拒写入（volatile 放行由
        is_const 只认 const 限定自然涵盖）；TDZ 首赋值豁免；opaque 降级。
-       纯 '=' 与复合赋值同拒（运行期两路都经 context_assign）。 */
+       纯 '=' 与复合赋值同拒（运行期两路都经 context_assign）。M2-4：
+       out 出生豁免——p.*（*out const T 形参整体履行）跳过本拒绝，时序
+       由 flowcheck out_const 帧门裁决（探针经条件短路仅在拒点求值）。 */
     if (target && !target_tdz && !check_is_opaque_value(target) &&
-        clux_type_is_const(clux_value_get_type(target))) {
+        clux_type_is_const(clux_value_get_type(target)) &&
+        !check_assign_target_is_out_deref(sema, assign_node_get_left(node))) {
       clux_type_t *target_type = clux_value_get_type(target);
       const char *target_name = clux_type_get_name(target_type);
       return clux_context_create_error_message(sema->ctx,

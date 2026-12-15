@@ -2585,8 +2585,7 @@ TEST(SemaCheckTest, OutParamDerefReadBeforeFulfill) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(
-      ctx, 1u, 0, "cannot read out target before initialization");
+  expect_diag_count(ctx, 1u, 0, "cannot read out target before initialization");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -2609,8 +2608,106 @@ TEST(SemaCheckTest, OutParamDerefCompoundAssignReadsBeforeFulfill) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot read out target before initialization");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §5.17 规则 12 正例：*out const 形参首赋值合法（出生契约——未初始化
+   可写一次，const 静态拒绝经 out 出生豁免让路），履行后读合法。 */
+TEST(SemaCheckTest, OutParamConstDerefFirstAssignClean) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(p: *out const i32): void {\n"
+                           "  p.* = 1;\n"
+                           "  var a: i32 = p.*;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §5.17 规则 12 负例：*out const 形参首赋值即 const 锁定点，再赋值报
+   flowcheck 时序门（首赋/再赋的时序判定归 flowcheck out_const 帧位，
+   typecheck const 拒绝不抢跑）。 */
+TEST(SemaCheckTest, OutParamConstDerefReassignRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(p: *out const i32): void {\n"
+                           "  p.* = 1;\n"
+                           "  p.* = 2;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(
-      ctx, 1u, 0, "cannot read out target before initialization");
+      ctx, 1u, 0, "cannot assign to const target after initialization");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §5.17 规则 12 负例：*out const 形参履行前读报 use-before-init
+   （const 变体与 plain 变体读门同判）。 */
+TEST(SemaCheckTest, OutParamConstDerefReadBeforeFulfill) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(p: *out const i32): void {\n"
+                           "  var a: i32 = p.*;\n"
+                           "  p.* = 1;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "cannot read out target before initialization");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* §5.17 规则 9/12 交汇正例：隐式 TDZ 实参 x.& 传 *out const 形参——
+   槽 base 带 const 时按剥除后比对放行（出生契约地址转交合法），升级
+   产物借用槽类型保留完整限定链。 */
+TEST(SemaCheckTest, OutParamConstCallSiteTdzUpgrade) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func g(p: *out const i32): void {\n"
+                           "  p.* = 1;\n"
+                           "  return;\n"
+                           "}\n"
+                           "func h(): void {\n"
+                           "  var x: i32 = undefined;\n"
+                           "  g(x.&);\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);

@@ -148,7 +148,7 @@
   - 验收：spec 规则 11 四验收全落（含 `self.a = 123; self.* = another.*;`
       → 仍派发 `__init_copy__`）；golden 断言派发目标（构造 vs 赋值）；
       与 n5_assign_rewrite/批 C-4 交互回归用例（design §6 风险表）
-- [ ] **M2-4 out const 时序门 + erase 趟适配（F-11/F-12；design 决策 2.7；spec 规则 12/14）**
+- [x] **M2-4 out const 时序门 + erase 趟适配（F-11/F-12；design 决策 2.7；spec 规则 12/14）**
   - `src/sema/flowcheck*.c`：out const 时序门按 qualifier 模型适配
     （`*out const T` 首赋值即锁定，再赋值报
     `cannot assign to const target after initialization`；行为不回退）

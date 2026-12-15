@@ -98,6 +98,36 @@ TEST(EraseOutTest, ParamTypePrefixesErased) {
                        "}\n");
 }
 
+/* M2-4（规则 12/14）：出生锁定 const 变体 *out const T 的擦除契约。
+   规则 2/14 裁定 const 是访问契约本体，擦除只授权剥 out——
+   OUT(CONST(T))→CONST(T)，形参擦除为 *const i32（C 签名保留
+   const int32_t *）。规则 12 出生写在 mount 层（表位 7，先于擦除）
+   改写为 (p as *T).* = v（cast away const，cbe 机械渲 (*(<T> *)(p))=v，
+   目标本体是调用方非 const 内存，非 UB）。双源逐字节同构对 mount
+   合成的 birth-cast 形态不适用（unparse 对合成 as 节点不加括号，
+   文本歧义属 unparse 括号缺陷另行立项），改单源断言：擦除后形参
+   类型落 *const i32 + 出生写呈现 cast 包裹 + 零 out 残留。出生写
+   行为语义由 test_sema_check.cpp OutParamConst* 四用例白盒覆盖。 */
+TEST(EraseOutTest, OutConstParamErasedToConst) {
+  golden_env_t env;
+  golden_env_create(&env);
+  string_t *got = eo_run(&env,
+                         "func g(p: *out const i32): void {\n"
+                         "  p.* = 1;\n"
+                         "  return;\n"
+                         "}\n");
+  ASSERT_NE(got, nullptr);
+  EXPECT_NE(strstr(string_get_data(got), "p: *const i32"), nullptr)
+      << string_get_data(got);
+  EXPECT_NE(strstr(string_get_data(got), "p as *i32.* = 1"), nullptr)
+      << string_get_data(got);
+  EXPECT_EQ(strstr(string_get_data(got), "#out"), nullptr);
+  EXPECT_EQ(strstr(string_get_data(got), " out "), nullptr);
+  EXPECT_EQ(strstr(string_get_data(got), "*out "), nullptr);
+  delete_string(&got);
+  golden_env_destroy(&env);
+}
+
 /* 值 TDZ 形态 out T 的函数体局部 var 声明擦除（首赋值=构造语义，
    两版本共用同款语句序列保证产物同构）。 */
 TEST(EraseOutTest, LocalVarValueTypeErased) {
