@@ -289,3 +289,84 @@ TEST(EraseOutTest, VerifyRejectsOutResidue) {
   delete_parser(&p);
   delete_allocator(&a);
 }
+
+/* ---- M3-1 死析构剪除（US202612150001 规则 13，spec F-13） ----
+   层序：hoist(14) 块尾插入 dispose → flowcheck(15) 判别目标全路径
+   从未初始化（!assigned && !ever）记入 dead 表 → erase_out(16) 克隆
+   STMT_BLOCK 时剪除对应 STMT_EXPR。三用例经 eo_run 截断至擦除趟出口，
+   以产物中合成析构调用的有无固化验收①②与 maybe-assigned 语义。 */
+
+/* 带 __init__ 钩子的 class 非平凡（钩子存在即非平凡），hoist 会对块内
+   局部插块尾 dispose——三用例共用的最小非平凡宿主。 */
+#define EO_DEAD_DISPOSE_HOST                                                   \
+  "class D {\n"                                                                \
+  "  v: i32;\n"                                                                \
+  "  func __dispose__(self: *D): void {\n"                                     \
+  "    self.v = 999;\n"                                                        \
+  "    return;\n"                                                              \
+  "  }\n"                                                                      \
+  "  func __init__(self: *out D): void {\n"                                    \
+  "    self.v = 1;\n"                                                          \
+  "    return;\n"                                                              \
+  "  }\n"                                                                      \
+  "}\n"
+
+/* 验收①：`var x: D = undefined;` 全路径从未赋值离场 → 析构跳过。
+   修复前双重缺口在此可观察：逃逸门误报（pipeline 带错早退，eo_run
+   ADD_FAILURE）与死析构残留（产物含合成调用）；修复后零诊断且产物
+   零合成析构调用。 */
+TEST(EraseOutTest, DeadDisposeOfNeverAssignedIsPruned) {
+  golden_env_t env;
+  golden_env_create(&env);
+  string_t *got = eo_run(&env,
+                         EO_DEAD_DISPOSE_HOST "func f(): void {\n"
+                                              "  var x: D = undefined;\n"
+                                              "  return;\n"
+                                              "}\n");
+  ASSERT_NE(got, nullptr);
+  /* 剪除断言按调用形（实参 x.&）而非裸 "$dispose$"：N5 合成的
+     $dispose$D 包装定义挂在函数体外层不随剪除，裸子串恒命中。 */
+  EXPECT_EQ(strstr(string_get_data(got), "$dispose$D(x.&"), nullptr)
+      << string_get_data(got);
+  delete_string(&got);
+  golden_env_destroy(&env);
+}
+
+/* 验收②：完全初始化变量离场 → 析构执行（产物含合成析构调用；
+   C 产物中即 $dispose$ 调用，CLI 黑盒冒烟已另行核实）。 */
+TEST(EraseOutTest, InitializedVarKeepsDispose) {
+  golden_env_t env;
+  golden_env_create(&env);
+  string_t *got = eo_run(&env,
+                         EO_DEAD_DISPOSE_HOST "func f(): void {\n"
+                                              "  var x: D = undefined;\n"
+                                              "  x = .D{};\n"
+                                              "  return;\n"
+                                              "}\n");
+  ASSERT_NE(got, nullptr);
+  EXPECT_NE(strstr(string_get_data(got), "$dispose$D(x.&"), nullptr)
+      << string_get_data(got);
+  delete_string(&got);
+  golden_env_destroy(&env);
+}
+
+/* maybe-assigned（分支赋值，离场点 assigned=0 但 ever=1）→ 保留 dispose
+   （drop 留口政策：任一路径赋过即析构，跳过分支的运行期风险由语言
+   文档化；与验收①的 never-assigned 分野固化 ever 单调位语义）。 */
+TEST(EraseOutTest, BranchAssignedVarKeepsDispose) {
+  golden_env_t env;
+  golden_env_create(&env);
+  string_t *got = eo_run(&env,
+                         EO_DEAD_DISPOSE_HOST "func f(c: i32): void {\n"
+                                              "  var x: D = undefined;\n"
+                                              "  if (c > 0) {\n"
+                                              "    x = .D{};\n"
+                                              "  }\n"
+                                              "  return;\n"
+                                              "}\n");
+  ASSERT_NE(got, nullptr);
+  EXPECT_NE(strstr(string_get_data(got), "$dispose$D(x.&"), nullptr)
+      << string_get_data(got);
+  delete_string(&got);
+  golden_env_destroy(&env);
+}

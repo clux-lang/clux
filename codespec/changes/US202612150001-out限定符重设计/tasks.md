@@ -177,12 +177,38 @@
 
 ## M3：收口（F-13~F-15）
 
-- [ ] **M3-1 drop 留口核查（F-13；spec 规则 13）**
+- [x] **M3-1 drop 留口核查（F-13；spec 规则 13）**
   - DFA/析构插入实现核查：undefined 变量不析构（DFA 从未初始化→跳过）、
     显式 out 完全初始化后正常析构、跳过分支结构不硬编码「一次性」假设
     （「析构后重入 TDZ（非 out）」保持结构可行性）；只核查+测试固化，不实现 drop
   - 验收：spec 规则 13 两验收（ASAN 无泄漏、无对未初始化值的 dispose 调用；
     显式 out 初始化后析构执行）
+  - **实现记录（2026-12-15）**：核查实证三缺口——① hoist(14) 合成的块尾
+    dispose 调用被 M2-2 逃逸门误判 TDZ 逃逸（undefined 初始化变量直接不可
+    编译）；② 即便豁免诊断，产物仍对从未初始化值执行 dispose；③ 层序上
+    hoist 早于 flowcheck 无法消费 DFA 结果。修正：flowcheck(15) 生产
+    dead 表 → erase_out(16) 剪除——
+    a) flowcheck_bind_t 新增单调 `ever` 位（snapshot/restore/merge 不触碰，
+       9 处 assigned 置位点同步置位）：离场点 `!assigned && !ever` ⟺
+       全路径从未初始化；maybe-assigned（assigned=0 且 ever=1）保留 dispose
+       （drop 留口政策：任一路径赋过即析构，跳过分支的运行期风险由语言
+       文档化，留待 drop 落地时消解）；
+    b) call_guard dispose 调用判别双通道（`$dispose$` 文本前缀 + fixpoint
+       key 尾段 `__dispose__`，覆盖有/无钩子两合成形态）：逃逸门豁免
+       （`!assign_fixup && !dispose_call`）+ 目标 never-assigned 时 CALL
+       节点入 sema 级 dead_disposes 表（sema_create/destroy/轮入口
+       sema_clear_type_results 三处生命周期，沿 out_gate_nodes 模式防
+       节点指针地址复用假命中）；
+    c) erase_out 克隆 STMT_BLOCK 时按 dead 表剪除对应 STMT_EXPR（指针
+       比对，语句列表位置无关语义，剪除安全）。
+  - 核查③结论：dispose 发射为栈序+逆序 unwind，无「一次性」假设；析构后
+    重入 TDZ 再离场仍会再插 dispose，drop 结构可行性成立。
+  - 测试固化：test_erase_out.cpp 三用例经擦除趟出口 unparse 断言——
+    DeadDisposeOfNeverAssignedIsPruned（验收①：产物无 `$dispose$D(x.&)`
+    调用形；N5 合成包装定义不随剪除，断言按调用形非裸子串）/
+    InitializedVarKeepsDispose（验收②）/BranchAssignedVarKeepsDispose
+    （ever 单调位分野固化）；CLI 黑盒冒烟 m31a/m31b/m31c（C 产物调用
+    有无双向核实）；全量 3407 绿 + WSL e2e 4/4 + WSL ASAN 零泄漏。
 - [ ] **M3-2 conformance 逐例归因（F-14 收口面）**
   - conformance 语料中旧形态（三形态/`#out`/形参 out/无初始化器）逐例
     归因改写；产出归因清单（design §7 待解决问题 3）

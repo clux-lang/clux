@@ -138,6 +138,7 @@ void flowcheck_out_deref_fulfill(flowcheck_env_t *env, node_t *left) {
       return;
     }
     hit->assigned = 1;
+    hit->ever = 1; /* M3-1：任一路径履行即单调置位 */
   }
   /* 整体赋值消除全部字段 TDZ：复合键 <base>.<field> 前缀匹配（FIELD
      条目一层复合键，宿主精确命中——entry[len]=='.' 排除同前缀名）。 */
@@ -146,6 +147,7 @@ void flowcheck_out_deref_fulfill(flowcheck_env_t *env, node_t *left) {
     if (entry->kind_tag == CLUX_NODE_FIELD && entry->len > len + 1 &&
         memcmp(entry->text, text, len) == 0 && entry->text[len] == '.') {
       entry->assigned = 1;
+      entry->ever = 1; /* M3-1：任一路径消解即单调置位 */
     }
   }
 }
@@ -380,6 +382,7 @@ void flowcheck_field_entries_clear(flowcheck_env_t *env,
         (entry->len > len + 1 && memcmp(entry->text, text, len) == 0 &&
          entry->text[len] == '.')) {
       entry->assigned = 1;
+      entry->ever = 1; /* M3-1：任一路径消解即单调置位 */
     }
   }
 }
@@ -424,6 +427,7 @@ void flowcheck_out_ptr_target_clear(flowcheck_env_t *env, node_t *arg) {
     flowcheck_bind_t *target = flowcheck_find(env->entries, text, len);
     if (target && !target->is_type) {
       target->assigned = 1;
+      target->ever = 1; /* M3-1：任一路径消解即单调置位 */
     }
   }
 }
@@ -542,6 +546,44 @@ void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
   if (pcount != call_node_get_arg_count(call)) {
     return; /* 签名不守恒（默认值等）非本层职责 */
   }
+  /* M3-1 合成析构调用判别（US202612150001 规则 13）：hoist 块尾自动
+     dispose 调用两形态——无钩子非平凡类型走 $dispose$<mangled> 合成体、
+     有 __dispose__ 钩子走 $f$N id（fixpoint key 尾段 __dispose__）。两
+     形态首参均纯 *T 取目标地址：规则 9 逃逸门豁免（沿 assign_fixup
+     先例——析构是离场读非逃逸初始化）；目标全路径从未初始化
+     （!assigned && !ever）时该 CALL 节点指针记入 sema 级 dead-dispose
+     表，erase_out 层克隆 STMT_BLOCK 时剪除其 STMT_EXPR 包装（undefined
+     变量不析构）。maybe-assigned（ever=1 分支赋值）保留 dispose——跳过
+     分支对未初始化值 dispose 的运行期风险按 drop 留口政策文档化。 */
+  int dispose_call = (len > 9 && memcmp(text, "$dispose$", 9) == 0);
+  if (!dispose_call) {
+    sema_fixpoint_func_t *fn_info =
+        flowcheck_fixpoint_func_by_id(env, text, len);
+    if (fn_info && fn_info->key) {
+      const char *dot = strrchr(fn_info->key, '.');
+      const char *tail = dot ? dot + 1 : fn_info->key;
+      if (strcmp(tail, "__dispose__") == 0) {
+        dispose_call = 1;
+      }
+    }
+  }
+  if (dispose_call) {
+    int dbare = 0;
+    node_t *dleaf =
+        flowcheck_out_arg_target(call_node_get_arg(call, 0), &dbare);
+    if (dleaf) {
+      const char *dtext = NULL;
+      size_t dlen = 0;
+      if (flowcheck_name_text(node_get_location(dleaf), &dtext, &dlen) &&
+          !flowcheck_text_has_dollar(dtext, dlen)) {
+        flowcheck_bind_t *dtarget = flowcheck_find(env->entries, dtext, dlen);
+        if (dtarget && !dtarget->is_type && !dtarget->out_param &&
+            !dtarget->assigned && !dtarget->ever) {
+          vec_push(env->ctx->sema->dead_disposes, call);
+        }
+      }
+    }
+  }
   /* mount assign 固化承接（#546 批4）：exec '=' 无条件派发 magic assign
      且 TDZ 首赋值合法（构造语义，规则11）——固化后的 __assign__(&dst,&src)
      对调用帧整体写穿 *dst。__assign__ self 按批D 裁决是纯 *T（读改写
@@ -599,6 +641,7 @@ void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
         flowcheck_bind_t *target = flowcheck_find(env->entries, text, len);
         if (target && !target->is_type && (target->out_param || !bare)) {
           target->assigned = 1;
+          target->ever = 1; /* M3-1：任一路径履行即单调置位 */
           /* M2-1 两级粒度（规则 6 通道④）：整体委托 f(x.&) 置位整体
              后连带消除 x.<field> FIELD 残余——callee 对整对象到位构造，
              字段级 TDZ 随整体消解。字段级委托走下方 else 轨只清子目标，
@@ -623,8 +666,10 @@ void flowcheck_out_call_guard(flowcheck_env_t *env, node_t *call) {
     }
     /* M2-2 局部 TDZ 逃逸门（规则9）：普通 `*T` 形参（`*` 前缀、非
        out 内衬）收 TDZ 目标地址 → 拒；`*out T` 形参是 TDZ 地址唯一
-       合法逃逸通道（接收即义务转移）。assign 固化调用已豁免。 */
-    if (!assign_fixup && flowcheck_type_prefix_is(ptype, "*") &&
+       合法逃逸通道（接收即义务转移）。assign 固化调用与合成析构调用
+       已豁免。 */
+    if (!assign_fixup && !dispose_call &&
+        flowcheck_type_prefix_is(ptype, "*") &&
         !flowcheck_type_prefix_is(binary_node_get_right(ptype), "out")) {
       flowcheck_out_escape_gate(env, arg);
     }

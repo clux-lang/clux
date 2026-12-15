@@ -84,6 +84,14 @@ struct _clux_sema_t {
   vec_t *out_gate_nodes; /* node_t*，out 位置门禁已报节点（M1-5 幂等去重）：
                              闭包捕获/返回类型被 帧 内检查与签名重建两条
                              通道求值，同一节点只报一次。 */
+  vec_t *dead_disposes; /* node_t*，M3-1 死析构 CALL 表（US202612150001
+                           规则 13）：flowcheck 判别 hoist 块尾析构调用
+                           目标全路径从未初始化（!assigned && !ever）时
+                           记入；紧跟其后的 erase_out 层在 STMT_BLOCK 克隆
+                           时剪除对应 STMT_EXPR（undefined 变量不析构）。
+                           节点指针键控的轮内状态，pipeline 每轮入口与
+                           type_results/out_gate_nodes 同步清空；条目纯
+                           借用（node 归固化树/arena），destroy 只销壳。 */
 };
 
 /* §8.6 DFA 条目：局部 var 的赋值状态。name 归 ctx allocator（条目

@@ -60,6 +60,7 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->const_defs = create_vec(allocator);
   sema->instance_bodies = create_vec(allocator);
   sema->out_gate_nodes = create_vec(allocator);
+  sema->dead_disposes = create_vec(allocator);
   if (!sema->mount_arena) {
     sema_destroy(&sema);
     return NULL;
@@ -125,6 +126,8 @@ void sema_destroy(clux_sema_t **sema) {
   delete_vec(&self->instance_bodies);
   /* out 位置门禁已报节点表：纯借用（node 归固化树/arena），直接销壳 */
   delete_vec(&self->out_gate_nodes);
+  /* M3-1 死析构表同款：条目纯借用，直接销壳 */
+  delete_vec(&self->dead_disposes);
   /* 类型结果表条目全借用（node 归固化树/arena、type 归 context 托管），
      只释放外壳与条目本体 */
   for (size_t idx = 0; idx < vec_get_size(self->type_results); idx++) {
@@ -223,6 +226,13 @@ void sema_clear_type_results(clux_sema_t *sema) {
   size = vec_get_size(sema->out_gate_nodes);
   while (size > 0) {
     (void)vec_erase(sema->out_gate_nodes, size - 1);
+    size--;
+  }
+  /* M3-1 死析构表同理（节点指针键控的轮内状态）：pipeline 每轮入口
+     清空，条目纯借用直接弹出。 */
+  size = vec_get_size(sema->dead_disposes);
+  while (size > 0) {
+    (void)vec_erase(sema->dead_disposes, size - 1);
     size--;
   }
 }

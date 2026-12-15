@@ -101,6 +101,7 @@ flowcheck_bind_t *flowcheck_bind_name(flowcheck_env_t *env,
   entry->len = len;
   entry->is_type = is_type;
   entry->assigned = assigned;
+  entry->ever = assigned; /* M3-1：ever 初始化=注册时序态，后续置位点同步单调 */
   entry->defined = assigned;
   entry->chan = chan;
   entry->kind_tag = kind_tag;
@@ -245,6 +246,7 @@ void flowcheck_assign_target(flowcheck_env_t *env, node_t *left) {
      未履行态，return 汇合点 must-init 拦截——履行仅 p.* = v 与转传。 */
   if (hit && !hit->out_param) {
     hit->assigned = 1;
+    hit->ever = 1; /* M3-1：任一路径赋过即单调置位 */
     /* M2-2 TDZ 整体赋值=构造语义：显式 out var 整体赋值时字段义务
        整体消解——清除其 FIELD 窗口（f(t.a.&) 字段级委托/字段赋值逐
        字段消解，t = expr 整体构造全消解，两级粒度一致）。 */
@@ -564,6 +566,7 @@ void flowcheck_hook_field_mark(flowcheck_env_t *env, node_t *left) {
       flowcheck_hook_field_find(env, btext, blen, ftext, flen);
   if (hit) {
     hit->assigned = 1;
+    hit->ever = 1; /* M3-1：任一路径赋过即单调置位 */
   }
 }
 

@@ -6,6 +6,7 @@
 #include "engine/diag.h"
 #include "parser/node.h"
 #include "parser/node_binary.h"
+#include "parser/node_stmt_expr.h"
 #include <string.h>
 
 /* OUT 编译期标注擦除趟（US202612080001 E-0 → US202612150001 M1-2
@@ -49,6 +50,26 @@ static int eo_is_out_prefix(node_t *expr) {
          eo_sym_is_out(binary_node_get_symbol(expr));
 }
 
+/* M3-1 死析构剪除（US202612150001 规则 13）：flowcheck（15, IN_PLACE）
+   已把目标全路径从未初始化的 hoist 块尾 dispose 调用 CALL 节点记入
+   sema->dead_disposes；本层（16, REBUILD）克隆 STMT_BLOCK 时对每个
+   STMT_EXPR 子语句取其 expr 指针与表做指针比对，命中即跳过——
+   `var x: T = undefined;` 从未赋值离场不析构。语句列表位置无关语义，
+   剪除子语句安全；两 pass 之间无其他 pass，节点指针稳定有效。 */
+static int eo_is_dead_dispose(eo_env_t *env, node_t *expr) {
+  if (!expr) {
+    return 0;
+  }
+  vec_t *dead = env->ctx->sema->dead_disposes;
+  size_t size = vec_get_size(dead);
+  for (size_t idx = 0; idx < size; idx++) {
+    if ((node_t *)vec_get(dead, idx) == expr) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static node_t *eo_erase(eo_env_t *env, node_t *src) {
   if (!src) {
     return NULL;
@@ -69,6 +90,13 @@ static node_t *eo_erase(eo_env_t *env, node_t *src) {
     node_t *child = (node_t *)vec_get(children, idx);
     if (!child) {
       node_add_child(out, NULL);
+      continue;
+    }
+    /* M3-1 规则 13：死析构子语句剪除（仅 STMT_BLOCK 内的 STMT_EXPR，
+       其余结构槽位即语义，不走此过滤）。 */
+    if (node_get_kind(src) == CLUX_NODE_STMT_BLOCK &&
+        node_get_kind(child) == CLUX_NODE_STMT_EXPR &&
+        eo_is_dead_dispose(env, stmt_expr_node_get_expr(child))) {
       continue;
     }
     node_t *clone = eo_erase(env, child);

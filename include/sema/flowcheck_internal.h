@@ -115,6 +115,11 @@ typedef struct _pc_bind_t {
   size_t len;
   int is_type;          /* 0 = 值名字；1 = 类型名字 */
   int assigned;         /* DFA：有初值且非 undefined（TDZ 时序态） */
+  int ever;             /* M3-1 单调 ever-assigned 位（US202612150001
+                           规则 13）：任一路径赋过即 1；snapshot/restore/
+                           merge 不触碰（天然跨分支单调），与 assigned 的
+                           AND-merge 时序态分野——dead-dispose 判别用：
+                           离场点 !assigned && !ever ⟺ 全路径从未初始化 */
   int defined;          /* 声明/定义分离：模块级是否存在定义（序无关终态） */
   int chan;             /* 同名判重通道（PC_CHAN_*） */
   node_kind_t kind_tag; /* 首发语句 kind（通道内亚种区分） */
