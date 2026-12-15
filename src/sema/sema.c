@@ -57,6 +57,7 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->generic_defs = create_vec(allocator);
   sema->const_defs = create_vec(allocator);
   sema->instance_bodies = create_vec(allocator);
+  sema->out_gate_nodes = create_vec(allocator);
   if (!sema->mount_arena) {
     sema_destroy(&sema);
     return NULL;
@@ -120,6 +121,8 @@ void sema_destroy(clux_sema_t **sema) {
     allocator_free(allocator, (void **)&body);
   }
   delete_vec(&self->instance_bodies);
+  /* out 位置门禁已报节点表：纯借用（node 归固化树/arena），直接销壳 */
+  delete_vec(&self->out_gate_nodes);
   /* 类型结果表条目全借用（node 归固化树/arena、type 归 context 托管），
      只释放外壳与条目本体 */
   for (size_t idx = 0; idx < vec_get_size(self->type_results); idx++) {
@@ -211,6 +214,13 @@ void sema_clear_type_results(clux_sema_t *sema) {
     sema_type_result_t *entry =
         (sema_type_result_t *)vec_erase(sema->type_results, size - 1);
     allocator_free(allocator, (void **)&entry);
+    size--;
+  }
+  /* out 门禁已报节点表同理轮入口清空（同为节点指针键控的轮内状态，
+     地址复用假命中会让本轮该报的门禁被跳过）；条目纯借用，直接弹出。 */
+  size = vec_get_size(sema->out_gate_nodes);
+  while (size > 0) {
+    (void)vec_erase(sema->out_gate_nodes, size - 1);
     size--;
   }
 }

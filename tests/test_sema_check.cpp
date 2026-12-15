@@ -1008,6 +1008,88 @@ TEST(SemaCheckTest, ModuleVarAddrOfTdzIsExempt) {
   delete_allocator(&a);
 }
 
+/* US202612150001 §5.14 规则 2 验收（指针模式前向声明迁移）：局部
+   `var b: i32 = undefined;` 显式 TDZ 定义 + 源码序前方名字取址
+   `var a = b.&;` ——a 单遍定型 *i32（§8.15 收窄语义，仅形态迁移）；
+   `.&` 取址豁免（规则 5 覆盖②）不算 DFA 读消费，b 首赋值消解 TDZ，
+   0 diag。与模块级声明/定义分离形态（上一用例）分层覆盖。 */
+TEST(SemaCheckTest, LocalUndefinedAddrOfForwardRefResolves) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func main(): void {\n"
+                           "  var b: i32 = undefined;\n"
+                           "  var a = b.&;\n"
+                           "  b = 1;\n"
+                           "  var t = a.*;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* US202612150001 §5.14 规则 2 验收（闭包前向声明迁移）：原
+   `var f: func |捕获表|(): R;` 声明形态迁移为显式 undefined 定义；后文
+   首赋值 `f = func |捕获表| ...` 即消解（捕获保持定义点快照语义）。
+   函数类型的捕获项必须携带类型标注（裸名只在闭包定义的捕获位合法）
+   ——注解侧 `|g: func(i32)->i32|` 嵌套求值后与函数 g 的类型结构恒等
+   （create_func_type 去重按结构不看名），闭包侧签名裸捕获 |g| 回查
+   定义点作用域现值取同一类型对象，两侧签名结构一致，clux_type_equal
+   直接放行。0 diag。 */
+TEST(SemaCheckTest, ClosureForwardDeclUndefinedAssignResolves) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func main(): void {\n"
+                           "  func g(x: i32): i32 { return x; }\n"
+                           "  var f: func |g: func(i32) -> i32|"
+                           "(i32) -> i32 = undefined;\n"
+                           "  f = func |g|(x: i32): i32 { return g(x); };\n"
+                           "  var r = f(3);\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* M1-5 构造失败显式诊断（裁决 2026-12-15）：函数类型表达式中裸捕获
+   |g|（无类型标注）在注解位必须显式拒绝——不再静默降级 NULL 把
+   error 绑定泄漏到下游产生 "cast to 'error'" 二次诊断；裸名只在
+   闭包定义的捕获位合法。1 条含 capture 名的英文诊断。 */
+TEST(SemaCheckTest, FuncTypeBareCaptureIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func main(): void {\n"
+                           "  func g(x: i32): i32 { return x; }\n"
+                           "  var f: func |g|(x: i32) -> i32 = undefined;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, -1, "capture 'g' in a func type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
 /* 地址常量合法形态（§8.15）：顺序取址（已定型再引用）/ 函数取址（C 的
    &g 地址常量）/ comptime 常量取址 / 元组内嵌取址——全部含 ".&" 走
    两遍通道，0 diag。 */

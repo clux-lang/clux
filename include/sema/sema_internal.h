@@ -75,6 +75,9 @@ struct _clux_sema_t {
   vec_t *generic_defs;    /* sema_generic_def_t*（§2.3 副本路径） */
   vec_t *const_defs;      /* sema_const_def_t*（§2.1 副本路径） */
   vec_t *instance_bodies; /* sema_instance_body_t*（§2.3 副本路径） */
+  vec_t *out_gate_nodes; /* node_t*，out 位置门禁已报节点（M1-5 幂等去重）：
+                             闭包捕获/返回类型被 帧 内检查与签名重建两条
+                             通道求值，同一节点只报一次。 */
 };
 
 /* §8.6 DFA 条目：局部 var 的赋值状态。name 归 ctx allocator（条目

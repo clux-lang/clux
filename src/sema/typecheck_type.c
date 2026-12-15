@@ -1,6 +1,7 @@
 /* typecheck 层——类型环境构建（T2.4 拆分）：类型查找/求值、
    struct/class/enum/union/bitfield/interface 构建、class 方法安装与
    可见性、模块级登记、函数签名演算与装饰器协议。 */
+#include "parser/node_func_type.h"
 #include "sema/typecheck_internal.h"
 
 /* 名字 → 类型（沿 scope 链查 TYPE kind 值并解引用）。 */
@@ -26,6 +27,14 @@ void check_out_position_gate(clux_sema_t *sema,
   if (!node || !type || !clux_type_is_out_qualified(type)) {
     return;
   }
+  /* 幂等：闭包捕获/返回类型节点在 帧 内检查与出帧签名重建两条通道
+     各求值一次，同一节点只报一次（按节点指针登记；表随管线轮入口
+     与 type_results 同步清空，见 sema_clear_type_results）。 */
+  for (size_t idx = 0; idx < vec_get_size(sema->out_gate_nodes); idx++) {
+    if ((node_t *)vec_get(sema->out_gate_nodes, idx) == node) {
+      return;
+    }
+  }
   const char *tname = clux_type_get_name(type);
   clux_context_diag(sema->ctx,
                     CLUX_DIAG_ERROR,
@@ -33,14 +42,16 @@ void check_out_position_gate(clux_sema_t *sema,
                     "'*out T' is only allowed as a function parameter type "
                     "(alias does not bypass: resolved type is %s)",
                     tname ? tname : "*out <unknown>");
+  (void)vec_push(sema->out_gate_nodes, node);
 }
 
 /* 类型表达式 → clux_type_t。report=1 时未声明类型报 diag（形参/返回/
    局部 var/构造/标注等类型位置）；模块级与预扫描一律 report=0（求值
    失败降级占位即可，未声明的引用由名字检查通道兜底）。前缀 * / [] /
    [N] / ? / const / volatile 为 EXPR_BINARY 单/双子，tuple 为
-   EXPR_TUPLE；未覆盖形态（泛型实例使用点 EXPR_SUBSCRIPT、func type、
-   声明本体）静默返回 NULL。 */
+   EXPR_TUPLE；func 类型表达式（EXPR_FUNC_TYPE）镜像 exec_expr_
+   func_type 求值（捕获表/形参/返回 → 引擎结构去重）；未覆盖形态
+   （声明本体）静默返回 NULL。 */
 clux_type_t *check_type_eval(clux_sema_t *sema, node_t *node, int report) {
   if (!node) {
     return NULL;
@@ -207,6 +218,161 @@ clux_type_t *check_type_eval(clux_sema_t *sema, node_t *node, int report) {
     }
     clux_context_pop_scope(ctx);
     return type;
+  }
+  case CLUX_NODE_EXPR_FUNC_TYPE: {
+    /* 函数类型表达式 func |captures|(params) -> ret（白皮书 §2.7）：
+       check 侧镜像 exec_expr_func_type——捕获表（标注类型递归求值；
+       裸名只在闭包定义的捕获位合法，函数类型的捕获项必须携带类型
+       标注——裸捕获在此显式拒绝）、形参与返回类型逐项求值后经
+       clux_context_create_func_type 结构去重构造（捕获列表是类型签名
+       的一部分，闭包注解与闭包签名结构一致即恒等，无需 safe_cast）。
+       任何构造失败（裸捕获 / 捕获类型不可解 / 形参缺类型 / 缺返回
+       类型 / 构造拒绝）必须在构造点显式诊断（report 门控）并整体返
+       回 NULL——不得静默降级把 error 绑定泄漏到下游产生误导性二次
+       诊断。 */
+    node_t *captures_node = func_type_node_get_captures(node);
+    size_t capture_count =
+        captures_node && node_get_kind(captures_node) == CLUX_NODE_FUNC_CAPTURES
+            ? func_captures_node_get_capture_count(captures_node)
+            : 0;
+    clux_func_capture_t *captures =
+        capture_count
+            ? allocator_alloc(allocator,
+                              capture_count * sizeof(clux_func_capture_t))
+            : NULL;
+    size_t capture_filled = 0;
+    int ok = 1;
+    for (size_t idx = 0; idx < capture_count && ok; idx++) {
+      node_t *capture = func_captures_node_get_capture(captures_node, idx);
+      if (!capture || node_get_kind(capture) != CLUX_NODE_FUNC_CAPTURE) {
+        ok = 0;
+        break;
+      }
+      char *cname =
+          check_name_of(allocator, func_capture_node_get_name(capture));
+      node_t *ctype_node = func_capture_node_get_type(capture);
+      if (!ctype_node) {
+        /* 裸捕获 |f| 只在闭包定义的捕获位合法；函数类型的捕获项
+           必须携带类型标注（捕获定义点快照语义由闭包侧签名通道
+           负责，注解位不得回查作用域现值）。 */
+        if (report) {
+          clux_context_diag(sema->ctx,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(node),
+                            "capture '%s' in a func type requires a type "
+                            "annotation (bare capture names are only "
+                            "allowed in closure definitions)",
+                            cname ? cname : "?");
+        }
+        allocator_free(allocator, (void **)&cname);
+        ok = 0;
+        break;
+      }
+      clux_type_t *ctype = check_type_eval(sema, ctype_node, report);
+      check_out_position_gate(sema, ctype_node, ctype);
+      if (!cname || !ctype) {
+        if (report && cname) {
+          clux_context_diag(sema->ctx,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(ctype_node),
+                            "cannot resolve the type of capture '%s' in a "
+                            "func type",
+                            cname);
+        }
+        allocator_free(allocator, (void **)&cname);
+        ok = 0;
+        break;
+      }
+      captures[capture_filled].name = cname;
+      captures[capture_filled].type = ctype;
+      capture_filled++;
+    }
+    node_t *params_node = func_type_node_get_params(node);
+    size_t param_count =
+        params_node ? func_params_node_get_param_count(params_node) : 0;
+    clux_type_t **params =
+        param_count
+            ? allocator_alloc(allocator, param_count * sizeof(clux_type_t *))
+            : NULL;
+    int params_ok = 1;
+    for (size_t idx = 0; idx < param_count && ok; idx++) {
+      /* 函数类型的形参是裸类型表达式（parser 不包装 FUNC_PARAM，
+         exec_expr_func_type 同款读法）；rest 形参（cfunc 变参 `...` /
+         参数包 `...Args`）在 check 注解位无包绑定环境不可展开，按
+         构造失败显式报告。 */
+      node_t *param = func_params_node_get_param(params_node, idx);
+      clux_type_t *ptype = NULL;
+      if (!param) {
+        if (report) {
+          clux_context_diag(sema->ctx,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(node),
+                            "every parameter in a func type requires a type");
+        }
+        params_ok = 0;
+        break;
+      }
+      if (node_get_kind(param) == CLUX_NODE_EXPR_REST) {
+        if (report) {
+          clux_context_diag(sema->ctx,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(param),
+                            "rest parameter in a func type cannot be resolved "
+                            "in a type annotation");
+        }
+        params_ok = 0;
+        break;
+      }
+      ptype = check_type_eval(sema, param, report);
+      if (!ptype) {
+        if (report) {
+          clux_context_diag(sema->ctx,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(param),
+                            "cannot resolve the type of parameter %zu in a "
+                            "func type",
+                            idx);
+        }
+        params_ok = 0;
+        break;
+      }
+      params[idx] = ptype;
+    }
+    node_t *return_node = func_type_node_get_return(node);
+    if (!return_node && ok && report) {
+      clux_context_diag(sema->ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(node),
+                        "func type expression requires a return type");
+    }
+    clux_type_t *return_type =
+        ok && return_node ? check_type_eval(sema, return_node, report) : NULL;
+    if (ok && !return_type) {
+      ok = 0;
+    }
+    clux_type_t *signature = NULL;
+    if (ok && params_ok && return_type) {
+      signature = clux_context_create_func_type(ctx,
+                                                "func",
+                                                captures,
+                                                capture_filled,
+                                                params,
+                                                param_count,
+                                                return_type);
+      if (!signature && report) {
+        clux_context_diag(sema->ctx,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(node),
+                          "failed to construct the func type expression");
+      }
+    }
+    /* 捕获名经 create_func_type 驻留，临时名统一释放。 */
+    for (size_t idx = 0; idx < capture_filled; idx++) {
+      allocator_free(allocator, (void **)&captures[idx].name);
+    }
+    allocator_free(allocator, (void **)&params);
+    allocator_free(allocator, (void **)&captures);
+    return signature;
   }
   default:
     return NULL;
@@ -758,12 +924,27 @@ clux_type_t *check_func_signature(clux_sema_t *sema, node_t *decl, int report) {
     name = allocator_alloc(allocator, sizeof(closure_name));
     memcpy(name, closure_name, sizeof(closure_name));
   }
-  /* 捕获表：与 check_captures 同两形态。 */
+  /* 捕获表：与 check_captures 同两形态——FUNC_CAPTURE 单项，或 parser
+     归一化后的唯一 FUNC_PARAMS 子节点（逐项展开）。容量按展开后的
+     捕获项总数预计算。 */
   node_t *captures_node = func_decl_node_get_captures(decl);
   vec_t *capture_children =
       captures_node ? node_get_children(captures_node) : NULL;
-  size_t capture_capacity =
-      capture_children ? vec_get_size(capture_children) : 0;
+  size_t capture_capacity = 0;
+  if (captures_node &&
+      node_get_kind(captures_node) == CLUX_NODE_FUNC_CAPTURES) {
+    for (size_t idx = 0; idx < vec_get_size(capture_children); idx++) {
+      node_t *child = vec_get(capture_children, idx);
+      if (!child) {
+        continue;
+      }
+      if (node_get_kind(child) == CLUX_NODE_FUNC_CAPTURE) {
+        capture_capacity++;
+      } else if (node_get_kind(child) == CLUX_NODE_FUNC_PARAMS) {
+        capture_capacity += func_params_node_get_param_count(child);
+      }
+    }
+  }
   clux_func_capture_t *captures =
       capture_capacity
           ? allocator_alloc(allocator,
@@ -772,9 +953,49 @@ clux_type_t *check_func_signature(clux_sema_t *sema, node_t *decl, int report) {
   size_t capture_filled = 0;
   if (captures_node &&
       node_get_kind(captures_node) == CLUX_NODE_FUNC_CAPTURES) {
-    for (size_t idx = 0; idx < capture_capacity; idx++) {
+    for (size_t idx = 0; idx < vec_get_size(capture_children); idx++) {
       node_t *child = vec_get(capture_children, idx);
-      if (!child || node_get_kind(child) != CLUX_NODE_FUNC_CAPTURE) {
+      if (!child) {
+        continue;
+      }
+      /* 两形态：FUNC_PARAMS 归一化（parser 把捕获并入唯一 FUNC_PARAMS
+         子节点，逐 param 展开）与 FUNC_CAPTURE 单项。名字缺类型标注时
+         均取定义点作用域现值。 */
+      if (node_get_kind(child) == CLUX_NODE_FUNC_PARAMS) {
+        size_t count = func_params_node_get_param_count(child);
+        for (size_t pidx = 0; pidx < count; pidx++) {
+          node_t *param = func_params_node_get_param(child, pidx);
+          if (!param) {
+            continue;
+          }
+          char *cname =
+              check_name_of(allocator, func_param_node_get_name(param));
+          node_t *ctype_node = func_param_node_get_type(param);
+          clux_type_t *ctype =
+              ctype_node ? check_type_eval(sema, ctype_node, report) : NULL;
+          check_out_position_gate(sema, ctype_node, ctype);
+          if (!ctype && !ctype_node && cname) {
+            /* 裸名捕获：类型取定义点作用域现值。 */
+            clux_value_t *found =
+                clux_scope_get(clux_context_get_scope(ctx), cname);
+            clux_type_t *found_type = found ? clux_value_get_type(found) : NULL;
+            if (found_type &&
+                clux_type_get_kind(found_type) != CLUX_TYPE_ERROR &&
+                clux_type_get_kind(found_type) != CLUX_TYPE_TYPE) {
+              ctype = found_type;
+            }
+          }
+          if (!cname || !ctype) {
+            allocator_free(allocator, (void **)&cname);
+            continue; /* 不可定型的捕获项跳过（签名仍可构建） */
+          }
+          captures[capture_filled].name = cname;
+          captures[capture_filled].type = ctype;
+          capture_filled++;
+        }
+        continue;
+      }
+      if (node_get_kind(child) != CLUX_NODE_FUNC_CAPTURE) {
         continue;
       }
       char *cname = check_name_of(allocator, func_capture_node_get_name(child));
