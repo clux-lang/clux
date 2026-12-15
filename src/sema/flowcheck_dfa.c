@@ -210,7 +210,7 @@ void flowcheck_reference(flowcheck_env_t *env, node_t *node) {
   /* *out 形参豁免（5.17.1 规则7）：名字叶读的是指针值本身——有效
      可读可传（转传/取址），仅解引用读走 flowcheck_out_deref_read 限量通道。 */
   if (hit && !hit->is_type && !from_module && !hit->assigned &&
-      !hit->out_param) {
+      !hit->out_param && !env->addr_of_exempt) {
     clux_context_diag(env->ctx->engine,
                       CLUX_DIAG_ERROR,
                       loc,

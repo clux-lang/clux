@@ -419,6 +419,7 @@ void check_dfa_define(clux_sema_t *sema, node_t *name_node, int assigned) {
   sema_dfa_entry_t *entry = allocator_alloc(allocator, sizeof(*entry));
   entry->name = name;
   entry->assigned = assigned;
+  entry->out_root = 0; /* M1-4：out 绑定根由 STMT_VAR 值位 out 标注随后置位 */
   vec_push(sema->dfa_entries, entry);
 }
 
@@ -426,6 +427,11 @@ void check_dfa_define(clux_sema_t *sema, node_t *name_node, int assigned) {
    §8.6）。 */
 void check_dfa_consume(clux_sema_t *sema, node_t *node, const char *name) {
   if (!sema->dfa_frames || !name) {
+    return;
+  }
+  /* M1-4 取址豁免（规则 5 覆盖②）：`.&` 名字根成员链求值窗口内
+     链根名字不算 DFA 读消费——地址转交非值读取，读检查独立生效。 */
+  if (sema->addr_of_exempt) {
     return;
   }
   sema_dfa_entry_t *entry = check_dfa_find(sema, name);
@@ -532,6 +538,48 @@ void check_dfa_mark_pop(clux_sema_t *sema) {
     vec_pop(sema->dfa_entries);
     size--;
   }
+}
+
+/* M1-4（US202612150001 规则 5）：名字根成员链探针——x / x.a / x.a.b
+   返回链根节点；调用/下标等非名字根形态返回 NULL。沿 binary "." 下探
+   （深度上限防御）。 */
+static node_t *check_name_chain_root(node_t *node) {
+  int depth = 0;
+  while (node && node_get_kind(node) == CLUX_NODE_EXPR_BINARY && depth < 64) {
+    node_t *symbol = binary_node_get_symbol(node);
+    if (!symbol || !location_is(node_get_location(symbol), ".") ||
+        !binary_node_get_left(node)) {
+      return NULL;
+    }
+    node = binary_node_get_left(node);
+    depth++;
+  }
+  return node && check_is_name_form(node) ? node : NULL;
+}
+
+/* M1-4：链根是否 out 绑定（值位 `out T` 形态 var 声明，DFA 条目
+   out_root 字段）。out 契约编码在 DFA 绑定而非类型对象（M1-1 值位
+   out 类型层零职责裁决）。 */
+static int check_dfa_root_is_out(clux_sema_t *sema, node_t *root) {
+  if (!root || !sema->dfa_frames) {
+    return 0;
+  }
+  allocator_t *allocator = clux_context_get_allocator(sema->ctx);
+  char *name = check_name_of(allocator, root);
+  sema_dfa_entry_t *entry = name ? check_dfa_find(sema, name) : NULL;
+  allocator_free(allocator, (void **)&name);
+  return entry && entry->out_root;
+}
+
+/* M1-4：var 类型标注值位 out 前缀形态（`out T`，EXPR_BINARY "out"
+   单右子）。仅判 AST 形态，类型演算仍按 plain T（M1-1）。 */
+static int check_type_is_value_out_form(node_t *type) {
+  if (!type || node_get_kind(type) != CLUX_NODE_EXPR_BINARY ||
+      binary_node_get_left(type)) {
+    return 0;
+  }
+  node_t *symbol = binary_node_get_symbol(type);
+  return symbol && location_is(node_get_location(symbol), "out");
 }
 
 /* 捕获消费检查：FUNC_CAPTURE 名字按定义点外层条目做消费点检查
@@ -744,6 +792,17 @@ void check_stmt(clux_sema_t *sema, node_t *stmt) {
                      stmt_var_node_get_name(stmt),
                      value_node && node_get_kind(value_node) !=
                                        CLUX_NODE_LITERAL_UNDEFINED);
+    /* M1-4：值位 `out T` 标注登记 DFA 绑定根（qualifier 传播消费，
+       规则 5 覆盖①）。 */
+    if (check_type_is_value_out_form(stmt_var_node_get_type(stmt))) {
+      allocator_t *allocator = clux_context_get_allocator(ctx);
+      char *name = check_name_of(allocator, stmt_var_node_get_name(stmt));
+      sema_dfa_entry_t *entry = name ? check_dfa_find(sema, name) : NULL;
+      if (entry) {
+        entry->out_root = 1;
+      }
+      allocator_free(allocator, (void **)&name);
+    }
     return;
   }
   case CLUX_NODE_STMT_IF: {
@@ -1258,12 +1317,35 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
                 strcmp(op, ".!") == 0)) {
       /* 后缀一元（§5.12/§5.13）：取址 / 解引用 / 断言取 optional 载荷。
          引擎通道 shadow 感知——影子操作数产出对应类型影子、非法操作数
-         产真 error，与运行期执行语义同构。 */
+         产真 error，与运行期执行语义同构。
+         M1-4 取址豁免（规则 5 覆盖②）：`.&` 操作数是名字根成员链
+         （x / x.a / x.a.b）时链根名字不算 DFA 读消费（地址转交非值
+         读取）；调用等非名字根形态不豁免。求值窗口内保存恢复标志，
+         嵌套不泄漏。 */
+      int is_addr_of = strcmp(op, ".&") == 0;
+      node_t *chain_root = is_addr_of ? check_name_chain_root(left) : NULL;
+      int saved_exempt = sema->addr_of_exempt;
+      if (chain_root) {
+        sema->addr_of_exempt = 1;
+      }
       clux_value_t *value = check_expr(sema, left);
+      sema->addr_of_exempt = saved_exempt;
       if (check_is_real_error(value)) {
         result = value;
-      } else if (strcmp(op, ".&") == 0) {
+      } else if (is_addr_of) {
         result = clux_context_ref(ctx, value, node_get_location(node));
+        /* M1-4 qualifier 传播（规则 5 覆盖①）：链根是 out 绑定时取址
+           产物升级 *out <字段类型>——静态契约沿成员访问递归传导，读
+           检查独立生效（两轴正交）。 */
+        if (result && !check_is_real_error(result) &&
+            check_dfa_root_is_out(sema, chain_root)) {
+          clux_type_t *field =
+              clux_type_get_ptr_base(clux_value_get_type(result));
+          if (field) {
+            result = clux_context_create_shadow_value(
+                ctx, clux_type_get_out_ptr_type(field));
+          }
+        }
       } else if (strcmp(op, ".*") == 0) {
         /* #546 批 4 T4.2：`.*` 操作数类型登记（批 20 `.!` 同模式）——
            mount 据此判 left 是否 class 形态并整节点固化 __deref__ 调用

@@ -2,6 +2,24 @@
    模块语句 walk 与模块帧声明收集（Phase 1/2 主循环）。 */
 #include "sema/flowcheck_internal.h"
 
+/* M1-4（US202612150001 规则 5 覆盖②）：`.&` 操作数的名字根成员链
+   判定——沿 binary "." 下探至名字叶（深度防御 64），非纯链返回 NULL。
+   链命中时取址豁免窗口打开：链根名字不算 DFA 读消费（地址转交非
+   值读取），undefined 检查照常生效。 */
+static node_t *flowcheck_name_chain_root(node_t *node) {
+  int depth = 0;
+  while (node && node_get_kind(node) == CLUX_NODE_EXPR_BINARY && depth < 64) {
+    node_t *symbol = binary_node_get_symbol(node);
+    if (!symbol || !location_is(node_get_location(symbol), ".") ||
+        !binary_node_get_left(node)) {
+      return NULL;
+    }
+    node = binary_node_get_left(node);
+    depth++;
+  }
+  return node && flowcheck_is_name_leaf(node) ? node : NULL;
+}
+
 /* 值位置表达式 walk：名字叶做引用检查；短路 (`&&`/`||`) 右侧与三元
    两臂赋值不提升（快照-求值-恢复，与旧 check 表达式级策略同构）。 */
 void flowcheck_walk_value(flowcheck_env_t *env, node_t *node) {
@@ -63,6 +81,19 @@ void flowcheck_walk_value(flowcheck_env_t *env, node_t *node) {
         !binary_node_get_right(node)) {
       flowcheck_out_deref_read(env, node);
       flowcheck_walk_value(env, binary_node_get_left(node));
+      return;
+    }
+    /* t.a.& 取址（后缀一元 right==NULL，M1-4 规则 5 覆盖②）：操作数
+       是名字根成员链时开豁免窗口——链根名字不报未赋读（地址转交非值
+       读取），undefined 检查保留；窗口 walk 完即恢复。 */
+    if (symbol && location_is(node_get_location(symbol), ".&") &&
+        !binary_node_get_right(node)) {
+      int saved_exempt = env->addr_of_exempt;
+      if (flowcheck_name_chain_root(binary_node_get_left(node))) {
+        env->addr_of_exempt = 1;
+      }
+      flowcheck_walk_value(env, binary_node_get_left(node));
+      env->addr_of_exempt = saved_exempt;
       return;
     }
     if (symbol && (location_is(node_get_location(symbol), "::") ||
@@ -370,8 +401,8 @@ void flowcheck_walk_func_decl(flowcheck_env_t *env, node_t *decl) {
        履行形态是帧体内逐字段 self.<field> 赋值，走下方钩子帧 FIELD 登记
        （字段级 TDZ 终态校验），整体 must-init 会把全部合成钩子误报成
        "must be initialized"。语义融合归 M2。 */
-    int is_hook_self = hook_def && len == hook_self_len &&
-                       memcmp(text, hook_self, len) == 0;
+    int is_hook_self =
+        hook_def && len == hook_self_len && memcmp(text, hook_self, len) == 0;
     int is_out_ptr = flowcheck_param_type_is_out_ptr(ptype);
     int out_whole = is_out_ptr && !is_hook_self;
     flowcheck_bind_t *pentry = flowcheck_bind_name(env,

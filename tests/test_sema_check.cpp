@@ -985,12 +985,11 @@ TEST(SemaCheckTest, ModuleVarAddrOfForwardRefWithoutDeclIsRejected) {
   delete_allocator(&a);
 }
 
-/* §8.15 单遍收窄（T12 修②裁决）：TDZ 变量不允许取地址——var b: i32;
-   var pa = b.&; 中 b 处于声明未定义占位，取址即消费，报
-   "use before assignment 'b'"（C 的 int b; int *pa = &b; 形态在
-   clux 中被 TDZ 语义拒绝）。walk -1（fail-fast：固化树被管线消费，
-   不再可借用——新协议下错误路径无树断言）。 */
-TEST(SemaCheckTest, ModuleVarAddrOfTdzIsRejected) {
+/* §8.15 单遍收窄 + US202612150001 规则 5 覆盖②（M1-4 翻转 T12 修②）：
+   取地址 = TDZ 豁免——`.&` 不算 DFA 读消费（地址转交非值读取），
+   var b: i32; var pa = b.&; 中 b 声明未定义占位取址放行（对齐 C 的
+   int b; int *pa = &b; 地址常量形态），0 diag。 */
+TEST(SemaCheckTest, ModuleVarAddrOfTdzIsExempt) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
@@ -1001,8 +1000,8 @@ TEST(SemaCheckTest, ModuleVarAddrOfTdzIsRejected) {
                            "var pa = b.&;\n"
                            "var b = 1;\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(ctx, 1u, 0, "use before assignment 'b'");
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -2842,6 +2841,59 @@ TEST(SemaCheckTest, OutPtrModuleVarIsRejected) {
   EXPECT_EQ(sema_walk(sema, ast), -1);
   expect_diag_count(
       ctx, 1u, 0, "'*out T' is only allowed as a function parameter type");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* M1-4 规则 5 正例（qualifier 传播 + 取址豁免）：值位 `out T` 标注的
+   var 绑定取字段地址 t.a.&——传播使类型天然匹配 *out 形参（覆盖①），
+   `.&` 不算 DFA 读消费（覆盖②，地址转交非值读取）。全管线零诊断。 */
+TEST(SemaCheckTest, OutQualifierPropagatesToMemberAddrOf) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S { a: i32; }\n"
+                           "func f(p: *out i32): void {\n"
+                           "  p.* = 1;\n"
+                           "  return;\n"
+                           "}\n"
+                           "func g(): void {\n"
+                           "  var t: out S = undefined;\n"
+                           "  f(t.a.&);\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* M1-4 规则 5 负例（传播不放松读检查——两轴正交）：`t.a` 字段 TDZ
+   未消解被读仍是编译错误；qualifier 传播只覆盖取址/传参路径。 */
+TEST(SemaCheckTest, OutMemberReadBeforeFieldInitIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "struct S { a: i32; }\n"
+                           "func g(): void {\n"
+                           "  var t: out S = undefined;\n"
+                           "  var x = t.a;\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "use before assignment 't'");
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -5653,15 +5705,18 @@ TEST(SemaCheckTest, OutArgGateDoesNotRecurseThroughContainers) {
   delete_allocator(&a);
 }
 
-/* ---- §5.17 out 指针与 TDZ 类型化（US202612150001 M1-2 收口）----
-   旧双轨实参（#out 轨已随 R3 删除）与签名清除正例已清除；
-   MODIFIED 6.8 下签名清除单通道化：调用点向 *out 形参传入 `x.&` →
-   调用后无条件清除 TDZ 登记（M2-1 以隐式 TDZ `*T → *out T` 改写门
-   重建）。本节负例维持：plain *T 签名不置位，DFA 消费检查天然拦截。 */
+/* ---- §5.17 out 指针与 TDZ 类型化（US202612150001 M1-2/M1-4 收口）----
+   旧双轨实参（#out 轨已随 R3 删除）；MODIFIED 6.8 下签名清除单通道化：
+   调用点向 *out 形参传入 `x.&` → 调用后清除 TDZ 登记（M2-1 以隐式
+   TDZ `*T → *out T` 改写门重建）。M1-4 规则 5 覆盖②翻转旧负例：
+   取址 = TDZ 豁免无条件生效（地址转交非值读取），plain *T 签名的
+   x.& 不再报 use before assignment；must-init 义务与读检查两轴正交，
+   TDZ 地址流向 plain 指针的约束由 M2-1 规则 9 改写门另行收口。 */
 
-/* 负例对照：同一 TDZ 的 x.& 传 plain *T 形参
-   ——签名清除只认 *out 签名不置位，DFA 消费检查天然拦截。 */
-TEST(SemaCheckTest, OutSignatureClearPlainPtrAddrOfStillRejected) {
+/* M1-4 翻转正例：同一 TDZ 的 x.& 传 plain *T 形参——取址豁免生效，
+   不算 DFA 读消费，0 diag（签名清除只认 *out 签名不置位 TDZ，但
+   取址本身不再构成消费点）。 */
+TEST(SemaCheckTest, OutAddrOfToPlainPtrParamIsTdzExempt) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
@@ -5677,8 +5732,8 @@ TEST(SemaCheckTest, OutSignatureClearPlainPtrAddrOfStillRejected) {
                            "  return;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(sema_walk(sema, ast), -1);
-  expect_diag_count(ctx, 1u, 0, "use before assignment 'x'");
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  expect_diag_count(ctx, 0u, -1, NULL);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);

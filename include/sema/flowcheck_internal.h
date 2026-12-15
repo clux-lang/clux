@@ -151,8 +151,12 @@ typedef struct _pc_env_t {
   vec_t *struct_defs;  /* flowcheck_struct_def_t*（Phase 0 收集，层2 字段表） */
   int in_frame;        /* 1 = 函数/测试帧：模块表仅可见性，DFA 豁免 */
   int loop_depth;      /* while/do-while/for 深度（switch 不入栈） */
-  int failed;        /* 本 pass 已产诊断 */
-  int oom;           /* 分配失败（出口统一报 OOM） */
+  int failed;          /* 本 pass 已产诊断 */
+  int oom;             /* 分配失败（出口统一报 OOM） */
+  int addr_of_exempt; /* M1-4 取址豁免标志（US202612150001 规则 5 覆盖②）：
+                         `.&` 操作数是名字根成员链时置 1，链根名字的
+                         use-before-assignment 报错跳过（地址转交非值
+                         读取）；walk 窗口内保存恢复，嵌套不泄漏。 */
 } flowcheck_env_t;
 
 /* out 通道宿主（帧级）：must-init 宿主（*out T 形参，entry 非空）与

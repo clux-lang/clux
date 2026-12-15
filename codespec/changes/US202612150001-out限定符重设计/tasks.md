@@ -71,7 +71,7 @@
   - 验收：spec 规则 3 四组验收条件全落（合法两位置/形参直接 out 拒/
     字段/返回值/闭包拒/别名洗白拒）；规则 4 验收两条件
     （局部定义拒、中间态流向形参合法）
-- [ ] **M1-4 qualifier 传播：field 槽位委托同款（F-05；design 决策 2.4；spec 规则 5）**
+- [x] **M1-4 qualifier 传播：field 槽位委托同款（F-05；design 决策 2.4；spec 规则 5）**
   - `src/engine/type.c`（成员访问类型演算）+ `src/sema/typecheck*.c`：
     base 类型带 out 限定符时沿成员访问递归传导——`t: out T ⟹ t.a: out i32
     ⟹ t.a.&: *out i32`（嵌套 `t.a.b` 同理）；机制复用 const vtable field

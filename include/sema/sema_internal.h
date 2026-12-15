@@ -37,6 +37,10 @@ struct _clux_sema_t {
   size_t dfa_frames; /* 函数体帧嵌套层数：>0 时 DFA 消费点生效（模块级
                           语句与预扫描不启用，§8.6 只管函数体局部 var） */
   vec_t *dfa_marks; /* size_t 水位标记栈：scope 进出配对截断 entries */
+  int addr_of_exempt; /* M1-4 取址豁免标志（US202612150001 规则 5 覆盖②）：
+                          `.&` 操作数是名字根成员链时置 1，链根名字的
+                          check_dfa_consume 跳过报错（地址转交非值读取）；
+                          check_expr(left) 前后保存恢复，嵌套不泄漏。 */
   int construct_in_var_value; /* var VALUE 槽构造上下文（批F-2 字段槽放行）：
                                  STMT_VAR 检查初值前置 1、检查完清 0；
                                  CONSTRUCT 分支持第一层捕获后即清——放行面
@@ -80,6 +84,10 @@ struct _clux_sema_t {
 typedef struct {
   char *name;
   int assigned;
+  int out_root; /* M1-4 out 绑定根（US202612150001 规则 5 覆盖①）：值位
+                   `out T` 形态 var 声明置 1——out 契约编码在 DFA 绑定
+                   （非类型对象，M1-1 值位 out 类型层零职责裁决），
+                   `t.a.&` 检查点按链根查此字段升级 *out 产物。 */
 } sema_dfa_entry_t;
 
 /* 类型结果表条目（§8.5 第一版）：节点 → 类型（借用，类型归 context 的
