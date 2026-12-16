@@ -982,6 +982,31 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
     pr_append_dir(src_dir, ctx->output_dir, "src");
     ok = pr_mkdir_p(ctx, string_get_data(src_dir));
   }
+  /* 模块相对源码树路径落盘（T3.2 目录同构）：module_name 含路径分隔
+     段（lib/shapes）时按需创建 <out>/src/<目录段> 子目录，文件名取
+     最后一段。仅目录创建，module_name 本身不做归一（调用方负责传
+     正斜杠相对路径）。 */
+  if (ok) {
+    const char *sep = NULL;
+    for (const char *p = ctx->module_name; *p; p++) {
+      if (*p == '/' || *p == '\\') {
+        sep = p;
+      }
+    }
+    if (sep) {
+      string_t *mod_dir = create_string(ctx->a);
+      ok = mod_dir != NULL;
+      if (ok) {
+        string_append(
+            mod_dir, string_get_data(src_dir), string_get_size(src_dir));
+        string_append_cstr(mod_dir, "/");
+        string_append(
+            mod_dir, ctx->module_name, (size_t)(sep - ctx->module_name));
+        ok = pr_mkdir_p(ctx, string_get_data(mod_dir));
+      }
+      delete_string(&mod_dir);
+    }
+  }
   if (ok) {
     string_append_cstr(src_dir, "/");
     string_append_cstr(src_dir, ctx->module_name);

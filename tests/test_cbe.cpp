@@ -1084,6 +1084,60 @@ TEST(CbeEmitTest, RuntimeFilesCopiedVerbatim) {
   delete_allocator(&a);
 }
 
+/* T3.2 目录同构落盘：module_name 为模块相对源码树路径（lib/shapes）时
+   产物落 <out>/src/lib/shapes.c+.h，子目录按需创建；include guard 消毒
+   分隔符（_LIB_SHAPES_H）；单文件特例（main）落 <out>/src/main.c 扁平
+   形态不变。 */
+TEST(CbeEmitTest, NestedModulePathLaysOutDirIsomorphic) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m8b2f4d6a");
+  program_set_module_name(program, "lib/shapes");
+  node_t *body = make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr);
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true));
+  cbe_result_t result;
+  bool emitted = cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_nested_path", a, &result);
+  for (size_t i = 0; result.errors && i < vec_get_size(result.errors); i++) {
+    clux_error_t *e = (clux_error_t *)vec_get(result.errors, i);
+    ADD_FAILURE() << "emit error: " << error_get_message(e);
+  }
+  ASSERT_TRUE(emitted);
+  EXPECT_STREQ(string_get_data(result.c_path),
+               CLUX_TEST_TMP_DIR "/cbe_nested_path/src/lib/shapes.c");
+  EXPECT_STREQ(string_get_data(result.h_path),
+               CLUX_TEST_TMP_DIR "/cbe_nested_path/src/lib/shapes.h");
+  std::string h_text =
+      read_file(CLUX_TEST_TMP_DIR "/cbe_nested_path/src/lib/shapes.h");
+  EXPECT_NE(h_text.find("_LIB_SHAPES_H"), std::string::npos);
+  EXPECT_NE(h_text.find("#endif /* _LIB_SHAPES_H */"), std::string::npos);
+  EXPECT_TRUE(!read_file(CLUX_TEST_TMP_DIR "/cbe_nested_path/src/lib/shapes.c")
+                   .empty());
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+
+  /* 单文件特例：词干无路径段 → <out>/src/main.c 扁平落盘（现状等价）。 */
+  allocator_t *a2 = create_allocator(malloc, free);
+  program_t *program2 = make_program(a2, "m8b2f4d6a");
+  node_t *body2 =
+      make_block(a2, make_stmt_return(a2, make_num(a2, "0")), nullptr);
+  node_add_child(
+      program_get_decls(program2),
+      make_stmt_func(a2, "start", nullptr, make_ident(a2, "i32"), body2, true));
+  cbe_result_t result2;
+  ASSERT_TRUE(cbe_emit_program(
+      program2, CLUX_TEST_TMP_DIR "/cbe_nested_path_single", a2, &result2));
+  EXPECT_STREQ(string_get_data(result2.c_path),
+               CLUX_TEST_TMP_DIR "/cbe_nested_path_single/src/main.c");
+  EXPECT_STREQ(string_get_data(result2.h_path),
+               CLUX_TEST_TMP_DIR "/cbe_nested_path_single/src/main.h");
+  cbe_result_destroy(&result2);
+  delete_program(&program2);
+  delete_allocator(&a2);
+}
+
 /* 优先级最小加括号：a-(b-c) 保括号、(a-b)-c 不加；as 转型
    (T)(expr)；嵌套一元强制括住（防 "--" 黏连）；*T 指针类型星号贴
    名；*p 解引用赋值；else-if 链；while + break/continue。 */
