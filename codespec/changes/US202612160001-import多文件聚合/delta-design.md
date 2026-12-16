@@ -501,6 +501,16 @@ sequenceDiagram
       的 exports/globals 面，单一事实源不分裂。
 - [ ] cluxrt 多模块仅一份与各 .c include 路径的对齐（cbe 批 23 先例
       复核）。
+- [ ] exec-1 隔离环境下的跨模块 CTFE 消费机制（T2.4 实现期发现，
+      2026-12-16 登记）：使用方 pipeline 的 exec 求值发生在 exec-1
+      独立 context（`semantic.c` `create_clux_context`，生命周期 =
+      单次 run），而 modules 注册与模块 scope 导出值均在 engine
+      context——comptime var 初始化器经 `A::b` 消费跨模块导出物在
+      真链路上需要「exec-1 镜像 modules 注册 + 导出值跨 context
+      借用」机制，当前未设计。T2.4 按验收口径（DT 单测）以同
+      context 注册+消费单测收口；e2e 全链路消费待本项裁决后补
+      （候选方向：编排层向 exec-1 镜像模块名表 + 值重执行注册；
+      需先定 exec-1 值所有权与 allocator 生命周期边界）。
 
 ---
 
