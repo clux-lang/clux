@@ -135,6 +135,7 @@ void delete_module_node(module_node_t **node) {
   delete_string(&self->key);
   delete_string(&self->display_name);
   delete_string(&self->source);
+  allocator_free(allocator, (void **)&self->source_buf);
   delete_node(&self->ast);
   for (size_t i = 0; i < vec_get_size(self->imports); i++) {
     module_import_edge_t *edge = vec_get(self->imports, i);
@@ -177,6 +178,16 @@ void module_node_set_ast(module_node_t *self, node_t *ast) {
     delete_node(&self->ast);
   }
   self->ast = ast;
+}
+
+void module_node_set_source_buf(module_node_t *self, char *buf) {
+  if (!self) {
+    return;
+  }
+  if (self->source_buf) {
+    allocator_free(self->allocator, (void **)&self->source_buf);
+  }
+  self->source_buf = buf;
 }
 
 module_import_edge_t *module_node_add_import(module_node_t *self,

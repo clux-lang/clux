@@ -65,12 +65,14 @@ typedef struct _module_node_t {
       *allocator; /* 借用（string_t 不透明取不到分配器，销毁走此字段） */
   string_t *key;  /* 规范路径（项目根相对，全图唯一 key） */
   string_t *display_name; /* 文件 stem（展示/诊断用） */
-  string_t *source;       /* 源码文本（建图期读入，可 NULL）；归节点所有 */
-  node_t *ast;            /* 缓存的完整 program AST（可 NULL）；归节点所有 */
-  vec_t *imports;         /* module_import_edge_t* */
-  vec_t *reexports;       /* module_reexport_edge_t* */
-  vec_t *deps;            /* module_node_t*（借用，import+reexport 合并去重） */
-  module_state_t state;   /* DFS 三色（环检测） */
+  string_t *source;       /* 源码文本副本（建图期读入，可 NULL）；归节点所有 */
+  char *source_buf; /* 原始源码缓冲（AST location offset 指向此处，
+                       节点生命周期内保活；归节点所有，可 NULL */
+  node_t *ast;      /* 缓存的完整 program AST（可 NULL）；归节点所有 */
+  vec_t *imports;   /* module_import_edge_t* */
+  vec_t *reexports; /* module_reexport_edge_t* */
+  vec_t *deps;      /* module_node_t*（借用，import+reexport 合并去重） */
+  module_state_t state; /* DFS 三色（环检测） */
 } module_node_t;
 
 /* key/display_name 复制入参；节点初始 WHITE，imports/reexports/deps 空。 */
@@ -82,6 +84,10 @@ void delete_module_node(module_node_t **node);
 /* 接管所有权（旧值先释放）；NULL 入参等价于清除。 */
 void module_node_set_source(module_node_t *self, string_t *source);
 void module_node_set_ast(module_node_t *self, node_t *ast);
+/* 接管原始源码缓冲所有权（allocator_alloc 块，随节点释放）：
+   AST location offset 指向该缓冲，节点生命周期内必须保活——
+   建图方读入文件后立即移交，不得提前 allocator_free。 */
+void module_node_set_source_buf(module_node_t *self, char *buf);
 
 /* 登记一条 import/reexport 边（返回新建边；path/site 复制入参，alias 可
    NULL），同一节点的 deps 由建图方在建边解析后经 add_dep 合并。 */
@@ -130,6 +136,37 @@ size_t module_graph_get_node_count(module_graph_t *graph);
 vec_t *module_graph_get_nodes(module_graph_t *graph);
 vec_t *module_graph_get_order(module_graph_t *graph);
 allocator_t *module_graph_get_allocator(module_graph_t *graph);
+
+/* ---- 模块图构建（delta-design §2.2/§4.1/§5.3） ---- */
+
+/* engine 层 context（诊断通道，T1.1 裁决③：复用 engine 托管 diag 表，
+   与 error 值通道互不相交）；此处前向声明避免拖入 engine 头依赖。 */
+typedef struct _clux_context_t clux_context_t;
+
+/* 构建模块图：入口完整 parse → DFS import/reexport 边解析 → 全部
+   依赖 parse 缓存（每文件只 parse 一次，delta-design §2.2）。
+   key 协议：entry_path 归一后剥 .cx 后缀即模块 key；import 字面量
+   以导入方所在目录 join 归一得依赖 key，补 .cx 读文件。
+   诊断（全英文）经 context 托管 diag 表快速失败：
+   - import path form invalid（非 ./ ../ 开头）
+   - import path escapes project root（.. 消解越出项目根/绝对路径）
+   - module not found（补 .cx 后文件不存在，含 import 站点位置）
+   - circular import（含环路径 a -> b -> a）
+   三色标记 GRAY 命中即环，不栈溢出不死循环。返回 0 成功；
+   失败返回非 0（内部部分图已整体释放，*out_graph 不写）。 */
+int module_graph_build(allocator_t *allocator,
+                       clux_context_t *context,
+                       const char *entry_path,
+                       module_graph_t **out_graph);
+
+/* 拓扑排序：DFS 后序，叶子先行（依赖先于依赖者）。结果写入并返回
+   内部 order（借用，module_node_t* 列表）；可重复调用，幂等。 */
+vec_t *module_graph_topo_order(module_graph_t *graph);
+
+/* 测试钩子（仅单测观测用）：建图期 parser_read_program 调用计数
+   ——「每文件只 parse 一次」验收的计数断言通道。 */
+size_t module_graph_test_parse_count(void);
+void module_graph_test_reset_parse_count(void);
 
 #ifdef __cplusplus
 }

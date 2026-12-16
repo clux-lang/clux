@@ -1,9 +1,19 @@
 #include <gtest/gtest.h>
 #include "core/allocator.h"
 #include "core/string.h"
+#include "engine/context.h"
+#include "engine/diag.h"
 #include "module/graph.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
 
 /* ---- 规范路径归一（delta-spec §5.20 规则 1/2） ---- */
 
@@ -293,4 +303,196 @@ TEST_F(ModuleGraphTest, FullLifecycleNoLeak) {
   module_node_set_state(entry, MODULE_STATE_GRAY);
   EXPECT_EQ(module_graph_get_node_count(g), 3u);
   delete_module_graph(&g);
+}
+
+/* ---- 模块图构建（US202612160001 T1.3，delta-design §2.2/§5.3） ----
+   项目根=执行目录：测试 chdir 进 CLUX_TEST_TMP_DIR 独立子目录后用
+   相对 entry 构图（绝对路径被归一门拒绝），TearDown 还原工作目录。 */
+
+namespace {
+
+void mgb_chdir(const char *path) {
+#ifdef _WIN32
+  _chdir(path);
+#else
+  chdir(path);
+#endif
+}
+
+void mgb_mkdir(const char *path) {
+#ifdef _WIN32
+  _mkdir(path);
+#else
+  mkdir(path, 0755);
+#endif
+}
+
+void mgb_getcwd(char *buf, size_t cap) {
+#ifdef _WIN32
+  _getcwd(buf, (int)cap);
+#else
+  getcwd(buf, cap);
+#endif
+}
+
+} /* namespace */
+
+class ModuleGraphBuildTest : public ::testing::Test {
+protected:
+  allocator_t *a = nullptr;
+  clux_context_t *ctx = nullptr;
+  char saved_cwd[1024];
+
+  void SetUp() override {
+    a = create_allocator(malloc, free);
+    ctx = create_clux_context(a);
+    mgb_getcwd(saved_cwd, sizeof(saved_cwd));
+    module_graph_test_reset_parse_count();
+  }
+  void TearDown() override {
+    mgb_chdir(saved_cwd);
+    delete_clux_context(&ctx);
+    delete_allocator(&a);
+  }
+
+  /* 建用例独占目录并切入（CLUX_TEST_TMP_DIR 下）。 */
+  void enter_case_dir(const char *name) {
+    char dir[1024];
+    snprintf(dir, sizeof(dir), "%s/%s", CLUX_TEST_TMP_DIR, name);
+    mgb_mkdir(dir);
+    mgb_chdir(dir);
+  }
+
+  bool write_file(const char *name, const char *text) {
+    FILE *file = fopen(name, "wb");
+    if (!file) {
+      return false;
+    }
+    fputs(text, file);
+    fclose(file);
+    return true;
+  }
+
+  /* 按下标取诊断消息文本（诊断链：diag -> error -> message）。 */
+  const char *diag_message(size_t idx) {
+    const clux_diag_t *d = clux_context_get_diag(ctx, idx);
+    if (!d) {
+      return nullptr;
+    }
+    return error_get_message((clux_error_t *)clux_diag_get_error(d));
+  }
+};
+
+/* 验收①单文件特例：单节点、stem 命名、入口 parse 一次。 */
+TEST_F(ModuleGraphBuildTest, SingleFileEntry) {
+  enter_case_dir("mgb_single");
+  ASSERT_TRUE(write_file("main.cx", "var x: i32 = 1;\n"));
+  module_graph_t *graph = nullptr;
+  ASSERT_EQ(module_graph_build(a, ctx, "main.cx", &graph), 0);
+  ASSERT_NE(graph, nullptr);
+  EXPECT_EQ(module_graph_get_node_count(graph), 1u);
+  module_node_t *node = module_graph_find_node(graph, "main");
+  ASSERT_NE(node, nullptr);
+  EXPECT_STREQ(module_node_get_display_name(node), "main");
+  EXPECT_NE(module_node_get_ast(node), nullptr);
+  EXPECT_NE(module_node_get_source(node), nullptr);
+  vec_t *order = module_graph_topo_order(graph);
+  ASSERT_EQ(vec_get_size(order), 1u);
+  EXPECT_EQ(vec_get(order, 0), node);
+  EXPECT_EQ(module_graph_test_parse_count(), 1u);
+  delete_module_graph(&graph);
+}
+
+/* 验收②菱形依赖拓扑序：叶子 c 先行、入口 main 殿后。 */
+TEST_F(ModuleGraphBuildTest, DiamondTopoOrder) {
+  enter_case_dir("mgb_diamond");
+  ASSERT_TRUE(write_file(
+      "main.cx", "import a from \"./a.cx\";\nimport b from \"./b.cx\";\n"));
+  ASSERT_TRUE(write_file("a.cx", "import c from \"./c.cx\";\n"));
+  ASSERT_TRUE(write_file("b.cx", "import c from \"./c.cx\";\n"));
+  ASSERT_TRUE(write_file("c.cx", "var v: i32 = 7;\n"));
+  module_graph_t *graph = nullptr;
+  ASSERT_EQ(module_graph_build(a, ctx, "main", &graph), 0);
+  ASSERT_NE(graph, nullptr);
+  EXPECT_EQ(module_graph_get_node_count(graph), 4u);
+  vec_t *order = module_graph_topo_order(graph);
+  ASSERT_EQ(vec_get_size(order), 4u);
+  /* 每文件恰好一次（含 c 仅 parse 一次）；无后缀 entry 同样收敛到 key。 */
+  EXPECT_EQ(module_graph_test_parse_count(), 4u);
+  EXPECT_STREQ(module_node_get_key((module_node_t *)vec_get(order, 0)), "c");
+  EXPECT_STREQ(module_node_get_key((module_node_t *)vec_get(order, 3)), "main");
+  delete_module_graph(&graph);
+}
+
+/* 验收④AST 缓存：同一文件被多入口引用只 parse 一次。 */
+TEST_F(ModuleGraphBuildTest, SharedDepParsedOnce) {
+  enter_case_dir("mgb_shared");
+  ASSERT_TRUE(write_file("main.cx",
+                         "import u from \"./u.cx\";\n"
+                         "import v from \"./u.cx\";\n"));
+  ASSERT_TRUE(write_file("u.cx", "var v: i32 = 1;\n"));
+  module_graph_t *graph = nullptr;
+  ASSERT_EQ(module_graph_build(a, ctx, "main.cx", &graph), 0);
+  /* 重复 import 字面量收敛到同名节点：2 文件、2 次 parse。 */
+  EXPECT_EQ(module_graph_test_parse_count(), 2u);
+  EXPECT_EQ(module_graph_get_node_count(graph), 2u);
+  delete_module_graph(&graph);
+}
+
+/* 验收③环检测：a<->b 报 circular import，不栈溢出不死循环。 */
+TEST_F(ModuleGraphBuildTest, CircularImport) {
+  enter_case_dir("mgb_cycle");
+  ASSERT_TRUE(write_file("a.cx", "import b from \"./b.cx\";\n"));
+  ASSERT_TRUE(write_file("b.cx", "import a from \"./a.cx\";\n"));
+  module_graph_t *graph = nullptr;
+  EXPECT_NE(module_graph_build(a, ctx, "a.cx", &graph), 0);
+  EXPECT_EQ(graph, nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(ctx));
+  EXPECT_GE(clux_context_diag_count(ctx), 1u);
+  const char *msg = diag_message(0);
+  ASSERT_NE(msg, nullptr);
+  EXPECT_NE(strstr(msg, "circular import: a -> b -> a"), nullptr);
+}
+
+/* 缺文件诊断：module not found + import 站点。 */
+TEST_F(ModuleGraphBuildTest, ModuleNotFound) {
+  enter_case_dir("mgb_missing");
+  ASSERT_TRUE(write_file("main.cx", "import m from \"./missing.cx\";\n"));
+  module_graph_t *graph = nullptr;
+  EXPECT_NE(module_graph_build(a, ctx, "main.cx", &graph), 0);
+  EXPECT_EQ(graph, nullptr);
+  EXPECT_TRUE(clux_context_diag_has_error(ctx));
+  const char *msg = diag_message(0);
+  ASSERT_NE(msg, nullptr);
+  EXPECT_NE(strstr(msg, "module not found"), nullptr);
+}
+
+/* import 路径形态门（delta-spec §5.20 规则 1）：裸名拒绝。 */
+TEST_F(ModuleGraphBuildTest, ImportPathFormInvalid) {
+  enter_case_dir("mgb_form");
+  ASSERT_TRUE(write_file("main.cx", "import m from \"mod.cx\";\n"));
+  module_graph_t *graph = nullptr;
+  EXPECT_NE(module_graph_build(a, ctx, "main.cx", &graph), 0);
+  EXPECT_EQ(graph, nullptr);
+  const char *msg = diag_message(0);
+  ASSERT_NE(msg, nullptr);
+  EXPECT_NE(strstr(msg, "import path form invalid"), nullptr);
+  /* 入口逃逸：'..' 消解越出项目根。 */
+  EXPECT_NE(module_graph_build(a, ctx, "../evil.cx", &graph), 0);
+  EXPECT_EQ(graph, nullptr);
+  msg = diag_message(clux_context_diag_count(ctx) - 1u);
+  ASSERT_NE(msg, nullptr);
+  EXPECT_NE(strstr(msg, "entry path escapes project root"), nullptr);
+}
+
+/* 参数防线：NULL/空串快速失败，不触文件系统。 */
+TEST_F(ModuleGraphBuildTest, InvalidArgs) {
+  module_graph_t *graph = nullptr;
+  EXPECT_EQ(module_graph_build(nullptr, ctx, "a.cx", &graph), 1);
+  EXPECT_EQ(module_graph_build(a, nullptr, "a.cx", &graph), 1);
+  EXPECT_EQ(module_graph_build(a, ctx, nullptr, &graph), 1);
+  EXPECT_EQ(module_graph_build(a, ctx, "", &graph), 1);
+  EXPECT_EQ(module_graph_build(a, ctx, "a.cx", nullptr), 1);
+  EXPECT_EQ(module_graph_test_parse_count(), 0u);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
 }
