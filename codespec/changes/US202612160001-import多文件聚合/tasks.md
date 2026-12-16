@@ -202,9 +202,9 @@ delta-design §2.4。
 - main 可经中介模块访问上游导出。
 
 **验收标准**：
-- [ ] a→b→c 链（b reexport c）单测：main 经 `b::x` 消费 c 的导出 x
-- [ ] reexport 路径形态/逃逸/缺失/循环四类诊断与 import 同款生效
-- [ ] 边去重（import+reexport 合并 deps，无重复节点）
+- [x] a→b→c 链（b reexport c）单测：main 经 `b::x` 消费 c 的导出 x
+- [x] reexport 路径形态/逃逸/缺失/循环四类诊断与 import 同款生效
+- [x] 边去重（import+reexport 合并 deps，无重复节点）
 
 **依赖**：T2.1、T1.4。**追溯**：delta-spec §5.20 规则（reexport）/ delta-design §7④。
 
