@@ -499,8 +499,21 @@ sequenceDiagram
       globals 一并登记）——污染 b 语义面，未导出符号借 reexport 泄漏，
       诊断归属错报。装配期合并一次成型，check/run 两侧共用同一份合并后
       的 exports/globals 面，单一事实源不分裂。
-- [ ] cluxrt 多模块仅一份与各 .c include 路径的对齐（cbe 批 23 先例
-      复核）。
+- [x] cluxrt 多模块仅一份与各 .c include 路径的对齐——**已裁决
+      （T3.1，2026-12-16）：多模块下 cluxrt 协议零改动**。代码依据：
+      ①复制通道 `pr_copy_runtime`（`src/cbe/printer.c`）源码树
+      `runtime/cluxrt.c+.h`（构建期 CLUX_RUNTIME_DIR 宏注入）逐字
+      复制到**固定落点** `<out>/runtime/`；②调用点在
+      `cbe_emit_program` 落盘段——每模块一次，落点固定+同源 ⇒ 多模块
+      重复写为同内容幂等覆写，**终态恰一份**（多模块编排下每模块
+      cbe_emit_program 重复读源+写盘 N 次，幂等无害；是否把复制
+      提升到编排层一次属 T3.4 评估项，非本项门槛）；③生成代码
+      `#include "runtime/cluxrt.h"` 与模块产物 include 同以
+      `-I<out>` 单锚点——单锚点天然覆盖多模块，模块间 include 的
+      `src/` 前缀（T3.3）与 runtime 前缀并行不悖，cc 仅凭
+      `-I<out>` 完成全部查找。既有断言（cbe 批 23）：test_cbe.cpp
+      复制落点 + `-I<out>` 引用形态断言续用，T3.4 cbe 多模块单测
+      补「多模块 emit 后 runtime/ 下恰一份 cluxrt.c+.h」终态断言。
 - [ ] exec-1 隔离环境下的跨模块 CTFE 消费机制（T2.4 实现期发现，
       2026-12-16 登记）：使用方 pipeline 的 exec 求值发生在 exec-1
       独立 context（`semantic.c` `create_clux_context`，生命周期 =

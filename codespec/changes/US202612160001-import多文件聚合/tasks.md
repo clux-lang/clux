@@ -237,8 +237,8 @@ delta-design §2.4。
 - 结论**回写 delta-design.md §7** ⑤。
 
 **验收标准**：
-- [ ] cluxrt include 路径与模块 include 协议一致的结论落档
-- [ ] delta-design §7 ⑤ 标注已裁决（§7 全部清零）
+- [x] cluxrt include 路径与模块 include 协议一致的结论落档
+- [x] delta-design §7 ⑤ 标注已裁决（§7 全部清零）
 
 **依赖**：M2 收口。**追溯**：delta-design §7⑤/§2.6。
 
