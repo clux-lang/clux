@@ -227,7 +227,7 @@ typedef struct generic_instance_s {
   int owned_args;     /* args 全 owned（推导首登形态），destroy 递删 */
   node_t *owned_pack; /* 下标形态包段 TUPLE（复制新叶，destroy 时单独删） */
   int materialized;   /* 物化体已拼接 prog 尾 */
-  int cross;          /* T2.2 跨模块命中实例：fold 换 BINARY(::) 形态而
+  int cross; /* T2.2 跨模块命中实例：fold 换 BINARY(::) 形态而
                          非裸名叶（物化体归定义方，引用改写为
                          `mod::InstName`）；def/args 恒空，destroy 零碰 */
 } generic_instance_t;
@@ -729,6 +729,13 @@ int lifecycle_fields_emit(raii_env_t *env,
                           node_t *clone,
                           lifecycle_fields_plan_t *plan);
 int lifecycle_assign_rewrite(raii_env_t *env, node_t *out, node_t *stmt);
+
+/* output.c（US202612160001 T3.4 从 static 升格）：模块 id 短 hash 锚定
+   ——name + 固定盐过 FNV-1a 32 位，渲染八位小写十六进制；重跑幂等，
+   仅 cbe 消费（模块前缀命名输入）。orchestrate 多模块编排覆写
+   module_name（engine 模块名 stem → 项目根相对路径）后，须以同函数
+   同步重锚 hash，保持 name/hash 同源。 */
+void sema_anchor_module_hash(program_t *program, const char *name);
 
 /* raii_hoist.c（T2.3-c，表位 14）：unwind 栈/lift 提升/exit 展开/loop
    降低——HOIST 武装单趟；raii_clone 是三趟共享的克隆骨架（按 phase 门

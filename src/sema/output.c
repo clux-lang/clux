@@ -169,7 +169,7 @@ static node_t *po_clone(po_env_t *env, node_t *src) {
    固定盐过 FNV-1a 32 位，渲染八位小写十六进制。hash 输入仅模块 id 与
    固定盐（无时间/路径随机量），重跑幂等；仅 cbe 消费（模块前缀命名
    输入），exec/compiler/VM 不感知。模块缺失（裸 sema）不锚定。 */
-static void po_anchor_module_hash(program_t *program, const char *name) {
+void sema_anchor_module_hash(program_t *program, const char *name) {
   static const char kSalt[] = "clux-module-id-v1";
   uint32_t hash = 2166136261u; /* FNV-1a offset basis */
   for (size_t i = 0; name[i] != '\0'; ++i) {
@@ -201,7 +201,7 @@ program_t *pass_output(clux_sema_t *sema, node_t *final) {
   }
   if (sema->module) {
     program_set_module_name(program, clux_module_get_name(sema->module));
-    po_anchor_module_hash(program, clux_module_get_name(sema->module));
+    sema_anchor_module_hash(program, clux_module_get_name(sema->module));
   }
   po_env_t env = {sema->out_allocator, program, sema};
   node_t *decls = po_clone(&env, final);

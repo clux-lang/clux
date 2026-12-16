@@ -521,6 +521,7 @@ int module_orchestrate(allocator_t *allocator,
        check 层消费 `b::x` 时经合并后的单一面命中。slots 下标与 order
        一一对应（阶段1 同循环入表）。 */
     orch_merge_reexport_values(slots, vec_get(order, i), slot->module, context);
+    module_node_t *node = vec_get(order, i);
     node_t *final = pipeline_run(slot->sema, slot->ast);
     slot->ast = NULL; /* 全量跑消耗输入树（含失败路径） */
     if (!final || clux_context_diag_has_error(context)) {
@@ -536,7 +537,14 @@ int module_orchestrate(allocator_t *allocator,
       failed = true;
       break;
     }
-    program_set_module_name(program, clux_module_get_name(slot->module));
+    /* T3.4（US202612160001，delta-spec §5.25）：module_name 覆写为图
+       节点 key（项目根相对源码树路径）——pass_output 默认锚 engine 模块
+       名 stem（跨模块解析用），cbe 侧落盘路径（out/src 同构）与 include
+       镜像翻译的 base 段按路径协议消费；hash 以同函数同步重锚（保持
+       name/hash 同源，跨模块符号前缀消歧唯一）。slots 下标与 order
+       一一对应（阶段1 同循环入表），图存活至本循环结束。 */
+    program_set_module_name(program, module_node_get_key(node));
+    sema_anchor_module_hash(program, module_node_get_key(node));
     vec_push(programs, program);
   }
 

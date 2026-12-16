@@ -1239,6 +1239,169 @@ TEST(CbeEmitTest, ImportMirrorEscapeRejected) {
   delete_allocator(&a);
 }
 
+/* T3.4（US202612160001，DT 验收替代 e2e）双模块同目录 emit：
+   main import lib/shapes → 落盘路径目录同构（<out>/src/lib/shapes.* 与
+   <out>/src/main.*）；include 文本镜像（#include "src/lib/shapes.h"）；
+   cluxrt 单份同锚点；双模块同名导出符号经 module_hash 前缀消歧——
+   各自 .c 只含本模块前缀定义，零冲突。hash 由测试直接控制
+   （make_program 注入），不依赖 FNV 复算。 */
+TEST(CbeEmitTest, MultiModuleEmitLaysOutAndIncludes) {
+  allocator_t *a = create_allocator(malloc, free);
+  std::string out = CLUX_TEST_TMP_DIR "/cbe_multi_modules";
+  /* shapes 模块（lib/shapes）：export value(): i32，hash a1b2c3d4。 */
+  program_t *shapes = make_program(a, "a1b2c3d4");
+  program_set_module_name(shapes, "lib/shapes");
+  node_add_child(
+      program_get_decls(shapes),
+      make_stmt_func(
+          a,
+          "value",
+          nullptr,
+          make_ident(a, "i32"),
+          make_block(a, make_stmt_return(a, make_num(a, "7")), nullptr),
+          true));
+  /* main 模块：import shapes from "./lib/shapes" + export start/value。 */
+  program_t *main_prog = make_program(a, "m3f9a2c1d");
+  node_add_child(program_get_decls(main_prog),
+                 make_stmt_import(a, "shapes", "\"./lib/shapes\""));
+  node_add_child(
+      program_get_decls(main_prog),
+      make_stmt_func(
+          a,
+          "start",
+          nullptr,
+          make_ident(a, "i32"),
+          make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
+          true));
+  node_add_child(
+      program_get_decls(main_prog),
+      make_stmt_func(
+          a,
+          "value",
+          nullptr,
+          make_ident(a, "i32"),
+          make_block(a, make_stmt_return(a, make_num(a, "1")), nullptr),
+          true));
+  cbe_result_t result_shapes;
+  cbe_result_t result_main;
+  bool emitted_shapes =
+      cbe_emit_program(shapes, out.c_str(), a, &result_shapes);
+  bool emitted_main = cbe_emit_program(main_prog, out.c_str(), a, &result_main);
+  for (size_t i = 0;
+       result_shapes.errors && i < vec_get_size(result_shapes.errors);
+       i++) {
+    clux_error_t *e = (clux_error_t *)vec_get(result_shapes.errors, i);
+    ADD_FAILURE() << "shapes emit error: " << error_get_message(e);
+  }
+  for (size_t i = 0; result_main.errors && i < vec_get_size(result_main.errors);
+       i++) {
+    clux_error_t *e = (clux_error_t *)vec_get(result_main.errors, i);
+    ADD_FAILURE() << "main emit error: " << error_get_message(e);
+  }
+  ASSERT_TRUE(emitted_shapes);
+  ASSERT_TRUE(emitted_main);
+
+  /* 落盘路径：目录结构与源码树同构，两模块共存同一 <out>。 */
+  EXPECT_STREQ(string_get_data(result_shapes.c_path),
+               (out + "/src/lib/shapes.c").c_str());
+  EXPECT_STREQ(string_get_data(result_shapes.h_path),
+               (out + "/src/lib/shapes.h").c_str());
+  EXPECT_STREQ(string_get_data(result_main.c_path),
+               (out + "/src/main.c").c_str());
+  EXPECT_STREQ(string_get_data(result_main.h_path),
+               (out + "/src/main.h").c_str());
+  std::string main_c = read_file((out + "/src/main.c").c_str());
+  std::string main_h = read_file((out + "/src/main.h").c_str());
+  std::string shapes_c = read_file((out + "/src/lib/shapes.c").c_str());
+  /* include 文本镜像：使用方引用被导入模块头（-I<out> 锚点）。 */
+  EXPECT_NE(main_c.find("#include \"src/lib/shapes.h\"\n"), std::string::npos);
+  EXPECT_NE(main_h.find("#include \"src/lib/shapes.h\"\n"), std::string::npos);
+  /* cluxrt 单份：两模块 .c 同锚点 runtime/cluxrt.h。 */
+  EXPECT_NE(main_c.find("#include \"runtime/cluxrt.h\"\n"), std::string::npos);
+  EXPECT_NE(shapes_c.find("#include \"runtime/cluxrt.h\"\n"),
+            std::string::npos);
+  /* 符号消歧：同名导出 value 经 module_hash 前缀零冲突——各 .c 只含
+     本模块前缀定义（naming 规则 1：<module_hash>_<name>）。 */
+  EXPECT_NE(shapes_c.find("int32_t a1b2c3d4_value(void) {"), std::string::npos);
+  EXPECT_NE(main_c.find("int32_t m3f9a2c1d_value(void) {"), std::string::npos);
+  EXPECT_EQ(shapes_c.find("m3f9a2c1d_value"), std::string::npos);
+  EXPECT_EQ(main_c.find("a1b2c3d4_value"), std::string::npos);
+  cbe_result_destroy(&result_shapes);
+  cbe_result_destroy(&result_main);
+  delete_program(&shapes);
+  delete_program(&main_prog);
+  delete_allocator(&a);
+}
+
+/* T3.4 跨模块泛型物化体渲染归属定义方（delta-design §7③）：
+   物化实例（Box$i32，T2.2 路由归定义方 + 导出面 declare）的 C 定义
+   只出现在定义方 .c——naming $→_ 消解为 a1b2c3d4_Box_i32；使用方
+   callee 以定义方前缀名引用（未消解原文放行通道，同
+   EntryModulesLinkAndRun 协议），不携带定义体。 */
+TEST(CbeEmitTest, MultiModuleInstantiationOwnedByDefiner) {
+  allocator_t *a = create_allocator(malloc, free);
+  std::string out = CLUX_TEST_TMP_DIR "/cbe_multi_inst";
+  /* 定义方 lib/shapes：物化体 Box$i32 归属本模块（export 面实例名）。 */
+  program_t *shapes = make_program(a, "a1b2c3d4");
+  program_set_module_name(shapes, "lib/shapes");
+  node_add_child(
+      program_get_decls(shapes),
+      make_stmt_func(
+          a,
+          "Box$i32",
+          nullptr,
+          make_ident(a, "i32"),
+          make_block(a, make_stmt_return(a, make_num(a, "42")), nullptr),
+          true));
+  /* 使用方 main：import + start() 引用定义方前缀名。 */
+  program_t *main_prog = make_program(a, "m3f9a2c1d");
+  node_add_child(program_get_decls(main_prog),
+                 make_stmt_import(a, "shapes", "\"./lib/shapes\""));
+  node_add_child(
+      program_get_decls(main_prog),
+      make_stmt_func(
+          a,
+          "start",
+          nullptr,
+          make_ident(a, "i32"),
+          make_block(a,
+                     make_stmt_return(a, make_call(a, "a1b2c3d4_Box_i32")),
+                     nullptr),
+          true));
+  cbe_result_t result_shapes;
+  cbe_result_t result_main;
+  bool emitted_shapes =
+      cbe_emit_program(shapes, out.c_str(), a, &result_shapes);
+  bool emitted_main = cbe_emit_program(main_prog, out.c_str(), a, &result_main);
+  for (size_t i = 0;
+       result_shapes.errors && i < vec_get_size(result_shapes.errors);
+       i++) {
+    clux_error_t *e = (clux_error_t *)vec_get(result_shapes.errors, i);
+    ADD_FAILURE() << "shapes emit error: " << error_get_message(e);
+  }
+  for (size_t i = 0; result_main.errors && i < vec_get_size(result_main.errors);
+       i++) {
+    clux_error_t *e = (clux_error_t *)vec_get(result_main.errors, i);
+    ADD_FAILURE() << "main emit error: " << error_get_message(e);
+  }
+  ASSERT_TRUE(emitted_shapes);
+  ASSERT_TRUE(emitted_main);
+  std::string shapes_c = read_file((out + "/src/lib/shapes.c").c_str());
+  std::string main_c = read_file((out + "/src/main.c").c_str());
+  /* 定义方：naming $→_ 消解 + module_hash 前缀定义体渲染在本 .c。 */
+  EXPECT_NE(shapes_c.find("int32_t a1b2c3d4_Box_i32(void) {"),
+            std::string::npos);
+  /* 使用方：仅引用（调用点 + include），零定义体。 */
+  EXPECT_NE(main_c.find("a1b2c3d4_Box_i32()"), std::string::npos);
+  EXPECT_NE(main_c.find("#include \"src/lib/shapes.h\"\n"), std::string::npos);
+  EXPECT_EQ(main_c.find("int32_t a1b2c3d4_Box_i32(void) {"), std::string::npos);
+  cbe_result_destroy(&result_shapes);
+  cbe_result_destroy(&result_main);
+  delete_program(&shapes);
+  delete_program(&main_prog);
+  delete_allocator(&a);
+}
+
 /* 优先级最小加括号：a-(b-c) 保括号、(a-b)-c 不加；as 转型
    (T)(expr)；嵌套一元强制括住（防 "--" 黏连）；*T 指针类型星号贴
    名；*p 解引用赋值；else-if 链；while + break/continue。 */
