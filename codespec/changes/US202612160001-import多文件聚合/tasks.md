@@ -292,9 +292,21 @@ delta-design §2.4。
 - e2e 多文件 emit→cc→运行断言门禁留待 FFI 立项：在任务列表登记后续项。
 
 **验收标准**：
-- [ ] 双模块（main+lib/shapes）emit：落盘路径+include 文本+符号消歧断言全绿
-- [ ] 跨模块泛型物化体渲染在定义方 .c 断言（使用方仅引用）
-- [ ] 后续 e2e 立项任务已登记（含 FFI printf 依赖注记）
+- [x] 双模块（main+lib/shapes）emit：落盘路径+include 文本+符号消歧断言全绿
+      —— `CbeEmitTest.MultiModuleEmitLaysOutAndIncludes`：`<out>/src/lib/shapes.c`
+      与 `<out>/src/main.c` 落盘路径、`#include "src/lib/shapes.h"` 镜像（.c/.h
+      双侧）、cluxrt 单份同锚点、同名导出 `value` 经 module_hash 前缀消歧
+      （各 .c 只含本模块前缀定义，零冲突）；orchestrate 阶段3 module_name
+      覆写为图节点 key + `sema_anchor_module_hash` 同步重锚（升格公开），
+      name/hash 同源；全量 ctest 3471 零回归（371348f）
+- [x] 跨模块泛型物化体渲染在定义方 .c 断言（使用方仅引用）——
+      `CbeEmitTest.MultiModuleInstantiationOwnedByDefiner`：`Box$i32`
+      物化体定义（`a1b2c3d4_Box_i32`，$→_ 消解 + hash 前缀）只在定义方
+      lib/shapes .c 渲染，使用方 main .c 仅含调用点引用 + include，零定义体
+- [x] 后续 e2e 立项任务已登记（含 FFI printf 依赖注记）—— 任务列表 #598
+      「cbe 后续立项：多模块 e2e emit→cc→运行门禁（FFI printf 依赖）」：
+      运行期输出断言依赖 FFI printf（extern C 通道）落地；落地前先做
+      多模块产物可编译（cc -c 全体 .c 零错误）的编译型门禁
 
 **依赖**：T3.3、T2.2。**追溯**：proposal F-07/F-08 裁决口径 / delta-design §2.6。
 
