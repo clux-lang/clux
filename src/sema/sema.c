@@ -61,6 +61,11 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->instance_bodies = create_vec(allocator);
   sema->out_gate_nodes = create_vec(allocator);
   sema->dead_disposes = create_vec(allocator);
+  /* T2.2（US202612160001）跨模块泛型实例化路由三表（收集请求/种子/
+     已物化名登记），语义与所有权见 sema_internal.h 注记。 */
+  sema->cross_requests = create_vec(allocator);
+  sema->seed_instances = create_vec(allocator);
+  sema->materialized_names = create_vec(allocator);
   if (!sema->mount_arena) {
     sema_destroy(&sema);
     return NULL;
@@ -128,6 +133,27 @@ void sema_destroy(clux_sema_t **sema) {
   delete_vec(&self->out_gate_nodes);
   /* M3-1 死析构表同款：条目纯借用，直接销壳 */
   delete_vec(&self->dead_disposes);
+  /* T2.2 跨模块路由三表：请求条目双字符串独立持有；种子与已物化名
+     条目为字符串本体，逐条释放后销壳（种子经 instantiate 消费清空，
+     此处只兜底未消费残量）。 */
+  for (size_t idx = 0; idx < vec_get_size(self->cross_requests); idx++) {
+    sema_cross_request_t *req =
+        (sema_cross_request_t *)vec_get(self->cross_requests, idx);
+    allocator_free(allocator, (void **)&req->module_name);
+    allocator_free(allocator, (void **)&req->inst_name);
+    allocator_free(allocator, (void **)&req);
+  }
+  delete_vec(&self->cross_requests);
+  for (size_t idx = 0; idx < vec_get_size(self->seed_instances); idx++) {
+    char *seed = (char *)vec_get(self->seed_instances, idx);
+    allocator_free(allocator, (void **)&seed);
+  }
+  delete_vec(&self->seed_instances);
+  for (size_t idx = 0; idx < vec_get_size(self->materialized_names); idx++) {
+    char *name = (char *)vec_get(self->materialized_names, idx);
+    allocator_free(allocator, (void **)&name);
+  }
+  delete_vec(&self->materialized_names);
   /* 类型结果表条目全借用（node 归固化树/arena、type 归 context 托管），
      只释放外壳与条目本体 */
   for (size_t idx = 0; idx < vec_get_size(self->type_results); idx++) {

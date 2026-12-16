@@ -133,6 +133,48 @@ static int is_decl_stmt(node_kind_t kind) {
   }
 }
 
+/* T2.2 编译器合成声明判别（跨 run 安装护栏，US202612160001）：物化体
+   （Base$Args）等合成声明名字含 '$'（内部 id 协议——用户名禁用 $，
+   名字合成三分法规范）。pipe_ctx 栈局部跨 run 重建，round==1 源前缀
+   护栏对编排器复跑失效——树上已含尾插物化体，exec-1 与模块表隔离，
+   物化体内跨模块字段（mod::Inst）进安装段必报 undeclared。合成声明
+   一律不进安装段（与单 run 内物化体不安装语义一致）。 */
+static int is_synthetic_decl_stmt(allocator_t *allocator, node_t *stmt) {
+  node_t *name = NULL;
+  switch (node_get_kind(stmt)) {
+  case CLUX_NODE_STMT_TYPE:
+    name = stmt_type_node_get_name(stmt);
+    break;
+  case CLUX_NODE_STMT_FUNC: {
+    node_t *decl = stmt_func_node_get_func_decl(stmt);
+    name = decl ? func_decl_node_get_name(decl) : NULL;
+    break;
+  }
+  case CLUX_NODE_STMT_STRUCT: {
+    node_t *decl = stmt_struct_node_get_struct_decl(stmt);
+    name = decl ? struct_decl_node_get_name(decl) : NULL;
+    break;
+  }
+  case CLUX_NODE_STMT_CLASS: {
+    node_t *decl = stmt_class_node_get_class_decl(stmt);
+    name = decl ? class_decl_node_get_name(decl) : NULL;
+    break;
+  }
+  default:
+    return 0;
+  }
+  if (!name) {
+    return 0;
+  }
+  char *text = location_get(node_get_location(name), allocator);
+  if (!text) {
+    return 0;
+  }
+  int synthetic = strchr(text, '$') != NULL;
+  allocator_free(allocator, (void **)&text);
+  return synthetic;
+}
+
 /* 真 error：type 为 ERROR 且非 shadow 占位（check.c check_is_real_error
    同判据）。 */
 static int is_real_error(clux_value_t *value) {
@@ -1220,6 +1262,302 @@ static int generic_instant_register(generic_env_t *env,
   return 0;
 }
 
+/* T2.2：跨模块下标使用点登记（mod::Base[args]，调用方已验证 base 为
+   模块限定二元且目标模块存在）。实参全名字形态 → append_arg_name 协议
+   拼实例名（与定义方 generic_instant_register 同构）。目标 exports 命中
+   → 建 cross 轻量实例（def/args 恒空——物化体归定义方，materialized
+   置位防尾插）+ site（fold 换 mod::InstName 形态）；未命中 → 按模块+名
+   查重登记 cross_requests（sema 持有，归 sema_destroy 释放）交编排器
+   路由，SUBSCRIPT 原样存活（定义方扩 exports 后复跑命中）。
+   返回 0 成功/跳过 / -1 失败（OOM diag 已报）。 */
+static int collect_cross_subscript(generic_env_t *env,
+                                   node_t *use,
+                                   node_t *sub_base,
+                                   clux_module_t *module,
+                                   const char *module_name) {
+  pipe_ctx_t *ctx = env->ctx;
+  vec_t *children = node_get_children(use);
+  size_t count = vec_get_size(children);
+  size_t idx = CLUX_EXPR_SUBSCRIPT_FIRST_ARG;
+  for (; idx < count; idx++) {
+    if (!sema_is_name_form((node_t *)vec_get(children, idx))) {
+      return 0; /* 复合实参：不登记，运行期实例化兜底（同本地语义） */
+    }
+  }
+  node_t *right = binary_node_get_right(sub_base);
+  string_t *joined = create_string(env->channel);
+  char *base_text =
+      joined ? location_get(node_get_location(right), env->channel) : NULL;
+  if (!joined || !base_text) {
+    if (base_text) {
+      allocator_free(env->channel, (void **)&base_text);
+    }
+    delete_string(&joined);
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return -1;
+  }
+  string_append_cstr(joined, base_text);
+  allocator_free(env->channel, (void **)&base_text);
+  for (size_t a = CLUX_EXPR_SUBSCRIPT_FIRST_ARG; a < count; a++) {
+    append_arg_name(joined, env->channel, (node_t *)vec_get(children, a));
+  }
+  generic_instance_t *inst =
+      generic_instance_find(env, string_get_data(joined));
+  if (!inst) {
+    /* 模块未注册（module==NULL）：永不命中导出面，直接走请求登记，
+       由编排器路由轮报 unknown module。 */
+    vec_t *exports = module ? clux_module_get_exports(module) : NULL;
+    int exported = 0;
+    for (size_t e = 0; exports && e < vec_get_size(exports); e++) {
+      const char *name = (const char *)vec_get(exports, e);
+      if (name && strcmp(name, string_get_data(joined)) == 0) {
+        exported = 1;
+        break;
+      }
+    }
+    if (exported) {
+      inst = allocator_alloc(env->channel, sizeof(generic_instance_t));
+      size_t len = string_get_size(joined);
+      char *iname = inst ? pass_arena_alloc(text_arena(ctx), len + 1) : NULL;
+      if (inst && iname) {
+        memset(inst, 0, sizeof(*inst));
+        memcpy(iname, string_get_data(joined), len + 1);
+        inst->name = iname;
+        inst->cross = 1;        /* fold 换 mod::InstName 形态 */
+        inst->materialized = 1; /* 物化体归定义方，本方永不尾插 */
+        vec_push(env->instances, inst);
+      } else {
+        if (inst) {
+          allocator_free(env->channel, (void **)&inst);
+        }
+        inst = NULL;
+      }
+    } else {
+      /* 未命中：登记 cross_request 交编排器路由（按模块+实例名查重，
+         同组合二次使用点不重复登记；双字符串 independent 拷贝 +
+         location 值快照，loc 指针归树/位置表稳定）。 */
+      clux_sema_t *sema = ctx->sema;
+      if (sema) {
+        int queued = 0;
+        for (size_t r = 0; r < vec_get_size(sema->cross_requests); r++) {
+          sema_cross_request_t *req =
+              (sema_cross_request_t *)vec_get(sema->cross_requests, r);
+          if (strcmp(req->module_name, module_name) == 0 &&
+              strcmp(req->inst_name, string_get_data(joined)) == 0) {
+            queued = 1;
+            break;
+          }
+        }
+        if (!queued) {
+          allocator_t *channel = clux_context_get_allocator(ctx->engine);
+          sema_cross_request_t *req =
+              allocator_alloc(channel, sizeof(sema_cross_request_t));
+          size_t mlen = strlen(module_name) + 1;
+          size_t ilen = string_get_size(joined) + 1;
+          char *mname = req ? allocator_alloc(channel, mlen) : NULL;
+          char *iname = req ? allocator_alloc(channel, ilen) : NULL;
+          if (!req || !mname || !iname) {
+            if (mname) {
+              allocator_free(channel, (void **)&mname);
+            }
+            if (iname) {
+              allocator_free(channel, (void **)&iname);
+            }
+            if (req) {
+              allocator_free(channel, (void **)&req);
+            }
+            delete_string(&joined);
+            clux_context_diag(
+                ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+            return -1;
+          }
+          memcpy(mname, module_name, mlen);
+          memcpy(iname, string_get_data(joined), ilen);
+          req->module_name = mname;
+          req->inst_name = iname;
+          const location_t *loc = node_get_location(use);
+          location_t zero_loc = {0};
+          req->loc = loc ? *loc : zero_loc;
+          vec_push(sema->cross_requests, req);
+        }
+      }
+      /* 无 cross 实例：本轮不建 site，SUBSCRIPT 原样存活。 */
+      inst = NULL;
+    }
+  }
+  int failed = 0;
+  if (inst && generic_site_push(env, use, inst, 0) != 0) {
+    failed = -1;
+  }
+  delete_string(&joined);
+  if (failed != 0) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+  }
+  return failed;
+}
+
+/* T2.2：编排器种子消费（定义方 instantiate 层入口调用，本地使用点收集
+   之前）。种子串 = 实例名整体（'$' 连接：首段模板名、余段实参文本，与
+   generic_instant_register 拼名同构——缺省槽填默认值文本的形态由种子
+   生产侧保证不出现）。不走 generic_instant_register——其 args 借用树上
+   叶（owned_args=0），种子无树可借会悬空；手工建 owned 实例（实参
+   sema_ident_leaf 合成名字叶 + zero loc，owned_args=1 建参前置位，对齐
+   generic_infer_call 先例）。跨模块不支持默认值与参数包：严格 arity
+   校验；无本地定义/数量不符报英文错误。逐条消费即释放（vec_erase 取出
+   后 free），失败时剩余种子由 sema_destroy 兜底。返回 0 成功 / -1 失败
+   （diag 已报）。 */
+static int consume_seed_instances(generic_env_t *env) {
+  pipe_ctx_t *ctx = env->ctx;
+  clux_sema_t *sema = ctx->sema;
+  if (!sema) {
+    return 0;
+  }
+  allocator_t *channel = clux_context_get_allocator(ctx->engine);
+  location_t zero_loc = {0};
+  while (vec_get_size(sema->seed_instances) > 0) {
+    char *seed = (char *)vec_erase(sema->seed_instances, 0);
+    if (!seed) {
+      continue;
+    }
+    const char *dollar = strchr(seed, '$');
+    if (!dollar) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        NULL,
+                        "malformed cross-module generic seed '%s'",
+                        seed);
+      allocator_free(channel, (void **)&seed);
+      return -1;
+    }
+    size_t base_len = (size_t)(dollar - seed);
+    char *base_name = allocator_alloc(env->channel, base_len + 1);
+    if (!base_name) {
+      clux_context_diag(
+          ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+      allocator_free(channel, (void **)&seed);
+      return -1;
+    }
+    memcpy(base_name, seed, base_len);
+    base_name[base_len] = '\0';
+    generic_def_t *def = generic_def_find(env, base_name);
+    if (!def) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        NULL,
+                        "cross-module generic template '%s' not found",
+                        base_name);
+      allocator_free(env->channel, (void **)&base_name);
+      allocator_free(channel, (void **)&seed);
+      return -1;
+    }
+    allocator_free(env->channel, (void **)&base_name);
+    /* 严格 arity：跨模块不支持参数包与默认值（无树可借、默认值文本
+       无法重放），实参数必须与形参数严格相等。 */
+    node_t *generics = stmt_generics_node(def->stmt);
+    vec_t *params = generics ? node_get_children(generics) : NULL;
+    size_t param_count = params ? vec_get_size(params) : 0;
+    if (param_count && node_get_kind((node_t *)vec_get(
+                           params, param_count - 1)) == CLUX_NODE_EXPR_REST) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        NULL,
+                        "generic parameter packs are not supported across "
+                        "modules");
+      allocator_free(channel, (void **)&seed);
+      return -1;
+    }
+    /* 两遍 '$' 数段（首段后每段一个实参）：无静态数组上限。 */
+    size_t arg_count = 0;
+    for (const char *p = strchr(seed, '$'); p; p = strchr(p + 1, '$')) {
+      arg_count++;
+    }
+    if (arg_count != param_count) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        NULL,
+                        "cross-module instantiation of '%s' expects %zu type "
+                        "arguments, got %zu",
+                        seed,
+                        param_count,
+                        arg_count);
+      allocator_free(channel, (void **)&seed);
+      return -1;
+    }
+    generic_instance_t *inst = generic_instance_find(env, seed);
+    if (!inst) {
+      inst = allocator_alloc(env->channel, sizeof(generic_instance_t));
+      char *iname = NULL;
+      if (inst) {
+        memset(inst, 0, sizeof(*inst));
+        size_t len = strlen(seed);
+        iname = pass_arena_alloc(text_arena(ctx), len + 1);
+        if (iname) {
+          memcpy(iname, seed, len + 1);
+          inst->name = iname;
+          inst->def = def;
+          inst->param_names = create_vec(env->channel);
+          inst->args = create_vec(env->channel);
+          inst->owned_args = 1; /* 建参前置位：半成品由 destroy 清 owned 实参 */
+        }
+      }
+      if (!inst || !inst->name || !inst->param_names || !inst->args) {
+        generic_instance_destroy(env, inst);
+        clux_context_diag(
+            ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+        allocator_free(channel, (void **)&seed);
+        return -1;
+      }
+      int oom_args = 0;
+      const char *seg = dollar + 1;
+      for (size_t a = 0; a < param_count && !oom_args; a++) {
+        const char *end = strchr(seg, '$');
+        size_t seg_len = end ? (size_t)(end - seg) : strlen(seg);
+        char *seg_text = allocator_alloc(env->channel, seg_len + 1);
+        if (seg_text) {
+          memcpy(seg_text, seg, seg_len);
+          seg_text[seg_len] = '\0';
+        }
+        node_t *arg =
+            seg_text ? sema_ident_leaf(ctx, env->channel, seg_text, &zero_loc)
+                     : NULL;
+        char *pname =
+            generic_param_name(env->channel, (node_t *)vec_get(params, a));
+        if (seg_text && arg) {
+          vec_push(inst->param_names,
+                   pname); /* 可 NULL：与 register 协议对齐 */
+          vec_push(inst->args, arg);
+          seg = end ? end + 1 : seg + seg_len;
+        } else {
+          if (pname) {
+            allocator_free(env->channel, (void **)&pname);
+          }
+          if (arg) {
+            delete_node(&arg);
+          }
+          oom_args = 1;
+        }
+        if (seg_text) {
+          allocator_free(env->channel, (void **)&seg_text);
+        }
+      }
+      if (oom_args) {
+        generic_instance_destroy(env, inst);
+        clux_context_diag(
+            ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+        allocator_free(channel, (void **)&seed);
+        return -1;
+      }
+      inst->materialized = 0;
+      def->consumed = 1;
+      vec_push(env->instances, inst);
+    }
+    allocator_free(channel, (void **)&seed);
+  }
+  return 0;
+}
+
 /* 使用点递归收集（下标形态）：SUBSCRIPT 的 base 是泛型名且全部实参
    名字形态 → 登记后整棵子树不再递归（fold 命中即整棵替换）；否则正常
    递归——嵌套使用点（List[List[i32]]）与复合实参（W[*i32]）的内层
@@ -1259,6 +1597,34 @@ static int collect_subscript(generic_env_t *env, node_t *node) {
     }
     if (base_name) {
       allocator_free(env->channel, (void **)&base_name);
+    }
+    /* T2.2 跨模块使用点：mod::Base[args]——无本地 base 名但 base 为
+       模块限定二元（"::"）。left 名无论是否命中 context 模块表都进
+       collect_cross_subscript：未注册模块同样登记 cross_request，由
+       编排器路由轮报 unknown module（否则树原样存活静默漏诊）。实参
+       名字形态校验与请求登记/命中建档都在其内。 */
+    if (!base_name && sub_base &&
+        node_get_kind(sub_base) == CLUX_NODE_EXPR_BINARY) {
+      node_t *sym = binary_node_get_symbol(sub_base);
+      node_t *left = binary_node_get_left(sub_base);
+      node_t *right = binary_node_get_right(sub_base);
+      if (sym && location_is(node_get_location(sym), "::") &&
+          sema_is_name_form(left) && sema_is_name_form(right)) {
+        char *mod_name = location_get(node_get_location(left), env->channel);
+        if (!mod_name) {
+          clux_context_diag(env->ctx->engine,
+                            CLUX_DIAG_ERROR,
+                            NULL,
+                            "pipeline out of memory");
+          return -1;
+        }
+        clux_module_t *module =
+            clux_context_get_module(env->ctx->engine, mod_name);
+        int failed =
+            collect_cross_subscript(env, node, sub_base, module, mod_name);
+        allocator_free(env->channel, (void **)&mod_name);
+        return failed;
+      }
     }
   }
   vec_t *children = node_get_children(node);
@@ -1668,11 +2034,29 @@ static node_t *inst_clone(inst_env_t *menv, node_t *src) {
    驱动物化）。拼了体置 *again 再循环。
    返回 0 成功 / -1 失败（OOM diag 已报）。 */
 static int inst_materialize(generic_env_t *env, node_t *tree_in, int *again) {
+  clux_sema_t *sema = env->ctx->sema;
   for (size_t idx = 0; idx < vec_get_size(env->instances); idx++) {
     generic_instance_t *inst =
         (generic_instance_t *)vec_get(env->instances, idx);
     if (inst->materialized) {
       continue;
+    }
+    if (sema) {
+      /* T2.2 跨 run 防重复尾插：编排器对同一 sema 复跑管线（路由轮/
+         终跑）时 genv 每 run 重建而树跨 run 保留——树上已拼过同名物化
+         体，命中 sema 持久表即只补标记不再克隆尾插。 */
+      int done = 0;
+      for (size_t m = 0; m < vec_get_size(sema->materialized_names); m++) {
+        if (strcmp((char *)vec_get(sema->materialized_names, m), inst->name) ==
+            0) {
+          done = 1;
+          break;
+        }
+      }
+      if (done) {
+        inst->materialized = 1;
+        continue;
+      }
     }
     inst_env_t menv;
     menv.genv = env;
@@ -1687,6 +2071,18 @@ static int inst_materialize(generic_env_t *env, node_t *tree_in, int *again) {
     node_add_child(tree_in, body);
     inst->materialized = 1;
     *again = 1;
+    if (sema) {
+      allocator_t *channel = clux_context_get_allocator(env->ctx->engine);
+      size_t len = strlen(inst->name) + 1;
+      char *mark = allocator_alloc(channel, len);
+      if (!mark) {
+        clux_context_diag(
+            env->ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+        return -1;
+      }
+      memcpy(mark, inst->name, len);
+      (void)vec_push(sema->materialized_names, mark);
+    }
   }
   return 0;
 }
@@ -1710,6 +2106,45 @@ int generic_fold_sites(generic_env_t *env, node_t *node) {
       vec_t *sub = node_get_children(child);
       node_t *sub_base =
           vec_get_size(sub) > 0 ? (node_t *)vec_get(sub, 0) : NULL;
+      /* T2.2 跨模块实例：mod::InstName——保留 base 的模块名叶与 "::"
+         symbol 叶，右叶换实例名，整体降为普通 :: 二元（后续按导出名
+         解析）。先建叶与新壳再 detach：OOM 路径不碰旧树。 */
+      if (hit->inst->cross) {
+        node_t *bleft = sub_base ? binary_node_get_left(sub_base) : NULL;
+        node_t *bsym = sub_base ? binary_node_get_symbol(sub_base) : NULL;
+        if (!bleft || !bsym) {
+          clux_context_diag(env->ctx->engine,
+                            CLUX_DIAG_ERROR,
+                            NULL,
+                            "cross-module instance site missing base parts");
+          return -1;
+        }
+        node_t *ileaf = sema_ident_leaf(env->ctx,
+                                        env->channel,
+                                        hit->inst->name,
+                                        node_get_location(sub_base));
+        node_t *scoped = create_binary_node(env->channel);
+        if (!ileaf || !scoped) {
+          delete_node(&ileaf);
+          delete_node(&scoped);
+          clux_context_diag(env->ctx->engine,
+                            CLUX_DIAG_ERROR,
+                            NULL,
+                            "pipeline out of memory");
+          return -1;
+        }
+        node_set_location(scoped, node_get_location(sub_base));
+        /* 先从旧 base 摘下（置 NULL 不释放）再装入新壳，避免
+           delete_node(&child) 连带释放已移交的节点。 */
+        binary_node_set_left(sub_base, NULL);
+        binary_node_set_symbol(sub_base, NULL);
+        binary_node_set_left(scoped, bleft);
+        binary_node_set_symbol(scoped, bsym);
+        binary_node_set_right(scoped, ileaf);
+        node_set_child(node, idx, scoped);
+        delete_node(&child); /* 旧 SUBSCRIPT 壳：right/args/TYPE 随之释放 */
+        continue;            /* 整棵已替换，不再下钻 */
+      }
       node_t *leaf = sema_ident_leaf(env->ctx,
                                      env->channel,
                                      hit->inst->name,
@@ -4108,6 +4543,11 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
                                     即报错语义保持） */
         continue;
       }
+      if (is_decl_stmt(kind) && is_synthetic_decl_stmt(channel, stmt)) {
+        ctx->install_cursor++; /* 编译器合成声明（物化体等）不进安装段
+                                   （T2.2 跨 run 护栏，见 helper 注释） */
+        continue;
+      }
       /* comptime var 声明形态（comptime var a: T;，5.14 规则 5）：放行
          经 exec_node 走 exec 声明通道（TDZ 注册进 exec-1），不报错；
          编译期 TDZ 检查由 exec 求值通道的消费检查报错后经下方转发。 */
@@ -4140,55 +4580,69 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
              安装 / 模块帧补收）；值真值走 exec-1 折叠通道，表不存数值。
              name / type_name 均 independent 拷贝持有（names 表条目在
              pass 收尾另有释放；exec-1 类型对象随 pass 销毁不可借用），
-             归 sema_destroy 逐条释放。 */
-        sema_const_def_t *def =
-            allocator_alloc(channel, sizeof(sema_const_def_t));
-        char *def_name = NULL;
-        char *type_copy = NULL;
-        if (def) {
-          size_t nlen = strlen(name) + 1;
-          def_name = allocator_alloc(channel, nlen);
-        }
-        clux_type_t *vtype = value ? clux_value_get_type(value) : NULL;
-        const char *type_name = vtype ? clux_type_get_name(vtype) : NULL;
-        if (def && def_name && type_name && type_name[0]) {
-          size_t tlen = strlen(type_name) + 1;
-          type_copy = allocator_alloc(channel, tlen);
-        }
-        if (!def || !def_name || (type_name && type_name[0] && !type_copy)) {
-          if (def_name) {
-            allocator_free(channel, (void **)&def_name);
+             归 sema_destroy 逐条释放。
+             T2.2 按名幂等：comptime var 摘除在 comptime 层，截断跑（编
+             排器路由）不达该层而树跨 run 保留——同 sema 复跑时本轮会
+             重复扫到，先查后插防 const_defs 重复登记。 */
+        int registered = 0;
+        for (size_t c = 0; c < vec_get_size(ctx->sema->const_defs); c++) {
+          sema_const_def_t *prev =
+              (sema_const_def_t *)vec_get(ctx->sema->const_defs, c);
+          if (strcmp(prev->name, name) == 0) {
+            registered = 1;
+            break;
           }
-          if (type_copy) {
-            allocator_free(channel, (void **)&type_copy);
-          }
+        }
+        if (!registered) {
+          sema_const_def_t *def =
+              allocator_alloc(channel, sizeof(sema_const_def_t));
+          char *def_name = NULL;
+          char *type_copy = NULL;
           if (def) {
-            allocator_free(channel, (void **)&def);
+            size_t nlen = strlen(name) + 1;
+            def_name = allocator_alloc(channel, nlen);
           }
-          clux_context_diag(
-              engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
-          goto fail;
+          clux_type_t *vtype = value ? clux_value_get_type(value) : NULL;
+          const char *type_name = vtype ? clux_type_get_name(vtype) : NULL;
+          if (def && def_name && type_name && type_name[0]) {
+            size_t tlen = strlen(type_name) + 1;
+            type_copy = allocator_alloc(channel, tlen);
+          }
+          if (!def || !def_name || (type_name && type_name[0] && !type_copy)) {
+            if (def_name) {
+              allocator_free(channel, (void **)&def_name);
+            }
+            if (type_copy) {
+              allocator_free(channel, (void **)&type_copy);
+            }
+            if (def) {
+              allocator_free(channel, (void **)&def);
+            }
+            clux_context_diag(
+                engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+            goto fail;
+          }
+          memcpy(def_name, name, strlen(name) + 1);
+          if (type_copy) {
+            memcpy(type_copy, type_name, strlen(type_name) + 1);
+          }
+          memset(def, 0, sizeof(*def));
+          def->name = def_name;
+          def->value.type_name = type_copy;
+          switch (vtype ? clux_type_get_kind(vtype) : CLUX_TYPE_ERROR) {
+          case CLUX_TYPE_BOOL:
+            def->value.kind = SEMA_CONST_BOOL;
+            break;
+          case CLUX_TYPE_F32:
+          case CLUX_TYPE_F64:
+            def->value.kind = SEMA_CONST_FLOAT;
+            break;
+          default:
+            def->value.kind = SEMA_CONST_INT;
+            break;
+          }
+          vec_push(ctx->sema->const_defs, def);
         }
-        memcpy(def_name, name, strlen(name) + 1);
-        if (type_copy) {
-          memcpy(type_copy, type_name, strlen(type_name) + 1);
-        }
-        memset(def, 0, sizeof(*def));
-        def->name = def_name;
-        def->value.type_name = type_copy;
-        switch (vtype ? clux_type_get_kind(vtype) : CLUX_TYPE_ERROR) {
-        case CLUX_TYPE_BOOL:
-          def->value.kind = SEMA_CONST_BOOL;
-          break;
-        case CLUX_TYPE_F32:
-        case CLUX_TYPE_F64:
-          def->value.kind = SEMA_CONST_FLOAT;
-          break;
-        default:
-          def->value.kind = SEMA_CONST_INT;
-          break;
-        }
-        vec_push(ctx->sema->const_defs, def);
       }
       ctx->install_cursor++;
     }
@@ -4220,6 +4674,13 @@ pkg_t pass_instantiate_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
       return pkg_drop(in);
     }
   }
+  /* T2.2 编排器种子优先消费（定义方管线）：跨模块实例化请求（编排器
+     路由轮 push 进 seed_instances）在本地使用点收集前物化为 owned 实
+     例——本地同实名使用点随后经 generic_instance_find 共享同一条目；
+     物化体由 inst_materialize 如常尾插（归属定义方）。 */
+  if (consume_seed_instances(genv) != 0) {
+    return layer_fail(ctx, tree_in, in);
+  }
   for (size_t d = 0; d < total; d++) {
     node_t *stmt = (node_t *)vec_get(prog, d);
     if (!stmt || generic_stmt_is_def(stmt)) {
@@ -4235,6 +4696,37 @@ pkg_t pass_instantiate_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   int again = 0;
   if (inst_materialize(genv, tree_in, &again) != 0) {
     return layer_fail(ctx, tree_in, in);
+  }
+  /* T2.2 尾插补偿（US202612160001）：收集先于物化，本趟物化的新体要
+     下一轮才被收集——编排器截断跑（onion_run_upto 止于本层）无 END
+     哨兵轮驱动，跨模块路由会漏掉物化体内的新请求（box 物化体内
+     mod::Inst 字段）。对新增顶层语句区间补收集+物化直至稳定，保证
+     层返回时树上全部使用点已登记。全量跑同效：等效提前一轮收敛，
+     终态与轮驱动收敛一致（收集/登记均按名查重幂等）。 */
+  size_t scanned = total; /* 源前缀区间已由上方收集环覆盖 */
+  for (;;) {
+    vec_t *prog_now = node_get_children(tree_in);
+    size_t now = vec_get_size(prog_now);
+    if (now <= scanned) {
+      break;
+    }
+    for (size_t d = scanned; d < now; d++) {
+      node_t *stmt = (node_t *)vec_get(prog_now, d);
+      if (!stmt || generic_stmt_is_def(stmt)) {
+        continue;
+      }
+      if (collect_subscript(genv, stmt) != 0 || collect_call(genv, stmt) != 0) {
+        return layer_fail(ctx, tree_in, in);
+      }
+    }
+    scanned = now;
+    int appended = 0;
+    if (inst_materialize(genv, tree_in, &appended) != 0) {
+      return layer_fail(ctx, tree_in, in);
+    }
+    if (!appended) {
+      break;
+    }
   }
   if (vec_get_size(genv->instances) > (size_t)GENERIC_MAX_INSTANCES) {
     clux_context_diag(engine,

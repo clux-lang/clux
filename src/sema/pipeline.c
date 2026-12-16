@@ -441,10 +441,15 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
   sema_clear_type_results(sema);
   allocator_t *channel = clux_context_get_allocator(engine);
   /* T3.2：层名截断在装配前校验（层域 = g_pipeline 十六编排层，同旧
-     表位 1..16 合法域）——未知名拒绝不消耗树；NULL = 全量。 */
+     表位 1..16 合法域）——未知名拒绝不消耗树；NULL = 全量。
+     T2.2（US202612160001）：域放宽段内层名 "install"/"instantiate"——
+     编排器跨模块路由按 T2.1 裁决批式粒度截断至 instantiate 收集请求，
+     onion_run_upto 点名可命中段内真实层条目（装配序先于表位 1）。 */
   if (last_layer) {
-    bool known = false;
-    for (size_t idx = 0; idx < sizeof(g_pipeline) / sizeof(g_pipeline[0]);
+    bool known = strcmp(last_layer, "install") == 0 ||
+                 strcmp(last_layer, "instantiate") == 0;
+    for (size_t idx = 0; !known &&
+                           idx < sizeof(g_pipeline) / sizeof(g_pipeline[0]);
          idx++) {
       if (strcmp(g_pipeline[idx].name, last_layer) == 0) {
         known = true;
@@ -527,6 +532,12 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
        回收——残段与段内层的成功/失败路径已自行摘空，abort 幂等。 */
     pass_semantic_abort(&ctx);
     return NULL;
+  }
+  /* T2.2：成功截断分支同样回收段跨轮三态（genv/names/exec-1）——截断
+     在 comptime/solidify 之前的层时各层收尾消费点未达，ctx 栈局部滞留
+     即泄漏；abort 幂等（残段路径已自行摘空时 no-op），不碰 out.ast。 */
+  if (last_layer) {
+    pass_semantic_abort(&ctx);
   }
   if (sema->final_arena) {
     pass_arena_destroy(&sema->final_arena);

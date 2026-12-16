@@ -121,6 +121,63 @@ static void orch_declare_symbols(allocator_t *allocator,
   }
 }
 
+/* ---- T2.2 三阶段编排协议（delta-design §7①③） ----
+   阶段1 拓扑序逐模块截断跑 pipeline_onion_run(.., "instantiate")：
+   collect_cross_subscript 把 mod::Base[args] 未命中导出面的使用点登记
+   进使用方 sema->cross_requests，树+sema 保留。
+   阶段2 路由不动点（轮上限见 ORCH_ROUTING_MAX_ROUNDS）：聚合全部
+   请求 → 目标模块 exports 无此实例名则造种子（按名查重）push 目标
+   sema->seed_instances → 复跑目标截断至 instantiate（consume_seed_
+   instances 物化 owned 实例 + inst_materialize 尾插物化体，归定义方）
+   → clux_module_declare(target, inst_name, true) 扩充导出面 → 物化
+   体内新跨模块请求并入下一轮。已满足请求零动作（消费方阶段3 全量跑
+   时经 exports 命中建档 + fold 改写 mod::InstName）。
+   阶段3 拓扑序逐模块全量 pipeline_run→pipeline_output→sema 销毁，
+   program 独立存活。跨 run 幂等三面：const_defs 按名查重 /
+   materialized_names 防物化体重复尾插 / exec-1 每轮重建。
+   失败路径：截断/路由失败时树被管线消耗（slot.ast=NULL），未消耗树
+   由 orch_slots_release 逐棵 delete；sema 随 slot 销毁。 */
+#define ORCH_ROUTING_MAX_ROUNDS 64
+
+typedef struct {
+  clux_module_t *module;
+  clux_sema_t *sema;
+  node_t *ast; /* 存活树（管线消耗后置 NULL） */
+} orch_slot_t;
+
+/* 槽位整体回收（失败路径）：未消耗树逐棵销毁 + sema 销毁 + 壳释放。
+   module 归 context 模块表，不在此销毁（同 T1.5 失败行为）。 */
+static void orch_slots_release(allocator_t *allocator, vec_t **slots) {
+  if (!slots || !*slots) {
+    return;
+  }
+  vec_t *self = *slots;
+  *slots = NULL;
+  for (size_t i = 0; i < vec_get_size(self); i++) {
+    orch_slot_t *slot = vec_get(self, i);
+    if (slot->ast) {
+      delete_node(&slot->ast);
+    }
+    if (slot->sema) {
+      sema_destroy(&slot->sema);
+    }
+    allocator_free(allocator, (void **)&slot);
+  }
+  delete_vec(&self);
+}
+
+/* 按 engine module 名找槽（路由目标定位；模块全在槽表内，未知名在
+   此报英文诊断）。失败返回 NULL（诊断已报/静默由 found 区分）。 */
+static orch_slot_t *orch_slot_by_module(vec_t *slots, const char *name) {
+  for (size_t i = 0; i < vec_get_size(slots); i++) {
+    orch_slot_t *slot = vec_get(slots, i);
+    if (strcmp(clux_module_get_name(slot->module), name) == 0) {
+      return slot;
+    }
+  }
+  return NULL;
+}
+
 int module_orchestrate(allocator_t *allocator,
                        clux_context_t *context,
                        const char *entry_path,
@@ -134,22 +191,21 @@ int module_orchestrate(allocator_t *allocator,
   }
   vec_t *order = module_graph_topo_order(graph);
   vec_t *programs = create_vec(allocator);
-  if (!order || !programs) {
+  vec_t *slots = create_vec(allocator);
+  if (!order || !programs || !slots) {
     clux_context_diag(
         context, CLUX_DIAG_ERROR, NULL, "orchestrator out of memory");
     delete_vec(&programs);
+    delete_vec(&slots);
     delete_module_graph(&graph);
     return 1;
   }
 
+  /* ---- 阶段1：装配 + 截断跑到 instantiate 收集跨模块请求 ---- */
   bool failed = false;
   for (size_t i = 0; i < vec_get_size(order) && !failed; i++) {
     module_node_t *node = vec_get(order, i);
     const char *stem = module_node_get_display_name(node);
-
-    /* 装配段：预创建 engine module（stem 命名）挂 sema——同 stem 撞名
-       诊断拒绝（T1.1 裁决①：context 层 create 同名返回 NULL，先显式查
-       表给出语义化诊断而非 OOM 误报）。 */
     if (clux_context_get_module(context, stem)) {
       clux_context_diag(
           context, CLUX_DIAG_ERROR, NULL, "duplicate module name: '%s'", stem);
@@ -167,16 +223,27 @@ int module_orchestrate(allocator_t *allocator,
       break;
     }
     clux_sema_t *sema = sema_create(context, allocator);
-    if (!sema) {
+    orch_slot_t *slot =
+        sema ? allocator_alloc(allocator, sizeof(orch_slot_t)) : NULL;
+    if (!sema || !slot) {
+      if (slot) {
+        allocator_free(allocator, (void **)&slot);
+      }
+      if (sema) {
+        sema_destroy(&sema);
+      }
       clux_context_diag(
           context, CLUX_DIAG_ERROR, NULL, "orchestrator out of memory");
       failed = true;
       break;
     }
     sema->module = module;
-
-    /* AST 自图节点移交：pipeline 消耗输入树（含失败路径），摘除节点
-       所有权防图销毁 double free（图销毁时该槽已空）。 */
+    /* T2.2 生命周期修复：program AST 的 location offset 指向源码缓冲，
+       graph 销毁不得早于 program 消费——所有权移交 context 持有的
+       module（生命周期覆盖 program 消费期），节点指针置空免遭
+       delete_module_graph 二次释放。 */
+    clux_module_set_source_buf(module, node->source_buf);
+    node->source_buf = NULL;
     node_t *ast = module_node_get_ast(node);
     node->ast = NULL;
     if (!ast) {
@@ -186,31 +253,187 @@ int module_orchestrate(allocator_t *allocator,
                         "module '%s' lacks a cached AST",
                         stem);
       sema_destroy(&sema);
+      allocator_free(allocator, (void **)&slot);
       failed = true;
       break;
     }
     /* T1.7 生产端：原始 AST 顶层名登记（final 树已显式化为内部 id；
        拓扑序保证先于消费方编译）。 */
     orch_declare_symbols(allocator, module, ast);
-    node_t *final = pipeline_run(sema, ast);
-    if (!final || clux_context_diag_has_error(context)) {
-      sema_destroy(&sema);
+    slot->module = module;
+    slot->sema = sema;
+    slot->ast = ast;
+    vec_push(slots, slot); /* 先入表：失败路径统一由 orch_slots_release 回收 */
+    node_t *truncated = pipeline_onion_run(sema, ast, "instantiate");
+    if (!truncated || clux_context_diag_has_error(context)) {
+      slot->ast = NULL; /* 失败路径树已由管线消耗 */
       failed = true;
       break;
     }
-    program_t *program = pipeline_output(sema, final);
+    slot->ast = truncated;
+  }
+
+  /* ---- 阶段2：跨模块实例化路由不动点 ---- */
+  vec_t *round_seeded = create_vec(allocator);
+  if (!round_seeded) {
+    clux_context_diag(
+        context, CLUX_DIAG_ERROR, NULL, "orchestrator out of memory");
+    failed = true; /* 槽位由 orch_slots_release 统一回收 */
+  }
+  size_t seeded_base = 0; /* round_seeded 已消费水位（declare 起点） */
+  for (size_t round = 0; !failed && round < ORCH_ROUTING_MAX_ROUNDS; round++) {
+    int seeded = 0;
+    for (size_t i = 0; i < vec_get_size(slots) && !failed; i++) {
+      orch_slot_t *slot = vec_get(slots, i);
+      for (size_t r = 0;
+           r < vec_get_size(slot->sema->cross_requests) && !failed;
+           r++) {
+        sema_cross_request_t *req = vec_get(slot->sema->cross_requests, r);
+        orch_slot_t *target = orch_slot_by_module(slots, req->module_name);
+        if (!target) {
+          clux_context_diag(context,
+                            CLUX_DIAG_ERROR,
+                            &req->loc,
+                            "cross-module instantiation references unknown "
+                            "module '%s'",
+                            req->module_name);
+          failed = true;
+          break;
+        }
+        /* 已满足（导出面命中——此前路由轮已 declare）：零动作，消费方
+           阶段3 全量跑时建档。 */
+        int satisfied = 0;
+        vec_t *exports = clux_module_get_exports(target->module);
+        for (size_t e = 0; exports && e < vec_get_size(exports); e++) {
+          if (strcmp((const char *)vec_get(exports, e), req->inst_name) == 0) {
+            satisfied = 1;
+            break;
+          }
+        }
+        if (satisfied) {
+          continue;
+        }
+        /* 种子按名查重（同实例多次请求/多轮重复路由只造一次）。 */
+        int queued = 0;
+        for (size_t s = 0; s < vec_get_size(target->sema->seed_instances);
+             s++) {
+          if (strcmp((const char *)vec_get(target->sema->seed_instances, s),
+                     req->inst_name) == 0) {
+            queued = 1;
+            break;
+          }
+        }
+        if (queued) {
+          continue;
+        }
+        size_t len = strlen(req->inst_name) + 1;
+        char *seed = allocator_alloc(allocator, len);
+        if (!seed) {
+          clux_context_diag(
+              context, CLUX_DIAG_ERROR, NULL, "orchestrator out of memory");
+          failed = true;
+          break;
+        }
+        memcpy(seed, req->inst_name, len);
+        vec_push(target->sema->seed_instances, seed);
+        vec_push(round_seeded,
+                 req); /* 本轮 seed 名单：declare 只认实际物化者 */
+        seeded = 1;
+      }
+    }
+    if (failed || !seeded) {
+      break;
+    }
+    /* 本轮有新种子：对全部持有种子的目标复跑截断（拓扑序），消费后
+       declare 实例名扩充导出面（claux_module_declare 重复返回 false
+       无害）。物化体内新跨模块请求并入下一轮。 */
+    for (size_t i = 0; i < vec_get_size(slots) && !failed; i++) {
+      orch_slot_t *target = vec_get(slots, i);
+      if (vec_get_size(target->sema->seed_instances) == 0) {
+        continue;
+      }
+      node_t *truncated =
+          pipeline_onion_run(target->sema, target->ast, "instantiate");
+      if (!truncated || clux_context_diag_has_error(context)) {
+        target->ast = NULL; /* 失败路径树已由管线消耗 */
+        failed = true;
+        break;
+      }
+      target->ast = truncated;
+    }
+    if (failed) {
+      break;
+    }
+    /* 种子已被 consume 清空——只对本轮实际 seed 的组合扩导出面
+       （clux_module_declare 幂等）。不能遍历全部请求：re-run 期间物化
+       体内新登记的请求尚未 seed，提前 declare 会让下一轮 satisfied 判
+       定命中空名——跳过物化，消费方阶段3 解析悬空。 */
+    for (size_t s = seeded_base; s < vec_get_size(round_seeded); s++) {
+      sema_cross_request_t *req = vec_get(round_seeded, s);
+      orch_slot_t *target = orch_slot_by_module(slots, req->module_name);
+      if (target) {
+        (void)clux_module_declare(target->module, req->inst_name, true);
+      }
+    }
+    seeded_base = vec_get_size(round_seeded);
+  }
+  delete_vec(&round_seeded);
+  if (!failed) {
+    /* 收敛校验：所有请求的导出面命中（路由轮上限或种子物化失败遗留）
+       ——未命中即报英文诊断快速失败，不进阶段3 让下游产生二次错误。 */
+    for (size_t i = 0; i < vec_get_size(slots) && !failed; i++) {
+      orch_slot_t *slot = vec_get(slots, i);
+      for (size_t r = 0; r < vec_get_size(slot->sema->cross_requests); r++) {
+        sema_cross_request_t *req = vec_get(slot->sema->cross_requests, r);
+        orch_slot_t *target = orch_slot_by_module(slots, req->module_name);
+        int satisfied = 0;
+        vec_t *exports =
+            target ? clux_module_get_exports(target->module) : NULL;
+        for (size_t e = 0; exports && e < vec_get_size(exports); e++) {
+          if (strcmp((const char *)vec_get(exports, e), req->inst_name) == 0) {
+            satisfied = 1;
+            break;
+          }
+        }
+        if (!satisfied) {
+          clux_context_diag(context,
+                            CLUX_DIAG_ERROR,
+                            &req->loc,
+                            "cross-module instantiation of '%s' in module "
+                            "'%s' did not resolve",
+                            req->inst_name,
+                            req->module_name);
+          failed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  /* ---- 阶段3：拓扑序逐模块全量跑 + 输出 ---- */
+  for (size_t i = 0; i < vec_get_size(slots) && !failed; i++) {
+    orch_slot_t *slot = vec_get(slots, i);
+    node_t *final = pipeline_run(slot->sema, slot->ast);
+    slot->ast = NULL; /* 全量跑消耗输入树（含失败路径） */
+    if (!final || clux_context_diag_has_error(context)) {
+      failed = true;
+      break;
+    }
+    program_t *program = pipeline_output(slot->sema, final);
     /* sema 用完即销毁（约束 8）：program 于 out_allocator 独立存活，
        不借用 sema/final_arena/sema 状态。 */
-    sema_destroy(&sema);
+    sema_destroy(&slot->sema);
+    slot->sema = NULL;
     if (!program) {
       failed = true;
       break;
     }
-    program_set_module_name(program, stem);
+    program_set_module_name(program, clux_module_get_name(slot->module));
     vec_push(programs, program);
   }
 
   delete_module_graph(&graph);
+  orch_slots_release(allocator, &slots);
   if (failed) {
     /* 快速失败整体回收：已产出 program 逐个销毁，后续模块未编译（不
        级联二次错误）；诊断已在 context diag 表，由调用方统一打印。 */

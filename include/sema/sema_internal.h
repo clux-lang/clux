@@ -92,7 +92,26 @@ struct _clux_sema_t {
                            节点指针键控的轮内状态，pipeline 每轮入口与
                            type_results/out_gate_nodes 同步清空；条目纯
                            借用（node 归固化树/arena），destroy 只销壳。 */
+  /* T2.2（US202612160001）跨模块泛型实例化路由三表（编排器中转协议）：
+     cross_requests 由 instantiate 层收集使用方请求（module/instance 名
+     与定位均 independent 持有，sema_destroy 释放）；seed_instances 由
+     编排器 push 种子实例合成名（char*，instantiate 层消费即释放）；
+     materialized_names 是已物化实例名持久登记（char*，independent 持
+     有）——多轮截断跑复用同一 sema 时 genv 按轮重建，本表防物化体
+     重复尾插；同 sema 单次全量 run 下行为与旧链路恒等。 */
+  vec_t *cross_requests;     /* sema_cross_request_t* */
+  vec_t *seed_instances;     /* char*（种子实例合成名） */
+  vec_t *materialized_names; /* char*（已物化实例名） */
 };
+
+/* T2.2 跨模块实例化请求（instantiate 层登记 → 编排器聚合路由）。
+   三字符串均 independent 持有（sema_destroy 释放）；loc 为使用点定位
+   快照（location_t 值拷贝，filename 归 location 表稳定）。 */
+typedef struct {
+  char *module_name; /* 目标模块名（`shapes::Box[...]` 的 shapes） */
+  char *inst_name;   /* 实例合成名（Box$i32） */
+  location_t loc;    /* 使用点定位（编排器诊断用） */
+} sema_cross_request_t;
 
 /* §8.6 DFA 条目：局部 var 的赋值状态。name 归 ctx allocator（条目
    死亡即释放）；assigned=1 已赋 / 0 未赋（含 var x: T; 与 = undefined，
@@ -208,6 +227,9 @@ typedef struct generic_instance_s {
   int owned_args;     /* args 全 owned（推导首登形态），destroy 递删 */
   node_t *owned_pack; /* 下标形态包段 TUPLE（复制新叶，destroy 时单独删） */
   int materialized;   /* 物化体已拼接 prog 尾 */
+  int cross;          /* T2.2 跨模块命中实例：fold 换 BINARY(::) 形态而
+                         非裸名叶（物化体归定义方，引用改写为
+                         `mod::InstName`）；def/args 恒空，destroy 零碰 */
 } generic_instance_t;
 
 /* 使用点条目（fold 按节点指针匹配）：SUBSCRIPT=整棵折叠；CALL=只换

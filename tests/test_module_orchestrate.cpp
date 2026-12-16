@@ -1,11 +1,15 @@
 #include <gtest/gtest.h>
 #include "core/allocator.h"
+#include "core/location.h"
 #include "core/program.h"
 #include "core/vec.h"
 #include "engine/context.h"
 #include "engine/diag.h"
 #include "engine/module.h"
 #include "module/orchestrate.h"
+#include "parser/node_program.h"
+#include "parser/node_stmt_struct.h"
+#include "parser/node_struct_decl.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -363,6 +367,192 @@ TEST_F(ModuleOrchestrateTest, BareImportedSymbolRejected) {
   EXPECT_FALSE(clux_context_diag_has_error(ctx2));
   delete_programs(&programs2);
   delete_clux_context(&ctx2);
+}
+
+/* ---- T2.2 跨模块泛型实例化路由（US202612160001，delta-design §7③）----
+   阶段1 截断收集 cross_requests → 阶段2 路由不动点（种子→复跑截断→
+   declare 扩导出面）→ 阶段3 全量跑改写 mod::InstName。验收：全链路 /
+   多级链跨轮收敛 / 同实例多请求去重 / 物化体归属定义方。 */
+
+/* 数 program 顶层 STMT_STRUCT 中名字等于 target 的个数（物化体归属断言
+   的计数通道：实例名 = 模板名$实参）。 */
+static size_t
+orch_count_struct_decl(allocator_t *a, program_t *program, const char *target) {
+  node_t *decls = program_get_decls(program);
+  if (!decls) {
+    return 0;
+  }
+  size_t count = 0;
+  for (size_t i = 0; i < program_node_get_stmt_count(decls); i++) {
+    node_t *stmt = program_node_get_stmt(decls, i);
+    if (!stmt || node_get_kind(stmt) != CLUX_NODE_STMT_STRUCT) {
+      continue;
+    }
+    node_t *decl = stmt_struct_node_get_struct_decl(stmt);
+    node_t *name = decl ? struct_decl_node_get_name(decl) : nullptr;
+    if (!name) {
+      continue;
+    }
+    char *text = location_get(node_get_location(name), a);
+    if (text) {
+      if (strcmp(text, target) == 0) {
+        count++;
+      }
+      allocator_free(a, (void **)&text);
+    }
+  }
+  return count;
+}
+
+/* 按模块名从 program 列表取 program（列表序 = 拓扑序）。 */
+static program_t *orch_find_program(vec_t *programs, const char *module) {
+  for (size_t i = 0; i < vec_get_size(programs); i++) {
+    program_t *program = (program_t *)vec_get(programs, i);
+    if (program && strcmp(program_get_module_name(program), module) == 0) {
+      return program;
+    }
+  }
+  return nullptr;
+}
+
+/* 验收①：shapes::Box[i32] 全链路——请求收集→路由种子→定义方物化→
+   导出面扩充→使用方 fold 改写 mod::Box$i32，编排成功零错误。 */
+TEST_F(ModuleOrchestrateTest, CrossModuleGenericInstantiation) {
+  enter_case_dir("orch_t22_full");
+  ASSERT_TRUE(write_file("shapes.cx", "export struct Box[T] { value: T; }\n"));
+  ASSERT_TRUE(write_file("main.cx",
+                         "import shapes from \"./shapes.cx\";\n"
+                         "func main(): i32 {\n"
+                         "  var b: shapes::Box[i32] = undefined;\n"
+                         "  return 3;\n"
+                         "}\n"));
+  vec_t *programs = nullptr;
+  ASSERT_EQ(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  ASSERT_NE(programs, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  /* 验收④物化体归属：Box$i32 落定义方 shapes，使用方 main 零拷贝。 */
+  program_t *shapes = orch_find_program(programs, "shapes");
+  program_t *main = orch_find_program(programs, "main");
+  ASSERT_NE(shapes, nullptr);
+  ASSERT_NE(main, nullptr);
+  EXPECT_EQ(orch_count_struct_decl(a, shapes, "Box$i32"), 1u);
+  EXPECT_EQ(orch_count_struct_decl(a, main, "Box$i32"), 0u);
+  /* 路由轮导出面扩充：实例名进 exports（原始 AST 无此名）。 */
+  clux_module_t *mod = clux_context_get_module(ctx, "shapes");
+  ASSERT_NE(mod, nullptr);
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(mod), "Box$i32"));
+  delete_programs(&programs);
+}
+
+/* 验收②：多级链拓扑序收敛——main 用 shapes::Box[i32]，Box 物化体内
+   p: geom::Point[T] 代换后产生新跨模块请求，第二轮路由物化 Point$i32
+   进 geom。跨轮导出面扩充后全部命中。 */
+TEST_F(ModuleOrchestrateTest, CrossModuleNestedChainConverges) {
+  enter_case_dir("orch_t22_chain");
+  ASSERT_TRUE(write_file("geom.cx", "export struct Point[T] { x: T; }\n"));
+  ASSERT_TRUE(write_file("shapes.cx",
+                         "import geom from \"./geom.cx\";\n"
+                         "export struct Box[T] { p: geom::Point[T]; }\n"));
+  ASSERT_TRUE(write_file("main.cx",
+                         "import shapes from \"./shapes.cx\";\n"
+                         "func main(): i32 {\n"
+                         "  var b: shapes::Box[i32] = undefined;\n"
+                         "  return 3;\n"
+                         "}\n"));
+  vec_t *programs = nullptr;
+  ASSERT_EQ(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  ASSERT_NE(programs, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  program_t *geom = orch_find_program(programs, "geom");
+  program_t *shapes = orch_find_program(programs, "shapes");
+  ASSERT_NE(geom, nullptr);
+  ASSERT_NE(shapes, nullptr);
+  EXPECT_EQ(orch_count_struct_decl(a, shapes, "Box$i32"), 1u);
+  EXPECT_EQ(orch_count_struct_decl(a, geom, "Point$i32"), 1u);
+  clux_module_t *geom_mod = clux_context_get_module(ctx, "geom");
+  ASSERT_NE(geom_mod, nullptr);
+  EXPECT_TRUE(
+      module_name_listed(clux_module_get_exports(geom_mod), "Point$i32"));
+  delete_programs(&programs);
+}
+
+/* 验收③：fixpoint 重入收敛——同实例多使用点只物化一次（种子按名查重
+   + materialized_names 幂等），定义方本地实例（Box[f32]）与跨模块实例
+   共存互不干扰；本地实例不进 exports（无 declare 通道）。 */
+TEST_F(ModuleOrchestrateTest, CrossModuleSeedDedupAndLocalCoexist) {
+  enter_case_dir("orch_t22_dedup");
+  ASSERT_TRUE(write_file("shapes.cx",
+                         "export struct Box[T] { value: T; }\n"
+                         "var local: Box[f32] = undefined;\n"));
+  ASSERT_TRUE(write_file("main.cx",
+                         "import shapes from \"./shapes.cx\";\n"
+                         "func main(): i32 {\n"
+                         "  var a: shapes::Box[i32] = undefined;\n"
+                         "  var b: shapes::Box[i32] = undefined;\n"
+                         "  return 3;\n"
+                         "}\n"));
+  vec_t *programs = nullptr;
+  ASSERT_EQ(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  ASSERT_NE(programs, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  program_t *shapes = orch_find_program(programs, "shapes");
+  ASSERT_NE(shapes, nullptr);
+  EXPECT_EQ(orch_count_struct_decl(a, shapes, "Box$i32"), 1u);
+  EXPECT_EQ(orch_count_struct_decl(a, shapes, "Box$f32"), 1u);
+  clux_module_t *mod = clux_context_get_module(ctx, "shapes");
+  ASSERT_NE(mod, nullptr);
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(mod), "Box$i32"));
+  EXPECT_FALSE(module_name_listed(clux_module_get_exports(mod), "Box$f32"));
+  delete_programs(&programs);
+}
+
+/* 失败面：未注册模块的跨模块实例化——路由轮报 unknown module 快速失败，
+   不进阶段3。 */
+TEST_F(ModuleOrchestrateTest, CrossModuleUnknownModuleRejected) {
+  enter_case_dir("orch_t22_unknown_mod");
+  ASSERT_TRUE(write_file("shapes.cx", "export struct Box[T] { value: T; }\n"));
+  ASSERT_TRUE(write_file("main.cx",
+                         "import shapes from \"./shapes.cx\";\n"
+                         "func main(): i32 {\n"
+                         "  var b: nosuch::Box[i32] = undefined;\n"
+                         "  return 3;\n"
+                         "}\n"));
+  vec_t *programs = nullptr;
+  EXPECT_NE(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  EXPECT_EQ(programs, nullptr);
+  bool hit = false;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    const char *msg = diag_message(i);
+    if (msg && strstr(msg,
+                      "cross-module instantiation references unknown module "
+                      "'nosuch'")) {
+      hit = true;
+    }
+  }
+  EXPECT_TRUE(hit);
+}
+
+/* 失败面：实参数不匹配——种子消费在定义方严格 arity 校验报错。 */
+TEST_F(ModuleOrchestrateTest, CrossModuleArityMismatchRejected) {
+  enter_case_dir("orch_t22_arity");
+  ASSERT_TRUE(write_file("shapes.cx", "export struct Box[T] { value: T; }\n"));
+  ASSERT_TRUE(write_file("main.cx",
+                         "import shapes from \"./shapes.cx\";\n"
+                         "func main(): i32 {\n"
+                         "  var b: shapes::Box[i32, f32] = undefined;\n"
+                         "  return 3;\n"
+                         "}\n"));
+  vec_t *programs = nullptr;
+  EXPECT_NE(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  EXPECT_EQ(programs, nullptr);
+  bool hit = false;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    const char *msg = diag_message(i);
+    if (msg && strstr(msg, "expects 1 type arguments, got 2")) {
+      hit = true;
+    }
+  }
+  EXPECT_TRUE(hit);
 }
 
 /* 裸名消费 import alias 本体（alias 仅作 `mod::name` 链模块名，非值）
