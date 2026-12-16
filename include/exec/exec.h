@@ -18,6 +18,10 @@ clux_type_t *
 exec_operand_type(clux_context_t *ctx, node_t *node, clux_value_t **out_err);
 /* 编译器内建 #name(arg, ...) 的执行入口（src/exec/builtin.c）。 */
 clux_value_t *exec_expr_builtin(clux_context_t *ctx, node_t *node);
+/* 分派表槽位探测（US202612160001 T2.4 验收③）：模块级语句槽位
+   （STMT_IMPORT/STMT_REEXPORT）保持 NULL 是设计决定——exec 是 CTFE
+   函数级工具，模块级语句进入 exec 前已被编排层消解。 */
+int exec_node_has_handler(node_kind_t kind);
 #ifdef __cplusplus
 }
 #endif

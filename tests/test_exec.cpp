@@ -18566,6 +18566,184 @@ TEST_F(ExecLiteralTest, NamespaceAccessResolvesAttrMethodAndEnumVariant) {
   delete_node(&ping_decl);
 }
 
+/* ---- T2.4 exec 跨模块导出物消费（US202612160001，delta-spec §5.24）---- */
+
+/* 场景: mylib::gv / mylib::scale(mylib::gv)——模块名经 context modules 表
+        路由（本地遮蔽优先），exports 门禁后从模块 scope 借取值
+   预期: 变量读取借用模块 scope 中的值本体；函数经 "::" 取 FUNC 值后
+         调用产 42；未导出/不存在/未注册模块各报精确英文 error */
+TEST_F(ExecLiteralTest, ModuleMemberConsumesExportedGlobalsAndFunctions) {
+  clux_module_t *mod = clux_context_create_module(ctx, "mylib", NULL);
+  ASSERT_NE(mod, nullptr);
+  /* 进入模块作用域创建模块级值（匿名值经 context 创建即 track 进当前
+     scope，须在模块作用域内创建避免双持有）。 */
+  clux_context_set_current_module(ctx, mod);
+
+  /* gv: 模块级导出变量。 */
+  clux_value_t *gv = clux_context_create_i32(ctx, 21, "gv", NULL);
+  ASSERT_NE(gv, nullptr);
+  ASSERT_FALSE(clux_value_is_error(gv)) << error_message_of(gv);
+  ASSERT_TRUE(clux_module_declare(mod, "gv", true));
+
+  /* secret: 模块级未导出变量。 */
+  clux_value_t *secret = clux_context_create_i32(ctx, 7, "secret", NULL);
+  ASSERT_NE(secret, nullptr);
+  ASSERT_TRUE(clux_module_declare(mod, "secret", false));
+
+  /* scale: 单参 i32 函数（x -> x * 2），在模块作用域内声明（函数值与
+     名字都落于模块 scope，定义模块即 mylib）。 */
+  node_t *params = create_func_params_node(a);
+  func_params_node_add_param(
+      params,
+      make_named_param_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32")));
+  node_t *body = create_stmt_block_node(a);
+  node_t *ret = create_stmt_return_node(a);
+  stmt_return_node_set_value(
+      ret,
+      make_binary_of(a,
+                     make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x"),
+                     make_static_node_of(a, CLUX_NODE_SYMBOL, "*"),
+                     make_static_node_of(a, CLUX_NODE_LITERAL_NUMERIC, "2")));
+  stmt_block_node_add_stmt(body, ret);
+  node_t *scale_decl = make_func_decl_of(
+      a,
+      NULL,
+      NULL,
+      params,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "scale"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "i32"),
+      body);
+  clux_value_t *scale = exec_func_decl_value(ctx, scale_decl);
+  ASSERT_NE(scale, nullptr);
+  ASSERT_FALSE(clux_value_is_error(scale)) << error_message_of(scale);
+  /* 声明通道（declare_named=false）只把匿名值 track 进当前 scope，名字
+     须显式具名化落进模块命名桶（原地补名，不产生新持有）。 */
+  clux_value_t *scale_named =
+      clux_context_declare_value(ctx, scale, "scale", NULL);
+  ASSERT_FALSE(clux_value_is_error(scale_named))
+      << error_message_of(scale_named);
+  ASSERT_TRUE(clux_module_declare(mod, "scale", true));
+
+  /* 离开模块，回到 global 作用域后做消费侧求值。 */
+  clux_context_set_current_module(ctx, NULL);
+
+  /* mylib::gv：借用返回模块 scope 中的值本体。 */
+  node_t *var_access = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mylib"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "::"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "gv"));
+  clux_value_t *gv_read = exec_expr_binary(ctx, var_access);
+  ASSERT_NE(gv_read, nullptr);
+  ASSERT_FALSE(clux_value_is_error(gv_read)) << error_message_of(gv_read);
+  EXPECT_EQ(gv_read, gv) << "module member read must borrow the value itself";
+  EXPECT_EQ(read_i32(gv_read), 21);
+
+  /* mylib::scale(mylib::gv)：跨模块函数调用 = 21 * 2。 */
+  node_t *gv_arg = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mylib"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "::"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "gv"));
+  node_t *call = make_call_of(
+      a,
+      make_binary_of(
+          a,
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mylib"),
+          make_static_node_of(a, CLUX_NODE_SYMBOL, "::"),
+          make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "scale")),
+      1,
+      &gv_arg);
+  clux_value_t *called = exec_expr_call(ctx, call);
+  ASSERT_NE(called, nullptr);
+  ASSERT_FALSE(clux_value_is_error(called)) << error_message_of(called);
+  EXPECT_EQ(read_i32(called), 42);
+
+  /* 未导出 / 不存在 / 未注册模块：英文诊断快速失败（§5.24 异常场景）。 */
+  struct {
+    const char *name;
+    node_t *node;
+    const char *message;
+  } cases[] = {
+      {"not exported",
+       make_binary_of(
+           a,
+           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mylib"),
+           make_static_node_of(a, CLUX_NODE_SYMBOL, "::"),
+           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "secret")),
+       "symbol 'secret' is not exported by module 'mylib'"},
+      {"missing symbol",
+       make_binary_of(
+           a,
+           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "mylib"),
+           make_static_node_of(a, CLUX_NODE_SYMBOL, "::"),
+           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "nope")),
+       "module 'mylib' has no symbol 'nope'"},
+      {"unregistered module",
+       make_binary_of(
+           a,
+           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "nosuchmod"),
+           make_static_node_of(a, CLUX_NODE_SYMBOL, "::"),
+           make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "x")),
+       "use of undeclared identifier 'nosuchmod'"},
+  };
+  for (auto &c : cases) {
+    clux_value_t *value = exec_expr_binary(ctx, c.node);
+    ASSERT_NE(value, nullptr) << c.name;
+    EXPECT_TRUE(clux_value_is_error(value)) << c.name;
+    EXPECT_STREQ(error_message_of(value), c.message) << c.name;
+    delete_node(&c.node);
+  }
+
+  delete_node(&call);
+  delete_node(&var_access);
+  delete_node(&scale_decl);
+}
+
+/* 场景: 本地遮蔽优先——作用域链命中模块同名变量时不走模块路由，
+        回落类型命名空间路径
+   预期: "expected a type expression, got 'i32'"（遮蔽值非类型） */
+TEST_F(ExecLiteralTest, ModuleMemberYieldsToLocalScopeShadowing) {
+  clux_module_t *mod = clux_context_create_module(ctx, "shadowed", NULL);
+  ASSERT_NE(mod, nullptr);
+  clux_context_set_current_module(ctx, mod);
+  clux_value_t *gv = clux_context_create_i32(ctx, 21, "gv", NULL);
+  ASSERT_NE(gv, nullptr);
+  ASSERT_TRUE(clux_module_declare(mod, "gv", true));
+  clux_context_set_current_module(ctx, NULL);
+
+  /* 作用域链上的同名 i32 变量遮蔽模块名：模块路由被跳过。 */
+  clux_value_t *local = clux_context_create_i32(ctx, 5, NULL, NULL);
+  ASSERT_FALSE(clux_value_is_error(
+      clux_context_declare_value(ctx, local, "shadowed", NULL)));
+
+  node_t *access = make_binary_of(
+      a,
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "shadowed"),
+      make_static_node_of(a, CLUX_NODE_SYMBOL, "::"),
+      make_static_node_of(a, CLUX_NODE_LITERAL_IDENTIFIER, "gv"));
+  clux_value_t *value = exec_expr_binary(ctx, access);
+  ASSERT_NE(value, nullptr);
+  EXPECT_TRUE(clux_value_is_error(value));
+  EXPECT_STREQ(error_message_of(value),
+               "expected a type expression, got 'i32'");
+  delete_node(&access);
+}
+
+/* 场景: T2.4 验收③——exec 分派表模块级语句槽位保持 NULL 是设计决定：
+        exec 是 CTFE 函数级工具，模块级语句进入 exec 前已被编排层消解
+   预期: STMT_IMPORT / STMT_REEXPORT 无 handler；既有类型命名空间访问
+         不受影响（STMT_EXPR 等函数级语句槽位正常在位） */
+TEST_F(ExecLiteralTest, ExecDispatchKeepsModuleLevelStmtSlotsNull) {
+  EXPECT_EQ(exec_node_has_handler(CLUX_NODE_STMT_IMPORT), 0);
+  EXPECT_EQ(exec_node_has_handler(CLUX_NODE_STMT_REEXPORT), 0);
+  EXPECT_EQ(exec_node_has_handler(CLUX_NODE_STMT_EXPR), 1);
+  EXPECT_EQ(exec_node_has_handler(CLUX_NODE_STMT_BLOCK), 1);
+}
+
 /* 场景: 方法调用糖的语义化错误——method 名单外名字 / 缺 receiver /
         缺方法名（手工 AST 容错分支）/ spread 实参
    预期: 各路径返回精确错误文本 */

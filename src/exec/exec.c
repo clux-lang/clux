@@ -281,6 +281,13 @@ clux_value_t *exec_node(clux_context_t *ctx, node_t *node) {
   return g_exec_callbacks[kind](ctx, node);
 }
 
+/* 分派表槽位探测（US202612160001 T2.4 验收③）：模块级语句槽位保持
+   NULL 是设计决定——exec 是 CTFE 函数级工具，模块级语句（import/
+   reexport）进入 exec 前已被编排层消解，本 story 不新增分派。 */
+int exec_node_has_handler(node_kind_t kind) {
+  return kind < CLUX_NODE_KIND_MAX && g_exec_callbacks[kind] != NULL;
+}
+
 /* 操作数求值统一通道（exec 的消费点）：error 优先传播，shadow 拒绝
    （shadow 只存在于 sema 的影子执行与块提升的类型推断），TDZ 消费校验
    （声明后未经首次赋值，报 use of a value before initialization）。

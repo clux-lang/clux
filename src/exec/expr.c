@@ -6,6 +6,7 @@
 #include "engine/context.h"
 #include "engine/error.h"
 #include "engine/interface.h"
+#include "engine/module.h"
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/scope.h"
@@ -319,6 +320,56 @@ static bool is_integer_kind(clux_type_kind_t kind) {
   }
 }
 
+/* ---- T2.4 exec 跨模块导出物消费（US202612160001，delta-spec §5.24）----
+   模块成员取值：与 check 期 check_module_member_value 同门禁语义——
+   globals 判存在、exports 判导出，命中经模块 scope 借取值（值本体由
+   生产方注册，借用返回）；失败产英文 error 值快速失败。 */
+static clux_value_t *exec_module_member(clux_context_t *ctx,
+                                        clux_module_t *module,
+                                        const char *member,
+                                        const location_t *loc) {
+  int in_globals = 0;
+  int exported = 0;
+  vec_t *globals = clux_module_get_globals(module);
+  for (size_t i = 0; i < vec_get_size(globals); i++) {
+    if (strcmp((const char *)vec_get(globals, i), member) == 0) {
+      in_globals = 1;
+      break;
+    }
+  }
+  vec_t *exports = clux_module_get_exports(module);
+  for (size_t i = 0; i < vec_get_size(exports); i++) {
+    if (strcmp((const char *)vec_get(exports, i), member) == 0) {
+      exported = 1;
+      break;
+    }
+  }
+  if (!in_globals) {
+    return clux_context_create_error_message(ctx,
+                                             loc,
+                                             "module '%s' has no symbol '%s'",
+                                             clux_module_get_name(module),
+                                             member);
+  }
+  if (!exported) {
+    return clux_context_create_error_message(
+        ctx,
+        loc,
+        "symbol '%s' is not exported by module '%s'",
+        member,
+        clux_module_get_name(module));
+  }
+  clux_value_t *found = clux_scope_get(clux_module_get_scope(module), member);
+  if (!found) {
+    return clux_context_create_error_message(ctx,
+                                             loc,
+                                             "module '%s' has no symbol '%s'",
+                                             clux_module_get_name(module),
+                                             member);
+  }
+  return found;
+}
+
 clux_value_t *exec_expr_binary(clux_context_t *ctx, node_t *node) {
   node_t *left_node = binary_node_get_left(node);
   node_t *symbol_node = binary_node_get_symbol(node);
@@ -598,6 +649,30 @@ clux_value_t *exec_expr_binary(clux_context_t *ctx, node_t *node) {
      type value，成员经引擎通道解析（struct attr/method/subtype、enum
      variant），方法本体是 func 值借用返回（静态调用由此取值）。 */
   if (location_is(op_loc, "::")) {
+    /* T2.4 跨模块导出物消费（delta-spec §5.24）：LEFT 名字形态且作用域链
+       未命中时查 context modules 表（与 check 期 check_module_of_name 同
+       一通道）——命中经 exports 门禁从模块 scope 取借用值（跨模块函数
+       调用/变量读取/泛型实例化基值共用此通道，本地遮蔽优先）；未命中
+       模块回落原类型命名空间路径（Type::member）。 */
+    if (left_node && node_get_kind(left_node) == CLUX_NODE_LITERAL_IDENTIFIER) {
+      char *mname = location_get(node_get_location(left_node), allocator);
+      clux_module_t *module =
+          mname && !clux_scope_get(clux_context_get_scope(ctx), mname)
+              ? clux_context_get_module(ctx, mname)
+              : NULL;
+      allocator_free(allocator, (void **)&mname);
+      if (module) {
+        if (!right_node ||
+            node_get_kind(right_node) != CLUX_NODE_LITERAL_IDENTIFIER) {
+          return clux_context_create_error_message(
+              ctx, op_loc, "namespace access requires a member name");
+        }
+        char *member = location_get(node_get_location(right_node), allocator);
+        clux_value_t *found = exec_module_member(ctx, module, member, op_loc);
+        allocator_free(allocator, (void **)&member);
+        return found;
+      }
+    }
     clux_value_t *err = NULL;
     clux_type_t *type = exec_operand_type(ctx, left_node, &err);
     if (!type) {
