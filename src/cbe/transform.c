@@ -572,6 +572,10 @@ bool cbe_transform(cbe_ctx_t *ctx, vec_t *decls) {
         return false;
       }
       break;
+    case CLUX_NODE_STMT_IMPORT:
+      /* US202612160001 T3.3：import 语句零 C body 足迹——include 由
+         printer 按 §5.25 规则 1a 镜像翻译（src/ 前缀，-I<out> 锚点）。 */
+      break;
     case CLUX_NODE_STMT_INTERFACE:
       /* M2-7b 批 8：interface 是约束位置实体（仅 T: I 槽消费），
          约束在管线语义期已判定，C 输出零足迹。#529 起豁免判据

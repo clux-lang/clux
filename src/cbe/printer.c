@@ -22,6 +22,7 @@
 #include "parser/node_stmt_enum.h"
 #include "parser/node_stmt_type.h"
 #include "parser/node_stmt_func.h"
+#include "parser/node_stmt_import.h"
 #include "parser/node_stmt_struct.h"
 #include "parser/node_stmt_union.h"
 #include "parser/node_stmt_var.h"
@@ -700,6 +701,121 @@ static node_t *pr_type_export(node_t *stmt) {
   }
 }
 
+/* ---- US202612160001 T3.3：import 路径镜像翻译（§5.25 规则 1a）----
+   使用方产物对被导入模块头文件的引用由 import 语句镜像翻译而来：
+   path 字面量剥引号后相对本模块源码目录（module_name 去最后一段）
+   词法归一——"." 段丢弃、".." 段弹栈、越出项目根报错（与模块图
+   逃逸门同协议，双保险）——统一加 src/ 前缀与 .h 后缀：
+   main 模块 import b from "./lib/b" → #include "src/lib/b.h"。
+   全部 include 相对 -I<out> 锚点，cc 无需其它搜索路径。 */
+static bool pr_import_mirror(cbe_ctx_t *ctx, node_t *stmt, string_t *out) {
+  node_t *path_node = stmt_import_node_get_path(stmt);
+  char *raw = path_node ? loc_text_dup(ctx, path_node) : NULL;
+  /* 剥字符串字面量首尾引号（token 覆盖含引号，模块图 loc_text_dup
+     unquote 同款假设）。 */
+  char *text = raw;
+  if (text) {
+    size_t len = strlen(text);
+    if (len >= 2 && text[0] == '"' && text[len - 1] == '"') {
+      text[len - 1] = '\0';
+      text += 1;
+    }
+  }
+  if (!text || !*text) {
+    clux_error_t *error =
+        create_error(ctx->a,
+                     node_get_location(stmt),
+                     "import path literal missing in C include mirror");
+    if (error) {
+      vec_push(ctx->errors, error);
+    }
+    allocator_free(ctx->a, (void **)&raw);
+    return false;
+  }
+  /* 模块源码目录基：module_name 最后路径分隔段之前（单文件特例空，
+     T3.4 接线后 module_name 为相对源码树路径）。 */
+  const char *base = ctx->module_name;
+  const char *base_end = base;
+  for (const char *p = base; *p; p++) {
+    if (*p == '/' || *p == '\\') {
+      base_end = p;
+    }
+  }
+  /* 段栈词法归一：base 段直压（模块 key 已归一无 ".."），path 段按
+     "."/".." 语义消解；段指针借用 module_name/raw 缓冲（本调用内存域
+     内有效）。 */
+  vec_t *stack = create_vec(ctx->a);
+  bool ok = stack != NULL;
+  const char *phases[2] = {base, text};
+  size_t phase_len[2] = {(size_t)(base_end - base), strlen(text)};
+  for (size_t ph = 0; ph < 2 && ok; ph++) {
+    const char *p = phases[ph];
+    const char *end = p + phase_len[ph];
+    while (p < end && ok) {
+      const char *seg = p;
+      while (p < end && *p != '/') {
+        p++;
+      }
+      size_t seg_len = (size_t)(p - seg);
+      if (p < end) {
+        p++;
+      }
+      if (seg_len == 0 || (seg_len == 1 && seg[0] == '.')) {
+        continue;
+      }
+      if (seg_len == 2 && seg[0] == '.' && seg[1] == '.') {
+        if (vec_get_size(stack) == 0) {
+          clux_error_t *error = create_error(
+              ctx->a,
+              node_get_location(stmt),
+              "import path escapes project root in C include mirror: '%s'",
+              text);
+          if (error) {
+            vec_push(ctx->errors, error);
+          }
+          ok = false;
+          break;
+        }
+        vec_pop(stack);
+        continue;
+      }
+      vec_push(stack, (void *)seg);
+    }
+  }
+  if (ok && vec_get_size(stack) == 0) {
+    clux_error_t *error =
+        create_error(ctx->a,
+                     node_get_location(stmt),
+                     "import path resolves to project root in C include "
+                     "mirror: '%s'",
+                     text);
+    if (error) {
+      vec_push(ctx->errors, error);
+    }
+    ok = false;
+  }
+  if (ok) {
+    ok = string_append_cstr(out, "#include \"src/") != (size_t)-1;
+  }
+  size_t seg_count = stack ? vec_get_size(stack) : 0;
+  for (size_t i = 0; i < seg_count && ok; i++) {
+    const char *seg = (const char *)vec_get(stack, i);
+    if (i > 0) {
+      ok = string_append_cstr(out, "/") != (size_t)-1;
+    }
+    while (ok && *seg && *seg != '/' && *seg != '\\') {
+      ok = string_push(out, *seg) != (size_t)-1;
+      seg++;
+    }
+  }
+  if (ok) {
+    ok = string_append_cstr(out, ".h\"\n") != (size_t)-1;
+  }
+  delete_vec(&stack);
+  allocator_free(ctx->a, (void **)&raw);
+  return ok;
+}
+
 bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
   if (!ctx || !decls || !result) {
     return false;
@@ -725,6 +841,7 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
   string_t *fwd_c = create_string(ctx->a);
   string_t *vars_buf = create_string(ctx->a);
   string_t *fns_buf = create_string(ctx->a);
+  string_t *includes = create_string(ctx->a);
   vec_t *typedef_names = create_vec(ctx->a);
   vec_t *locals = create_vec(ctx->a);
   vec_t *void_params = create_vec(ctx->a);
@@ -733,7 +850,18 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
   string_t *cpath = create_string(ctx->a);
   bool ok = hbuf && cbuf && guard && proto && typedefs && typedefs_c &&
             h_types && c_types && fwd_h && fwd_c && vars_buf && fns_buf &&
-            typedef_names && locals && void_params && src_dir && hpath && cpath;
+            includes && typedef_names && locals && void_params && src_dir &&
+            hpath && cpath;
+  if (ok) {
+    /* ---- T3.3 预收集：顶层 import 语句镜像翻译为 include 行
+         （源序），.c/.h 组装段统一拼接（§5.25 规则 1a）。 ---- */
+    for (size_t i = 0; i < count && ok; i++) {
+      node_t *stmt = (node_t *)vec_get(decls, i);
+      if (stmt && node_get_kind(stmt) == CLUX_NODE_STMT_IMPORT) {
+        ok = pr_import_mirror(ctx, stmt, includes);
+      }
+    }
+  }
   if (ok) {
     /* 值 typedef（slice/opt）收集与去重状态跨 .h/.c 渲染共享
        （M2-1）；类型定义渲到独立串（h_types/c_types），字段嵌套
@@ -790,6 +918,9 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
       }
       if (node_get_kind(stmt) == CLUX_NODE_STMT_INTERFACE) {
         continue; /* M2-7b 批 8：约束位置实体，C 输出零足迹。 */
+      }
+      if (node_get_kind(stmt) == CLUX_NODE_STMT_IMPORT) {
+        continue; /* T3.3：include 已预收集（pr_import_mirror），此处零渲染。 */
       }
       if (tr_is_generic_type_decl(stmt)) {
         continue; /* M2-7b 批 10：泛型类型模板原式，实例已物化，
@@ -903,6 +1034,13 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
            生成代码经 -I<out> 以 "runtime/cluxrt.h" 引用——产物目录
            自包含，不依赖源码树 runtime/。 */
         pr_out_str(&pr, "#include \"runtime/cluxrt.h\"\n");
+        /* T3.3：import 镜像 include（.c 侧）——src/ 前缀，-I<out> 锚点
+           （.h 已含同组 include，include guard 幂等）。 */
+        if (string_get_size(includes) > 0) {
+          ok = string_append(cbuf,
+                             string_get_data(includes),
+                             string_get_size(includes)) != (size_t)-1;
+        }
         /* 非 export 聚合类型前置声明（修复 1）：先于 c_types 定义与
            值 typedef 使用点。 */
         if (string_get_size(fwd_c) > 0) {
@@ -957,6 +1095,13 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
           pr_out_str(&pr,
                      "\n\n#include <stdbool.h>\n#include <stddef.h>\n#include "
                      "<stdint.h>\n\n") &&
+          /* T3.3：import 镜像 include（.h 侧）——导出 API 引用被导入
+             类型时头文件自包含；空串零拼接，单文件特例逐字节不变。 */
+          (string_get_size(includes) == 0 ||
+           (string_append(hbuf,
+                          string_get_data(includes),
+                          string_get_size(includes)) != (size_t)-1 &&
+            string_append_cstr(hbuf, "\n") != (size_t)-1)) &&
           (string_get_size(fwd_h) == 0 ||
            string_append(hbuf,
                          string_get_data(fwd_h),
@@ -1037,6 +1182,7 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
   delete_string(&fwd_c);
   delete_string(&vars_buf);
   delete_string(&fns_buf);
+  delete_string(&includes);
   for (size_t i = 0; i < vec_get_size(typedef_names); i++) {
     string_t *name = (string_t *)vec_get(typedef_names, i);
     delete_string(&name);

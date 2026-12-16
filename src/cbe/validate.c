@@ -83,6 +83,10 @@ static bool va_kind_allowed(node_kind_t kind) {
   case CLUX_NODE_EXPR_BITFIELD_DECL:
   case CLUX_NODE_BITFIELD_FIELDS:
   case CLUX_NODE_BITFIELD_FIELD:
+  /* US202612160001 T3.3：import 语句——transform 主循环零 C body
+     足迹，printer 按 §5.25 规则 1a 镜像翻译为 include（子节点
+     alias=LITERAL_IDENTIFIER / path=LITERAL_STRING 均已收录）。 */
+  case CLUX_NODE_STMT_IMPORT:
     return true;
   default:
     return false;

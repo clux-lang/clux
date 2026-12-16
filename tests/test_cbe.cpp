@@ -41,6 +41,7 @@
 #include "parser/node_stmt_expr.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_if.h"
+#include "parser/node_stmt_import.h"
 #include "parser/node_stmt_return.h"
 #include "parser/node_stmt_struct.h"
 #include "parser/node_stmt_test.h"
@@ -221,6 +222,17 @@ static node_t *make_stmt_func(allocator_t *a,
     stmt_func_node_set_export(stmt, make_symbol(a, "export"));
   }
   return stmt;
+}
+
+/* T3.3：import 语句——path_text 传含引号的字面量原文
+   （"\"./lib/b\""），location 覆盖引号区间（token 同款假设）。 */
+static node_t *
+make_stmt_import(allocator_t *a, const char *alias, const char *quoted_path) {
+  node_t *node = create_stmt_import_node(a);
+  stmt_import_node_set_alias(node, make_ident(a, alias));
+  stmt_import_node_set_path(
+      node, make_text_node(a, CLUX_NODE_LITERAL_STRING, quoted_path));
+  return node;
 }
 
 /* ---- M2-2 类型声明构建工具 ---- */
@@ -1136,6 +1148,95 @@ TEST(CbeEmitTest, NestedModulePathLaysOutDirIsomorphic) {
   cbe_result_destroy(&result2);
   delete_program(&program2);
   delete_allocator(&a2);
+}
+
+/* T3.3 include src/ 前缀镜像翻译（§5.25 规则 1a）：
+   import b from "./lib/b" → 使用方 .c/.h 均出 #include "src/lib/b.h"；
+   多级嵌套 ./a/b/c → src/a/b/c.h；cluxrt 同锚点 runtime/cluxrt.h；
+   全部相对 -I<out>，无 ../ 攀爬。 */
+TEST(CbeEmitTest, ImportMirrorIncludeGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m8b2f4d6a");
+  node_add_child(program_get_decls(program),
+                 make_stmt_import(a, "b", "\"./lib/b\""));
+  node_add_child(program_get_decls(program),
+                 make_stmt_import(a, "deep", "\"./a/b/c\""));
+  node_t *body = make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr);
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true));
+  cbe_result_t result;
+  bool emitted = cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_import_mirror", a, &result);
+  for (size_t i = 0; result.errors && i < vec_get_size(result.errors); i++) {
+    clux_error_t *e = (clux_error_t *)vec_get(result.errors, i);
+    ADD_FAILURE() << "emit error: " << error_get_message(e);
+  }
+  ASSERT_TRUE(emitted);
+  std::string c_text =
+      read_file(CLUX_TEST_TMP_DIR "/cbe_import_mirror/src/main.c");
+  std::string h_text =
+      read_file(CLUX_TEST_TMP_DIR "/cbe_import_mirror/src/main.h");
+  EXPECT_NE(c_text.find("#include \"src/lib/b.h\"\n"), std::string::npos);
+  EXPECT_NE(c_text.find("#include \"src/a/b/c.h\"\n"), std::string::npos);
+  EXPECT_NE(h_text.find("#include \"src/lib/b.h\"\n"), std::string::npos);
+  EXPECT_NE(h_text.find("#include \"src/a/b/c.h\"\n"), std::string::npos);
+  /* cluxrt 同 -I<out> 锚点（.c 消费契约头）。 */
+  EXPECT_NE(c_text.find("#include \"runtime/cluxrt.h\"\n"), std::string::npos);
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* T3.3 嵌套模块 .. 消解：lib/shapes import "../util" → 相对源码目录
+   join 归一 → #include "src/util.h"（相对 -I<out>，无 ../ 攀爬）。 */
+TEST(CbeEmitTest, ImportMirrorParentDirResolves) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m8b2f4d6a");
+  program_set_module_name(program, "lib/shapes");
+  node_add_child(program_get_decls(program),
+                 make_stmt_import(a, "util", "\"../util\""));
+  node_t *body = make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr);
+  node_add_child(
+      program_get_decls(program),
+      make_stmt_func(a, "start", nullptr, make_ident(a, "i32"), body, true));
+  cbe_result_t result;
+  bool emitted = cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_import_parent", a, &result);
+  for (size_t i = 0; result.errors && i < vec_get_size(result.errors); i++) {
+    clux_error_t *e = (clux_error_t *)vec_get(result.errors, i);
+    ADD_FAILURE() << "emit error: " << error_get_message(e);
+  }
+  ASSERT_TRUE(emitted);
+  std::string h_text =
+      read_file(CLUX_TEST_TMP_DIR "/cbe_import_parent/src/lib/shapes.h");
+  EXPECT_NE(h_text.find("#include \"src/util.h\"\n"), std::string::npos);
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
+/* T3.3 逃逸门（双保险）：lib/shapes import "../../evil"——".." 消解
+   越出项目根，报错拒绝，产物路径保持 NULL。 */
+TEST(CbeEmitTest, ImportMirrorEscapeRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m8b2f4d6a");
+  program_set_module_name(program, "lib/shapes");
+  node_add_child(program_get_decls(program),
+                 make_stmt_import(a, "evil", "\"../../evil\""));
+  cbe_result_t result;
+  bool emitted = cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_import_escape", a, &result);
+  EXPECT_FALSE(emitted);
+  ASSERT_TRUE(result.errors != nullptr);
+  ASSERT_EQ(vec_get_size(result.errors), 1u);
+  clux_error_t *e = (clux_error_t *)vec_get(result.errors, 0);
+  EXPECT_NE(std::string(error_get_message(e))
+                .find("import path escapes project root in C include mirror"),
+            std::string::npos);
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
 }
 
 /* 优先级最小加括号：a-(b-c) 保括号、(a-b)-c 不加；as 转型
