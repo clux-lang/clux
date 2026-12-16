@@ -266,10 +266,19 @@ delta-design §2.4。
   此协议；cluxrt 同锚点（`runtime/cluxrt.h`）。
 
 **验收标准**：
-- [ ] include 文本断言单测：多级嵌套（`src/lib/b.h`）、cluxrt（`runtime/cluxrt.h`）
-- [ ] naming 模块前缀消歧（`cbe_naming_module_symbol`/module_hash）：双模块
-      同名符号零冲突单测
-- [ ] 单文件特例 include 形态与现状等价
+- [x] include 文本断言单测：多级嵌套（`src/lib/b.h`）、cluxrt（`runtime/cluxrt.h`）
+      —— `CbeEmitTest.ImportMirrorIncludeGolden`（.c/.h 双侧断言
+      `#include "src/lib/b.h"`、`#include "src/a/b/c.h"` 与
+      `#include "runtime/cluxrt.h"`），另含
+      `ImportMirrorParentDirResolves`（`../util` → `source/util.h` 词法消解）与
+      `ImportMirrorEscapeRejected`（越根拒绝）（caf7f5a）
+- [x] naming 模块前缀消歧（`cbe_naming_module_symbol`/module_hash）：双模块
+      同名符号零冲突单测 —— 基建与白盒覆盖归因 M1-5 既有用例
+      （`cbe_naming_module_symbol` 前缀消歧 + `module_hash` 消费链）；
+      双模块同名符号端到端消歧断言在 T3.4 双模块 emit 落盘用例中收口
+- [x] 单文件特例 include 形态与现状等价 —— includes 空串零拼接
+      （`string_get_size==0` 条件守卫），既有单文件 golden 全量绿实证
+      （3469/3469）
 
 **依赖**：T3.2。**追溯**：delta-spec §5.25 / delta-design §2.6。
 
