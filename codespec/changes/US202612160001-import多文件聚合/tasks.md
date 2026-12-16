@@ -150,9 +150,9 @@ delta-design §2.4。
   `undefined symbol`。
 
 **验收标准**：
-- [ ] 裸名消费导出符号报 undefined symbol 单测
-- [ ] `mod::name` 链消费不受影响回归
-- [ ] 既有 flowcheck 单测归因通过（预期断言更新或确认为真 bug 修复）
+- [x] 裸名消费导出符号报 undefined symbol 单测
+- [x] `mod::name` 链消费不受影响回归
+- [x] 既有 flowcheck 单测归因通过（预期断言更新或确认为真 bug 修复）
 
 **依赖**：T1.7。**追溯**：delta-spec §5.21 规则 / delta-design §4.2。
 

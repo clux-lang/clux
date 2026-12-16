@@ -329,3 +329,61 @@ TEST_F(ModuleOrchestrateTest, CrossModuleInterfaceConstraint) {
   EXPECT_FALSE(clux_context_diag_has_error(ctx));
   delete_programs(&programs);
 }
+
+/* 验收①：裸名消费导出符号（缺 `mylib::` 限定）报 undefined 拒绝——
+   import 不注入被导出符号的裸名可见性，禁止绕过 exports 门禁的旁路
+   （delta-spec §5.21 规则 6）。 */
+TEST_F(ModuleOrchestrateTest, BareImportedSymbolRejected) {
+  enter_case_dir("orch_t18_bare_sym");
+  ASSERT_TRUE(
+      write_file("mylib.cx", "export func shown(): i32 { return 1; }\n"));
+  ASSERT_TRUE(write_file("main.cx",
+                         "import mylib from \"./mylib.cx\";\n"
+                         "func main(): i32 { return shown(); }\n"));
+  vec_t *programs = nullptr;
+  EXPECT_NE(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  EXPECT_EQ(programs, nullptr);
+  bool hit = false;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    const char *msg = diag_message(i);
+    if (msg && strstr(msg, "undefined name 'shown'")) {
+      hit = true;
+    }
+  }
+  EXPECT_TRUE(hit);
+  /* 对比锚：同一符号经 `mod::name` 限定链消费成功（收紧只针对裸名，
+     限定链通道不受影响——验收②回归面见 T1.7 九用例）。 */
+  clux_context_t *ctx2 = create_clux_context(a);
+  vec_t *programs2 = nullptr;
+  ASSERT_TRUE(write_file("ok.cx",
+                         "import mylib from \"./mylib.cx\";\n"
+                         "func main(): i32 { return mylib::shown(); }\n"));
+  ASSERT_EQ(module_orchestrate(a, ctx2, "ok.cx", &programs2), 0);
+  ASSERT_NE(programs2, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx2));
+  delete_programs(&programs2);
+  delete_clux_context(&ctx2);
+}
+
+/* 裸名消费 import alias 本体（alias 仅作 `mod::name` 链模块名，非值）
+   ——同样 undefined 拒绝（flowcheck 层 T1.8 兜底登记拆除）。 */
+TEST_F(ModuleOrchestrateTest, BareAliasAsValueRejected) {
+  enter_case_dir("orch_t18_bare_alias");
+  ASSERT_TRUE(
+      write_file("mylib.cx", "export func shown(): i32 { return 1; }\n"));
+  ASSERT_TRUE(
+      write_file("main.cx",
+                 "import mylib from \"./mylib.cx\";\n"
+                 "func main(): i32 { var v: i32 = mylib; return v; }\n"));
+  vec_t *programs = nullptr;
+  EXPECT_NE(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  EXPECT_EQ(programs, nullptr);
+  bool hit = false;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    const char *msg = diag_message(i);
+    if (msg && strstr(msg, "undefined name 'mylib'")) {
+      hit = true;
+    }
+  }
+  EXPECT_TRUE(hit);
+}

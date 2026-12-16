@@ -96,8 +96,14 @@ void flowcheck_walk_value(flowcheck_env_t *env, node_t *node) {
       env->addr_of_exempt = saved_exempt;
       return;
     }
-    if (symbol && (location_is(node_get_location(symbol), "::") ||
-                   location_is(node_get_location(symbol), "is"))) {
+    if (symbol && location_is(node_get_location(symbol), "::")) {
+      /* T1.8（US202612160001）：'::' 两侧均非本模块引用检查面——左侧
+         import alias 仅作链内模块名（不再登记值绑定，delta-spec §5.21
+         规则 6），右侧导出名合法性归 typecheck 门禁（exports 检查），
+         整链跳过。 */
+      return;
+    }
+    if (symbol && location_is(node_get_location(symbol), "is")) {
       flowcheck_walk_value(env, binary_node_get_left(node));
       return;
     }
@@ -311,12 +317,12 @@ void flowcheck_walk_type(flowcheck_env_t *env, node_t *node) {
     return;
   case CLUX_NODE_EXPR_BINARY:
     /* 复合类型（*T/[]T/const T 等）与限定名：SYMBOL 槽跳过（运算符
-       也是 SYMBOL 叶）；'::' 右侧是跨模块导出名——引用合法性归
-       typecheck 门禁（exports 检查），此处只 walk 模块别名侧
-       （镜像值位置 flowcheck_walk_value 的 "::" 整跳）。 */
+       也是 SYMBOL 叶）；'::' 两侧均非本模块引用检查面——左侧 import
+       alias 仅作链内模块名（T1.8 不再登记值绑定），右侧导出名合法性
+       归 typecheck 门禁（exports 检查），整链跳过（镜像值位置
+       flowcheck_walk_value 的 "::" 整跳）。 */
     if (binary_node_get_symbol(node) &&
         location_is(node_get_location(binary_node_get_symbol(node)), "::")) {
-      flowcheck_walk_type(env, binary_node_get_left(node));
       return;
     }
     flowcheck_walk_type(env, binary_node_get_left(node));
@@ -1406,22 +1412,24 @@ void flowcheck_declare_module(flowcheck_env_t *env, node_t *stmt) {
     }
     return;
   }
+  case CLUX_NODE_STMT_IMPORT:
+    /* T1.8 裸名兜底收紧（US202612160001，delta-spec §5.21 规则 6）：
+       import alias 仅作 `mod::name` 链的模块名——不再登记值绑定，
+       裸名消费（alias 未加 `::` 限定）按 undefined name 拒绝，禁止
+       绕过 export 门禁的可见性旁路。 */
+    return;
   case CLUX_NODE_STMT_EXTERN_CFUNC:
   case CLUX_NODE_STMT_EXTERN_VAR:
-  case CLUX_NODE_STMT_EXTERN_LIB:
-  case CLUX_NODE_STMT_IMPORT: {
-    /* 外部符号/别名：可见性登记（引用面 :: 路径整跳，登记仅为
-       裸名引用兜底）。外部符号不参与判重：跨翻译单元聚合以链接
-       期为主，检查期静默共存。 */
+  case CLUX_NODE_STMT_EXTERN_LIB: {
+    /* 外部符号：可见性登记（裸名引用兜底）。外部符号不参与判重：
+       跨翻译单元聚合以链接期为主，检查期静默共存。 */
     node_t *name_node = NULL;
     if (node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_CFUNC) {
       name_node = stmt_extern_cfunc_node_get_name(stmt);
     } else if (node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_VAR) {
       name_node = stmt_extern_var_node_get_name(stmt);
-    } else if (node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_LIB) {
-      name_node = stmt_extern_lib_node_get_alias(stmt);
     } else {
-      name_node = stmt_import_node_get_alias(stmt);
+      name_node = stmt_extern_lib_node_get_alias(stmt);
     }
     const location_t *loc = node_get_location(name_node);
     const char *text = NULL;
