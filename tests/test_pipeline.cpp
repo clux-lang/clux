@@ -12,7 +12,9 @@
 #include "sema_golden.h"
 
 #include "core/location.h"
+#include "engine/module.h"
 #include "sema/pass_ctx.h"
+#include "sema/sema_internal.h"
 #include "sema/verify.h"
 #include <gtest/gtest.h>
 
@@ -190,5 +192,58 @@ TEST(LocationSyntheticTest, MarkPropagatesByValueCopy) {
   EXPECT_TRUE(location_is_synthetic(&assigned));
   delete_node(&ast);
   delete_parser(&p);
+  delete_allocator(&a);
+}
+
+/* ---- 装配协议（US202612160001 T1.6） ---- */
+
+/* "main" 硬编码仅存无编排器直调兜底分支（pipeline_onion_run
+   `if (!module)`）：sema 未预挂 module 时 pipeline 自建 "main"。
+   既有 pipeline/sema 单测全部走该分支（直调兼容面零改动）。 */
+TEST(PipelineAssemblyTest, DirectCallFallbackCreatesMainModule) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema->module, nullptr);
+  node_t *out = pipeline_run(sema, ast);
+  ASSERT_NE(out, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  /* 兜底分支：自建 "main" 并回挂 sema->module。 */
+  ASSERT_NE(sema->module, nullptr);
+  EXPECT_STREQ(clux_module_get_name(sema->module), "main");
+  EXPECT_EQ(clux_context_get_module(ctx, "main"), sema->module);
+  /* ast 已被 pass 链消耗，out 归 sema final arena——均不释放 */
+  delete_parser(&p);
+  sema_destroy(&sema);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* orchestrate 预挂 sema->module（文件 stem 命名）后 pipeline 入口
+   发现已挂则原样使用（指针不变），不再触发 "main" 自建。 */
+TEST(PipelineAssemblyTest, PremountedModuleUsedAsIs) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  clux_module_t *m = clux_context_create_module(ctx, "custom", nullptr);
+  ASSERT_NE(m, nullptr);
+  sema->module = m;
+  parser_t *p;
+  node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
+  ASSERT_NE(ast, nullptr);
+  node_t *out = pipeline_run(sema, ast);
+  ASSERT_NE(out, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  /* 预挂模块原样使用：同一指针，"main" 不被自建。 */
+  EXPECT_EQ(sema->module, m);
+  EXPECT_EQ(clux_context_get_module(ctx, "custom"), m);
+  EXPECT_EQ(clux_context_get_module(ctx, "main"), nullptr);
+  /* ast 已被 pass 链消耗，out 归 sema final arena——均不释放 */
+  delete_parser(&p);
+  sema_destroy(&sema);
+  delete_clux_context(&ctx);
   delete_allocator(&a);
 }
