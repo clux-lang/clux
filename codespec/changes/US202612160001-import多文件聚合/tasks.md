@@ -36,9 +36,9 @@
 - 结论**回写 delta-design.md §7**（勾销对应待解决问题项）。
 
 **验收标准**：
-- [ ] rbtree key 协议结论落档（含现行代码依据：context.c rbtree 插入点）
-- [ ] 诊断通道形态结论落档（含 build.c 打印链路依据）
-- [ ] delta-design §7 ①③ 两项标注已裁决
+- [x] rbtree key 协议结论落档（含现行代码依据：context.c rbtree 插入点）
+- [x] 诊断通道形态结论落档（含 build.c 打印链路依据）
+- [x] delta-design §7 ①③ 两项标注已裁决
 
 **依赖**：无（M1 首项）。**追溯**：delta-design §7①③ / §3.2。
 
@@ -55,9 +55,9 @@
 - 所有权：nodes/order 归图；AST 归节点，图销毁随节点 delete。
 
 **验收标准**：
-- [ ] 结构与所有权协议与 delta-design §3.1 一致
-- [ ] 路径归一单测：`./a/../b` 段消解、Windows 反斜杠归一、`..` 消解越界检出
-- [ ] delete_module_graph 零泄漏（ASAN）
+- [x] 结构与所有权协议与 delta-design §3.1 一致
+- [x] 路径归一单测：`./a/../b` 段消解、Windows 反斜杠归一、`..` 消解越界检出
+- [x] delete_module_graph 零泄漏（ASAN）
 
 **依赖**：T1.1。**追溯**：delta-design §2.1/§2.2/§3.1。
 
@@ -70,10 +70,10 @@
 - 建边期完成缺文件诊断，保证不变式：deps 中每个依赖节点均在 nodes 内。
 
 **验收标准**：
-- [ ] 单文件特例：模块图单节点，入口 stem 命名，行为与现状等价
-- [ ] 拓扑序单测：菱形依赖（main→a→c、main→b→c）叶子 c 先行
-- [ ] 环检测单测：a↔b 报 circular import 非栈溢出非死循环
-- [ ] AST 缓存单测：同文件不重复 parse（计数断言）
+- [x] 单文件特例：模块图单节点，入口 stem 命名，行为与现状等价
+- [x] 拓扑序单测：菱形依赖（main→a→c、main→b→c）叶子 c 先行
+- [x] 环检测单测：a↔b 报 circular import 非栈溢出非死循环
+- [x] AST 缓存单测：同文件不重复 parse（计数断言）
 
 **依赖**：T1.2（+T1.1 诊断通道结论）。**追溯**：delta-design §2.2/§4.1/§5.3。
 
@@ -87,9 +87,9 @@
 - 每类诊断含 import 站点位置 + 从入口到站点的回溯链。
 
 **验收标准**：
-- [ ] 四类诊断逐例单测（文案断言 + 站点位置断言）
-- [ ] `clux build cmd/main.cx` 判定示例：`../x` 消解合法、`../../y` 逃逸拒绝
-- [ ] 不静默尝试任何解析（非法形态不 fallthrough）
+- [x] 四类诊断逐例单测（文案断言 + 站点位置断言）
+- [x] `clux build cmd/main.cx` 判定示例：`../x` 消解合法、`../../y` 逃逸拒绝
+- [x] 不静默尝试任何解析（非法形态不 fallthrough）
 
 **依赖**：T1.3。**追溯**：delta-spec §5.20 规则 1 / delta-design §4.1/§5.3。
 
@@ -103,9 +103,9 @@
 - 模块 N 完成全部三段后模块 N+1 才开始 pipeline_run（§2.4 时序裁决）。
 
 **验收标准**：
-- [ ] 单文件特例：orchestrate 单节点产出单 program，与直通链路等价
-- [ ] 双模块（main+lib）：拓扑序编译顺序断言，program 列表顺序 = 拓扑序
-- [ ] 任一模块失败整体快速失败，不级联二次错误
+- [x] 单文件特例：orchestrate 单节点产出单 program，与直通链路等价
+- [x] 双模块（main+lib）：拓扑序编译顺序断言，program 列表顺序 = 拓扑序
+- [x] 任一模块失败整体快速失败，不级联二次错误
 
 **依赖**：T1.3、T1.4。**追溯**：delta-design §2.3/§2.4/§4.1。
 
@@ -118,9 +118,9 @@
   单测直调零改动）。
 
 **验收标准**：
-- [ ] 既有 pipeline/sema 单测零改动通过（直调兼容面）
-- [ ] 经 orchestrate 时模块以文件 stem 命名（main.cx → "main"，行为兼容）
-- [ ] pipeline 19 层洋葱零改动（层表 diff 为空）
+- [x] 既有 pipeline/sema 单测零改动通过（直调兼容面）
+- [x] 经 orchestrate 时模块以文件 stem 命名（main.cx → "main"，行为兼容）
+- [x] pipeline 19 层洋葱零改动（层表 diff 为空）
 
 **依赖**：T1.5。**追溯**：delta-design §2.3/§4.2。
 
@@ -134,10 +134,10 @@
 - 未导出符号：`mod::name` 命中但不在 exports → `symbol not exported` 诊断。
 
 **验收标准**：
-- [ ] 六类导出符号逐一单测（含 class attributes 整体携带、interface 跨模块
+- [x] 六类导出符号逐一单测（含 class attributes 整体携带、interface 跨模块
       泛型约束 `T extends shapes::Shape`）
-- [ ] 未导出符号经 `mod::` 访问报不可见诊断
-- [ ] class 属性/方法随类型对象整体导出，方法渲染归属定义方（cbe 断言留 M3）
+- [x] 未导出符号经 `mod::` 访问报不可见诊断
+- [x] class 属性/方法随类型对象整体导出，方法渲染归属定义方（cbe 断言留 M3）
 
 **依赖**：T1.5、T1.1（rbtree key 结论）。**追溯**：delta-spec §5.21/§5.22 /
 delta-design §2.4。
@@ -339,9 +339,9 @@ delta-design §2.4。
   规则与实现逐条可追溯复核。
 
 **验收标准**：
-- [ ] 白皮书 §8 更新且 clux.mod 预留表述准确（两级判定协议）
-- [ ] 三文档（spec/design/proposal）与实现态一致，合并检查清单全勾
-- [ ] 与 delta-spec §5.20~§5.25 规则逐条可追溯
+- [x] 白皮书 §8 更新且 clux.mod 预留表述准确（两级判定协议）
+- [x] 三文档（spec/design/proposal）与实现态一致，合并检查清单全勾
+- [x] 与 delta-spec §5.20~§5.25 规则逐条可追溯
 
 **依赖**：T3.5。**追溯**：proposal §3.1 / delta-design 合并检查清单。
 

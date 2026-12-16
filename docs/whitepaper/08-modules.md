@@ -14,8 +14,8 @@ export struct User { name: str; }
 ## 8.2 导入
 
 ```clux
-import math from "math.cx";
-import app from "app/main.cx";
+import math from "./math.cx";
+import shapes from "./lib/shapes";
 ```
 
 语法：
@@ -24,12 +24,22 @@ import app from "app/main.cx";
 import <alias> from "<path>";
 ```
 
-路径可以是相对路径或包内路径。
+路径协议：
+
+- **仅显式相对路径**：以 `./` 或 `../` 开头；`.cx` 后缀可省略。
+- **项目根逃逸禁令**：项目根按两级判定协议确定——无 `clux.mod` 时为编译器
+  执行（工作）目录，引入 `clux.mod` 后为其所在目录（仅作根定位锚点，不作
+  模块发现）。import 路径经 `..` 段消解后必须落在项目根内；多级 `../`
+  攀爬越界、绝对路径一律报错拒绝，禁止加载项目根外任何文件。
+- **循环导入报错**：模块图构建期检测 import 环，快速失败，诊断附 import
+  站点回溯链。
+
+包内路径（非相对）从 `deps/` 解析——随包清单立项，规划中未实现（见 §8.5）。
 
 ## 8.3 访问导入成员
 
 ```clux
-import math from "math.cx";
+import math from "./math.cx";
 
 func main(): i32 {
     return math::add(1, 2);
@@ -38,15 +48,23 @@ func main(): i32 {
 
 命名空间访问使用 `::`。
 
+跨模块消费导出的泛型时，实例化体归属**定义方**模块（模块图路由收集、
+装配期归并）；使用方模块只产生对定义方实例的引用，不复制定义体。
+
 ## 8.4 重新导出
 
 ```clux
-export * from "other.cx";
+export * from "./other.cx";
 ```
 
-重新导出把目标模块的导出表转发到当前模块。
+重新导出把目标模块的导出表转发到当前模块（**传递闭包**：A reexport B、
+B reexport C，则 A 的导出面含 C 的导出，装配期合并消解）。reexport 目标
+同样受 §8.2 路径协议约束（仅显式相对、禁逃逸、循环报错）。
 
-## 8.5 包清单
+## 8.5 包清单（规划中，未实现）
+
+**`clux.mod` 当前不存在于语言中**；以下为协议预留设计，随清单文件立项
+实现。项目根两级判定协议中的 `clux.mod` 定位分支同样为预留（见 §8.2）。
 
 包根目录包含 `clux.mod`，JSON 格式：
 
@@ -93,13 +111,14 @@ export * from "other.cx";
 
 依赖安装在包根目录的 `deps/` 下；依赖解析不嵌套。
 
-## 8.7 非路径导入
+## 8.7 非路径导入（规划中，未实现）
 
 ```clux
 import std from "std/string";
 ```
 
-非相对路径导入从当前包的 `deps/` 中解析；包名是路径第一段。
+非相对路径导入从当前包的 `deps/` 中解析；包名是路径第一段。依赖 `clux.mod`
+包清单（§8.5），随清单立项实现；当前编译器仅支持 §8.2 的显式相对路径。
 
 ## 8.8 动态库声明
 

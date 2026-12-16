@@ -68,34 +68,34 @@ build 聚合」）。本 story 落地后该语料转为**断言设计文本参�
 四类导出符号，以便把项目拆成多文件组织。
 
 **验收标准**：
-- [ ] `conformance/08-modules/main.cx` 语义（exportedType/exportedFunc/
+- [x] `conformance/08-modules/main.cx` 语义（exportedType/exportedFunc/
       exportedVar/exportedTypeAlias/localCodeSeesImport 五组）以 DT 单测覆盖
       （语料仅作文本参考，不进门禁——§2.4 裁决）
-- [ ] 循环 import（a↔b）报 `circular import` 诊断，非崩溃
-- [ ] 路径非法形态（裸名/绝对路径/缺文件）报明确诊断
-- [ ] 路径逃逸（`..` 段消解后越出项目根）报明确诊断，拒绝加载项目根外文件
-- [ ] 未 export 符号经 `mod::` 访问报不可见诊断
+- [x] 循环 import（a↔b）报 `circular import` 诊断，非崩溃
+- [x] 路径非法形态（裸名/绝对路径/缺文件）报明确诊断
+- [x] 路径逃逸（`..` 段消解后越出项目根）报明确诊断，拒绝加载项目根外文件
+- [x] 未 export 符号经 `mod::` 访问报不可见诊断
 
 **US-04**：作为库作者，我希望 `export class Counter`（属性/方法随类型整体
 导出）与 `export interface Shape`（供跨模块泛型约束 `T extends shapes::Shape` 引用）
 可被导入方消费，以便导出面覆盖 class/interface 两类形态。
 
 **验收标准**：
-- [ ] `shapes::Counter` 跨模块构造 + 实例方法调用 + 属性访问全链路通过
+- [x] `shapes::Counter` 跨模块构造 + 实例方法调用 + 属性访问全链路通过
       （class 属性/方法经类型对象 attributes 整体携带——classdown 转写
       `classdown.c:171-175` EXPORT 原样保序已核）
-- [ ] `export interface Shape` 被导入方泛型约束 `T extends shapes::Shape` 引用，
+- [x] `export interface Shape` 被导入方泛型约束 `T extends shapes::Shape` 引用，
       约束判定按既有 interface 协议执行
-- [ ] cbe 输出中 class 方法渲染在定义方 .c，导入方仅引用
+- [x] cbe 输出中 class 方法渲染在定义方 .c，导入方仅引用
 
 **US-02**：作为泛型库作者，我希望在被导入模块中定义泛型（`export class Box[T]`），
 在 main 中使用 `shapes::Box[i32]`，实例化体**归属 shapes 模块**（随其导出、被
 cbe 渲染进 shapes.c），以便实例化不散落在使用方。
 
 **验收标准**：
-- [ ] 新增跨模块泛型验收用例：main 消费 `shapes::Box[i32]` 全链路通过
-- [ ] 物化实例在 shapes 模块的符号命名空间中（非 main）
-- [ ] cbe 输出中实例化体渲染在 shapes.c（定义方），main.c 只保留引用
+- [x] 新增跨模块泛型验收用例：main 消费 `shapes::Box[i32]` 全链路通过
+- [x] 物化实例在 shapes 模块的符号命名空间中（非 main）
+- [x] cbe 输出中实例化体渲染在 shapes.c（定义方），main.c 只保留引用
 
 **US-03**：作为 clix/cbe 用户，我希望 `clux build main.cx --emit-c -o out` 产出
 `out/src/main.c` + `out/src/lib/shapes.c` + 配套 .h（模块产物统一位于 out/src 下
@@ -104,10 +104,10 @@ cbe 渲染进 shapes.c），以便实例化不散落在使用方。
 C 输出体验。
 
 **验收标准**：
-- [ ] cbe 多模块落盘产物 DT 断言全通过：out/src 同构路径、include `src/` 前缀
+- [x] cbe 多模块落盘产物 DT 断言全通过：out/src 同构路径、include `src/` 前缀
       文本、cc 仅需 `-Iout`（e2e emit→cc→运行门禁留待 FFI/test 立项——§2.4 裁决）
-- [ ] 双模块符号通过 naming 模块前缀消歧，零冲突
-- [ ] 现有 01-entry~04-magic 单文件 e2e 零回归
+- [x] 双模块符号通过 naming 模块前缀消歧，零冲突
+- [x] 现有 01-entry~04-magic 单文件 e2e 零回归
 
 ### 2.3 不在范围内
 

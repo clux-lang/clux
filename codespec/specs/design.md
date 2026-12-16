@@ -484,11 +484,14 @@ graph LR
 实例计算，exec 求值）+ check 层检查通道（decorator 表达式诊断）。装饰器求值
 随 check 扫描走——重复扫描即重复诊断。
 
-### 4.4 模块系统（M5）
+### 4.4 模块系统（M5，US202612160001 扩写）
 
 modules rbtree + current_module 切换 + 作用域链 global→module→closure→
-argument→body；exports 为 run 阶段产出；跨模块类型引用走 IMPORT→GET_MEMBER
+argument→body；依赖模块的 exports/globals 面在**使用方 sema 编译期之前**
+就绪（拓扑序编译消除 M5 遗留的「exports 为 run 阶段产出、编译期不可查」
+时序矛盾，§4.9 编排协议）；跨模块类型引用走 IMPORT→GET_MEMBER
 获取原始 type value（不折叠）；跨模块方法调用方法存 attributes 不拼符号名。
+多文件聚合（模块图/编排/路由/多模块输出）设计详见 §4.9。
 
 ### 4.5 测试基建
 
@@ -691,6 +694,62 @@ exec 漂移（映射表/const 矩阵/取址协议三处最险，exec 63 用例�
 golden 钉死）；`==` 行为级变更破裂断言（逐例归因纪律）；$eq 递归不
 终止（指针地址比较天然防环 + 幂等判重）；类型锚点悬空（前置取型纪律 +
 ASAN）。
+
+### 4.9 import 多文件聚合（US202612160001）
+
+以入口 .cx 为根沿 import/reexport 语句构建模块图（DFS + 拓扑序），编排器
+按拓扑序逐模块装配 pipeline，跨模块符号经 context modules 表单通道解析，
+泛型实例化请求路由回定义方模块物化，cbe 按模块逐对输出 .c/.h 至
+`out/src/` 下与源码目录同构。规格全文见 codespec/specs/spec.md
+§5.20~§5.25；增量设计全文见 codespec/changes/US202612160001-import多文件聚合/delta-design.md。
+
+#### 4.9.1 设计决策（六项）
+
+| # | 决策 | 要点 |
+|---|------|------|
+| 1 | 模块图构建器落点：src/module/ 新目录（graph.h/.c） | 编译期模块图（路径解析/DFS/拓扑排序/import 站点回溯）与 engine/module.c 运行时模块对象（globals/exports/scope）同名不同层物理分离；放 core 引入对 parser 的反向依赖，放 cmd 无法被 run/test 子命令复用 |
+| 2 | import 扫描：完整 parse 一次 + AST 缓存 | 每文件只 parse 一次，AST 按模块缓存于图节点，拓扑序后 sema 直接消费；import 站点位置（诊断回溯链）天然来自 AST；轻量 token 扫描有二次解析与两套路径漂移风险 |
+| 3 | 编排架构：独立编排器（src/module/orchestrate.c）驱动 pipeline | pipeline_run 保持单模块职责与签名零改动；编排器按拓扑序逐模块装配调用；模块级关注点（图/环检测/路由）与单模块内关注点正交；pipeline 兜底路径（sema->module 空仍创建）保留，单模块直调用例零改动 |
+| 4 | 跨模块符号解析：context modules 表单通道 | 可见性（exports 名表）与符号值都从 context modules rbtree 查——与 exec 消费同一通道（`A::b` 走 GET_MEMBER），单一事实源；IMPORT→GET_MEMBER 不折叠的 M5 不变式直接复用 |
+| 5 | 泛型实例化路由：编排器中转 | 跨模块使用点收集请求（模板名+实参+定位）→ 编排器转交定义方 pipeline 增量重跑（fixpoint 物化）→ 物化体归属定义方模块，引用回填使用方；exec CTFE 通道同归属；sema 保持模块内纯粹 |
+| 6 | cbe 多模块输出：out/src 目录同构 + include `src/` 前缀 | 每模块一对 .c/.h 落 `out/src/` 下与源码目录同构（main.cx→out/src/main.c；lib/shapes.cx→out/src/lib/shapes.c）；模块间 include 从 import 镜像翻译统一 `src/` 前缀，cc 仅凭 `-I<out>` 完成全部查找；与 out/runtime/ 及未来 out/deps/ 隔离；cluxrt 复制幂等恰一份；单文件特例与存量行为完全等价 |
+
+#### 4.9.2 项目根两级判定协议
+
+无 `clux.mod` 时项目根=编译器执行（工作）目录（与输出目录 out 对应）；
+引入 `clux.mod` 后=其所在目录（仅作根定位锚点，不作模块发现）。任何
+import 路径经 `..` 段消解后不得逃逸项目根——越界/绝对路径/裸名一律
+拒绝并报诊断（报错引导，不静默尝试）。
+
+#### 4.9.3 编译时序（拓扑序裁决）
+
+```mermaid
+sequenceDiagram
+    participant O as 编排器（orchestrate）
+    participant L as 叶子模块（shapes）
+    participant M as 使用方模块（main）
+
+    O->>O: 模块图构建（DFS+环检测+拓扑排序）
+    O->>L: 逐模块装配 pipeline_run（叶子先行）
+    L->>L: parse 缓存消费 → sema → 模块级语句执行
+    L-->>O: exports/globals 就绪（注册 context modules 表）
+    O->>M: 使用方 pipeline_run（此时 exports 已是既有事实）
+    M->>M: mod::name 经 modules 表解析绑定
+    M-->>O: 实例化请求（跨模块泛型使用点）
+    O->>L: 路由至定义方 fixpoint 增量物化（归属定义方）
+    O->>O: 每模块 cbe_emit_program（out/src 同构落盘）
+```
+
+#### 4.9.4 风险与缓解
+
+- pipeline 装配协议回归（模块预创建覆盖单模块直调路径）→ pipeline 兜底
+  分支保留 + 既有直调用例零改动验证；
+- 多模块物化体归属漂移（拼进使用方树）→ DT 断言「实例化体渲染在定义方
+  .c」拦截；
+- cluxrt 多模块重复复制 → 落点固定+同源，幂等覆写终态恰一份（T3.1 裁决
+  零改动）；
+- exec-1 隔离 context 下跨模块 CTFE 消费（跨 context 借用）→ 开放项
+  登记 delta-design §7，e2e 消费链随 FFI 立项后收口。
 
 ## 5. 部署架构
 
