@@ -143,6 +143,38 @@ static bool import_path_form_ok(const char *path) {
   return path[1] == '.' && path[2] == '/';
 }
 
+/* ---- 失败诊断 + import 站点回溯链（T1.4，delta-spec §5.20 规则 4） ----
+   消息 = head + " (imported from main -> a)"——回溯链取 DFS 栈（从入口
+   到导入方的完整 import 链）。tail 为发起导入但尚未入栈的模块 key
+   （load_node 边提取期：导入方正在加载不在栈上），可 NULL。链空且
+   tail NULL 时省略括号段。 */
+static void report_fail(graph_build_env_t *env,
+                        const location_t *site,
+                        const char *head,
+                        const char *tail) {
+  string_t *msg = create_string(env->allocator);
+  string_append_cstr(msg, head);
+  size_t depth = vec_get_size(env->stack);
+  if (depth != 0u || (tail && *tail)) {
+    string_append_cstr(msg, " (imported from ");
+    for (size_t i = 0; i < depth; i++) {
+      module_node_t *n = vec_get(env->stack, i);
+      string_append_cstr(msg, module_node_get_key(n));
+      if (i + 1 < depth || (tail && *tail)) {
+        string_append_cstr(msg, " -> ");
+      }
+    }
+    if (tail && *tail) {
+      string_append_cstr(msg, tail);
+    }
+    string_append_cstr(msg, ")");
+  }
+  clux_context_diag(
+      env->context, CLUX_DIAG_ERROR, site, "%s", string_get_data(msg));
+  delete_string(&msg);
+  env->failed = true;
+}
+
 /* ---- 环诊断路径（栈回溯：a -> b -> a） ---- */
 
 static void report_cycle(graph_build_env_t *env,
@@ -199,9 +231,12 @@ load_node(graph_build_env_t *env, const char *key, const location_t *site) {
   char *source = read_source_file(allocator, file_path);
   allocator_free(allocator, (void **)&file_path);
   if (!source) {
-    clux_context_diag(
-        env->context, CLUX_DIAG_ERROR, site, "module not found: '%s'", key);
-    env->failed = true;
+    string_t *head = create_string(env->allocator);
+    string_append_cstr(head, "module not found: '");
+    string_append_cstr(head, key);
+    string_append_cstr(head, "'");
+    report_fail(env, site, string_get_data(head), NULL);
+    delete_string(&head);
     return NULL;
   }
   parser = create_parser(allocator, key, source);
@@ -263,23 +298,21 @@ load_node(graph_build_env_t *env, const char *key, const location_t *site) {
         path_node ? loc_text_dup(allocator, node_get_location(path_node), true)
                   : NULL;
     if (!path_text || !*path_text) {
-      clux_context_diag(env->context,
-                        CLUX_DIAG_ERROR,
-                        &site_loc,
-                        "import path form invalid: missing path literal");
+      report_fail(env,
+                  &site_loc,
+                  "import path form invalid: missing path literal",
+                  key);
       allocator_free(allocator, (void **)&path_text);
-      env->failed = true;
       return node;
     }
     if (!import_path_form_ok(path_text)) {
-      clux_context_diag(env->context,
-                        CLUX_DIAG_ERROR,
-                        &site_loc,
-                        "import path form invalid: '%s' "
-                        "(must start with ./ or ../)",
-                        path_text);
+      string_t *head = create_string(allocator);
+      string_append_cstr(head, "import path form invalid: '");
+      string_append_cstr(head, path_text);
+      string_append_cstr(head, "' (must start with ./ or ../)");
+      report_fail(env, &site_loc, string_get_data(head), key);
+      delete_string(&head);
       allocator_free(allocator, (void **)&path_text);
-      env->failed = true;
       return node;
     }
     /* 逃逸门：join 归一，.. 消解越出项目根/绝对路径即拒绝。 */
@@ -290,13 +323,13 @@ load_node(graph_build_env_t *env, const char *key, const location_t *site) {
     allocator_free(allocator, (void **)&base_dir);
     delete_string(&joined);
     if (join_status != MODULE_PATH_OK) {
-      clux_context_diag(env->context,
-                        CLUX_DIAG_ERROR,
-                        &site_loc,
-                        "import path escapes project root: '%s'",
-                        path_text);
+      string_t *head = create_string(allocator);
+      string_append_cstr(head, "import path escapes project root: '");
+      string_append_cstr(head, path_text);
+      string_append_cstr(head, "'");
+      report_fail(env, &site_loc, string_get_data(head), key);
+      delete_string(&head);
       allocator_free(allocator, (void **)&path_text);
-      env->failed = true;
       return node;
     }
     if (is_import) {
@@ -362,12 +395,12 @@ build_node(graph_build_env_t *env, const char *key, const location_t *site) {
           module_path_join(allocator, base_dir, path_text, &joined);
       allocator_free(allocator, (void **)&base_dir);
       if (join_status != MODULE_PATH_OK) {
-        clux_context_diag(env->context,
-                          CLUX_DIAG_ERROR,
-                          &edge_site,
-                          "import path escapes project root: '%s'",
-                          path_text);
-        env->failed = true;
+        string_t *head = create_string(allocator);
+        string_append_cstr(head, "import path escapes project root: '");
+        string_append_cstr(head, path_text);
+        string_append_cstr(head, "'");
+        report_fail(env, &edge_site, string_get_data(head), NULL);
+        delete_string(&head);
         break;
       }
       char *dep_key = key_strip_cx(allocator, string_get_data(joined));

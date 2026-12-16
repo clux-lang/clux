@@ -454,7 +454,7 @@ TEST_F(ModuleGraphBuildTest, CircularImport) {
   EXPECT_NE(strstr(msg, "circular import: a -> b -> a"), nullptr);
 }
 
-/* 缺文件诊断：module not found + import 站点。 */
+/* 缺文件诊断：module not found + import 站点位置 + 站点回溯链。 */
 TEST_F(ModuleGraphBuildTest, ModuleNotFound) {
   enter_case_dir("mgb_missing");
   ASSERT_TRUE(write_file("main.cx", "import m from \"./missing.cx\";\n"));
@@ -464,7 +464,57 @@ TEST_F(ModuleGraphBuildTest, ModuleNotFound) {
   EXPECT_TRUE(clux_context_diag_has_error(ctx));
   const char *msg = diag_message(0);
   ASSERT_NE(msg, nullptr);
-  EXPECT_NE(strstr(msg, "module not found"), nullptr);
+  EXPECT_NE(strstr(msg, "module not found: 'missing'"), nullptr);
+  /* 回溯链：导入方 = 入口 main。 */
+  EXPECT_NE(strstr(msg, "(imported from main)"), nullptr);
+  /* 站点位置：import 语句处（offset 指向导入方源码文本，行号 0 基）。 */
+  const clux_diag_t *d = clux_context_get_diag(ctx, 0);
+  ASSERT_NE(d, nullptr);
+  const location_t *loc =
+      error_get_location((clux_error_t *)clux_diag_get_error(d));
+  ASSERT_NE(loc, nullptr);
+  EXPECT_NE(loc->begin.offset, nullptr);
+  EXPECT_EQ(loc->begin.line, 0u);
+}
+
+/* 深层回溯链：main -> a -> missing，诊断含入口到站点完整 import 链。 */
+TEST_F(ModuleGraphBuildTest, DeepImportChain) {
+  enter_case_dir("mgb_chain");
+  ASSERT_TRUE(write_file("main.cx", "import a from \"./a.cx\";\n"));
+  ASSERT_TRUE(write_file("a.cx", "import m from \"./missing.cx\";\n"));
+  module_graph_t *graph = nullptr;
+  EXPECT_NE(module_graph_build(a, ctx, "main.cx", &graph), 0);
+  EXPECT_EQ(graph, nullptr);
+  const char *msg = diag_message(0);
+  ASSERT_NE(msg, nullptr);
+  EXPECT_NE(strstr(msg, "module not found: 'missing'"), nullptr);
+  EXPECT_NE(strstr(msg, "(imported from main -> a)"), nullptr);
+}
+
+/* 嵌套目录判定（T1.4 验收）：'../' 合法消解到项目根内，'../../'
+   越出项目根拒绝。entry 允许带子目录前缀。 */
+TEST_F(ModuleGraphBuildTest, NestedEntryParentImport) {
+  enter_case_dir("mgb_nest");
+  mgb_mkdir("cmd");
+  ASSERT_TRUE(write_file("cmd/main.cx", "import x from \"../x.cx\";\n"));
+  ASSERT_TRUE(write_file("x.cx", "var v: i32 = 1;\n"));
+  module_graph_t *graph = nullptr;
+  ASSERT_EQ(module_graph_build(a, ctx, "cmd/main.cx", &graph), 0);
+  ASSERT_NE(graph, nullptr);
+  EXPECT_EQ(module_graph_get_node_count(graph), 2u);
+  EXPECT_NE(module_graph_find_node(graph, "x"), nullptr);
+  EXPECT_NE(module_graph_find_node(graph, "cmd/main"), nullptr);
+  delete_module_graph(&graph);
+
+  /* 同层再入：'../../y.cx' 从 cmd/ 消解越出项目根。 */
+  ASSERT_TRUE(write_file("cmd/main.cx", "import x from \"../../y.cx\";\n"));
+  graph = nullptr;
+  EXPECT_NE(module_graph_build(a, ctx, "cmd/main.cx", &graph), 0);
+  EXPECT_EQ(graph, nullptr);
+  const char *msg = diag_message(clux_context_diag_count(ctx) - 1u);
+  ASSERT_NE(msg, nullptr);
+  EXPECT_NE(strstr(msg, "import path escapes project root"), nullptr);
+  EXPECT_NE(strstr(msg, "(imported from cmd/main)"), nullptr);
 }
 
 /* import 路径形态门（delta-spec §5.20 规则 1）：裸名拒绝。 */
