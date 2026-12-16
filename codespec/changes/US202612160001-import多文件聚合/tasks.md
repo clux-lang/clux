@@ -170,8 +170,8 @@ delta-design §2.4。
 - 结论**回写 delta-design.md §7** ②④。
 
 **验收标准**：
-- [ ] 两项结论落档（含 fixpoint 增量重入成本依据）
-- [ ] delta-design §7 ②④ 标注已裁决
+- [x] 两项结论落档（含 fixpoint 增量重入成本依据）
+- [x] delta-design §7 ②④ 标注已裁决
 
 **依赖**：M1 收口。**追溯**：delta-design §7②④/§2.5。
 

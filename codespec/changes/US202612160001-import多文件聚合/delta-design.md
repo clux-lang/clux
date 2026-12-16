@@ -453,8 +453,23 @@ sequenceDiagram
       编排层以 stem 命名向 context 注册 module 时同 stem 撞名（两次
       `create_module` 同名 → 第二次 NULL）→ **诊断拒绝**（duplicate
       module name，英文文案），不引入路径消歧命名。
-- [ ] 实例化请求的收集粒度：使用方 sema 收集完全部请求一次性提交，
-      还是逐请求即时路由——实施批次按 fixpoint 重入成本定夺。
+- [x] 实例化请求的收集粒度：使用方 sema 收集完全部请求一次性提交，
+      还是逐请求即时路由——**已裁决（T2.1，2026-12-16）：批式（收集
+      完全部请求一次性提交）**。依据（fixpoint 增量重入成本）：现行
+      `pipeline_onion_run` 是一次性全跑——onion 重建 + 入口
+      `sema_clear_type_results` 清类型表 + 从 parser 树全层重跑；
+      genv（`ctx->fixpoint`，defs/instances/sites 三表）是 fixpoint 段
+      跨轮局部状态，pipeline 退出即销毁（`pass_semantic_abort` + 正常
+      路径），**段级增量重入 API 不存在**。因此「定义方 fixpoint 增量
+      重跑」的真实形态是**定义方 pipeline 整跑一轮**（跨模块请求作为
+      种子进 instantiate 收集段）：逐请求即时路由 = 每个使用点触发一次
+      定义方全跑，成本 O(使用点数)；批式 = 使用方 sema 不打断，sema
+      收尾后编排器一次转交，定义方一轮 fixpoint 段天然批量消费全部
+      新请求（`inst_materialize` 遍历整张 instances 表物化），成本压到
+      O(拓扑序轮数)。且 instances 以合成实例名（`Box$i32`）去重，重复
+      请求零物化成本——批式收集时同名合并。图级不动点（定义方物化
+      再消费第三方 → 新请求 → 再路由）与 onion fixpoint 内层循环正交：
+      批式把外层保持为编排器拓扑序轮循环，协议不交织。
 - [x] module_graph_build 的诊断通道形态——**已裁决（T1.1，2026-12-16）**：
       **复用 engine 托管 diag 通道，不建独立 error vec**。依据：build.c
       现行打印链路（`src/cmd/build.c` `emit_c`：`pipeline_run` 后
@@ -466,8 +481,24 @@ sequenceDiagram
       diags 表（`module_graph_build` 的 diag 参数 = context 托管表），
       build.c 打印链路**零改动**即覆盖；独立 error vec 会形成第二打印
       通道，弃用。
-- [ ] reexport 传递闭包的边展开时机：图构建期边收集（deps 合并）与
-      check 期 `mod::name` 经 alias 中转解析的衔接细节。
+- [x] reexport 传递闭包的边展开时机：图构建期边收集（deps 合并）与
+      check 期 `mod::name` 经 alias 中转解析的衔接细节——**已裁决
+      （T2.1，2026-12-16）：装配期导出面合并**。图构建期边收集**已实现**
+      （`build.c` reexport 边提取 `module_node_add_reexport` + import/
+      reexport 合并 deps 指针去重；四类诊断/路径规则/循环检测对 reexport
+      边同款生效），闭包物化不在图层做。衔接协议：**编排器按拓扑序装配
+      中介模块 b 时（上游 c 已就绪），把 c 的 exports 并入 b 的 exports、
+      c 对应符号值借用登记进 b 的 module scope**——`b::x`（x 实为 c 导出、
+      经 b reexport）在 b 的导出面自然命中，check 期
+      `check_module_member_value` **零改动**。门禁语义传递成立：只并
+      exports 不并 globals，c 未导出符号不进 b 面（reexport 只转口不
+      破门禁）。否决方案对比：①check 期 miss 动态中转（b 面未命中时查
+      b 的 reexports 目标）——check 层跨层读图层引用，且每次 miss 多跳
+      查询，通道分裂；②module 对象加 reexport 中转字段——违 T1.1 裁决①
+      「engine module 基建不动结构」；③传递闭包全并入 b 面（c 的全部
+      globals 一并登记）——污染 b 语义面，未导出符号借 reexport 泄漏，
+      诊断归属错报。装配期合并一次成型，check/run 两侧共用同一份合并后
+      的 exports/globals 面，单一事实源不分裂。
 - [ ] cluxrt 多模块仅一份与各 .c include 路径的对齐（cbe 批 23 先例
       复核）。
 
