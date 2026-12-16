@@ -373,6 +373,87 @@ clux_value_t *check_lookup_value(clux_sema_t *sema, node_t *node) {
   return found;
 }
 
+/* ---- T1.7 跨模块符号解析（US202612160001，delta-spec §5.21） ---- */
+
+/* `mod::name` 左名路由：left 为名字形态且当前 scope 链未命中（clux_
+   scope_get 沿 parent 链遮蔽语义——本地遮蔽优先）时查 context 模块表；
+   命中返回模块，否则 NULL（调用方回落原 `::` 通道：类型静态成员等）。 */
+clux_module_t *check_module_of_name(clux_sema_t *sema, node_t *node) {
+  if (!check_is_name_form(node)) {
+    return NULL;
+  }
+  clux_context_t *ctx = sema->ctx;
+  allocator_t *allocator = clux_context_get_allocator(ctx);
+  char *name = check_name_of(allocator, node);
+  clux_module_t *module =
+      name && !clux_scope_get(clux_context_get_scope(ctx), name)
+          ? clux_context_get_module(ctx, name)
+          : NULL;
+  allocator_free(allocator, (void **)&name);
+  return module;
+}
+
+/* 模块成员取值（exports 门禁，rule 4）：globals 命中判存在、exports
+   判导出——未导出/不存在按 delta-spec §5.21 英文诊断；命中经模块
+   scope 直取值（值本体由生产方 sema 管线登记，拓扑序保证存活）。
+   不做 DFA 消费——外部模块名与本地 DFA 表无涉。right 须名字形态。 */
+clux_value_t *check_module_member_value(clux_sema_t *sema,
+                                        clux_module_t *module,
+                                        node_t *member_node) {
+  if (!module || !check_is_name_form(member_node)) {
+    return NULL;
+  }
+  clux_context_t *ctx = sema->ctx;
+  allocator_t *allocator = clux_context_get_allocator(ctx);
+  char *member = check_name_of(allocator, member_node);
+  clux_value_t *result = NULL;
+  if (member) {
+    int in_globals = 0;
+    int exported = 0;
+    vec_t *globals = clux_module_get_globals(module);
+    for (size_t idx = 0; idx < vec_get_size(globals); idx++) {
+      if (strcmp((const char *)vec_get(globals, idx), member) == 0) {
+        in_globals = 1;
+        break;
+      }
+    }
+    vec_t *exports = clux_module_get_exports(module);
+    for (size_t idx = 0; idx < vec_get_size(exports); idx++) {
+      if (strcmp((const char *)vec_get(exports, idx), member) == 0) {
+        exported = 1;
+        break;
+      }
+    }
+    if (!in_globals) {
+      clux_context_diag(ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(member_node),
+                        "module '%s' has no symbol '%s'",
+                        clux_module_get_name(module),
+                        member);
+    } else if (!exported) {
+      clux_context_diag(ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(member_node),
+                        "symbol '%s' is not exported by module '%s'",
+                        member,
+                        clux_module_get_name(module));
+    } else {
+      result = clux_scope_get(clux_module_get_scope(module), member);
+      if (!result) {
+        clux_context_diag(ctx,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(member_node),
+                          "module '%s' has no symbol '%s'",
+                          clux_module_get_name(module),
+                          member);
+      }
+    }
+  }
+  allocator_free(allocator, (void **)&member);
+  return result;
+}
+
 /* as 转换：目标类型按类型位置求值后经引擎 cast 槽位。 */
 clux_value_t *check_cast_value(clux_sema_t *sema,
                                clux_value_t *value,

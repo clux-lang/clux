@@ -311,8 +311,14 @@ void flowcheck_walk_type(flowcheck_env_t *env, node_t *node) {
     return;
   case CLUX_NODE_EXPR_BINARY:
     /* 复合类型（*T/[]T/const T 等）与限定名：SYMBOL 槽跳过（运算符
-       也是 SYMBOL 叶）；'.' 右侧是成员名、'::' 两侧是模块路径——
-       均非本模块引用检查面。 */
+       也是 SYMBOL 叶）；'::' 右侧是跨模块导出名——引用合法性归
+       typecheck 门禁（exports 检查），此处只 walk 模块别名侧
+       （镜像值位置 flowcheck_walk_value 的 "::" 整跳）。 */
+    if (binary_node_get_symbol(node) &&
+        location_is(node_get_location(binary_node_get_symbol(node)), "::")) {
+      flowcheck_walk_type(env, binary_node_get_left(node));
+      return;
+    }
     flowcheck_walk_type(env, binary_node_get_left(node));
     flowcheck_walk_type(env, binary_node_get_right(node));
     return;

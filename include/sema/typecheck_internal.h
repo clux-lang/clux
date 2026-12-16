@@ -40,6 +40,7 @@
 #include "engine/class.h"
 #include "engine/enum.h"
 #include "engine/error.h"
+#include "engine/module.h"
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
 #include "engine/scope.h"
@@ -206,6 +207,11 @@ void check_cond_bool(clux_sema_t *sema,
 void check_stmt(clux_sema_t *sema, node_t *stmt);
 int check_is_generic_use(clux_sema_t *sema, node_t *node);
 clux_value_t *check_lookup_value(clux_sema_t *sema, node_t *node);
+/* ---- T1.7 跨模块符号解析（US202612160001） ---- */
+clux_module_t *check_module_of_name(clux_sema_t *sema, node_t *node);
+clux_value_t *check_module_member_value(clux_sema_t *sema,
+                                        clux_module_t *module,
+                                        node_t *member_node);
 clux_value_t *
 check_prefix_value(clux_sema_t *sema, node_t *operand, clux_prefix_op_t op);
 clux_value_t *check_binary_value(clux_sema_t *sema,

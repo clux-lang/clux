@@ -133,6 +133,18 @@ clux_type_t *check_type_eval(clux_sema_t *sema, node_t *node, int report) {
       result = check_type_eval(sema, right, report);
     } else if (op && strcmp(op, "as") == 0) {
       result = check_type_eval(sema, right, report);
+    } else if (op && strcmp(op, "::") == 0 && left) {
+      /* T1.7 跨模块类型引用（lib::P，delta-spec §5.21）：模块路由 +
+         exports 门禁取 TYPE 值解引用——同组合同一 type 对象（IMPORT→
+         GET_MEMBER 不折叠，M5 不变式）。未命中静默 NULL（name 落
+         check_type_find 原通道，report 由其控制）。 */
+      clux_module_t *module = check_module_of_name(sema, left);
+      clux_value_t *found =
+          module ? check_module_member_value(sema, module, right) : NULL;
+      if (found &&
+          clux_type_get_kind(clux_value_get_type(found)) == CLUX_TYPE_TYPE) {
+        result = *(clux_type_t **)clux_value_get_raw(found, 0);
+      }
     }
     allocator_free(allocator, (void **)&op);
     return result;

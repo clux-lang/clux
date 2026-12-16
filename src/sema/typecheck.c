@@ -1329,22 +1329,31 @@ clux_value_t *check_expr(clux_sema_t *sema, node_t *node) {
         result = check_field_value(sema, value, right);
       }
     } else if (strcmp(op, "::") == 0) {
-      clux_value_t *value = check_expr(sema, left);
-      if (check_is_real_error(value)) {
-        result = value;
+      /* T1.7 跨模块符号解析：left 名命中模块表（本地遮蔽优先）时走
+         exports 门禁取值，拦截在 check_expr(left) 之前（否则报
+         "undefined name"）；否则维持类型静态成员通道。 */
+      clux_module_t *module = check_module_of_name(sema, left);
+      if (module) {
+        result = check_module_member_value(sema, module, right);
       } else {
-        /* #546 batch 2 anchor: `::` left name leaf registers the
-           described type (type value raw deref — check_member_value
-           same protocol) rather than the TYPE type itself. mount
-           consumes this to solidify static method calls
-           (C::m → plain call, receiver not prepended). */
-        if (value &&
-            clux_type_get_kind(clux_value_get_type(value)) == CLUX_TYPE_TYPE) {
-          clux_type_t *described =
-              *(clux_type_t **)clux_value_get_raw(value, 0);
-          sema_record_node_type(sema, left, described);
+        clux_value_t *value = check_expr(sema, left);
+        if (check_is_real_error(value)) {
+          result = value;
+        } else {
+          /* #546 batch 2 anchor: `::` left name leaf registers the
+             described type (type value raw deref — check_member_value
+             same protocol) rather than the TYPE type itself. mount
+             consumes this to solidify static method calls
+             (C::m → plain call, receiver not prepended). */
+          if (value &&
+              clux_type_get_kind(clux_value_get_type(value)) ==
+                  CLUX_TYPE_TYPE) {
+            clux_type_t *described =
+                *(clux_type_t **)clux_value_get_raw(value, 0);
+            sema_record_node_type(sema, left, described);
+          }
+          result = check_member_value(sema, value, right);
         }
-        result = check_member_value(sema, value, right);
       }
     } else if (strcmp(op, "as") == 0) {
       clux_value_t *value = check_expr(sema, left);

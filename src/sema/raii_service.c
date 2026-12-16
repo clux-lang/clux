@@ -19,6 +19,7 @@
 #include "core/vec.h"
 #include "engine/array.h"
 #include "engine/context.h"
+#include "engine/module.h"
 #include "engine/optional.h"
 #include "engine/ptr.h"
 #include "engine/qualifier.h"
@@ -403,6 +404,34 @@ clux_type_t *raii_type_eval(raii_env_t *env, node_t *node) {
           base ? clux_type_get_qualified_type(base, CLUX_TYPE_VOLATILE) : NULL;
     } else if (op && strcmp(op, "as") == 0) {
       result = raii_type_eval(env, right);
+    } else if (op && strcmp(op, "::") == 0 && left &&
+               raii_is_name_form(left)) {
+      /* T1.7 跨模块类型引用（lib::P）静态解析：left 名（当前 scope 未
+         遮蔽）查模块表，模块 scope 直取名值解引用。无 exports 门禁——
+         typecheck 层（层位 2）先于 raii 层（12-14），未导出已诊断，本层
+         静默重放。 */
+      clux_context_t *ctx2 = env->ctx->engine;
+      char *mname = raii_leaf_text(env, left);
+      clux_module_t *module = NULL;
+      if (mname) {
+        if (!clux_scope_get(clux_context_get_scope(ctx2), mname)) {
+          module = clux_context_get_module(ctx2, mname);
+        }
+        allocator_free(env->channel, (void **)&mname);
+      }
+      if (module && raii_is_name_form(right)) {
+        char *mtext = raii_leaf_text(env, right);
+        clux_value_t *found =
+            mtext ? clux_scope_get(clux_module_get_scope(module), mtext)
+                  : NULL;
+        if (mtext) {
+          allocator_free(env->channel, (void **)&mtext);
+        }
+        if (found &&
+            clux_type_get_kind(clux_value_get_type(found)) == CLUX_TYPE_TYPE) {
+          result = *(clux_type_t **)clux_value_get_raw(found, 0);
+        }
+      }
     }
     if (op) {
       allocator_free(env->channel, (void **)&op);

@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 #include "core/allocator.h"
 #include "core/program.h"
+#include "core/vec.h"
 #include "engine/context.h"
 #include "engine/diag.h"
+#include "engine/module.h"
 #include "module/orchestrate.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -212,4 +214,118 @@ TEST_F(ModuleOrchestrateTest, InvalidArgs) {
   EXPECT_EQ(module_orchestrate(a, ctx, "", &programs), 1);
   EXPECT_EQ(module_orchestrate(a, ctx, "a.cx", nullptr), 1);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+}
+
+/* ---- T1.7 sema 跨模块符号解析（US202612160001，delta-spec §5.21）----
+   生产端：orchestrate 登记模块导出名表（globals 全量 / exports 导出）；
+   消费端：`mod::name` 经 exports 门禁取值。六类导出符号（struct/
+   class/type alias/var/func/interface）逐一消费。 */
+
+/* 名字是否在模块名表 vec 中（globals/exports 均为字符串指针表）。 */
+static bool module_name_listed(vec_t *names, const char *target) {
+  for (size_t i = 0; i < vec_get_size(names); i++) {
+    if (strcmp((const char *)vec_get(names, i), target) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* 验收①：lib 六类导出符号 + main 函数体内逐一消费，编排成功。 */
+TEST_F(ModuleOrchestrateTest, CrossModuleSixExportedKinds) {
+  enter_case_dir("orch_t17_six");
+  ASSERT_TRUE(
+      write_file("mylib.cx",
+                 "export struct P { x: i32; }\n"
+                 "export class C { y: i32; }\n"
+                 "export type Alias = i32;\n"
+                 "export var gv: i32 = 5;\n"
+                 "export func add(a: i32, b: i32): i32 { return a + b; }\n"
+                 "export interface Sized { func tag(self: *C): i32; }\n"));
+  ASSERT_TRUE(write_file("main.cx",
+                         "import mylib from \"./mylib.cx\";\n"
+                         "func main(): i32 {\n"
+                         "  var p: mylib::P = undefined;\n"
+                         "  var c: mylib::C = undefined;\n"
+                         "  var al: mylib::Alias = 3;\n"
+                         "  var v: i32 = mylib::gv;\n"
+                         "  var s: *mylib::Sized = undefined;\n"
+                         "  return mylib::add(1, 2) + al + v;\n"
+                         "}\n"));
+  vec_t *programs = nullptr;
+  ASSERT_EQ(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  ASSERT_NE(programs, nullptr);
+  /* 生产端登记面：六名齐进 exports。 */
+  clux_module_t *lib = clux_context_get_module(ctx, "mylib");
+  ASSERT_NE(lib, nullptr);
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(lib), "P"));
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(lib), "C"));
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(lib), "Alias"));
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(lib), "gv"));
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(lib), "add"));
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(lib), "Sized"));
+  delete_programs(&programs);
+}
+
+/* 验收②：未导出符号 / 完全缺失符号经 `mod::` 访问均被拒绝。
+   hidden 在 globals 不在 exports → not exported；nope 两表皆无 →
+   has no symbol。 */
+TEST_F(ModuleOrchestrateTest, CrossModuleNotExportedRejected) {
+  enter_case_dir("orch_t17_hidden");
+  ASSERT_TRUE(write_file("mylib.cx",
+                         "export func shown(): i32 { return 1; }\n"
+                         "func hidden(): i32 { return 2; }\n"));
+  ASSERT_TRUE(write_file("main.cx",
+                         "import mylib from \"./mylib.cx\";\n"
+                         "func main(): i32 {\n"
+                         "  var a: i32 = mylib::hidden();\n"
+                         "  var b: i32 = mylib::nope();\n"
+                         "  return a + b;\n"
+                         "}\n"));
+  vec_t *programs = nullptr;
+  EXPECT_NE(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  EXPECT_EQ(programs, nullptr);
+  bool hit_not_exported = false;
+  bool hit_no_symbol = false;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    const char *msg = diag_message(i);
+    if (msg &&
+        strstr(msg, "symbol 'hidden' is not exported by module 'mylib'")) {
+      hit_not_exported = true;
+    }
+    if (msg && strstr(msg, "module 'mylib' has no symbol 'nope'")) {
+      hit_no_symbol = true;
+    }
+  }
+  EXPECT_TRUE(hit_not_exported);
+  EXPECT_TRUE(hit_no_symbol);
+  /* 生产端登记面：hidden 进 globals、不进 exports。 */
+  clux_module_t *lib = clux_context_get_module(ctx, "mylib");
+  ASSERT_NE(lib, nullptr);
+  EXPECT_TRUE(module_name_listed(clux_module_get_globals(lib), "hidden"));
+  EXPECT_FALSE(module_name_listed(clux_module_get_exports(lib), "hidden"));
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(lib), "shown"));
+}
+
+/* 验收③：跨模块 interface 作泛型约束（T extends mylib::Sized），
+   实参类型 mylib::Host 经 exports 门禁解析，编排成功零诊断。 */
+TEST_F(ModuleOrchestrateTest, CrossModuleInterfaceConstraint) {
+  enter_case_dir("orch_t17_iface");
+  ASSERT_TRUE(write_file(
+      "mylib.cx",
+      "export class Host { func tag(self: Host): i32 { return 42; } }\n"
+      "export interface Sized { func tag(self: *Host): i32; }\n"));
+  ASSERT_TRUE(
+      write_file("main.cx",
+                 "import mylib from \"./mylib.cx\";\n"
+                 "func g[T extends mylib::Sized](t: *T): i32 { return 0; }\n"
+                 "func main(): i32 {\n"
+                 "  var h: mylib::Host = undefined;\n"
+                 "  return g[h.&]();\n"
+                 "}\n"));
+  vec_t *programs = nullptr;
+  ASSERT_EQ(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  ASSERT_NE(programs, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  delete_programs(&programs);
 }
