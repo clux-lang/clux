@@ -317,9 +317,15 @@ delta-design §2.4。
 - 多模块 sema 用完即销毁（M5 决策延续）；单文件 e2e 既有用例零回归。
 
 **验收标准**：
-- [ ] ctest 全绿（含 M1/M2/M3 新增单测）
-- [ ] ASAN 扫描 PASSED（零泄漏、无 UAF）
-- [ ] 既有 01-entry~04-magic 单文件 e2e 零回归
+- [x] ctest 全绿（含 M1/M2/M3 新增单测）—— Windows build 全量 3471/3471
+      passed（US202612160001 新增单测全数在内：module_graph 15 + orchestrate
+      21 + cbe 多模块 2）
+- [x] ASAN 扫描 PASSED（零泄漏、无 UAF）—— WSL build-asan 全量 ctest
+      3471/3471 passed（EntryModulesLinkAndRun 1 例因 clang 缺失 Skipped，
+      属既有协议；addr2line 符号化，detect_leaks=1）
+- [x] 既有 01-entry~04-magic 单文件 e2e 零回归 —— WSL 下
+      `scripts/cbe_e2e.sh` 4 cases checked, 0 failed（黑盒 golden 逐字节
+      diff + 严格 C11 编译全过）
 
 **依赖**：T3.4。**追溯**：proposal §4.2 / delta-design §1.2 约束 8。
 
