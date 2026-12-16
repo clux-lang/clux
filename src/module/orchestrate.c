@@ -3,6 +3,8 @@
 #include "engine/context.h"
 #include "engine/diag.h"
 #include "engine/module.h"
+#include "engine/scope.h"
+#include "engine/value.h"
 #include "module/graph.h"
 #include "parser/node_bitfield_decl.h"
 #include "parser/node_class_decl.h"
@@ -178,6 +180,105 @@ static orch_slot_t *orch_slot_by_module(vec_t *slots, const char *name) {
   return NULL;
 }
 
+/* ---- T2.3 reexport 传递闭包（F-04，delta-design §7③ 裁决③）----
+   装配期导出面合并：装配 b 时把 reexport 目标 c 的 exports 并入 b 的
+   exports/globals（两表同登走 clux_module_declare，幂等），`b::x`（x
+   实为 c 导出、经 b reexport）在 b 的导出面自然命中，check 期
+   check_module_member_value 零改动。门禁语义传递：只并导出面，c 未
+   导出符号不进 b 面。拓扑序保证链式 reexport 传递闭包一轮成型——
+   c 先装配、b 合并 c 面后 a 再合并 b 面即得 a→b→c 全闭包。 */
+
+/* reexport 边的路径字面量（原始文本）取目标模块 stem：末段剥 .cx =
+   目标 display_name（图内 stem 唯一，T1.1 裁决①，与 orch_slot_by_module
+   的名键协议一致）。 */
+static void orch_reexport_stem(char *out, size_t cap, const char *path) {
+  const char *slash = strrchr(path, '/');
+  const char *base = slash ? slash + 1 : path;
+  size_t len = strlen(base);
+  if (len > 3 && strcmp(base + len - 3, ".cx") == 0) {
+    len -= 3;
+  }
+  if (len >= cap) {
+    len = cap - 1;
+  }
+  memcpy(out, base, len);
+  out[len] = '\0';
+}
+
+/* 阶段1 面合并：目标 exports 逐名 declare 进 b（本模块自有名登记在先，
+   declare 重复无害；未命中槽位不可达——建图期已对缺失目标快速失败）。 */
+static void orch_merge_reexport_faces(vec_t *slots,
+                                      module_node_t *node,
+                                      clux_module_t *module) {
+  vec_t *edges = module_node_get_reexports(node);
+  for (size_t e = 0; edges && e < vec_get_size(edges); e++) {
+    module_reexport_edge_t *edge = vec_get(edges, e);
+    char stem[256];
+    orch_reexport_stem(stem, sizeof(stem), string_get_data(edge->path));
+    orch_slot_t *target = orch_slot_by_module(slots, stem);
+    if (!target) {
+      continue;
+    }
+    vec_t *exports = clux_module_get_exports(target->module);
+    for (size_t x = 0; exports && x < vec_get_size(exports); x++) {
+      (void)clux_module_declare(
+          module, (const char *)vec_get(exports, x), true);
+    }
+  }
+}
+
+/* 阶段3 值合并（裁决③"装配期"的时序修正：值由 check 层在全量跑才登记
+   进模块 scope，故值借用登记只能在阶段3——目标全量跑之后、本模块全量
+   跑之前；check/run 两侧仍共用合并后的单一面）。scope define 是所有权
+   转移（delete_clux_scope 逐槽释放值），借用登记不可搬指针——按值形态
+   重建副本：TYPE 值重建独立存储持有同一 clux_type_t*（context 级不朽
+   对象、各值独立块无共享释放；raii 静态重放需 raw 解引用，shadow 副本
+   会拿到 NULL）；其余 check 登记值天然 data==0 shadow，同型零存储重建。
+   模板值跳过——AST 载荷借用目标模块已被全量跑消耗的树，跨模块泛型
+   物化走 T2.2 路由面（泛型×reexport 不在本任务验收）。本模块自有名
+   优先（scope 已有同名即跳过，不覆盖）。 */
+static void orch_merge_reexport_values(vec_t *slots,
+                                       module_node_t *node,
+                                       clux_module_t *module,
+                                       clux_context_t *context) {
+  vec_t *edges = module_node_get_reexports(node);
+  clux_scope_t *dst = clux_module_get_scope(module);
+  if (!edges || !dst) {
+    return;
+  }
+  clux_context_set_current_module(context, module); /* define 落 b 的 scope */
+  for (size_t e = 0; e < vec_get_size(edges); e++) {
+    module_reexport_edge_t *edge = vec_get(edges, e);
+    char stem[256];
+    orch_reexport_stem(stem, sizeof(stem), string_get_data(edge->path));
+    orch_slot_t *target = orch_slot_by_module(slots, stem);
+    if (!target) {
+      continue;
+    }
+    clux_scope_t *src = clux_module_get_scope(target->module);
+    vec_t *exports = clux_module_get_exports(target->module);
+    for (size_t x = 0; exports && x < vec_get_size(exports); x++) {
+      const char *name = (const char *)vec_get(exports, x);
+      if (clux_scope_get(dst, name)) {
+        continue;
+      }
+      clux_value_t *found = src ? clux_scope_get(src, name) : NULL;
+      if (!found) {
+        continue; /* 模板值等无 scope 值者不复制（面命中、值通道归 T2.2） */
+      }
+      clux_type_t *vt = clux_value_get_type(found);
+      clux_type_kind_t kind = clux_type_get_kind(vt);
+      if (kind == CLUX_TYPE_TYPE) {
+        clux_type_t *described = *(clux_type_t **)clux_value_get_raw(found, 0);
+        (void)clux_context_create_type_value(context, described, name, NULL);
+      } else if (kind != CLUX_TYPE_TYPE_TEMPLATE &&
+                 kind != CLUX_TYPE_FUNC_TEMPLATE) {
+        (void)clux_context_create_value(context, vt, 0, name, NULL);
+      }
+    }
+  }
+}
+
 int module_orchestrate(allocator_t *allocator,
                        clux_context_t *context,
                        const char *entry_path,
@@ -258,8 +359,10 @@ int module_orchestrate(allocator_t *allocator,
       break;
     }
     /* T1.7 生产端：原始 AST 顶层名登记（final 树已显式化为内部 id；
-       拓扑序保证先于消费方编译）。 */
+       拓扑序保证先于消费方编译）。本模块自有名登记在先，T2.3 面合并
+       随后并入 reexport 目标导出面（闭包一轮成型）。 */
     orch_declare_symbols(allocator, module, ast);
+    orch_merge_reexport_faces(slots, node, module);
     slot->module = module;
     slot->sema = sema;
     slot->ast = ast;
@@ -413,6 +516,11 @@ int module_orchestrate(allocator_t *allocator,
   /* ---- 阶段3：拓扑序逐模块全量跑 + 输出 ---- */
   for (size_t i = 0; i < vec_get_size(slots) && !failed; i++) {
     orch_slot_t *slot = vec_get(slots, i);
+    /* T2.3 值合并先于本模块全量跑：目标模块（reexport 上游）已跑完、
+       值已落其 module scope（context 持有，sema 销毁不波及），本模块
+       check 层消费 `b::x` 时经合并后的单一面命中。slots 下标与 order
+       一一对应（阶段1 同循环入表）。 */
+    orch_merge_reexport_values(slots, vec_get(order, i), slot->module, context);
     node_t *final = pipeline_run(slot->sema, slot->ast);
     slot->ast = NULL; /* 全量跑消耗输入树（含失败路径） */
     if (!final || clux_context_diag_has_error(context)) {

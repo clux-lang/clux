@@ -439,6 +439,27 @@ TEST_F(ModuleGraphBuildTest, SharedDepParsedOnce) {
   delete_module_graph(&graph);
 }
 
+/* 验收③（T2.3）：import + reexport 同目标——deps 合并指针去重，
+   同一依赖节点只出现一次（build 层）。 */
+TEST_F(ModuleGraphBuildTest, ImportReexportDepsDedup) {
+  enter_case_dir("mgb_i_r_dedup");
+  ASSERT_TRUE(write_file("main.cx",
+                         "import util from \"./util.cx\";\n"
+                         "export * from \"./util.cx\";\n"));
+  ASSERT_TRUE(write_file("util.cx", "export var v: i32 = 1;\n"));
+  module_graph_t *graph = nullptr;
+  ASSERT_EQ(module_graph_build(a, ctx, "main.cx", &graph), 0);
+  ASSERT_NE(graph, nullptr);
+  EXPECT_EQ(module_graph_get_node_count(graph), 2u);
+  EXPECT_EQ(module_graph_test_parse_count(), 2u);
+  module_node_t *entry = module_graph_find_node(graph, "main");
+  ASSERT_NE(entry, nullptr);
+  vec_t *deps = module_node_get_deps(entry);
+  ASSERT_EQ(vec_get_size(deps), 1u);
+  EXPECT_STREQ(module_node_get_key((module_node_t *)vec_get(deps, 0)), "util");
+  delete_module_graph(&graph);
+}
+
 /* 验收③环检测：a<->b 报 circular import，不栈溢出不死循环。 */
 TEST_F(ModuleGraphBuildTest, CircularImport) {
   enter_case_dir("mgb_cycle");

@@ -577,3 +577,104 @@ TEST_F(ModuleOrchestrateTest, BareAliasAsValueRejected) {
   }
   EXPECT_TRUE(hit);
 }
+
+/* ---- T2.3 reexport 传递闭包（US202612160001 F-04，delta-design §7③）----
+   验收①：main 经 `b::x` / `b::Alias` 消费 c 的导出——b reexport c，
+   装配期导出面合并（阶段1）+ 值借用登记（阶段3）让消费链零改写命中。 */
+TEST_F(ModuleOrchestrateTest, ReexportChainTransitive) {
+  enter_case_dir("orch_t23_chain");
+  ASSERT_TRUE(
+      write_file("c.cx", "export var x: i32 = 5;\nexport type Alias = i32;\n"));
+  ASSERT_TRUE(write_file("b.cx", "export * from \"./c.cx\";\n"));
+  ASSERT_TRUE(write_file("main.cx",
+                         "import b from \"./b.cx\";\n"
+                         "func main(): i32 {\n"
+                         "  var al: b::Alias = 3;\n"
+                         "  var v: i32 = b::x;\n"
+                         "  return al + v;\n"
+                         "}\n"));
+  vec_t *programs = nullptr;
+  ASSERT_EQ(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  ASSERT_NE(programs, nullptr);
+  ASSERT_EQ(vec_get_size(programs), 3u);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  /* 阶段1 面合并：c 的导出名并入 b 的导出面（闭包一轮成型）。 */
+  clux_module_t *mid = clux_context_get_module(ctx, "b");
+  ASSERT_NE(mid, nullptr);
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(mid), "x"));
+  EXPECT_TRUE(module_name_listed(clux_module_get_exports(mid), "Alias"));
+  delete_programs(&programs);
+}
+
+/* 验收②：reexport 缺失目标——module not found + 回溯链。 */
+TEST_F(ModuleOrchestrateTest, ReexportMissingTargetRejected) {
+  enter_case_dir("orch_t23_missing");
+  ASSERT_TRUE(write_file("b.cx", "export * from \"./nope.cx\";\n"));
+  ASSERT_TRUE(write_file("main.cx", "import b from \"./b.cx\";\n"));
+  vec_t *programs = nullptr;
+  EXPECT_NE(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  EXPECT_EQ(programs, nullptr);
+  bool hit = false;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    const char *msg = diag_message(i);
+    if (msg && strstr(msg, "module not found: 'nope'")) {
+      hit = true;
+    }
+  }
+  EXPECT_TRUE(hit);
+}
+
+/* 验收②：reexport 路径形态非法（无 ./ 前缀）——与 import 同款诊断。 */
+TEST_F(ModuleOrchestrateTest, ReexportPathFormRejected) {
+  enter_case_dir("orch_t23_form");
+  ASSERT_TRUE(write_file("b.cx", "export * from \"c.cx\";\n"));
+  ASSERT_TRUE(write_file("main.cx", "import b from \"./b.cx\";\n"));
+  vec_t *programs = nullptr;
+  EXPECT_NE(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  EXPECT_EQ(programs, nullptr);
+  bool hit = false;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    const char *msg = diag_message(i);
+    if (msg && strstr(msg, "import path form invalid: 'c.cx'")) {
+      hit = true;
+    }
+  }
+  EXPECT_TRUE(hit);
+}
+
+/* 验收②：reexport 逃逸项目根——与 import 同款诊断。 */
+TEST_F(ModuleOrchestrateTest, ReexportEscapesRootRejected) {
+  enter_case_dir("orch_t23_escape");
+  ASSERT_TRUE(write_file("b.cx", "export * from \"../../outside.cx\";\n"));
+  ASSERT_TRUE(write_file("main.cx", "import b from \"./b.cx\";\n"));
+  vec_t *programs = nullptr;
+  EXPECT_NE(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  EXPECT_EQ(programs, nullptr);
+  bool hit = false;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    const char *msg = diag_message(i);
+    if (msg &&
+        strstr(msg, "import path escapes project root: '../../outside.cx'")) {
+      hit = true;
+    }
+  }
+  EXPECT_TRUE(hit);
+}
+
+/* 验收②：reexport 循环（main <-> helper 互 reexport）——circular import。 */
+TEST_F(ModuleOrchestrateTest, ReexportCircularRejected) {
+  enter_case_dir("orch_t23_cycle");
+  ASSERT_TRUE(write_file("main.cx", "export * from \"./helper.cx\";\n"));
+  ASSERT_TRUE(write_file("helper.cx", "export * from \"./main.cx\";\n"));
+  vec_t *programs = nullptr;
+  EXPECT_NE(module_orchestrate(a, ctx, "main.cx", &programs), 0);
+  EXPECT_EQ(programs, nullptr);
+  bool hit = false;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    const char *msg = diag_message(i);
+    if (msg && strstr(msg, "circular import")) {
+      hit = true;
+    }
+  }
+  EXPECT_TRUE(hit);
+}
