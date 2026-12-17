@@ -12,6 +12,7 @@
    sema_destroy），program_t 归 out_allocator 由调用方释放。 */
 #include "sema_golden.h"
 
+#include "parser/node_stmt_expr.h"
 #include <string.h>
 #include <gtest/gtest.h>
 
@@ -164,5 +165,91 @@ TEST(PassOutputTest, RejectsOutputAfterFailedPipeline) {
   EXPECT_EQ(pipeline_output(env.sema, nullptr), nullptr);
   EXPECT_EQ(pipeline_output(env.sema, ast), nullptr)
       << "the error guard must reject output even for a non-NULL tree";
+  golden_env_destroy(&env);
+}
+
+/* ---- US202612170002 T2.3：STMT_DISCARD 产物形态 ---- */
+
+/* 递归统计子树中目标 kind 的节点数。 */
+static size_t po_count_kind(node_t *node, node_kind_t kind) {
+  if (!node) {
+    return 0;
+  }
+  size_t total = node_get_kind(node) == kind ? 1 : 0;
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 0; children && idx < vec_get_size(children); idx++) {
+    total += po_count_kind((node_t *)vec_get(children, idx), kind);
+  }
+  return total;
+}
+
+/* 递归查找子树中首个目标 kind 节点。 */
+static node_t *po_find_kind(node_t *node, node_kind_t kind) {
+  if (!node) {
+    return nullptr;
+  }
+  if (node_get_kind(node) == kind) {
+    return node;
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 0; children && idx < vec_get_size(children); idx++) {
+    node_t *found = po_find_kind((node_t *)vec_get(children, idx), kind);
+    if (found) {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
+/* 语句级 `_ = e` 在输出期转写为 STMT_DISCARD（US202612170002 T2.2，
+   parser 永不产出本 kind）：产物恰一个 STMT_DISCARD，单 value 子节点；
+   源 `_ =` 赋值对不再以 STMT_EXPR(EXPR_ASSIGN) 形态残留。unparse 渲染
+   回源形 `_ = e;` 文本（value 取非调用表达式，避开模块级函数闭包退化
+   的 $callee 改写干扰文本断言）。 */
+TEST(PassOutputTest, DiscardAssignRewrittenToStmtDiscard) {
+  golden_env_t env;
+  golden_env_create(&env);
+  program_t *program = po_run_output(&env,
+                                     "func g(): void {\n"
+                                     "  _ = 1 + 2;\n"
+                                     "  return;\n"
+                                     "}\n");
+  ASSERT_NE(program, nullptr);
+  node_t *decls = program_get_decls(program);
+  ASSERT_NE(decls, nullptr);
+  EXPECT_EQ(po_count_kind(decls, CLUX_NODE_STMT_DISCARD), 1u);
+  node_t *discard = po_find_kind(decls, CLUX_NODE_STMT_DISCARD);
+  ASSERT_NE(discard, nullptr);
+  EXPECT_EQ(vec_get_size(node_get_children(discard)), 1u);
+  node_t *value = stmt_discard_node_get_value(discard);
+  ASSERT_NE(value, nullptr);
+  EXPECT_EQ(node_get_kind(value), CLUX_NODE_EXPR_BINARY);
+  /* 文本回源形：STMT_DISCARD unparse 为 `_ = <value>;`。 */
+  string_t *text = node_unparse(decls, env.a, nullptr);
+  ASSERT_NE(text, nullptr);
+  EXPECT_NE(strstr(string_get_data(text), "_ = 1 + 2;"), nullptr)
+      << "actual: " << string_get_data(text);
+  delete_string(&text);
+  delete_program(&program);
+  golden_env_destroy(&env);
+}
+
+/* 非丢弃赋值不转写：具名赋值 `x = e` 保持 STMT_EXPR(EXPR_ASSIGN) 形态
+   （po_is_discard_assign 只认 `_` 名字叶 + 纯 `=` 符号）。 */
+TEST(PassOutputTest, NamedAssignIsNotRewrittenToDiscard) {
+  golden_env_t env;
+  golden_env_create(&env);
+  program_t *program = po_run_output(&env,
+                                     "func main(): void {\n"
+                                     "  var x: i32 = 0;\n"
+                                     "  x = 1;\n"
+                                     "  return;\n"
+                                     "}\n");
+  ASSERT_NE(program, nullptr);
+  node_t *decls = program_get_decls(program);
+  ASSERT_NE(decls, nullptr);
+  EXPECT_EQ(po_count_kind(decls, CLUX_NODE_STMT_DISCARD), 0u);
+  EXPECT_GE(po_count_kind(decls, CLUX_NODE_EXPR_ASSIGN), 1u);
+  delete_program(&program);
   golden_env_destroy(&env);
 }

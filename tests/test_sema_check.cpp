@@ -6429,3 +6429,164 @@ TEST(SemaCheckTest, OutConstLocalReassignRejected) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* ---- US202612170002 T2.3：variadic 语义收口检查面 ---- */
+/* T2.1 诊断 1：普通 func 形参表尾位孤立 `...` ——匿名变参仅 extern cfunc
+   合法（具名参数包 `...Args` 不受影响）。签名构建对孤立 rest 静默降级，
+   本诊断是唯一一条 ERROR。 */
+TEST(SemaCheckTest, AnonVariadicNormalFuncIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(a: i32, ...): void {\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx,
+                    1u,
+                    0,
+                    "anonymous variadic '...' is only allowed in extern cfunc "
+                    "parameter lists");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* T2.1 诊断 2：extern cfunc 形参表 `...` 非尾位——位置规则一律拒绝
+   （allow_anonymous_tail 只放行尾位）。 */
+TEST(SemaCheckTest, VariadicNotLastInExternCfuncIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast =
+      parse_clux(a, &p, "extern cfunc libc::bad(..., a: i32): void;\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "variadic '...' must be the last parameter");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* T2.1 诊断 2（普通 func 形态）：非尾位 `...` 在普通 func 上由既有
+   rest 位置通道先拦（"rest parameter must be the last parameter"），
+   新文案 "variadic '...' must be the last parameter" 经 extern cfunc
+   形态断言（exec 不求值 cfunc 声明，新检查独占通道）。此处固化实际
+   行为：恰一条、且为 rest 位置文案。 */
+TEST(SemaCheckTest, VariadicNotLastInNormalFuncIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "func f(..., a: i32): void {\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "rest parameter must be the last parameter");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* T2.2 调用点放行：variadic extern cfunc（printf(fmt: str, ...)）超额
+   实参放行，逐位交验只覆盖定参位——零诊断全收集。 */
+TEST(SemaCheckTest, VariadicExternCfuncCallExtraArgsPass) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "extern cfunc libc::printf(fmt: str, ...): i32;\n"
+                           "func g(): void {\n"
+                           "  _ = printf(\"x\", 1, 2);\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), 0);
+  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* T2.2 调用点拒绝（不足）：variadic 定参位必须给足——措辞带 at least。 */
+TEST(SemaCheckTest, VariadicExternCfuncTooFewArgsIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "extern cfunc libc::printf(fmt: str, ...): i32;\n"
+                           "func g(): void {\n"
+                           "  printf();\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "function expects at least 1 argument, got 0");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* T2.2 调用点拒绝（过多）：非 variadic extern cfunc 超额定参照旧拒绝
+   （单数措辞）。variadic 放行只发生在尾参孤立 `...` 的签名上。 */
+TEST(SemaCheckTest, NonVariadicExternCfuncTooManyArgsIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "extern cfunc libc::peek(v: i32): i32;\n"
+                           "func g(): void {\n"
+                           "  peek(1, 2);\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(ctx, 1u, 0, "function expects 1 argument, got 2");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
+/* T2.2 调用点拒绝（定参位类型）：variadic 只放行个数，定参位类型仍
+   严格判等（"x" 是 str 字面量，1 是 i32）。 */
+TEST(SemaCheckTest, VariadicExternCfuncFixedArgTypeMismatchIsRejected) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  node_t *ast = parse_clux(a,
+                           &p,
+                           "extern cfunc libc::printf(fmt: str, ...): i32;\n"
+                           "func g(): void {\n"
+                           "  printf(1);\n"
+                           "  return;\n"
+                           "}\n");
+  ASSERT_NE(ast, nullptr);
+  EXPECT_EQ(sema_walk(sema, ast), -1);
+  expect_diag_count(
+      ctx, 1u, 0, "function argument 0 requires type 'str', got 'i32'");
+  sema_destroy(&sema);
+  delete_parser(&p);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

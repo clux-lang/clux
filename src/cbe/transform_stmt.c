@@ -4,6 +4,7 @@
    （block/expr/return/if/while/var/empty/break/continue）；局部 var
    须显式类型+初始化器，export/comptime/装饰器形态显式拒绝。 */
 #include "cbe/transform_internal.h"
+#include "parser/node_stmt_expr.h"
 #include "parser/node_stmt_if.h"
 #include "parser/node_stmt_return.h"
 #include "parser/node_stmt_var.h"
@@ -61,6 +62,12 @@ bool tr_stmt(cbe_ctx_t *ctx, node_t *node) {
       return cbe_fail_unsupported(ctx, node, cbe_kind_desc(node));
     }
     return tr_expr(ctx, expr);
+  }
+  case CLUX_NODE_STMT_DISCARD: {
+    /* 丢弃语句（US202612170002 T2.2）：值子树走通即可，渲染为
+       (void)(e);。 */
+    node_t *value = stmt_discard_node_get_value(node);
+    return value && tr_expr(ctx, value);
   }
   case CLUX_NODE_STMT_RETURN: {
     node_t *value = stmt_return_node_get_value(node);

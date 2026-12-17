@@ -863,6 +863,19 @@ TEST_F(ExecLiteralTest, ExecNodeUnsupportedKindNameStmtImport) {
   delete_node(&node);
 }
 
+/* 场景: sema 输出期合成的 STMT_DISCARD（parser 永不产出，exec 分派表
+   尾 NULL 槽——US202612170002 T2.2）
+   预期: exec 不分派，报 "unsupported node kind: STMT_DISCARD"
+   （合成晚于 exec-1 语义求值，仅存在于 program_t 产物） */
+TEST_F(ExecLiteralTest, ExecNodeUnsupportedKindNameStmtDiscard) {
+  node_t *node = make_node(CLUX_NODE_STMT_DISCARD, "...");
+  clux_value_t *value = exec_node(ctx, node);
+  ASSERT_NE(value, nullptr);
+  EXPECT_EQ(clux_type_get_kind(clux_value_get_type(value)), CLUX_TYPE_ERROR);
+  EXPECT_STREQ(error_message_of(value), "unsupported node kind: STMT_DISCARD");
+  delete_node(&node);
+}
+
 /* 场景: 遍历全部 node kind，验证分派表完整性
    预期: 已注册 kind 的合成节点（无子节点）不符合 AST 构造契约，跳过——
          真实覆盖在 assign/var/group 专用用例；其余所有 kind 均返回
@@ -4442,8 +4455,11 @@ TEST_F(ExecLiteralTest, FuncTypeCaptureMissingNameOrTypeErrors) {
   delete_node(&untyped);
 }
 
-/* 场景: 参数表含无名 rest（参数包缺名字表达式）/ 缺返回类型
-   预期: 分别报 "parameter pack requires a name" 与
+/* 场景: 参数表含无名 rest（匿名变参）/ 缺返回类型
+   预期: 分别报 "anonymous variadic '...' is only allowed in extern cfunc
+         parameter lists"（US202612170002 T2.1：exec 前移产出 check 层
+         同款诊断，取代 exec_pack_tuple_type 的偶然拦截文案
+         "parameter pack requires a name"）与
          "function type requires a return type"（§6.4 参数包：rest 的
          名字在 EXPR 子槽，make_node 无该槽即无名包） */
 TEST_F(ExecLiteralTest, FuncTypeRestParamAndMissingReturnErrors) {
@@ -4458,7 +4474,9 @@ TEST_F(ExecLiteralTest, FuncTypeRestParamAndMissingReturnErrors) {
   ASSERT_NE(rest_result, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(rest_result)),
             CLUX_TYPE_ERROR);
-  EXPECT_STREQ(error_message_of(rest_result), "parameter pack requires a name");
+  EXPECT_STREQ(error_message_of(rest_result),
+               "anonymous variadic '...' is only allowed in extern cfunc "
+               "parameter lists");
   delete_node(&rest_node);
 
   /* 缺返回类型：RETURN 槽位为 NULL */
@@ -4984,9 +5002,12 @@ TEST_F(ExecLiteralTest, FuncDeclMissingReturnForwardDeclAndGenerics) {
   delete_node(&generic_node);
 }
 
-/* 场景: 无名 rest 参数（参数包缺名字表达式）/ 捕获表内非 FUNC_PARAM
+/* 场景: 无名 rest 参数（匿名变参）/ 捕获表内非 FUNC_PARAM
         （泛型捕获）/ 形参缺类型节点 / 形参类型与返回类型非 type value
-   预期: 分别报 "parameter pack requires a name" /
+   预期: 分别报 "anonymous variadic '...' is only allowed in extern cfunc
+         parameter lists"（US202612170002 T2.1：exec 前移产出 check 层
+         同款诊断，取代 exec_pack_tuple_type 的偶然拦截文案
+         "parameter pack requires a name"） /
          "generic capture is not supported yet" /
          "parameter %zu requires a type" /
          "expected a type expression, got '<类型名>'" */
@@ -5013,7 +5034,9 @@ TEST_F(ExecLiteralTest, FuncDeclRestGenericCaptureAndParamTypeErrors) {
   ASSERT_NE(rest_result, nullptr);
   EXPECT_EQ(clux_type_get_kind(clux_value_get_type(rest_result)),
             CLUX_TYPE_ERROR);
-  EXPECT_STREQ(error_message_of(rest_result), "parameter pack requires a name");
+  EXPECT_STREQ(error_message_of(rest_result),
+               "anonymous variadic '...' is only allowed in extern cfunc "
+               "parameter lists");
   delete_node(&rest_node);
 
   /* 泛型捕获：CAPTURES 里的 FUNC_PARAMS 混入裸类型表达式（非 FUNC_PARAM） */

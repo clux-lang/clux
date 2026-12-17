@@ -240,6 +240,14 @@ enum _node_kind_t {
      INTERFACE_DECL 槽存接口声明；EXPORT 可缺失；其后为装饰器。 */
   CLUX_NODE_STMT_INTERFACE,
 
+  /* 丢弃语句 `_ = expr;`（白皮书 §4.13.1、US202612170002 T2.2）。
+     parser 永不直接产出本 kind（先例 EXPR_PTR_MEMBER）：sema 输出期
+     （pass_output 产物克隆）自语句级 `_ = expr` 转写合成——#368 丢弃
+     绑定无存储、无绑定名，C 无对应实体，转写为专用形态交由 cbe 通用
+     渲染 `(void)(expr);`。单子节点：被丢弃表达式 VALUE。exec 不分派
+     （合成晚于 exec-1 语义求值，仅存在于 program_t 产物）。 */
+  CLUX_NODE_STMT_DISCARD,
+
   CLUX_NODE_KIND_MAX,
 };
 typedef enum _node_kind_t node_kind_t;
@@ -325,6 +333,7 @@ void generic_params_node_to_json(json_writer_t *writer, node_t *self);
 void generic_param_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_block_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_expr_node_to_json(json_writer_t *writer, node_t *self);
+void stmt_discard_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_return_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_empty_node_to_json(json_writer_t *writer, node_t *self);
 void stmt_break_node_to_json(json_writer_t *writer, node_t *self);

@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <gtest/gtest.h>
 #include "core/allocator.h"
 #include "core/error.h"

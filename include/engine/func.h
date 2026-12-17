@@ -22,13 +22,18 @@ typedef struct _clux_func_capture_t {
    偏移 0，由 context 在挂接函数体时创建并托管），捕获字段从类型
    对齐处开始按声明序平铺（各自按自身对齐取偏移）。类型判等 =
    捕获表 + 参数序列 + 返回类型全部结构一致。 */
+/* variadic（US202612170002 T2.2）：extern cfunc 尾参孤立 `...` 的类型
+   属性——定参之后的 C variadic 位，参与类型判等与去重（func(S)->R 与
+   variadic func(S,...)->R 是不同类型）。普通 func 构造恒传 false
+   （具名参数包展开后是定参实参）。 */
 clux_type_t *create_clux_func_type(allocator_t *allocator,
                                    const char *name,
                                    const clux_func_capture_t *captures,
                                    size_t capture_count,
                                    clux_type_t **params,
                                    size_t param_count,
-                                   clux_type_t *return_type);
+                                   clux_type_t *return_type,
+                                   bool variadic);
 clux_vtable_t *get_clux_func_vtable(void);
 
 size_t clux_func_capture_count(clux_type_t *type);
@@ -42,17 +47,21 @@ size_t clux_func_capture_offset(clux_type_t *type, size_t idx);
 size_t clux_func_param_count(clux_type_t *type);
 clux_type_t *clux_func_get_param(clux_type_t *type, size_t idx);
 clux_type_t *clux_func_get_return_type(clux_type_t *type);
+/* variadic 类型属性读取（US202612170002 T2.2，反射面）：非 FUNC 类型
+   恒 false。 */
+bool clux_func_is_variadic(clux_type_t *type);
 /* 头部（偏移 0）即 function 对象指针（封装函数体 AST 与定义模块）。 */
 size_t clux_func_ast_offset(void);
 
-/* 结构判等：捕获表 + 参数序列 + 返回类型按声明序一一对应即相等，
-   类型名不参与（供 context 去重）。 */
+/* 结构判等：捕获表 + 参数序列 + 返回类型 + variadic 按声明序一一对应
+   即相等，类型名不参与（供 context 去重）。 */
 bool clux_func_signature_equal(clux_type_t *self,
                                const clux_func_capture_t *captures,
                                size_t capture_count,
                                clux_type_t **params,
                                size_t param_count,
-                               clux_type_t *return_type);
+                               clux_type_t *return_type,
+                               bool variadic);
 
 /* 读写头部的 function 对象指针（借用：对象归 context 的 functions
    向量所有）：shadow 值无数据可读写，未挂接函数体的值头部为 NULL。 */

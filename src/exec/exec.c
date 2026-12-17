@@ -96,6 +96,8 @@ static exec_fn_t g_exec_callbacks[CLUX_NODE_KIND_MAX] = {
     /*CLUX_NODE_STMT_STATIC_ASSERT*/ exec_stmt_static_assert,
     /*CLUX_NODE_STMT_ASSERT*/ exec_stmt_assert,
     /*CLUX_NODE_STMT_INTERFACE*/ exec_stmt_interface,
+    /*CLUX_NODE_STMT_DISCARD*/
+    NULL, /* sema 输出期合成（US202612170002 T2.2），晚于 exec-1 求值 */
 };
 
 static const char *node_kind_name(node_kind_t kind) {
@@ -260,6 +262,8 @@ static const char *node_kind_name(node_kind_t kind) {
     return "STMT_ASSERT";
   case CLUX_NODE_STMT_INTERFACE:
     return "STMT_INTERFACE";
+  case CLUX_NODE_STMT_DISCARD:
+    return "STMT_DISCARD";
   default:
     return "<unknown>";
   }

@@ -61,6 +61,9 @@ static bool va_kind_allowed(node_kind_t kind) {
   /* 语句（函数体域） */
   case CLUX_NODE_STMT_BLOCK:
   case CLUX_NODE_STMT_EXPR:
+  /* US202612170002 T2.2：丢弃语句（sema 输出期自 `_ = e` 转写合成），
+     printer 渲染 `(void)(e);`——子节点为任意已收录表达式。 */
+  case CLUX_NODE_STMT_DISCARD:
   case CLUX_NODE_STMT_RETURN:
   case CLUX_NODE_STMT_EMPTY:
   case CLUX_NODE_STMT_BREAK:

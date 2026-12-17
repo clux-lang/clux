@@ -898,6 +898,17 @@ clux_value_t *exec_expr_func_type(clux_context_t *ctx, node_t *node) {
             "rest parameter must be the last parameter");
         break;
       }
+      /* US202612170002 T2.1：exec-1 先于 check-1 求值签名，匿名变参
+         在此直接产出 check 层同款诊断（前移 exec_pack_tuple_type 的
+         偶然拦截文案），extern cfunc 不经 exec 故不受影响。 */
+      if (!rest_node_get_expr(param)) {
+        fail = clux_context_create_error_message(
+            ctx,
+            node_get_location(param),
+            "anonymous variadic '...' is only allowed in extern cfunc "
+            "parameter lists");
+        break;
+      }
       clux_value_t *err = NULL;
       pack_types[idx] = exec_pack_tuple_type(ctx, param, &err);
       if (!pack_types[idx]) {
@@ -1196,6 +1207,16 @@ static clux_value_t *exec_func_decl_impl(clux_context_t *ctx,
             ctx,
             node_get_location(rest),
             "rest parameter must be the last parameter");
+        break;
+      }
+      /* US202612170002 T2.1：同 exec_expr_func_type——匿名变参前移产出
+         check 层同款诊断，不落 exec_pack_tuple_type 的包名缺失文案。 */
+      if (!rest_node_get_expr(rest)) {
+        fail = clux_context_create_error_message(
+            ctx,
+            node_get_location(rest),
+            "anonymous variadic '...' is only allowed in extern cfunc "
+            "parameter lists");
         break;
       }
       clux_value_t *err = NULL;

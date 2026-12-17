@@ -521,17 +521,22 @@ clux_value_t *check_call_value(clux_sema_t *sema,
   clux_context_t *ctx = sema->ctx;
   clux_type_t *ftype = clux_value_get_type(callee);
   size_t pcount = clux_func_param_count(ftype);
-  if (argc != pcount) {
+  /* US202612170002 T2.2：variadic func（extern cfunc 尾参孤立 `...`）
+     允许超额实参，不足仍报错；逐位交验只覆盖定参位。 */
+  int variadic = clux_func_is_variadic(ftype) ? 1 : 0;
+  if (argc < pcount || (argc > pcount && !variadic)) {
     clux_context_diag(ctx,
                       CLUX_DIAG_ERROR,
                       node_get_location(node),
-                      "function expects %zu argument%s, got %zu",
+                      variadic
+                          ? "function expects at least %zu argument%s, got %zu"
+                          : "function expects %zu argument%s, got %zu",
                       pcount,
                       pcount == 1 ? "" : "s",
                       argc);
     return NULL;
   }
-  for (size_t idx = 0; idx < argc; idx++) {
+  for (size_t idx = 0; idx < pcount; idx++) {
     clux_value_t *arg = argv[idx];
     if (!arg || check_is_opaque_value(arg)) {
       continue; /* 不可演算实参不硬报 */

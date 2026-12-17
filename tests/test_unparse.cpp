@@ -113,7 +113,8 @@ TEST(UnparseTest, TypePrefixes) {
    类型位，R5 要求显式 = undefined）/ *out T（指针中缀修饰符槽）。
    out *T 已删除（R1）。out 与操作数之间空格分隔（同 const/volatile）。 */
 TEST(UnparseTest, OutTypePrefix) {
-  expect_unparse("var x: out i32 = undefined;", "var x: out i32 = undefined;\n");
+  expect_unparse("var x: out i32 = undefined;",
+                 "var x: out i32 = undefined;\n");
   expect_unparse("var r: *out i32 = s;", "var r: *out i32 = s;\n");
   expect_unparse("var c: out const i8 = v;", "var c: out const i8 = v;\n");
 }
@@ -397,4 +398,12 @@ TEST(UnparseTest, NoLeak) {
     delete_allocator(&a);
     EXPECT_EQ(g_alloc_count, g_free_count) << "src=" << sources[i];
   }
+}
+
+/* US202612170002 T2.3：丢弃语句 `_ = e;` parser 级 round-trip。parser 产
+   STMT_EXPR(EXPR_ASSIGN)（STMT_DISCARD 是 sema 输出期合成 kind，产物级
+   文本断言在 test_output.cpp），文本化保形。 */
+TEST(UnparseTest, DiscardAssignStatementRoundTrips) {
+  expect_unparse("func f(): void { _ = 1; }",
+                 "func f(): void {\n  _ = 1;\n}\n");
 }

@@ -79,7 +79,7 @@
 
 ## T2 variadic 语义收口批（F-02，M1 后半）
 
-- [ ] **T2.1 check 层两新检查**
+- [x] **T2.1 check 层两新检查**
   - 仅 extern cfunc：普通 func 形参表孤立 rest → check 层报错
     `anonymous variadic '...' is only allowed in extern cfunc parameter
     lists`（前移 exec 层 expr.c:826 偶然拦截；具名 `...Args` 有类型
@@ -91,16 +91,25 @@
   - 验收：probe2（普通 func）/probe3（非尾位）报新文案；probe4（具名
     参数包）零回归
 
-- [ ] **T2.2 调用点签名交验分流**
+- [x] **T2.2 调用点签名交验分流**
   - typecheck call 交验：callee 签名尾参孤立 rest 时——定参逐位类型
     检查照旧，实参数超过定参数放行（不做超额逐位交验）
   - trivial 门禁 `...` 位豁免确认：逐位循环遇 rest 天然跳过（验证
     现状，非新代码）
   - 验收：`printf("x", 1, 2)` 放行；`printf(42)` 定参位类型不匹配照报
 
-- [ ] **T2.3 测试面**
+- [x] **T2.3 测试面**
   - 新检查 diag 断言（两条新文案）+ 调用点放行/拒绝用例
   - #227 参数包回归 + FFI trivial 门禁回归（零变动确认）
+    - 实证勘误（T2.3 落地发现）：T2.1 在 src/exec/expr.c 对匿名 rest
+      前移拦截，把既有 "parameter pack requires a name" 文案替换为新
+      文案——test_exec.cpp 两处断言随新文案更新（实现侧有意变更，
+      "零变动"预期被证伪，用例归因收口）；其余参数包/FFI 门禁用例
+      零变动跑绿
+  - STMT_DISCARD 转写测试面（T2.2 附属，用户裁决 `_ = e` sema 输出期
+    转写）：output kind 形态断言 ×2 + unparse round-trip + cbe 渲染
+    黄金 `(void)(printf("x", 1, 2));` + exec 分派表 NULL 断言 +
+    engine variadic 元数据/判等单测（13 用例，全量 3497 绿）
   - 构建 + 全量绿 + clang-format
 
 ## T3 e2e 门禁批（F-03，M2）

@@ -25,6 +25,7 @@
 
 #include "engine/module.h"
 #include "parser/node.h"
+#include "parser/node_assign.h"
 
 typedef struct {
   allocator_t *out;   /* = sema->out_allocator：产物唯一分配通道 */
@@ -116,6 +117,23 @@ static int po_resolve_func_id(po_env_t *env, location_t *loc) {
   return 0;
 }
 
+/* 语句级 `_ = e` 判定（typecheck.c EXPR_ASSIGN discard 放行同构）：
+   left 为 `_` 名字叶（SYMBOL/LITERAL_IDENTIFIER 无孩子），symbol 为
+   纯 '='（无复合赋值运算符）。 */
+static int po_is_discard_assign(node_t *assign) {
+  node_t *left = assign_node_get_left(assign);
+  node_t *symbol = assign_node_get_symbol(assign);
+  if (!left || !symbol || !po_is_name_leaf(left)) {
+    return 0;
+  }
+  const location_t *lloc = node_get_location(left);
+  if ((size_t)(lloc->end.offset - lloc->begin.offset) != 1 ||
+      lloc->begin.offset[0] != '_') {
+    return 0;
+  }
+  return location_is(node_get_location(symbol), "=");
+}
+
 static node_t *po_clone(po_env_t *env, node_t *src) {
   if (!src) {
     return NULL;
@@ -139,6 +157,33 @@ static node_t *po_clone(po_env_t *env, node_t *src) {
       return NULL;
     } else if (po_reown_span(env, &loc) != 0) {
       return NULL;
+    }
+  }
+  /* discard 转写通道（US202612170002 T2.2）：语句级 `_ = e` 产物化为
+     STMT_DISCARD（parser 永不产出本 kind，先例 EXPR_PTR_MEMBER）。
+     #368 丢弃绑定无存储、无绑定名，无 C 实体；cbe 通用渲染
+     `(void)(e);`。value 走递归克隆共享三条产物化通道（synthetic
+     reown/$f$ 消解/$t$ 快败）。 */
+  if (kind == CLUX_NODE_STMT_EXPR &&
+      vec_get_size(node_get_children(src)) == 1) {
+    node_t *expr = (node_t *)vec_get(node_get_children(src), 0);
+    if (expr && node_get_kind(expr) == CLUX_NODE_EXPR_ASSIGN &&
+        po_is_discard_assign(expr)) {
+      node_t *right = assign_node_get_value(expr);
+      node_t *value = po_clone(env, right);
+      if (!value && right) {
+        return NULL; /* 克隆失败（diag 已报） */
+      }
+      node_t *out = create_node(env->out, CLUX_NODE_STMT_DISCARD);
+      if (!out) {
+        delete_node(&value);
+        clux_context_diag(
+            env->sema->ctx, CLUX_DIAG_ERROR, NULL, "output pass out of memory");
+        return NULL;
+      }
+      node_set_location(out, &loc);
+      node_add_child(out, value);
+      return out;
     }
   }
   node_t *out = create_node(env->out, kind);

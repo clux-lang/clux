@@ -884,6 +884,14 @@ static void up_stmt(unparse_ctx_t *ctx, node_t *node) {
     up_char(ctx, ';');
     return;
 
+  case CLUX_NODE_STMT_DISCARD:
+    /* 丢弃语句（US202612170002 T2.2）：按源形 `_ = e;` 文本化
+       （parser 永不产出本 kind，sema 输出期合成）。 */
+    up_cstr(ctx, "_ = ");
+    up_expr(ctx, stmt_discard_node_get_value(node));
+    up_char(ctx, ';');
+    return;
+
   case CLUX_NODE_STMT_RETURN:
     up_cstr(ctx, "return");
     if (stmt_return_node_get_value(node)) {
@@ -1226,6 +1234,7 @@ static bool up_kind_is_stmt(node_kind_t kind) {
   switch (kind) {
   case CLUX_NODE_STMT_BLOCK:
   case CLUX_NODE_STMT_EXPR:
+  case CLUX_NODE_STMT_DISCARD:
   case CLUX_NODE_STMT_RETURN:
   case CLUX_NODE_STMT_EMPTY:
   case CLUX_NODE_STMT_BREAK:

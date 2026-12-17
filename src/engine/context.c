@@ -1583,13 +1583,19 @@ clux_value_t *clux_context_field(clux_context_t *self,
       "type '%s' does not support field access",
       type_name ? type_name : "<unknown>");
 }
-clux_type_t *clux_context_create_func_type(clux_context_t *self,
-                                           const char *name,
-                                           const clux_func_capture_t *captures,
-                                           size_t capture_count,
-                                           clux_type_t **params,
-                                           size_t param_count,
-                                           clux_type_t *return_type) {
+/* US202612170002 T2.2：func 类型构造公共体（校验 + 结构去重 + 捕获
+   驻留）。variadic 是类型属性（extern cfunc 尾参孤立 `...` 的 C
+   variadic 位），参与签名判等与去重——同签名 variadic 与非 variadic
+   是不同类型；普通 func 通道恒 0（具名参数包展开后是定参实参）。 */
+static clux_type_t *context_create_func_type_impl(
+    clux_context_t *self,
+    const char *name,
+    const clux_func_capture_t *captures,
+    size_t capture_count,
+    clux_type_t **params,
+    size_t param_count,
+    clux_type_t *return_type,
+    int variadic) {
   if (!name || !return_type) {
     (void)clux_context_create_error_message(
         self, NULL, "func type requires a name and a return type");
@@ -1624,9 +1630,9 @@ clux_type_t *clux_context_create_func_type(clux_context_t *self,
       return NULL;
     }
   }
-  /* 结构去重：已存在捕获表+参数序列+返回类型按声明序一致的实例时恒等
-     返回——捕获列表是类型签名的一部分，func|a:i32|(i32)->i32 与
-     func(i32)->i32 是不同类型。 */
+  /* 结构去重：已存在捕获表+参数序列+返回类型+variadic 按声明序一致
+     的实例时恒等返回——捕获列表与 variadic 位是类型签名的一部分，
+     func|a:i32|(i32)->i32 与 func(i32)->i32 是不同类型。 */
   for (size_t idx = 0; idx < vec_get_size(self->named_types); idx++) {
     clux_type_t *existing = vec_get(self->named_types, idx);
     if (clux_func_signature_equal(existing,
@@ -1634,7 +1640,8 @@ clux_type_t *clux_context_create_func_type(clux_context_t *self,
                                   capture_count,
                                   params,
                                   param_count,
-                                  return_type)) {
+                                  return_type,
+                                  variadic)) {
       return existing;
     }
   }
@@ -1653,9 +1660,39 @@ clux_type_t *clux_context_create_func_type(clux_context_t *self,
                                             capture_count,
                                             params,
                                             param_count,
-                                            return_type);
+                                            return_type,
+                                            variadic);
   (void)vec_push(self->named_types, type);
   return type;
+}
+
+clux_type_t *clux_context_create_func_type(clux_context_t *self,
+                                           const char *name,
+                                           const clux_func_capture_t *captures,
+                                           size_t capture_count,
+                                           clux_type_t **params,
+                                           size_t param_count,
+                                           clux_type_t *return_type) {
+  return context_create_func_type_impl(self,
+                                       name,
+                                       captures,
+                                       capture_count,
+                                       params,
+                                       param_count,
+                                       return_type,
+                                       0);
+}
+
+/* US202612170002 T2.2：variadic extern cfunc 签名类型——定参逐位 +
+   尾参孤立 `...`（variadic 位编码在类型 meta），无捕获表。check 层
+   STMT_EXTERN_CFUNC 登记消费，类型层判等/去重照常参与。 */
+clux_type_t *clux_context_create_variadic_func_type(clux_context_t *self,
+                                                    const char *name,
+                                                    clux_type_t **params,
+                                                    size_t param_count,
+                                                    clux_type_t *return_type) {
+  return context_create_func_type_impl(
+      self, name, NULL, 0, params, param_count, return_type, 1);
 }
 clux_value_t *clux_context_create_func(clux_context_t *self,
                                        clux_type_t *type,

@@ -14,6 +14,40 @@ clux_type_t *check_type_find(clux_sema_t *sema, const char *name) {
   return *(clux_type_t **)clux_value_get_raw(found, 0);
 }
 
+/* US202612170002 T2.1 variadic 语义收口：形参表孤立 `...`（EXPR_REST
+   无子节点）的两条 check 层检查——非尾位一律拒绝（extern cfunc 也不
+   例外）；尾位仅 extern cfunc 允许（allow_anonymous_tail）。具名参数包
+   `...Args`（EXPR_REST 带子节点）与 `name: ...Args`（FUNC_PARAM 带
+   类型）不受本检查影响。此前普通 func 孤立 rest 靠 exec 层 expr.c 偶然
+   拦截，无明确诊断。 */
+static void check_variadic_params(clux_sema_t *sema,
+                                  node_t *params,
+                                  int allow_anonymous_tail) {
+  if (!params) {
+    return;
+  }
+  size_t count = func_params_node_get_param_count(params);
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *param = func_params_node_get_param(params, idx);
+    if (!param || node_get_kind(param) != CLUX_NODE_EXPR_REST ||
+        rest_node_get_expr(param)) {
+      continue; /* 仅孤立 `...`（无操作数） */
+    }
+    if (idx + 1 < count) {
+      clux_context_diag(sema->ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(param),
+                        "variadic '...' must be the last parameter");
+    } else if (!allow_anonymous_tail) {
+      clux_context_diag(sema->ctx,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(param),
+                        "anonymous variadic '...' is only allowed in extern "
+                        "cfunc parameter lists");
+    }
+  }
+}
+
 /* M1-3 out 位置门禁（US202612150001 spec 规则 3/4）：类型求值后结构
    判定——type 对象带 out 限定符（*out T，M1-1 is_out 正交字段）合法
    位置仅函数形参类型（typecheck 走查的形参位不接此门）。其余位置
@@ -1200,6 +1234,11 @@ void check_module_register(clux_sema_t *sema, node_t *stmt) {
   case CLUX_NODE_STMT_FUNC: {
     node_t *decl = stmt_func_node_get_func_decl(stmt);
     node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
+    /* US202612170002 T2.1：普通 func（含泛型模板）形参表拒孤立 `...`
+       ——匿名变参仅 extern cfunc 尾位合法。 */
+    if (decl) {
+      check_variadic_params(sema, func_decl_node_get_params(decl), 0);
+    }
     if (decl && func_decl_node_get_generics(decl)) {
       check_define_template(sema, name, decl, 1);
     } else if (decl) {
@@ -1342,12 +1381,28 @@ void check_module_register(clux_sema_t *sema, node_t *stmt) {
        同一谓词，非平凡 ⊇ 需析构）。指针恒平凡（*T、*void 借用通道）。
        预扫描通道（report=0）：类型可解析才判，照常登记。 */
     node_t *params = stmt_extern_cfunc_node_get_params(stmt);
+    /* US202612170002 T2.1：孤立 `...` 仅尾位合法（cfunc 尾位放行，
+       调用点签名交验按 T2.2 分流）。 */
+    check_variadic_params(sema, params, 1);
     size_t count = params ? func_params_node_get_param_count(params) : 0;
+    /* US202612170002 T2.2：定参类型收集（孤立 `...` 跳过——它编码进
+       variadic 类型属性而非定参位）。VLA 恒 +1 防 count==0 零长 UB。 */
+    clux_type_t *ptypes[count + 1];
+    size_t fixed = 0;
+    int has_anon_rest = 0;
+    int fixed_ok = 1;
     for (size_t pidx = 0; pidx < count; pidx++) {
       node_t *param = func_params_node_get_param(params, pidx);
+      if (param && node_get_kind(param) == CLUX_NODE_EXPR_REST &&
+          !rest_node_get_expr(param)) {
+        has_anon_rest = 1; /* 孤立 `...`（尾位合法性已由上方诊断） */
+        continue;
+      }
       node_t *ptype = param ? func_param_node_get_type(param) : NULL;
       clux_type_t *type = ptype ? check_type_eval(sema, ptype, 0) : NULL;
-      if (type && !clux_type_is_trivial(type)) {
+      if (!type) {
+        fixed_ok = 0;
+      } else if (!clux_type_is_trivial(type)) {
         const char *tname = clux_type_get_name(type);
         if (!tname) {
           tname = "<unknown>";
@@ -1361,6 +1416,7 @@ void check_module_register(clux_sema_t *sema, node_t *stmt) {
                           tname,
                           tname);
       }
+      ptypes[fixed++] = type;
     }
     node_t *rnode = stmt_extern_cfunc_node_get_return(stmt);
     clux_type_t *rtype = rnode ? check_type_eval(sema, rnode, 0) : NULL;
@@ -1379,8 +1435,25 @@ void check_module_register(clux_sema_t *sema, node_t *stmt) {
                         tname,
                         tname);
     }
+    /* US202612170002 T2.2：cname/全部定参类型/rtype 就绪时登记真实 FUNC
+       类型（调用点经 check_call_value 签名交验）；孤立 `...` 走 variadic
+       构造。任一不就绪降级 ERROR 占位（保持旧行为）。 */
+    clux_type_t *ftype = NULL;
+    if (fixed_ok && rtype) {
+      allocator_t *alloc = clux_context_get_allocator(sema->ctx);
+      char *cname =
+          check_name_of(alloc, stmt_extern_cfunc_node_get_name(stmt));
+      if (cname) {
+        ftype = has_anon_rest
+                    ? clux_context_create_variadic_func_type(
+                          sema->ctx, cname, ptypes, fixed, rtype)
+                    : clux_context_create_func_type(
+                          sema->ctx, cname, NULL, 0, ptypes, fixed, rtype);
+        allocator_free(alloc, (void **)&cname);
+      }
+    }
     check_define_value_name(
-        sema, stmt_extern_cfunc_node_get_name(stmt), NULL, 0);
+        sema, stmt_extern_cfunc_node_get_name(stmt), ftype, 0);
     return;
   }
   case CLUX_NODE_STMT_EXTERN_VAR: {

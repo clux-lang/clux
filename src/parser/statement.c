@@ -1145,6 +1145,9 @@ void stmt_to_json(json_writer_t *writer, node_t *node) {
   case CLUX_NODE_STMT_EXPR:
     stmt_expr_node_to_json(writer, node);
     break;
+  case CLUX_NODE_STMT_DISCARD:
+    stmt_discard_node_to_json(writer, node);
+    break;
   case CLUX_NODE_STMT_RETURN:
     stmt_return_node_to_json(writer, node);
     break;

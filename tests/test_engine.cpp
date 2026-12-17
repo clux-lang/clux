@@ -9615,3 +9615,57 @@ TEST(EngineTest, TypeExtendsWithCoinductiveRecursion) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* US202612170002 T2.2：variadic func 类型（extern cfunc 尾参孤立 `...`）。
+   注册/反射位（clux_func_is_variadic）/结构去重/签名判等——variadic 是
+   类型属性：func(str)->i32 与 variadic func(str,...)->i32 是不同类型；
+   同签名 variadic 恒等去重。 */
+TEST(EngineTest, VariadicFuncTypeMetaAndEquality) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_type_t *i32_type = clux_context_builtin_type(ctx, CLUX_TYPE_I32);
+  clux_type_t *str_type = clux_context_builtin_type(ctx, CLUX_TYPE_STR);
+
+  clux_type_t *params[] = {str_type};
+  clux_type_t *variadic = clux_context_create_variadic_func_type(
+      ctx, "printf", params, 1, i32_type);
+  ASSERT_NE(variadic, nullptr);
+  EXPECT_EQ(clux_type_get_kind(variadic), CLUX_TYPE_FUNC);
+  EXPECT_STREQ(clux_type_get_name(variadic), "printf");
+  EXPECT_TRUE(clux_func_is_variadic(variadic));
+  /* 定参位照常逐位可读，`...` 编码进 variadic 位而非定参表。 */
+  EXPECT_EQ(clux_func_param_count(variadic), 1u);
+  EXPECT_EQ(clux_func_get_param(variadic, 0), str_type);
+  EXPECT_EQ(clux_func_get_param(variadic, 1), nullptr);
+  EXPECT_EQ(clux_func_get_return_type(variadic), i32_type);
+
+  /* 结构去重：同定参序列 + 返回 + variadic 位恒等返回。 */
+  EXPECT_EQ(clux_context_create_variadic_func_type(
+                ctx, "printf_alias", params, 1, i32_type),
+            variadic);
+
+  /* variadic 位参与判等与去重：同定参同返回的非 variadic 是不同类型。 */
+  clux_type_t *fixed_type = clux_context_create_func_type(
+      ctx, "printf_fixed", NULL, 0, params, 1, i32_type);
+  ASSERT_NE(fixed_type, nullptr);
+  EXPECT_FALSE(clux_func_is_variadic(fixed_type));
+  EXPECT_NE(fixed_type, variadic);
+  EXPECT_FALSE(clux_type_equal(fixed_type, variadic));
+  EXPECT_FALSE(clux_type_equal(variadic, fixed_type));
+
+  /* signature_equal 逐向：variadic 位翻转即不等。 */
+  EXPECT_TRUE(
+      clux_func_signature_equal(variadic, NULL, 0, params, 1, i32_type, true));
+  EXPECT_FALSE(
+      clux_func_signature_equal(variadic, NULL, 0, params, 1, i32_type, false));
+  EXPECT_FALSE(clux_func_signature_equal(
+      fixed_type, NULL, 0, params, 1, i32_type, true));
+  EXPECT_TRUE(clux_func_signature_equal(
+      fixed_type, NULL, 0, params, 1, i32_type, false));
+
+  /* NULL 类型防御：反射位恒 false（meta 判空）。 */
+  EXPECT_FALSE(clux_func_is_variadic(NULL));
+
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}

@@ -5353,13 +5353,16 @@ static std::string extern_cbe_first_error(const char *case_name,
 
 /* 共享黄金源：FFI extern 三声明非导出形态 + main 消费 printf（普通
    extern 放行对照——无 export 的三声明 emit 全链成功零错误）。
+   US202612170002 T2.3：T2.2 给 extern cfunc 登记真实 FUNC 签名后，
+   检查层已能求值调用结果，printf 返回 i32 非空值丢弃须显式
+   `_ = ...`（STMT_DISCARD，cbe 渲染 (void)(...)）。
    raw string 内含反斜杠续行会被预处理器拼接破坏，故不用宏而走函数。 */
 static const char *cbe_extern_golden_src(void) {
   return R"SRC(extern lib libc from "*";
 extern cfunc libc::printf(fmt: str, ...): i32;
 extern var libc::sample_global: i32;
 export func main(args: []str): i32 {
-  printf("hello from extern cfunc\n");
+  _ = printf("hello from extern cfunc\n");
   return 0;
 }
 )SRC";
@@ -5380,8 +5383,9 @@ TEST(CbeExternTest, ThreeDeclsProtoGolden) {
   EXPECT_NE(var_decl, std::string::npos);
   /* 源序：cfunc 原型先于 var 声明。 */
   EXPECT_LT(proto, var_decl);
-  /* 调用点消费外部符号（声明先于使用点）。 */
-  EXPECT_NE(main_c.find("printf(\"hello from extern cfunc\\n\");"),
+  /* 调用点消费外部符号（声明先于使用点；`_ =` 丢弃渲染 (void)(...)）。 */
+  EXPECT_NE(main_c.find("\"hello from extern cfunc\\n\""), std::string::npos);
+  EXPECT_NE(main_c.find("(void)(printf(\"hello from extern cfunc\\n\"));"),
             std::string::npos);
   /* .h 不含 extern 原型/声明（非 .h 实体）。 */
   EXPECT_EQ(main_h.find("extern int32_t printf"), std::string::npos);
@@ -5494,4 +5498,24 @@ TEST(CbeExternTest, IncludeChainNoIoHeaders) {
   EXPECT_EQ(main_h.find("<stdlib"), std::string::npos);
   EXPECT_EQ(main_h.find("<string"), std::string::npos);
   EXPECT_EQ(main_h.find("<math"), std::string::npos);
+}
+
+/* 8. 丢弃语句渲染 golden（US202612170002 T2.3）：`_ = printf(...)` 经
+   sema 输出期转写为 STMT_DISCARD，cbe 渲染 (void)(...)——同时锚定
+   variadic 调用点超额实参直透 C 调用文本。 */
+TEST(CbeExternTest, DiscardStmtRendersVoidCastGolden) {
+  std::string main_c;
+  std::string main_h;
+  ASSERT_TRUE(extern_emit_files("t_extern_discard.clux",
+                                R"SRC(extern lib libc from "*";
+extern cfunc libc::printf(fmt: str, ...): i32;
+export func main(args: []str): i32 {
+  _ = printf("x", 1, 2);
+  return 0;
+}
+)SRC",
+                                &main_c,
+                                &main_h));
+  EXPECT_NE(main_c.find("(void)(printf(\"x\", 1, 2));"), std::string::npos)
+      << "discard statement must render as a (void) cast around the call";
 }

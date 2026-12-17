@@ -411,6 +411,16 @@ clux_type_t *clux_context_create_func_type(clux_context_t *self,
                                            clux_type_t **params,
                                            size_t param_count,
                                            clux_type_t *return_type);
+/* US202612170002 T2.2：创建 variadic func 类型——extern cfunc 尾参孤立
+   `...` 的类型属性构造通道（定参之后带 C variadic 位，无捕获表）。
+   variadic 参与结构去重与 signature 判等：func(S)->R 与
+   variadic func(S,...)->R 是不同类型。参数语义同上（非法返回 NULL
+   并记录 error）。 */
+clux_type_t *clux_context_create_variadic_func_type(clux_context_t *self,
+                                                    const char *name,
+                                                    clux_type_t **params,
+                                                    size_t param_count,
+                                                    clux_type_t *return_type);
 /* 创建 func 零值（函数体 AST 指针为 NULL，捕获字段清零）：type 须是
    CLUX_TYPE_FUNC。函数体经 clux_context_func_set_ast 挂接。 */
 clux_value_t *clux_context_create_func(clux_context_t *self,

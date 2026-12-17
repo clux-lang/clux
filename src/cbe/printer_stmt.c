@@ -11,6 +11,7 @@
 #include "parser/node_stmt_extern_var.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_if.h"
+#include "parser/node_stmt_expr.h"
 #include "parser/node_stmt_return.h"
 #include "parser/node_stmt_var.h"
 #include "parser/node_stmt_while.h"
@@ -118,6 +119,20 @@ static bool pr_stmt_entry(pr_t *pr, node_t *node) {
       return false; /* 子表达式已走错误通道，不重复报错 */
     }
     string_append_cstr(pr->out, ";");
+    break;
+  }
+  case CLUX_NODE_STMT_DISCARD: {
+    /* 丢弃语句（US202612170002 T2.2，sema 输出期自 `_ = e` 转写生成）：
+       `_` 丢弃绑定无存储、无绑定名，C 无对应实体——渲染为 (void)(e);
+       明确丢弃求值结果。 */
+    node_t *value = stmt_discard_node_get_value(node);
+    if (!value) {
+      return cbe_fail_unsupported(pr->ctx, node, cbe_kind_desc(node));
+    }
+    if (!pr_out_str(pr, "(void)(") || !pr_expr_min(pr, value, 0) ||
+        !pr_out_str(pr, ");")) {
+      return false;
+    }
     break;
   }
   case CLUX_NODE_STMT_RETURN: {

@@ -14,6 +14,11 @@ typedef struct _clux_func_meta_t {
   clux_type_t **params;
   size_t param_count;
   clux_type_t *return_type;
+  bool variadic; /* US202612170002 T2.2：extern cfunc 尾参孤立 `...` 的
+                    类型属性（定参之后的 C variadic 位）。普通 func 类型
+                    恒 false（具名参数包展开后是定参实参，非 variadic）。
+                    参与签名判等与去重：func(str)->i32 与
+                    extern cfunc(str,...)->i32 是不同类型。 */
 } clux_func_meta_t;
 
 static clux_func_meta_t *func_meta(clux_type_t *type) {
@@ -115,14 +120,18 @@ void *clux_func_get_ast(clux_value_t *value) {
   return clux_function_get_ast(clux_func_get_function(value));
 }
 
-/* 结构相等核心：捕获表 + 参数序列 + 返回类型按声明序一一对应即相等。 */
+/* 结构相等核心：捕获表 + 参数序列 + 返回类型按声明序一一对应即相等；
+   variadic 位参与判等（US202612170002 T2.2 反射裁决：变参是类型属性，
+   func(S)->R 与 variadic func(S,...)->R 是不同类型）。 */
 static bool signature_equal(clux_func_meta_t *self,
                             const clux_func_capture_t *captures,
                             size_t capture_count,
                             clux_type_t **params,
                             size_t param_count,
-                            clux_type_t *return_type) {
-  if (!self || self->capture_count != capture_count ||
+                            clux_type_t *return_type,
+                            bool variadic) {
+  if (!self || self->variadic != variadic ||
+      self->capture_count != capture_count ||
       self->param_count != param_count ||
       !clux_type_equal(self->return_type, return_type)) {
     return false;
@@ -146,7 +155,8 @@ bool clux_func_signature_equal(clux_type_t *self,
                                size_t capture_count,
                                clux_type_t **params,
                                size_t param_count,
-                               clux_type_t *return_type) {
+                               clux_type_t *return_type,
+                               bool variadic) {
   if (!func_kind(clux_type_get_kind(self))) {
     return false;
   }
@@ -155,7 +165,8 @@ bool clux_func_signature_equal(clux_type_t *self,
                          capture_count,
                          params,
                          param_count,
-                         return_type);
+                         return_type,
+                         variadic);
 }
 
 static bool func_type_equal(clux_type_t *self, clux_type_t *other) {
@@ -168,7 +179,8 @@ static bool func_type_equal(clux_type_t *self, clux_type_t *other) {
                          other_meta ? other_meta->capture_count : 0,
                          other_meta ? other_meta->params : NULL,
                          other_meta ? other_meta->param_count : 0,
-                         other_meta ? other_meta->return_type : NULL);
+                         other_meta ? other_meta->return_type : NULL,
+                         other_meta ? other_meta->variadic : false);
 }
 
 /* 调用（f(args)，白皮书 §2.7 func 值）：按签名校验实参个数与类型。
@@ -337,7 +349,8 @@ clux_type_t *create_clux_func_type(allocator_t *allocator,
                                    size_t capture_count,
                                    clux_type_t **params,
                                    size_t param_count,
-                                   clux_type_t *return_type) {
+                                   clux_type_t *return_type,
+                                   bool variadic) {
   /* 头部 AST 指针在偏移 0，捕获字段从对齐处开始平铺：
      align = max(sizeof(void*), max(捕获 align))，
      size = round_up(align + 捕获平铺总大小, align)。 */
@@ -372,6 +385,14 @@ clux_type_t *create_clux_func_type(allocator_t *allocator,
   }
   meta->param_count = param_count;
   meta->return_type = return_type;
+  meta->variadic = variadic;
   clux_type_seal(type); /* 布局即时定局：构造完成即完整 */
   return type;
+}
+
+/* US202612170002 T2.2：variadic 类型属性读取（反射面）——extern cfunc
+   尾参孤立 `...` 置位；普通 func 类型恒 false。 */
+bool clux_func_is_variadic(clux_type_t *type) {
+  clux_func_meta_t *meta = type ? func_meta(type) : NULL;
+  return meta ? meta->variadic : false;
 }
