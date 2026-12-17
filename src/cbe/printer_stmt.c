@@ -7,6 +7,8 @@
 #include "cbe/printer_internal.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
+#include "parser/node_stmt_extern_cfunc.h"
+#include "parser/node_stmt_extern_var.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_if.h"
 #include "parser/node_stmt_return.h"
@@ -232,4 +234,78 @@ bool pr_signature(pr_t *pr, node_t *stmt, bool is_static) {
   }
   string_push(pr->out, ')');
   return true;
+}
+
+/* ---- extern 声明渲染（US202612170002 T1.3）---- */
+
+/* extern cfunc 原型：`extern <ret> <name>(<params>)`（';' 由调用方
+   拼）。名渲裸名原文（lib alias 不进 C 符号名，跨 C 目标以链接名
+   直连）；形参表尾孤立 rest（EXPR_REST 无子节点）渲 `...`——C11
+   原型 variadic 尾参形态。 */
+bool pr_extern_cfunc_proto(pr_t *pr, node_t *stmt) {
+  node_t *name_node = stmt_extern_cfunc_node_get_name(stmt);
+  if (!name_node) {
+    return cbe_fail_unsupported(pr->ctx, stmt, cbe_kind_desc(stmt));
+  }
+  pr_out_str(pr, "extern ");
+  node_t *ret = stmt_extern_cfunc_node_get_return(stmt);
+  if (ret) {
+    size_t before = string_get_size(pr->out);
+    if (!pr_type(pr, ret)) {
+      return false;
+    }
+    size_t after = string_get_size(pr->out);
+    if (after > before && string_get(pr->out, after - 1) != '*') {
+      string_push(pr->out, ' ');
+    }
+  } else {
+    pr_out_str(pr, "void ");
+  }
+  if (!pr_append_loc(pr, name_node)) {
+    return false;
+  }
+  string_push(pr->out, '(');
+  node_t *params = stmt_extern_cfunc_node_get_params(stmt);
+  vec_t *children = params ? node_get_children(params) : NULL;
+  size_t count = children ? vec_get_size(children) : 0;
+  if (count == 0) {
+    pr_out_str(pr, "void"); /* C 惯例：无参写作 (void) */
+  }
+  for (size_t i = 0; i < count; i++) {
+    node_t *param = (node_t *)vec_get(children, i);
+    if (i > 0) {
+      string_append_cstr(pr->out, ", ");
+    }
+    if (node_get_kind(param) == CLUX_NODE_EXPR_REST) {
+      pr_out_str(pr, "...");
+    } else {
+      node_t *param_type = func_param_node_get_type(param);
+      node_t *param_name = func_param_node_get_name(param);
+      if (!pr_type_then_name(pr, param_type, param_name)) {
+        return false;
+      }
+    }
+  }
+  string_push(pr->out, ')');
+  return true;
+}
+
+/* extern var 声明：`extern <type> <name>`（';' 由调用方拼）。
+   名渲裸名原文，与调用点/引用点消解 miss 放行的直名一致。 */
+bool pr_extern_var_decl(pr_t *pr, node_t *stmt) {
+  node_t *name_node = stmt_extern_var_node_get_name(stmt);
+  node_t *type = stmt_extern_var_node_get_type(stmt);
+  if (!name_node || !type) {
+    return cbe_fail_unsupported(pr->ctx, stmt, cbe_kind_desc(stmt));
+  }
+  pr_out_str(pr, "extern ");
+  size_t before = string_get_size(pr->out);
+  if (!pr_type(pr, type)) {
+    return false;
+  }
+  size_t after = string_get_size(pr->out);
+  if (after > before && string_get(pr->out, after - 1) != '*') {
+    string_push(pr->out, ' ');
+  }
+  return pr_append_loc(pr, name_node);
 }

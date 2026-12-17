@@ -576,6 +576,16 @@ bool cbe_transform(cbe_ctx_t *ctx, vec_t *decls) {
       /* US202612160001 T3.3：import 语句零 C body 足迹——include 由
          printer 按 §5.25 规则 1a 镜像翻译（src/ 前缀，-I<out> 锚点）。 */
       break;
+    case CLUX_NODE_STMT_EXTERN_LIB:
+      /* US202612170002 T1.3：extern lib 零渲染——lib 装载是 clux 侧
+         语义（alias 不进 C 符号名），动态库解析不在 C 后端职责内。 */
+      break;
+    case CLUX_NODE_STMT_EXTERN_CFUNC:
+    case CLUX_NODE_STMT_EXTERN_VAR:
+      /* US202612170002 T1.3：extern 原型/声明零 transform 足迹——
+         printer 声明区直接遍历视图渲 `extern <ret> <name>(<params>);`
+         / `extern <type> <name>;`（自包含原型，不依赖链接器布局）。 */
+      break;
     case CLUX_NODE_STMT_INTERFACE:
       /* M2-7b 批 8：interface 是约束位置实体（仅 T: I 槽消费），
          约束在管线语义期已判定，C 输出零足迹。#529 起豁免判据

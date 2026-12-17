@@ -8,6 +8,8 @@
    通道：整子树跳过不校验，待后续迁移到擦除通道后收紧。 */
 #include "cbe/transform_internal.h"
 #include "parser/node_func_decl.h"
+#include "parser/node_stmt_extern_cfunc.h"
+#include "parser/node_stmt_extern_var.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_var.h"
 
@@ -87,6 +89,18 @@ static bool va_kind_allowed(node_kind_t kind) {
      足迹，printer 按 §5.25 规则 1a 镜像翻译为 include（子节点
      alias=LITERAL_IDENTIFIER / path=LITERAL_STRING 均已收录）。 */
   case CLUX_NODE_STMT_IMPORT:
+  /* US202612170002 T1.2：extern 三声明——原型/声明由 printer 渲染进
+     声明方 .c 声明区（extern lib 纯 clux 侧登记零渲染）。子节点均为
+     已收录 kind：export 标志=SYMBOL、lib/name=LITERAL_IDENTIFIER、
+     path=LITERAL_STRING、形参表=FUNC_PARAMS 族、类型表达式族。
+     `[export] extern`（getter 非 NULL）与块内 extern 由入口趟显式
+     拒绝（见 va_fail_export_extern/va_fail_block_extern）。 */
+  case CLUX_NODE_STMT_EXTERN_LIB:
+  case CLUX_NODE_STMT_EXTERN_CFUNC:
+  case CLUX_NODE_STMT_EXTERN_VAR:
+  /* 同上：extern cfunc 形参表尾孤立 `...`（无子节点，parser_read_expr_rest
+     孤立形态）——variadic 原型 `, ...` 渲染的数据来源。 */
+  case CLUX_NODE_EXPR_REST:
     return true;
   default:
     return false;
@@ -107,17 +121,60 @@ static bool va_fail_outside(cbe_ctx_t *ctx, node_t *node) {
   return false;
 }
 
+/* `[export] extern` 拒绝（delta-spec §5.27 规则 8）：port 包形态的
+   跨边界导出无 C 侧对应物，C 后端显式拒绝；普通（无 [export]）
+   extern 不受影响（getter NULL 放行）。 */
+static bool va_fail_export_extern(cbe_ctx_t *ctx, node_t *node) {
+  clux_error_t *error = create_error(ctx->a,
+                                     node ? node_get_location(node) : NULL,
+                                     "export extern declarations are not "
+                                     "supported by the C backend");
+  if (error) {
+    vec_push(ctx->errors, error);
+  }
+  return false;
+}
+
+/* 块内 extern 拒绝（T1.1 定夺）：parser 允许块内声明
+   （parser_read_stmt 通用分派），C 后端只做模块级原型/声明渲染，
+   块内形态显式拒绝（顶层限定，非白名单误伤）。 */
+static bool va_fail_block_extern(cbe_ctx_t *ctx, node_t *node) {
+  clux_error_t *error = create_error(ctx->a,
+                                     node ? node_get_location(node) : NULL,
+                                     "extern declarations are only supported "
+                                     "at module scope in the C backend");
+  if (error) {
+    vec_push(ctx->errors, error);
+  }
+  return false;
+}
+
 /* 全树递归校验：豁免子树整体跳过；白名单 kind 递归 children
-   （NULL 槽位跳过）；越界 kind 报错。 */
-static bool va_walk(cbe_ctx_t *ctx, node_t *node) {
-  if (!va_kind_allowed(node_get_kind(node))) {
+   （NULL 槽位跳过）；越界 kind 报错。depth 为顶层深度（顶层语句=1，
+   随子节点递增）——块内 extern（深度 ≥2）在白名单命中前显式拒绝。 */
+static bool va_walk(cbe_ctx_t *ctx, node_t *node, int depth) {
+  node_kind_t kind = node_get_kind(node);
+  if (depth > 1 && (kind == CLUX_NODE_STMT_EXTERN_LIB ||
+                    kind == CLUX_NODE_STMT_EXTERN_CFUNC ||
+                    kind == CLUX_NODE_STMT_EXTERN_VAR)) {
+    /* 块内 export extern 优先报 export 文案（更精确归因）；普通块内
+       extern 报块内文案。 */
+    if ((kind == CLUX_NODE_STMT_EXTERN_CFUNC &&
+         stmt_extern_cfunc_node_get_export(node)) ||
+        (kind == CLUX_NODE_STMT_EXTERN_VAR &&
+         stmt_extern_var_node_get_export(node))) {
+      return va_fail_export_extern(ctx, node);
+    }
+    return va_fail_block_extern(ctx, node);
+  }
+  if (!va_kind_allowed(kind)) {
     return va_fail_outside(ctx, node);
   }
   vec_t *children = node_get_children(node);
   size_t count = vec_get_size(children);
   for (size_t i = 0; i < count; i++) {
     node_t *child = (node_t *)vec_get(children, i);
-    if (child && !va_walk(ctx, child)) {
+    if (child && !va_walk(ctx, child, depth + 1)) {
       return false;
     }
   }
@@ -182,10 +239,20 @@ vec_t *cbe_entry_trip(cbe_ctx_t *ctx, node_t *decls) {
   }
   for (size_t i = 0; i < vec_get_size(view); i++) {
     node_t *stmt = (node_t *)vec_get(view, i);
+    /* 顶层 `[export] extern` 拒绝先于豁免/白名单（export extern 非
+       零足迹形态，va_skip_top 不覆盖 extern kind，此处即终判）。 */
+    if (((node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_CFUNC &&
+          stmt_extern_cfunc_node_get_export(stmt)) ||
+         (node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_VAR &&
+          stmt_extern_var_node_get_export(stmt)))) {
+      va_fail_export_extern(ctx, stmt);
+      delete_vec(&view);
+      return NULL;
+    }
     if (va_skip_top(ctx, stmt)) {
       continue; /* 登记在册的零足迹豁免：整子树跳过。 */
     }
-    if (!va_walk(ctx, stmt)) {
+    if (!va_walk(ctx, stmt, 1)) {
       delete_vec(&view);
       return NULL;
     }

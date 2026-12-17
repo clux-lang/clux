@@ -840,6 +840,7 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
   string_t *fwd_h = create_string(ctx->a);
   string_t *fwd_c = create_string(ctx->a);
   string_t *vars_buf = create_string(ctx->a);
+  string_t *ext_buf = create_string(ctx->a);
   string_t *fns_buf = create_string(ctx->a);
   string_t *includes = create_string(ctx->a);
   vec_t *typedef_names = create_vec(ctx->a);
@@ -849,9 +850,9 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
   string_t *hpath = create_string(ctx->a);
   string_t *cpath = create_string(ctx->a);
   bool ok = hbuf && cbuf && guard && proto && typedefs && typedefs_c &&
-            h_types && c_types && fwd_h && fwd_c && vars_buf && fns_buf &&
-            includes && typedef_names && locals && void_params && src_dir &&
-            hpath && cpath;
+            h_types && c_types && fwd_h && fwd_c && vars_buf && ext_buf &&
+            fns_buf && includes && typedef_names && locals && void_params &&
+            src_dir && hpath && cpath;
   if (ok) {
     /* ---- T3.3 预收集：顶层 import 语句镜像翻译为 include 行
          （源序），.c/.h 组装段统一拼接（§5.25 规则 1a）。 ---- */
@@ -885,6 +886,13 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
       node_t *stmt = (node_t *)vec_get(decls, i);
       if (tr_is_generic_type_decl(stmt)) {
         continue; /* 泛型类型模板原式零足迹（与 pass1 同判据跳过）。 */
+      }
+      /* US202612170002 T1.3：extern 三声明非类型定义——extern lib 零
+         渲染，cfunc/var 原型渲 ext_buf 段，两趟均跳过。 */
+      if (node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_LIB ||
+          node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_CFUNC ||
+          node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_VAR) {
+        continue;
       }
       node_t *export = pr_type_export(stmt);
       pr.out = export ? fwd_h : fwd_c;
@@ -922,6 +930,14 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
       if (node_get_kind(stmt) == CLUX_NODE_STMT_IMPORT) {
         continue; /* T3.3：include 已预收集（pr_import_mirror），此处零渲染。 */
       }
+      /* US202612170002 T1.3：extern 三声明非 .h 实体——extern lib
+         零渲染；cfunc/var 原型/声明渲 ext_buf 段（声明方 .c 自包含），
+         pass1 此处跳过防误入 pr_type_def。 */
+      if (node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_LIB ||
+          node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_CFUNC ||
+          node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_VAR) {
+        continue;
+      }
       if (tr_is_generic_type_decl(stmt)) {
         continue; /* M2-7b 批 10：泛型类型模板原式，实例已物化，
                      与 transform 主循环同判据跳过（双层）。 */
@@ -937,6 +953,23 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
       ok = pr_type_def(&pr, stmt);
       pr.out = proto;
       pr.in_header = false;
+    }
+    /* ---- US202612170002 T1.3：extern 原型/声明段（ext_buf）——外部
+       符号自包含原型渲进声明方 .c 声明区（extern lib 零渲染，lib 装载
+       是 clux 侧语义；[export] extern 入口趟已拒）。类型定义渲染完后
+       收集：extern 类型可能引用本模块聚合类型；组装时插 c_types 后、
+       模块级 var 前——var 初始化器/函数体可引用外部符号，声明先于
+       一切使用点。 ---- */
+    pr.out = ext_buf;
+    for (size_t i = 0; i < count && ok; i++) {
+      node_t *stmt = (node_t *)vec_get(decls, i);
+      if (node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_CFUNC) {
+        ok = pr_extern_cfunc_proto(&pr, stmt) &&
+             string_append_cstr(ext_buf, ";\n") != (size_t)-1;
+      } else if (node_get_kind(stmt) == CLUX_NODE_STMT_EXTERN_VAR) {
+        ok = pr_extern_var_decl(&pr, stmt) &&
+             string_append_cstr(ext_buf, ";\n") != (size_t)-1;
+      }
     }
     /* ---- .c：include + 非 export 类型定义 + 非 export static
        前置声明块 + 声明序函数定义 ---- */
@@ -1060,6 +1093,13 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
           ok = string_append(cbuf,
                              string_get_data(c_types),
                              string_get_size(c_types)) != (size_t)-1;
+        }
+        /* US202612170002 T1.3：extern 原型/声明段（ext_buf）——类型定义
+           后、模块级 var 前（声明先于引用点；空串零足迹）。 */
+        if (ok && string_get_size(ext_buf) > 0) {
+          ok = string_append(cbuf,
+                             string_get_data(ext_buf),
+                             string_get_size(ext_buf)) != (size_t)-1;
         }
         /* 模块级 var：C 静态初始化器段（D7，M2-4）——拓扑序渲染
            （& 依赖先渲）；.h 无对应声明（非 export，D5）。 */

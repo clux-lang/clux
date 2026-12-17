@@ -15,7 +15,9 @@
      typedef（消解表前缀名，export→.h / 非 export→.c 分流，字段
      嵌套值 typedef 不撕裂类型定义文本）；类型声明拒绝面（cunion/
      extends/泛型/装饰器/非 FIELD 成员/零变体）；
-   - naming.c 白盒（M1-5，D3 规则 1/2）。
+   - naming.c 白盒（M1-5，D3 规则 1/2）；
+   - US202612170002 T1.4：FFI extern 三声明渲染白盒（管线驱动
+     golden + 拒绝 diag 文案 + include 链断言）。
    program_t 手工构建（不依赖 sema 管线，管线产物闭包退化形态归
    M2），内存归 delete_program。产物断言走 CLUX_TEST_TMP_DIR。 */
 #include "cbe/cbe.h"
@@ -5188,4 +5190,308 @@ func fs(a: Idx): i32 { return a[1usize:4usize]; }
   /* 文本互证：原生下标/切片渲染消失。 */
   EXPECT_EQ(main_c.find("a[i]"), std::string::npos);
   EXPECT_EQ(main_c.find("a[1usize"), std::string::npos);
+}
+
+/* ---- US202612170002 T1.4：cbe extern 三声明渲染白盒单测（管线驱动） ---- */
+
+/* 与 mount_magic 探针同构：clux 源文本 → parse（零错误门禁）→
+   pipeline_run（19 层全量）→ pipeline_output → cbe_emit_program。
+   成功探针读回 src/main.c 与 src/main.h 全文；任一段失败 ADD_FAILURE
+   附首段诊断全文并返回 false。case_name 兼作 parser 文件名与产物
+   子目录。资源协议镜像 mount_magic_main_c：ast 被管线消耗、final 归
+   sema final arena、program 归 delete_program。 */
+static bool extern_emit_files(const char *case_name,
+                              const char *src,
+                              std::string *main_c,
+                              std::string *main_h) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p = create_parser(a, case_name, src);
+  node_t *ast = parser_read_program(a, p);
+  bool ok = false;
+  do {
+    if (!ast || vec_get_size(parser_get_error(p)) != 0u) {
+      std::string msg = std::string(case_name) + ": parse failed; errors:";
+      vec_t *perrs = parser_get_error(p);
+      size_t pn = perrs ? vec_get_size(perrs) : 0;
+      for (size_t i = 0; i < pn; i++) {
+        clux_error_t *e = (clux_error_t *)vec_get(perrs, i);
+        msg += "\n  [";
+        msg += std::to_string(i);
+        msg += "] ";
+        msg += e ? error_get_message(e) : "?";
+      }
+      ADD_FAILURE() << msg;
+      break;
+    }
+    node_t *final = pipeline_run(sema, ast);
+    if (!final || clux_context_diag_has_error(ctx)) {
+      std::string msg = std::string(case_name) + ": pipeline failed; diags:";
+      size_t n = clux_context_diag_count(ctx);
+      for (size_t i = 0; i < n; i++) {
+        string_t *d = clux_diag_to_string(
+            (clux_diag_t *)clux_context_get_diag(ctx, i), a);
+        msg += "\n  [";
+        msg += std::to_string(i);
+        msg += "] ";
+        msg += d ? string_get_data(d) : "?";
+        delete_string(&d);
+      }
+      ADD_FAILURE() << msg;
+      break;
+    }
+    program_t *program = pipeline_output(sema, final);
+    if (!program) {
+      ADD_FAILURE() << case_name << ": pipeline_output returned NULL";
+      break;
+    }
+    std::string dir =
+        std::string(CLUX_TEST_TMP_DIR) + "/cbe_extern/" + case_name;
+    cbe_result_t result;
+    if (!cbe_emit_program(program, dir.c_str(), a, &result)) {
+      std::string msg = std::string(case_name) + ": cbe failed; errors:";
+      size_t n = result.errors ? vec_get_size(result.errors) : 0;
+      for (size_t i = 0; i < n; i++) {
+        clux_error_t *e = (clux_error_t *)vec_get(result.errors, i);
+        msg += "\n  [";
+        msg += std::to_string(i);
+        msg += "] ";
+        msg += e ? error_get_message(e) : "?";
+      }
+      ADD_FAILURE() << msg;
+    } else {
+      *main_c = read_file((dir + "/src/main.c").c_str());
+      *main_h = read_file((dir + "/src/main.h").c_str());
+      ok = true;
+    }
+    cbe_result_destroy(&result);
+    delete_program(&program);
+  } while (0);
+  delete_parser(&p);
+  sema_destroy(&sema);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+  return ok;
+}
+
+/* cbe 拒绝探针：parse+pipeline+output 必须全过（拒绝归 cbe 入口趟），
+   cbe_emit_program 必须失败且恰 1 条错误、产物路径不落；返回首条
+   cbe 错误消息全文供文案断言。意外成功/缺错误时 ADD_FAILURE 并返回
+   空串。 */
+static std::string extern_cbe_first_error(const char *case_name,
+                                          const char *src) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p = create_parser(a, case_name, src);
+  node_t *ast = parser_read_program(a, p);
+  std::string out;
+  do {
+    if (!ast || vec_get_size(parser_get_error(p)) != 0u) {
+      std::string msg = std::string(case_name) + ": parse failed; errors:";
+      vec_t *perrs = parser_get_error(p);
+      size_t pn = perrs ? vec_get_size(perrs) : 0;
+      for (size_t i = 0; i < pn; i++) {
+        clux_error_t *e = (clux_error_t *)vec_get(perrs, i);
+        msg += "\n  [";
+        msg += std::to_string(i);
+        msg += "] ";
+        msg += e ? error_get_message(e) : "?";
+      }
+      ADD_FAILURE() << msg;
+      break;
+    }
+    node_t *final = pipeline_run(sema, ast);
+    if (!final || clux_context_diag_has_error(ctx)) {
+      std::string msg = std::string(case_name) + ": pipeline failed; diags:";
+      size_t n = clux_context_diag_count(ctx);
+      for (size_t i = 0; i < n; i++) {
+        string_t *d = clux_diag_to_string(
+            (clux_diag_t *)clux_context_get_diag(ctx, i), a);
+        msg += "\n  [";
+        msg += std::to_string(i);
+        msg += "] ";
+        msg += d ? string_get_data(d) : "?";
+        delete_string(&d);
+      }
+      ADD_FAILURE() << msg;
+      break;
+    }
+    program_t *program = pipeline_output(sema, final);
+    if (!program) {
+      ADD_FAILURE() << case_name << ": pipeline_output returned NULL";
+      break;
+    }
+    std::string dir =
+        std::string(CLUX_TEST_TMP_DIR) + "/cbe_extern/" + case_name;
+    cbe_result_t result;
+    if (cbe_emit_program(program, dir.c_str(), a, &result)) {
+      ADD_FAILURE() << case_name << ": cbe unexpectedly succeeded";
+      cbe_result_destroy(&result);
+    } else {
+      size_t n = result.errors ? vec_get_size(result.errors) : 0;
+      if (n == 0u) {
+        ADD_FAILURE() << case_name << ": cbe failed without error";
+      } else {
+        clux_error_t *e = (clux_error_t *)vec_get(result.errors, 0);
+        out = e ? error_get_message(e) : "?";
+        EXPECT_EQ(n, 1u);                  /* 恰 1 条：单一拒绝归因 */
+        EXPECT_EQ(result.c_path, nullptr); /* 产物路径不落 */
+        EXPECT_EQ(result.h_path, nullptr);
+      }
+      cbe_result_destroy(&result);
+    }
+    delete_program(&program);
+  } while (0);
+  delete_parser(&p);
+  sema_destroy(&sema);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+  return out;
+}
+
+/* 共享黄金源：FFI extern 三声明非导出形态 + main 消费 printf（普通
+   extern 放行对照——无 export 的三声明 emit 全链成功零错误）。
+   raw string 内含反斜杠续行会被预处理器拼接破坏，故不用宏而走函数。 */
+static const char *cbe_extern_golden_src(void) {
+  return R"SRC(extern lib libc from "*";
+extern cfunc libc::printf(fmt: str, ...): i32;
+extern var libc::sample_global: i32;
+export func main(args: []str): i32 {
+  printf("hello from extern cfunc\n");
+  return 0;
+}
+)SRC";
+}
+
+/* 1. 三声明渲染 golden：.c 含 printf 原型（str 形参渲 const char *、
+   尾孤立 ... 渲 variadic）与 sample_global 声明，源序不倒；.h 不含
+   这两个 extern（非 .h 实体，声明方 .c 自包含）。同时固化为普通
+   extern 放行对照（无 export 三声明不误伤，全链零错误）。 */
+TEST(CbeExternTest, ThreeDeclsProtoGolden) {
+  std::string main_c;
+  std::string main_h;
+  ASSERT_TRUE(extern_emit_files(
+      "t_extern_golden.clux", cbe_extern_golden_src(), &main_c, &main_h));
+  size_t proto = main_c.find("extern int32_t printf(const char *fmt, ...);\n");
+  EXPECT_NE(proto, std::string::npos);
+  size_t var_decl = main_c.find("extern int32_t sample_global;\n");
+  EXPECT_NE(var_decl, std::string::npos);
+  /* 源序：cfunc 原型先于 var 声明。 */
+  EXPECT_LT(proto, var_decl);
+  /* 调用点消费外部符号（声明先于使用点）。 */
+  EXPECT_NE(main_c.find("printf(\"hello from extern cfunc\\n\");"),
+            std::string::npos);
+  /* .h 不含 extern 原型/声明（非 .h 实体）。 */
+  EXPECT_EQ(main_h.find("extern int32_t printf"), std::string::npos);
+  EXPECT_EQ(main_h.find("extern int32_t sample_global"), std::string::npos);
+}
+
+/* 2. extern lib 零渲染：lib 装载是 clux 侧语义，C 输出零足迹——产物
+   无 "libc" 字样、无 dlopen 类文本。 */
+TEST(CbeExternTest, ExternLibZeroFootprint) {
+  std::string main_c;
+  std::string main_h;
+  ASSERT_TRUE(extern_emit_files("t_extern_lib_only.clux",
+                                R"SRC(extern lib libc from "*";
+export func main(args: []str): i32 { return 0; }
+)SRC",
+                                &main_c,
+                                &main_h));
+  EXPECT_EQ(main_c.find("libc"), std::string::npos);
+  EXPECT_EQ(main_c.find("dlopen"), std::string::npos);
+  EXPECT_EQ(main_h.find("libc"), std::string::npos);
+  EXPECT_EQ(main_h.find("dlopen"), std::string::npos);
+}
+
+/* 3. 顶层 export extern cfunc 拒绝（delta-spec §5.27 规则 8）：port 包
+   形态无 C 侧对应物，入口趟显式拒绝（getter 非 NULL 即终判）。 */
+TEST(CbeExternTest, ExportExternCfuncRejected) {
+  std::string err = extern_cbe_first_error("t_extern_exp_cfunc.clux",
+                                           R"SRC(extern lib libc from "*";
+export extern cfunc libc::printf(fmt: str, ...): i32;
+export func main(args: []str): i32 { return 0; }
+)SRC");
+  EXPECT_NE(err.find("export extern declarations are not supported by the "
+                     "C backend"),
+            std::string::npos);
+}
+
+/* 4. 顶层 export extern var 拒绝：同文案（规则 8 同一条）。 */
+TEST(CbeExternTest, ExportExternVarRejected) {
+  std::string err = extern_cbe_first_error("t_extern_exp_var.clux",
+                                           R"SRC(extern lib libc from "*";
+extern cfunc libc::printf(fmt: str, ...): i32;
+export extern var libc::sample_global: i32;
+export func main(args: []str): i32 { return 0; }
+)SRC");
+  EXPECT_NE(err.find("export extern declarations are not supported by the "
+                     "C backend"),
+            std::string::npos);
+}
+
+/* 5. 块内 extern 拒绝（T1.1 定夺）：parser 允许块内声明，C 后端只做
+   模块级渲染，块内形态（深度 ≥2）显式拒绝。（声明不消费，sema 不
+   报 undefined name，拒绝归 cbe va_walk。） */
+TEST(CbeExternTest, BlockExternRejected) {
+  std::string err = extern_cbe_first_error("t_extern_block.clux",
+                                           R"SRC(extern lib libc from "*";
+export func main(args: []str): i32 {
+  extern cfunc libc::printf(fmt: str, ...): i32;
+  return 0;
+}
+)SRC");
+  EXPECT_NE(err.find("extern declarations are only supported at module "
+                     "scope in the C backend"),
+            std::string::npos);
+}
+
+/* 6. 块内 export extern：export 文案优先（更精确归因）——va_walk 深度
+   判定前先查 export getter。 */
+TEST(CbeExternTest, BlockExportExternPrefersExportMessage) {
+  std::string err =
+      extern_cbe_first_error("t_extern_block_export.clux",
+                             R"SRC(export func main(args: []str): i32 {
+  export extern cfunc libc::printf(fmt: str, ...): i32;
+  return 0;
+}
+)SRC");
+  EXPECT_NE(err.find("export extern declarations are not supported by the "
+                     "C backend"),
+            std::string::npos);
+}
+
+/* 7. include 链断言：产物 include 只有自 .h + runtime/cluxrt.h，零标准
+   库 IO 头（FFI 边界不引入 <stdio.h> 等）；.h 只含系统 stdbool/
+   stddef/stdint。原型形态固化：extern int32_t printf(const char
+   *fmt, ...); 不依赖任何系统头的精确文本。 */
+TEST(CbeExternTest, IncludeChainNoIoHeaders) {
+  std::string main_c;
+  std::string main_h;
+  ASSERT_TRUE(extern_emit_files(
+      "t_extern_includes.clux", cbe_extern_golden_src(), &main_c, &main_h));
+  /* .c：恰 2 条 include，精确文本。 */
+  EXPECT_NE(main_c.find("#include \"main.h\"\n"), std::string::npos);
+  EXPECT_NE(main_c.find("#include \"runtime/cluxrt.h\"\n"), std::string::npos);
+  size_t include_count = 0;
+  for (size_t pos = 0;
+       (pos = main_c.find("#include", pos)) != std::string::npos;
+       pos++) {
+    include_count++;
+  }
+  EXPECT_EQ(include_count, 2u);
+  /* 零系统 IO 头（文本级全扫描）。 */
+  EXPECT_EQ(main_c.find("<stdio"), std::string::npos);
+  EXPECT_EQ(main_c.find("<stdlib"), std::string::npos);
+  EXPECT_EQ(main_c.find("<string"), std::string::npos);
+  EXPECT_EQ(main_c.find("<math"), std::string::npos);
+  /* .h：系统三件套固定，同样零 IO 头。 */
+  EXPECT_NE(main_h.find("#include <stdbool.h>\n"), std::string::npos);
+  EXPECT_NE(main_h.find("#include <stddef.h>\n"), std::string::npos);
+  EXPECT_NE(main_h.find("#include <stdint.h>\n"), std::string::npos);
+  EXPECT_EQ(main_h.find("<stdio"), std::string::npos);
+  EXPECT_EQ(main_h.find("<stdlib"), std::string::npos);
+  EXPECT_EQ(main_h.find("<string"), std::string::npos);
+  EXPECT_EQ(main_h.find("<math"), std::string::npos);
 }

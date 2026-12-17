@@ -112,6 +112,13 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min);
 bool pr_block(pr_t *pr, node_t *block);
 bool pr_signature(pr_t *pr, node_t *stmt, bool is_static);
 
+/* ---- extern 声明渲染（US202612170002 T1.3）----
+   原型/声明渲进声明方 .c 声明区（';' 由调用方拼）：名渲裸名原文
+   （lib alias 不进 C 符号名）；形参表尾孤立 rest 渲 `...`（C11
+   variadic 原型）；extern lib 零渲染（纯 clux 侧登记）。 */
+bool pr_extern_cfunc_proto(pr_t *pr, node_t *stmt);
+bool pr_extern_var_decl(pr_t *pr, node_t *stmt);
+
 #ifdef __cplusplus
 }
 #endif
