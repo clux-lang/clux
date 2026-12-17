@@ -163,13 +163,13 @@ sequenceDiagram
 
 ## 合并检查清单
 
-- [ ] ADDED §5.26 已添加到 SPEC.md
-- [ ] MODIFIED §5.24.1 规则 2 已替换原有内容
-- [ ] MODIFIED §5.20.1 规则 2 已替换原有内容
-- [ ] MODIFIED §5.6 不变式条目已替换
-- [ ] 术语「会话级 modules 注册表」已入术语表
-- [ ] 章节编号无冲突（§5.26 为续位）
-- [ ] mermaid 图表可正常渲染
+- [x] ADDED §5.26 已添加到 SPEC.md
+- [x] MODIFIED §5.24.1 规则 2 已替换原有内容
+- [x] MODIFIED §5.20.1 规则 2 已替换原有内容
+- [x] MODIFIED §5.6 不变式条目已替换
+- [x] 术语「会话级 modules 注册表」已入术语表
+- [x] 章节编号无冲突（§5.26 为续位）
+- [x] mermaid 图表可正常渲染
 
 ## 约束
 

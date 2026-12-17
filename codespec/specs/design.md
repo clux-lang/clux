@@ -484,7 +484,7 @@ graph LR
 实例计算，exec 求值）+ check 层检查通道（decorator 表达式诊断）。装饰器求值
 随 check 扫描走——重复扫描即重复诊断。
 
-### 4.4 模块系统（M5，US202612160001 扩写）
+### 4.4 模块系统（M5，US202612160001 扩写；US202612170001 会话级化）
 
 modules rbtree + current_module 切换 + 作用域链 global→module→closure→
 argument→body；依赖模块的 exports/globals 面在**使用方 sema 编译期之前**
@@ -492,6 +492,20 @@ argument→body；依赖模块的 exports/globals 面在**使用方 sema 编译�
 时序矛盾，§4.9 编排协议）；跨模块类型引用走 IMPORT→GET_MEMBER
 获取原始 type value（不折叠）；跨模块方法调用方法存 attributes 不拼符号名。
 多文件聚合（模块图/编排/路由/多模块输出）设计详见 §4.9。
+
+**modules 表会话级共享（US202612170001）**：`clux_context_t` 新增
+`owns_modules` 布尔字段（创建时 true）——modules 表所有权归编译会话
+（engine context 唯一拥有）；`clux_context_share_modules(dst, src)` 使
+exec-1 借用同一张表（`owns_modules=false`）；`delete_clux_context` 的
+modules 销毁段按归属分叉（拥有者恰释放一次，共享者只解绑不触碰表内容）；
+`clux_context_create_module` 在非拥有者 context 上 panic（只读防护，
+fail-fast）。消费链 `A::b`（expr.c → `clux_context_get_module` →
+`exec_module_member`）零改动。该修订显式推翻 US202612160001 T1.1 裁决①
+「context 层维持 name 协议不动」的最小扰动约束——推翻范围收敛于
+context.c 内部字段与 dispose 路径，rbtree key 协议、`clux_module_t`
+结构、`create_module`/`get_module` 签名均不动（2026-12-17 用户裁决）。
+规格全文见 spec.md §5.26；增量设计全文见 codespec/changes/
+US202612170001-modules表会话级化/delta-design.md。
 
 ### 4.5 测试基建
 
@@ -721,7 +735,7 @@ ASAN）。
 import 路径经 `..` 段消解后不得逃逸项目根——越界/绝对路径/裸名一律
 拒绝并报诊断（报错引导，不静默尝试）。
 
-#### 4.9.3 编译时序（拓扑序裁决）
+#### 4.9.3 编译时序（拓扑序裁决；US202612170001 注册前移）
 
 ```mermaid
 sequenceDiagram
@@ -730,15 +744,22 @@ sequenceDiagram
     participant M as 使用方模块（main）
 
     O->>O: 模块图构建（DFS+环检测+拓扑排序）
+    O->>O: 早期全量 create_module 注册（图构建后、pipeline 前，US202612170001）
     O->>L: 逐模块装配 pipeline_run（叶子先行）
     L->>L: parse 缓存消费 → sema → 模块级语句执行
-    L-->>O: exports/globals 就绪（注册 context modules 表）
+    L-->>O: exports/globals 就绪（填充 context modules 共享表）
     O->>M: 使用方 pipeline_run（此时 exports 已是既有事实）
-    M->>M: mod::name 经 modules 表解析绑定
+    M->>M: mod::name 经 modules 表解析绑定（exec-1 经 share_modules 同表）
     M-->>O: 实例化请求（跨模块泛型使用点）
     O->>L: 路由至定义方 fixpoint 增量物化（归属定义方）
     O->>O: 每模块 cbe_emit_program（out/src 同构落盘）
 ```
+
+**注册与填充两阶段（US202612170001）**：模块注册（向 modules 表
+create_module 建立名字→模块映射）在图构建完成后、任何 pipeline 启动前
+按模块图全量一次性完成；内容填充（exports/scope/符号登记）仍按拓扑序
+在使用方 sema 之前完成——任何时刻全模块名可解析，`A::b` 不因使用方
+先于依赖方注册而 miss。
 
 #### 4.9.4 风险与缓解
 
@@ -748,8 +769,12 @@ sequenceDiagram
   .c」拦截；
 - cluxrt 多模块重复复制 → 落点固定+同源，幂等覆写终态恰一份（T3.1 裁决
   零改动）；
-- exec-1 隔离 context 下跨模块 CTFE 消费（跨 context 借用）→ 开放项
-  登记 delta-design §7，e2e 消费链随 FFI 立项后收口。
+- exec-1 隔离 context 下跨模块 CTFE 消费（跨 context 借用）→ **已收口
+  （US202612170001-modules表会话级化，2026-12-17）**：modules 表会话级化
+  为 engine context 唯一拥有、exec-1 经 `clux_context_share_modules`
+  借用同一表；e2e 真值用例（`comptime var x = shapes::scale(2)` 固化值 4）
+  全链路验收，详见 codespec/changes/US202612170001-modules表会话级化/
+  四文档链。
 
 ## 5. 部署架构
 

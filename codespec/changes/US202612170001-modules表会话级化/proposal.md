@@ -58,13 +58,13 @@ context 就是一次完整求值，「会话级注册表挂单次求值环境」
 完成计算，以便把跨模块常量折叠进生成代码而无需运行期开销。
 
 **验收标准**：
-- [ ] e2e 真链路：main 模块 `import shapes;` + `comptime var` 初始化器
+- [x] e2e 真链路：main 模块 `import shapes;` + `comptime var` 初始化器
       引用 `shapes::scale(2)`，断言最终消费到真实计算结果（非零值占位、
       非 TDZ 错误、非 unresolved 错误）
-- [ ] 全模块名在编排层图构建后任意时刻可经 `A::b` 解析
-- [ ] 同 stem 撞名（a/util.cx 与 b/util.cx）仍诊断拒绝，时机不晚于现状
-- [ ] exec-1 上调用 create_module 即 panic，panic 消息英文且语义化
-- [ ] 全量测试绿 + WSL ASAN 零泄漏
+- [x] 全模块名在编排层图构建后任意时刻可经 `A::b` 解析
+- [x] 同 stem 撞名（a/util.cx 与 b/util.cx）仍诊断拒绝，时机不晚于现状
+- [x] exec-1 上调用 create_module 即 panic，panic 消息英文且语义化
+- [x] 全量测试绿 + WSL ASAN 零泄漏
 
 **US-02**：作为 clux 编译器维护者，我希望 modules 注册表的生命周期
 与编译会话对齐（engine context 会话拥有者唯一持有），以便多个求值
@@ -72,11 +72,11 @@ context（engine、exec-1、后续可能的 check-1 等）共享同一份模块�
 而不引入跨 context 拷贝或条目级借用簿记。
 
 **验收标准**：
-- [ ] engine context 销毁时模块对象恰好释放一次；exec-1 销毁不触碰
+- [x] engine context 销毁时模块对象恰好释放一次；exec-1 销毁不触碰
       模块对象与 modules 表内容（只解绑指针）
-- [ ] 「exec-1 永不写 modules 表与 module 对象的 exports/scope」不变式
+- [x] 「exec-1 永不写 modules 表与 module 对象的 exports/scope」不变式
       有断言固化的测试
-- [ ] current_module 等 context 私有执行态不受扰动
+- [x] current_module 等 context 私有执行态不受扰动
 
 ### 2.3 不在范围内
 

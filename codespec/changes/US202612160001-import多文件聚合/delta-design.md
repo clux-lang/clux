@@ -514,7 +514,7 @@ sequenceDiagram
       `-I<out>` 完成全部查找。既有断言（cbe 批 23）：test_cbe.cpp
       复制落点 + `-I<out>` 引用形态断言续用，T3.4 cbe 多模块单测
       补「多模块 emit 后 runtime/ 下恰一份 cluxrt.c+.h」终态断言。
-- [ ] exec-1 隔离环境下的跨模块 CTFE 消费机制（T2.4 实现期发现，
+- [x] exec-1 隔离环境下的跨模块 CTFE 消费机制（T2.4 实现期发现，
       2026-12-16 登记）：使用方 pipeline 的 exec 求值发生在 exec-1
       独立 context（`semantic.c` `create_clux_context`，生命周期 =
       单次 run），而 modules 注册与模块 scope 导出值均在 engine
@@ -524,6 +524,14 @@ sequenceDiagram
       context 注册+消费单测收口；e2e 全链路消费待本项裁决后补
       （候选方向：编排层向 exec-1 镜像模块名表 + 值重执行注册；
       需先定 exec-1 值所有权与 allocator 生命周期边界）。
+      ——**已收口（US202612170001-modules表会话级化，2026-12-17）**：
+      modules 表会话级化为 engine context 唯一拥有、exec-1 经
+      `clux_context_share_modules` 借用同一表（同一 `clux_module_t`
+      对象），跨模块导出值经 engine 侧模块值镜像进模块 scope，exec-1
+      按名短路绑定消费；e2e 真值用例
+      （`comptime var x = shapes::scale(2)` 固化值 4）全链路验收，
+      详见 `codespec/changes/US202612170001-modules表会话级化/`
+      四文档链。
 
 ---
 

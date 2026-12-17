@@ -105,6 +105,7 @@ exec（CTFE）、CLI、语言规范文档（docs/）、一致性用例集（conf
 | 定义方模块 | 泛型模板（或任意符号）声明所在的模块；跨模块实例化的物化体归属该模块（US202612160001） | defining module | - |
 | 实例化请求 | 跨模块泛型使用点产生的（模板名+实参）二元组；由编排层路由至定义方模块的 fixpoint 机构化（US202612160001） | instantiation request | - |
 | reexport | `export * from "path"` 语句；把目标模块已导出符号经本模块传递导出（US202612160001） | reexport | - |
+| 会话级 modules 注册表 | 所有权归编译会话（engine context 会话拥有者）的模块注册表；同一会话内多个求值 context 共享同一张表；注册（建表项）与填充（内容写入）两阶段分离；消费者只读（US202612170001） | session-scoped modules registry | - |
 
 > 历史术语退役（US202611280001 切换批删除）：风格克隆（fusion clone）、通道
 > （channel，emit 融合克隆的正交变换维度）、per-site 表（按引用出现点解析
@@ -285,7 +286,8 @@ break-continue 循环体水位/do-while continue 前插 gate/foreach 元素逐�
 - **exports 时机（M5 遗留裁决）**：依赖模块的符号表/导出面在**使用方
   sema 编译期之前**就绪（拓扑序保证）——「sema 编译期需查被导入符号但
   exports 在 run 后产出」的时序矛盾由**编译顺序**消除。
-- **既有基建不变式保留**：modules rbtree；作用域链
+- **既有基建不变式保留**：modules rbtree（**归属升级为会话级共享，
+  engine context 唯一拥有 + exec-1 只读共享，§5.26**）；作用域链
   global→module→closure→argument→body；跨模块类型引用
   IMPORT→GET_MEMBER（不折叠）；方法存 attributes（不拼符号名）。
 
@@ -1458,9 +1460,12 @@ sequenceDiagram
 
 2. **模块图构建**：编译以入口 .cx 为根，沿 import 语句 DFS 解析并加载依赖
    文件，构建模块有向图；模块以**规范路径**为唯一 key，文件 stem 为展示名；
-   编译顺序为拓扑序（叶子模块先于使用方编译）。
+   编译顺序为拓扑序（叶子模块先于使用方编译）；**模块注册在图构建后早期
+   全量完成（§5.26 规则 2），内容填充随拓扑序 pipeline 进行**。
    - **验收条件**：入口 main.cx import "./lib/shapes" → 模块图含两个节点，
      shapes 先于 main 编译
+   - **验收条件**：图构建完成后、任一模块 pipeline 前全部模块名已注册
+     进共享表（US202612170001）
    - **验收条件**：`./lib/x.cx` 与 `./lib/../lib/x.cx` 解析到同一模块（规范
      路径归一，Windows/POSIX 分隔符统一）
 
@@ -1677,11 +1682,16 @@ sequenceDiagram
    - **验收条件**：exec 求值含 `A::b` 跨模块调用的函数体 → 经已注册
      导出物求值成功
 
-2. **导出物注册先行**：模块编排层把被导入模块的导出物注册进 context
-   modules 表**先于**使用方 exec 求值；exec 经 `A::b` 路径消费已注册
-   导出物。
+2. **导出物注册先行 + 表会话级共享**：模块编排层把被导入模块的导出物
+   注册进 context modules 表**先于**使用方 exec 求值；exec（含 exec-1
+   求值环境）经 `A::b` 路径消费已注册导出物——modules 表为编译会话级
+   共享表（§5.26），exec-1 与 engine context 查询**同一张表**，消费
+   通道零改动。
    - **验收条件**：main exec 期调用 `shapes::scale(...)` → 从 shapes
      模块注册表取得函数值并调用
+   - **验收条件**：exec-1 求值 `comptime var x = shapes::scale(2);` →
+     从共享表命中 shapes 模块，经 exports 门禁取得 scale 函数值，
+     编译期完成计算（e2e 真值断言）
 
 3. **维持设计决定——模块级语句不做 exec 分派**：STMT_IMPORT/
    STMT_REEXPORT 的 exec 分派槽维持 NULL（既有设计决定：模块级语句不
@@ -1738,6 +1748,95 @@ sequenceDiagram
 > DT 单测验收覆盖落盘路径/include 文本/naming 消歧断言；上述验收条件中
 > 的「cc 编译链接运行」「-Iout 编译链接」为规格终态，随 FFI（printf
 > 通道）/test 子命令立项后以 e2e 门禁收口，不由本批次承载。
+
+### 5.26 modules 表会话级共享（US202612170001）
+
+#### 5.26.1 业务规则
+
+1. **会话唯一拥有者**：modules 注册表所有权归**编译会话**——由 engine
+   context（会话拥有者）创建并唯一持有；同一会话内任意数量求值 context
+   （exec-1 等）经共享接口引用**同一张表**，不复制、不逐条镜像。
+   - **验收条件**：engine context 与 exec-1 各自调用
+     `clux_context_get_module(ctx, "shapes")` → 返回**同一个**
+     `clux_module_t*`（指针相等）
+   - **验收条件**：exec-1 中 `A::b` 消费链
+     （`expr.c` → `clux_context_get_module` → `exec_module_member`）
+     → 命中 engine context 注册的模块，经 exports 门禁取得借用值，零改动
+
+2. **早期全量注册——注册与填充两阶段**：模块**注册**（向 modules 表
+   create_module 建立名字→模块映射）必须发生在编排层**图构建完成后、
+   任何模块 pipeline 启动前**，按模块图全量一次性完成；模块**内容填充**
+   （exports/scope/符号登记）仍按拓扑序在使用方 sema 之前完成（§5.24
+   规则 2 时序约束不变）。
+   - **验收条件**：图构建后任意时刻（含任一模块 sema/exec 中）经
+     `A::b` 解析任意已入图模块名 → 名字可解析（值未填充时按既有
+     未定义符号路径诊断，不因缺注册而 miss）
+   - **验收条件**：同 stem 撞名（a/util.cx 与 b/util.cx）→ 仍报
+     duplicate module name 诊断拒绝，报出时机不晚于注册前移前
+
+3. **释放恰一次——dispose 分叉**：会话销毁时模块对象与 modules 表
+   由**拥有者（engine context）恰好释放一次**；共享者（exec-1）销毁时
+   只解绑自身对表的引用，**不触碰** modules 表内容与 module 对象。
+   - **验收条件**：exec-1 销毁（含 `pass_semantic_abort` 与正常退出
+     两路径）后 engine context 继续消费模块导出物 → 无 UAF
+   - **验收条件**：engine context 销毁后无模块对象泄漏 → ASAN 零泄漏
+
+4. **exec-1 只读防护**：exec-1（非拥有者 context）上调用
+   `clux_context_create_module` 必须立即 panic（fail-fast，不静默、
+   不降级、不返回 NULL）。
+   - **验收条件**：exec-1 上 create_module → panic，消息为英文且语义
+     化（指明只读共享 context 禁止注册模块）
+   - **验收条件**：engine context 上 create_module → 行为不变
+
+5. **禁止项——exec-1 写模块面**：显式不变式——exec-1 **永不写**
+   modules 表（无插入/删除/替换）且**永不写** module 对象的 exports /
+   scope（无导出登记、无符号写入）。
+   - **验收条件**：exec-1 全生命周期内 modules 表条目集合与各 module
+     对象 exports/scope 的写操作数 = 0（断言固化）
+   - **验收条件**：跨模块泛型实例化登记仍走 genv/编排层
+     `clux_module_declare` 通道 → 本 story 不改该通道，exec-1 无直写
+
+#### 5.26.2 交互流程
+
+```mermaid
+sequenceDiagram
+    participant OC as orchestrate 编排层
+    participant EC as engine context(拥有者)
+    participant E1 as exec-1(共享者)
+    participant PL as 各模块 pipeline
+
+    OC->>OC: module_graph_build(图构建)
+    OC->>EC: 图构建后早期全量 create_module(注册)
+    loop 拓扑序逐模块
+        OC->>PL: pipeline_run(内容填充: exports/scope)
+    end
+    PL->>E1: exec-1 创建(semantic.c)
+    E1->>EC: share_modules(接共享表, owns_modules=false)
+    E1->>E1: comptime var = A::b(查 ctx->modules 命中)
+    E1-->>E1: 销毁: 只解绑, 不释放模块
+    EC-->>EC: 会话销毁: dispose 恰一次
+```
+
+#### 5.26.3 异常场景
+
+1. **场景：exec-1 上注册模块（编程错误）**
+   - **触发条件**：exec-1 环境调用 create_module
+   - **系统行为**：立即 panic（fail-fast）
+   - **用户感知**：英文 panic 消息（read-only shared context cannot
+     register modules 类语义）
+
+2. **场景：注册撞名**
+   - **触发条件**：早期全量注册时同 stem 模块名二次注册
+     （a/util.cx 与 b/util.cx）
+   - **系统行为**：报 duplicate module name 诊断拒绝编译
+   - **用户感知**：duplicate module name 诊断（维持 §5.20 既有口径）
+
+3. **场景：共享表悬空（防御性，协议禁止）**
+   - **触发条件**：engine context 先于 exec-1 销毁
+   - **系统行为**：协议禁止（生命周期包含关系由 semantic.c 创建/
+     销毁序保证：exec-1 在 engine context 存活期内创建并先销毁）
+   - **用户感知**：不适用（不允许出现）
+
 # 第6章：数据约束
 
 ## 6.1 命名约束（三分法规范）

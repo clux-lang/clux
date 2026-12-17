@@ -102,26 +102,26 @@
 
 ## T4 文档批（文档链同步 + 勾稽）
 
-- [ ] T4.1 US202612160001 delta-design §7 开放项勾销
+- [x] T4.1 US202612160001 delta-design §7 开放项勾销
   - 文件：`codespec/changes/US202612160001-import多文件聚合/
     delta-design.md`（§7 最后一项勾选 + 指向本 story 收口注记）。
 
-- [ ] T4.2 delta-spec 合并回全量 SPEC.md
+- [x] T4.2 delta-spec 合并回全量 SPEC.md
   - 文件：`codespec/specs/spec.md`——新增 §5.26；替换 §5.24.1
     规则 2 / §5.20.1 规则 2 / §5.6 不变式条目；术语表补
     「会话级 modules 注册表」。
 
-- [ ] T4.3 delta-design 合并回全量 DESIGN.md
+- [x] T4.3 delta-design 合并回全量 DESIGN.md
   - 文件：`codespec/specs/design.md`——§4.4 补 owns_modules/
     share/分叉终态；§4.9 补注册前移与装配时序；§4.9.4 风险条目
     「exec-1 隔离 context 下跨模块 CTFE 消费」更新为已收口；
     T1.1 裁决①修订声明落终态注记。
 
-- [ ] T4.4 白皮书 §8 同步
+- [x] T4.4 白皮书 §8 同步
   - 文件：`docs/whitepaper*`（§8 模块章——modules 表会话级共享与
     exec-1 只读协议，一节增量）。
 
-- [ ] T4.5 文档链勾稽 + 提交推送
+- [x] T4.5 文档链勾稽 + 提交推送
   - 四文档（proposal/delta-spec/delta-design/tasks）验收项勾选；
     合并检查清单全勾；提交 + 逐个 sha push。
 

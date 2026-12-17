@@ -235,14 +235,14 @@ sequenceDiagram
 
 ## 合并检查清单
 
-- [ ] owns_modules/share_modules/dispose 分叉设计（§2.1/§3.2/§4.1）
+- [x] owns_modules/share_modules/dispose 分叉设计（§2.1/§3.2/§4.1）
       已合并到 DESIGN.md §4.4 模块系统
-- [ ] 注册前移与装配时序（§2.2/§5.1）已合并到 DESIGN.md §4.9
-- [ ] 架构修订声明（§0）在 DESIGN.md 终态与 US202612160001
+- [x] 注册前移与装配时序（§2.2/§5.1）已合并到 DESIGN.md §4.9
+- [x] 架构修订声明（§0）在 DESIGN.md 终态与 US202612160001
       delta-design §7 勾销注记双向可追溯
-- [ ] §4.9.4 风险条目「exec-1 隔离 context 下跨模块 CTFE 消费」
+- [x] §4.9.4 风险条目「exec-1 隔离 context 下跨模块 CTFE 消费」
       更新为已收口
-- [ ] mermaid 图表可正常渲染
+- [x] mermaid 图表可正常渲染
 
 ## 约束
 
