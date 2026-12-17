@@ -23,8 +23,14 @@ struct _clux_sema_t {
   allocator_t *out_allocator; /* 借用：输出产物（program_t）的唯一分配来源 */
   clux_module_t *module; /* 借用：ctx 的 modules 注册表持有（runner
                                  入口创建/复用 "main" 模块时写入） */
-  int walked;            /* 0 未走 / 1 已走（walk 只允许一次） */
-  vec_t *type_results;   /* sema_type_result_t*，类型结果表（§8.5）：
+  int module_preset; /* 1 = 编排器预绑模块（orchestrate 置位，US202612170001
+                         T3.1）：engine 侧模块值镜像/跨 run 缓存短路只在
+                         编排器多模块会话有意义；单模块直走（pipeline 惰性
+                         兜底 "main"，T1.4 先查后建）保持 0，不启用镜像——
+                         module 与 current_module 的相等性在兜底路径同样
+                         成立，不能作为镜像门卫。 */
+  int walked;        /* 0 未走 / 1 已走（walk 只允许一次） */
+  vec_t *type_results; /* sema_type_result_t*，类型结果表（§8.5）：
                           typecheck 记固化树节点指针，closure..hoist/输出期直接命中 */
   node_t *final_tree; /* 管线固化树（borrow via final_arena）：walk 成功后
                           挂载，emit 纯克隆源；归 final_arena 批量释放，

@@ -2,6 +2,7 @@
 #include "core/allocator.h"
 #include "core/location.h"
 #include "core/program.h"
+#include "core/string.h"
 #include "core/vec.h"
 #include "engine/context.h"
 #include "engine/diag.h"
@@ -9,6 +10,7 @@
 #include "module/orchestrate.h"
 #include "parser/node_program.h"
 #include "parser/node_stmt_struct.h"
+#include "parser/unparse.h"
 #include "parser/node_struct_decl.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -677,4 +679,42 @@ TEST_F(ModuleOrchestrateTest, ReexportCircularRejected) {
     }
   }
   EXPECT_TRUE(hit);
+}
+
+/* ---- T3.1 e2e 真值：跨模块 comptime CTFE（US202612170001，delta-design
+   §2.5）----
+   main 的 comptime var 初值 `shapes::scale(2)` 触发 exec-1 跨模块导出物
+   消费——模块名经会话级共享的 modules 表路由（T2.1），从 shapes 模块
+   scope 借取函数值真实调用。断言编译期真实计算结果（值断言 4，非仅
+   无诊断）：comptime var x 摘除 + 引用点折叠产物为 var y: i32 = 4i32。 */
+TEST_F(ModuleOrchestrateTest, ComptimeConsumesCrossModuleExport) {
+  enter_case_dir("orch_t31_ctfe");
+  orch_mkdir("lib");
+  ASSERT_TRUE(write_file(
+      "lib/shapes.cx",
+      "export func scale(n: i32): i32 { return n * 2; }\n"));
+  ASSERT_TRUE(write_file(
+      "main.cx",
+      "import shapes from \"./lib/shapes.cx\";\n"
+      "comptime var x = shapes::scale(2);\n"
+      "var y = x;\n"));
+  vec_t *programs = nullptr;
+  int rc = module_orchestrate(a, ctx, "main.cx", &programs);
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    ADD_FAILURE() << "diag[" << i << "]: " << diag_message(i);
+  }
+  ASSERT_EQ(rc, 0);
+  ASSERT_NE(programs, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  program_t *main = orch_find_program(programs, "main");
+  ASSERT_NE(main, nullptr);
+  /* 值断言：scale(2) = 2 * 2 = 4——exec-1 经共享表消费 shapes 导出物
+     的编译期真实计算值。import 语句为管线终态保留形态（不摘除），
+     期望按固化树全量两行。 */
+  string_t *text = node_unparse(program_get_decls(main), a, nullptr);
+  ASSERT_NE(text, nullptr);
+  EXPECT_STREQ(string_get_data(text),
+               "import shapes from \"./lib/shapes.cx\";\nvar y: i32 = 4i32;\n");
+  delete_string(&text);
+  delete_programs(&programs);
 }

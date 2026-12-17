@@ -83,7 +83,7 @@
 
 ## T3 验收批（e2e 真值 + 全量 + ASAN）
 
-- [ ] T3.1 e2e 真值用例：comptime var = shapes::scale(2)
+- [x] T3.1 e2e 真值用例：comptime var = shapes::scale(2)
   - 文件：`tests/`（e2e 黑盒，多模块工程 fixture：main.cx
     `import shapes from "./lib/shapes"` + `comptime var x =
     shapes::scale(2);`），断言编译期真实计算结果（值断言，非仅
@@ -91,11 +91,11 @@
   - 依据：delta-design §2.5；spec §5.24.1 规则 2 新验收条件。
   - 验收：e2e 用例绿；断言真实计算值。
 
-- [ ] T3.2 全量回归
+- [x] T3.2 全量回归
   - ctest 全量（基线 3471+）零回归；conformance 零 diff。
   - 失败用例逐例归因（更新断言或修真 bug），不整批跳过。
 
-- [ ] T3.3 WSL ASAN 零泄漏
+- [x] T3.3 WSL ASAN 零泄漏
   - WSL 下 ASAN 全量（external_symbolizer_path=/usr/bin/addr2line，
     PASSED 为最后一行）；重点覆盖多模块 e2e + exec-1 双销毁路径。
   - 验收：零泄漏零越界；提交 + 推送（逐个 sha push）。

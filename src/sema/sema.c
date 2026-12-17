@@ -32,7 +32,8 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   clux_sema_t *sema = allocator_alloc(allocator, sizeof(struct _clux_sema_t));
   sema->ctx = ctx;
   sema->out_allocator = out_allocator;
-  sema->module = NULL; /* runner 入口创建/复用 "main" 模块（pipeline.c） */
+  sema->module = NULL;     /* runner 入口创建/复用 "main" 模块（pipeline.c） */
+  sema->module_preset = 0; /* 仅编排器预绑模块置 1（orchestrate.c） */
   sema->walked = 0;
   sema->type_results = create_vec(allocator);
   sema->final_tree = NULL; /* pipeline_run 成功后由 final_arena 持有 */

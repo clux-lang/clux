@@ -6,10 +6,12 @@
 #include "engine/diag.h"
 #include "engine/error.h"
 #include "engine/qualifier.h"
+#include "engine/scope.h"
 #include "engine/type.h"
 #include "engine/value.h"
 #include "exec/call.h"
 #include "exec/exec.h"
+#include "exec/expr.h"
 #include "parser/node_assign.h"
 #include "parser/node_binary.h"
 #include "parser/node_builtin.h"
@@ -173,6 +175,57 @@ static int is_synthetic_decl_stmt(allocator_t *allocator, node_t *stmt) {
   int synthetic = strchr(text, '$') != NULL;
   allocator_free(allocator, (void **)&text);
   return synthetic;
+}
+
+/* 模块值镜像名单（US202612170001 T3.1）：install 层内提取参与 engine
+   侧模块 scope 镜像的名字——仅 STMT_FUNC（func_decl 名字叶）与
+   STMT_VAR（名字叶，comptime 判别由调用方掌握）。名字叶形态为
+   SYMBOL/LITERAL_IDENTIFIER 且无 children 的静态叶子；其他 kind/形态
+   返回 NULL，完全不参与镜像与跨 run 缓存短路（零回归面）。通道拷贝
+   持有，调用方释放。 */
+static char *install_mirror_name(allocator_t *channel, node_t *stmt) {
+  node_t *name_node = NULL;
+  node_kind_t kind = node_get_kind(stmt);
+  if (kind == CLUX_NODE_STMT_FUNC) {
+    node_t *decl = stmt_func_node_get_func_decl(stmt);
+    name_node = decl ? func_decl_node_get_name(decl) : NULL;
+  } else if (kind == CLUX_NODE_STMT_VAR) {
+    name_node = stmt_var_node_get_name(stmt);
+  }
+  if (!name_node) {
+    return NULL;
+  }
+  node_kind_t nk = node_get_kind(name_node);
+  if ((nk != CLUX_NODE_SYMBOL && nk != CLUX_NODE_LITERAL_IDENTIFIER) ||
+      vec_get_size(node_get_children(name_node)) != 0) {
+    return NULL;
+  }
+  return location_get(node_get_location(name_node), channel);
+}
+
+/* engine 侧镜像白名单（数值/bool/浮点标量 POD）：数据为纯字节，跨
+   context memcpy 后无需间接层即可安全读取；str 的 backing 指针与
+   struct/func 的对象引用都指向 exec-1 分配的存储，镜像会悬挂，
+   不在列（跳过镜像即跨 run 缓存 miss，走 exec-1 重评回退）。 */
+static int mirror_scalar_pod_kind(clux_type_kind_t kind) {
+  switch (kind) {
+  case CLUX_TYPE_I8:
+  case CLUX_TYPE_I16:
+  case CLUX_TYPE_I32:
+  case CLUX_TYPE_I64:
+  case CLUX_TYPE_ISIZE:
+  case CLUX_TYPE_U8:
+  case CLUX_TYPE_U16:
+  case CLUX_TYPE_U32:
+  case CLUX_TYPE_U64:
+  case CLUX_TYPE_USIZE:
+  case CLUX_TYPE_F32:
+  case CLUX_TYPE_F64:
+  case CLUX_TYPE_BOOL:
+    return 1;
+  default:
+    return 0;
+  }
 }
 
 /* 真 error：type 为 ERROR 且非 shadow 占位（check.c check_is_real_error
@@ -4494,6 +4547,8 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
      原位解析——选中臂语句拼接升模块级后按序接续处理（交织语义）；
      顶层 comptime foreach 校验+展开为单个 STMT_BLOCK 占位（沿旧
      generic-clone 顶层包块形态）。 */
+  char *mirror_name = NULL; /* 引擎侧镜像名字（跨迭代续用，fail 统一释放；
+                                allocator_free 置 NULL，重复释放安全） */
   {
     vec_t *prog = node_get_children(tree_in);
     while (ctx->install_cursor < vec_get_size(prog)) {
@@ -4555,8 +4610,37 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
       }
       /* comptime var 声明形态（comptime var a: T;，5.14 规则 5）：放行
          经 exec_node 走 exec 声明通道（TDZ 注册进 exec-1），不报错；
-         编译期 TDZ 检查由 exec 求值通道的消费检查报错后经下方转发。 */
-      clux_value_t *value = exec_node(exec1, stmt);
+         编译期 TDZ 检查由 exec 求值通道的消费检查报错后经下方转发。
+         ---- 跨 run 缓存短路（US202612170001 T3.1）：编排器阶段 3 全量
+         跑复扫同一棵树，生产方模块的 solidify 已毁原树——重评跨模块
+         函数调用会读已释放的函数体 AST。命中 engine 侧模块 scope 镜像
+         缓存即跳过重评，向本轮 exec-1 补绑定镜像值（declare_value 的
+         BORROWED 路径按类型尺寸 memcpy，数据自包含；FUNC 值内嵌
+         engine 拥有的 clux_function_t 指针，会话级存活），供 comptime
+         按名折叠通道消费。真重复名首轮已在 exec-1 隔离 scope 撞
+         duplicate 报错（镜像点位于 exec-1 求值之后），此处命中只会是
+         跨 run 幂等复扫，直接复用；exec-1 已绑定（前向声明+定义同轮
+         双 stmt 边界）时原绑定优先。 */
+      allocator_free(channel, (void **)&mirror_name);
+      mirror_name = install_mirror_name(channel, stmt);
+      clux_scope_t *module_scope =
+          (mirror_name && ctx->sema->module_preset &&
+           clux_context_get_current_module(engine) == ctx->sema->module)
+              ? clux_module_get_scope(ctx->sema->module)
+              : NULL;
+      clux_value_t *cached =
+          module_scope ? clux_scope_get(module_scope, mirror_name) : NULL;
+      clux_value_t *value = NULL;
+      if (cached) {
+        clux_value_t *bound =
+            clux_scope_get(clux_context_get_scope(exec1), mirror_name);
+        value = bound
+                    ? bound
+                    : clux_context_declare_value(
+                          exec1, cached, mirror_name, node_get_location(stmt));
+      } else {
+        value = exec_node(exec1, stmt);
+      }
       if (fwd_exec1_diag(ctx, exec1, stmt)) {
         goto fail;
       }
@@ -4649,11 +4733,91 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
           vec_push(ctx->sema->const_defs, def);
         }
       }
+      allocator_free(channel, (void **)&mirror_name);
       ctx->install_cursor++;
     }
+    /* ---- engine 侧模块值镜像（US202612170001 T3.1，delta-design §5.1
+       时序）：install 层运行的 engine 侧（pipeline 入口已置 current
+       module），把模块面值本体登记进模块 scope——orchestrate 阶段 1 只
+       登记名字/exports 门禁（orch_declare_symbols），值本体缺席会让消费
+       方 A::b 经共享 modules 表命中后按未定义符号路径报错。镜像统一
+       收尾落（循环体内不镜像）：POD 变量取 exec-1 终值（TDZ 声明+定义
+       对终值一次定格，逐语句镜像会让定义语句被自己的 TDZ 占位短路），
+       FUNC 按名取最后一条 stmt（5.14 前向声明+定义形态取定义体）。收尾
+       落保证同 run 内上方 cached 查询永不命中——短路命中面收敛为跨 run
+       幂等复扫（阶段 3 全量跑复扫同树）。镜像为机会性会话级缓存：FUNC
+       签名引用 engine scope 未落的用户类型、终值非 builtin POD 时跳过
+       （error 值只入 errors 向量不污染 diag 表），跨 run 缓存 miss 走
+       exec-1 重评回退，不失败管线。comptime var 镜像走 declare_value
+       的 BORROWED 路径（按类型尺寸 memcpy 得 engine 持有的数据副本），
+       随即 retype 到 engine 侧同 kind 不朽类型——exec-1 类型对象随
+       pass 销毁不可借用（const_defs 登记 invariant 同款）。 */
+    /* module_preset 门卫（T3.1）：pipeline 惰性兜底（T1.4 先查后建）下
+       current_module == sema->module 同样成立，不能单独作门——单模块直走
+       测试（golden_env/sema_walk）不经编排器，镜像/短路必须整体关闭。 */
+    if (ctx->sema->module_preset &&
+        clux_context_get_current_module(engine) == ctx->sema->module) {
+      clux_scope_t *mod_scope = clux_module_get_scope(ctx->sema->module);
+      clux_scope_t *exec1_scope = clux_context_get_scope(exec1);
+      for (size_t m = vec_get_size(prog); m > 0;
+           m--) { /* 逆序：同名取最后一条 */
+        node_t *stmt = (node_t *)vec_get(prog, m - 1);
+        if (!stmt) {
+          continue;
+        }
+        node_kind_t mkind = node_get_kind(stmt);
+        int m_comptime = comptime_is_var(stmt);
+        if (mkind != CLUX_NODE_STMT_FUNC && !m_comptime) {
+          continue;
+        }
+        char *mname = install_mirror_name(channel, stmt);
+        if (!mname) {
+          continue;
+        }
+        if (mod_scope && clux_scope_get(mod_scope, mname)) {
+          allocator_free(channel, (void **)&mname);
+          continue; /* 跨 run 幂等：已镜像即终值定格 */
+        }
+        clux_value_t *mirror = NULL;
+        clux_type_t *retype_to = NULL;
+        if (mkind == CLUX_NODE_STMT_FUNC) {
+          node_t *decl = stmt_func_node_get_func_decl(stmt);
+          clux_value_t *fv = decl ? exec_func_decl_value(engine, decl) : NULL;
+          if (fv && !clux_value_is_error(fv)) {
+            mirror = fv;
+          }
+        } else if (exec1_scope && stmt_var_node_get_value(stmt)) {
+          clux_value_t *final = clux_scope_get(exec1_scope, mname);
+          if (final && !clux_value_is_error(final)) {
+            clux_type_kind_t fkind =
+                clux_type_get_kind(clux_value_get_type(final));
+            clux_type_t *eng_type = clux_context_builtin_type(engine, fkind);
+            if (eng_type && mirror_scalar_pod_kind(fkind)) {
+              mirror = final;
+              retype_to = eng_type;
+            }
+          }
+        }
+        if (mirror && mod_scope) {
+          clux_value_t *named = clux_context_declare_value(
+              engine, mirror, mname, node_get_location(stmt));
+          if (clux_value_is_error(named)) {
+            value_diag(ctx, stmt, named);
+            allocator_free(channel, (void **)&mname);
+            goto fail;
+          }
+          if (retype_to) {
+            clux_value_retype(named, retype_to);
+          }
+        }
+        allocator_free(channel, (void **)&mname);
+      }
+    }
   }
+  allocator_free(channel, (void **)&mirror_name);
   return onion_call_next(next, in);
 fail:
+  allocator_free(channel, (void **)&mirror_name);
   return layer_fail(ctx, tree_in, in);
 }
 

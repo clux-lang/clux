@@ -371,6 +371,9 @@ int module_orchestrate(allocator_t *allocator,
       break;
     }
     sema->module = module;
+    sema->module_preset = 1; /* 编排器预绑（US202612170001 T3.1）：
+                                engine 侧模块值镜像只在编排器会话启用；
+                                pipeline 惰性兜底路径保持 0 */
     /* T2.2 生命周期修复：program AST 的 location offset 指向源码缓冲，
        graph 销毁不得早于 program 消费——所有权移交 context 持有的
        module（生命周期覆盖 program 消费期），节点指针置空免遭
