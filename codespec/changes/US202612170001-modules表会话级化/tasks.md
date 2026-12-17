@@ -53,21 +53,21 @@
 
 ## T2 接线批（exec-1 共享 + 只读防护 + 断言）
 
-- [ ] T2.1 exec-1 创建点接共享表
+- [x] T2.1 exec-1 创建点接共享表
   - 文件：`src/sema/semantic.c`（exec-1 创建点 `create_clux_context
     (channel)` 后追加 `clux_context_share_modules(exec1, ctx)`）。
   - 依据：delta-design §5.1 时序步骤 3；spec §5.26 规则 1。
   - 验收：exec-1 内 `A::b` 解析命中 engine 注册模块（DT）；消费链
     （expr.c）零改动（diff 证明）。
 
-- [ ] T2.2 create_module 只读防护 panic
+- [x] T2.2 create_module 只读防护 panic
   - 文件：`src/engine/context.c`（`clux_context_create_module` 入口
     `!self->owns_modules` → panic，英文语义化消息）。
   - 依据：delta-design §2.3；spec §5.26 规则 4。
   - 验收：死亡测试——共享 context 上 create_module panic；拥有者
     行为不变；消息断言含 read-only 语义。
 
-- [ ] T2.3 不变式断言 DT（exec-1 永不写模块面）
+- [x] T2.3 不变式断言 DT（exec-1 永不写模块面）
   - 文件：`tests/`（新增或扩展 context/module 相关测试）——
     (a) exec-1 全生命周期内 modules 表键集合前后快照不变；
     (b) exec-1 消费 `A::b` 后 module exports/scope 内容与 engine
@@ -78,7 +78,7 @@
   - 验收：三断言全绿；T2.4 遗留的同 context「注册+消费」DT 单测
     保留为白盒回归。
 
-- [ ] T2.4 T2 批收口
+- [x] T2.4 T2 批收口
   - 构建 + 全量测试绿 + clang-format；提交。
 
 ## T3 验收批（e2e 真值 + 全量 + ASAN）
