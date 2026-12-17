@@ -1,0 +1,5 @@
+// 01-ffi-multi 辅助模块——被 main import，验证 build 多模块聚合：
+// import 闭包全量 emit 后整批编译链接（§5.28 规则 5/6）。
+export func answer(): i32 {
+    return 42;
+}

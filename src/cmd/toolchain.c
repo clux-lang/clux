@@ -440,8 +440,11 @@ static bool tc_spawn_posix(allocator_t *allocator,
   }
 
   pid_t pid;
+  /* posix_spawnp 而非 posix_spawn：裸名候选（cc/gcc/clang）须经 PATH
+     查找（等同 execvp 语义）；posix_spawn 只接受含斜杠的路径，裸名一律
+     ENOENT——被探针当作"不可用"吞掉，WSL 下三候选全灭。 */
   int rc =
-      posix_spawn(&pid, child_argv[0], &actions, NULL, child_argv, environ);
+      posix_spawnp(&pid, child_argv[0], &actions, NULL, child_argv, environ);
   posix_spawn_file_actions_destroy(&actions);
   if (devnull >= 0) close(devnull);
   allocator_free(allocator, (void **)&child_argv);

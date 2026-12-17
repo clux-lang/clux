@@ -1,0 +1,13 @@
+// 01-ffi-multi — build 冒烟门禁用例（US202612170003 T3，复用
+// 05-ffi-printf 形态的独立副本）：main import helper（多模块聚合）+
+// printf 经 extern 三声明取得；走 `clux build` bin 模式全链——
+// orchestrate → cbe emit → toolchain 嗅探 → 单命令编译链接 → 产物。
+import helper from "./helper";
+
+extern lib libc from "*";
+extern cfunc libc::printf(fmt: str, ...): i32;
+
+export func main(args: []str): i32 {
+    _ = printf("clux ffi: str=%s num=%d\n", "printf", 42);
+    return 0;
+}

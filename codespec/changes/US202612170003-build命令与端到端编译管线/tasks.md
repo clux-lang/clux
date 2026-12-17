@@ -93,12 +93,14 @@
 
 ## 批 T3 冒烟门禁（scripts/build_smoke.sh，delta-design §2.7）
 
-- [ ] T3.1 脚本新建（独立于 scripts/cbe_e2e.sh，零改动后者）：多模块
+- [x] T3.1 脚本新建（独立于 scripts/cbe_e2e.sh，零改动后者）：多模块
   FFI 用例（复用 05-ffi-printf 形态的独立副本）走 `clux build` bin 模式
   ——产物运行断言输出与退出码 0（cdylib/staticlib 第三方链接消费验收
   随库模式暂缓另立项，规则 4 暂缓注记）
-- [ ] T3.2 回归收口：cbe_e2e.sh 字节级零改动确认（`git diff --stat` 断
-  言）+ 冒烟脚本在 Windows/MSYS 与 WSL 双端可跑 + 提交
+- [x] T3.2 回归收口：cbe_e2e.sh 字节级零改动确认（`git diff --stat` 断
+  言）+ 冒烟脚本在 Windows/MSYS 与 WSL 双端可跑 + 提交（附带修复：POSIX
+  探测 posix_spawn→posix_spawnp——裸名候选须经 PATH 查找，否则 WSL 下
+  三候选全灭报 no C compiler found）
 
 ## 批 T4 文档链收口
 
