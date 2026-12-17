@@ -429,11 +429,19 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
   }
   clux_module_t *module = sema->module;
   if (!module) {
-    module = clux_context_create_module(engine, "main", NULL);
+    /* T1.4（US202612170001 §2.4）：先查后建——单模块直走时表为空走
+       create；编排器已预注册 "main"（注册前移）时命中复用，避免二次
+       create 撞名误判失败。 */
+    module = clux_context_get_module(engine, "main");
     if (!module) {
-      clux_context_diag(
-          engine, CLUX_DIAG_ERROR, NULL, "failed to register the main module");
-      return NULL;
+      module = clux_context_create_module(engine, "main", NULL);
+      if (!module) {
+        clux_context_diag(engine,
+                          CLUX_DIAG_ERROR,
+                          NULL,
+                          "failed to register the main module");
+        return NULL;
+      }
     }
     sema->module = module;
   }
@@ -448,8 +456,8 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
   if (last_layer) {
     bool known = strcmp(last_layer, "install") == 0 ||
                  strcmp(last_layer, "instantiate") == 0;
-    for (size_t idx = 0; !known &&
-                           idx < sizeof(g_pipeline) / sizeof(g_pipeline[0]);
+    for (size_t idx = 0;
+         !known && idx < sizeof(g_pipeline) / sizeof(g_pipeline[0]);
          idx++) {
       if (strcmp(g_pipeline[idx].name, last_layer) == 0) {
         known = true;

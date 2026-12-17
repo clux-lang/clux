@@ -302,7 +302,13 @@ int module_orchestrate(allocator_t *allocator,
     return 1;
   }
 
-  /* ---- 阶段1：装配 + 截断跑到 instantiate 收集跨模块请求 ---- */
+  /* ---- 早期全量注册（US202612170001 §5.26 规则 2：注册与填充两阶段）
+     ---- 图构建后、任何模块 pipeline 启动前，按槽位序遍历全图节点完成
+     create_module 全量注册——此后任意时刻全模块名可解析（消费方
+     `A::b` 不因使用方先于依赖方处理而 miss），同 stem 撞名在此立即
+     诊断拒绝（诊断通道与文案不变，时机前移到图构建后）。注册只建
+     名字→模块映射；内容填充（exports/scope/符号登记）仍随拓扑序
+     阶段1 装配进行。 */
   bool failed = false;
   for (size_t i = 0; i < vec_get_size(order) && !failed; i++) {
     module_node_t *node = vec_get(order, i);
@@ -313,12 +319,38 @@ int module_orchestrate(allocator_t *allocator,
       failed = true;
       break;
     }
-    clux_module_t *module = clux_context_create_module(context, stem, NULL);
-    if (!module) {
+    if (!clux_context_create_module(context, stem, NULL)) {
       clux_context_diag(context,
                         CLUX_DIAG_ERROR,
                         NULL,
                         "failed to register module '%s'",
+                        stem);
+      failed = true;
+      break;
+    }
+  }
+  if (failed) {
+    /* 注册失败（撞名/OOM）：尚未建任何槽位，只回收图与容器。模块表
+       归 context 持有，不在此销毁（同 T1.5 失败行为）。 */
+    delete_module_graph(&graph);
+    delete_vec(&programs);
+    delete_vec(&slots);
+    return 1;
+  }
+
+  /* ---- 阶段1：装配 + 截断跑到 instantiate 收集跨模块请求 ---- */
+  for (size_t i = 0; i < vec_get_size(order) && !failed; i++) {
+    module_node_t *node = vec_get(order, i);
+    const char *stem = module_node_get_display_name(node);
+    /* 注册已前移（图构建后全量完成）：装配循环改为取既有 module 做
+       内容填充（sema 绑定/source_buf/符号登记/截断跑）。命中是
+       注册循环的既定事实，miss 不可达——防御性诊断快速失败。 */
+    clux_module_t *module = clux_context_get_module(context, stem);
+    if (!module) {
+      clux_context_diag(context,
+                        CLUX_DIAG_ERROR,
+                        NULL,
+                        "module '%s' is not registered",
                         stem);
       failed = true;
       break;

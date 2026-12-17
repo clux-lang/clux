@@ -8920,6 +8920,72 @@ TEST(EngineTest, ModuleCreateDuplicateNameRejected) {
   delete_allocator(&a);
 }
 
+/* ---- 会话级共享（US202612170001 §5.26 规则 1/3） ---- */
+
+/* 表级共享：share 后双方 get_module 命中同一指针；共享者销毁只解绑，
+   拥有者继续消费无 UAF；拥有者销毁恰释放一次（ASAN 下验证无泄漏、
+   无 double-free）。 */
+TEST(EngineTest, ModuleTableShareSameTableLookupAndDisposeFork) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *owner = create_clux_context(a);
+  clux_context_t *exec1 = create_clux_context(a);
+
+  clux_module_t *shapes = clux_context_create_module(owner, "shapes", NULL);
+  ASSERT_NE(shapes, nullptr);
+  clux_context_share_modules(exec1, owner);
+
+  EXPECT_EQ(clux_context_get_module(exec1, "shapes"), shapes)
+      << "shared context resolves the owner-registered module";
+  EXPECT_EQ(clux_context_get_module(exec1, "shapes"),
+            clux_context_get_module(owner, "shapes"))
+      << "both sides observe the same table";
+
+  /* 共享者销毁只解绑（false 分支）：拥有者继续消费不受扰动。 */
+  delete_clux_context(&exec1);
+  EXPECT_EQ(clux_context_get_module(owner, "shapes"), shapes);
+  EXPECT_STREQ(clux_module_get_name(shapes), "shapes");
+
+  delete_clux_context(&owner);
+  delete_allocator(&a);
+}
+
+/* 前置违反：dst 已有自有模块时 share → panic（不静默丢弃自有表）。 */
+TEST(EngineDeathTest, ModuleTableShareRequiresEmptyOwningDst) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *owner = create_clux_context(a);
+  clux_context_t *dst = create_clux_context(a);
+  clux_module_t *mine = clux_context_create_module(dst, "own", NULL);
+  ASSERT_NE(mine, nullptr);
+  EXPECT_DEATH(
+      {
+        CLUX_LSAN_DISABLE();
+        clux_context_share_modules(dst, owner);
+      },
+      "dst must own an empty modules table");
+  delete_clux_context(&dst);
+  delete_clux_context(&owner);
+  delete_allocator(&a);
+}
+
+/* 前置违反：src 本身是共享者（非拥有者）时转借 → panic。 */
+TEST(EngineDeathTest, ModuleTableShareRequiresOwnerSrc) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *owner = create_clux_context(a);
+  clux_context_t *first = create_clux_context(a);
+  clux_context_t *second = create_clux_context(a);
+  clux_context_share_modules(first, owner);
+  EXPECT_DEATH(
+      {
+        CLUX_LSAN_DISABLE();
+        clux_context_share_modules(second, first);
+      },
+      "src does not own its modules table");
+  delete_clux_context(&first);
+  delete_clux_context(&second);
+  delete_clux_context(&owner);
+  delete_allocator(&a);
+}
+
 /* 名字登记：globals 收全部、exports 只收导出子集，重复登记拒绝；
    模块作用域挂 global 之下（parent 链）。 */
 TEST(EngineTest, ModuleDeclareNamesAndExports) {

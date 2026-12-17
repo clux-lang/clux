@@ -49,6 +49,9 @@ struct _clux_context_t {
   rbtree_t *strs;
   rbtree_t
       *modules; /* hash(name) -> vec_t*（桶：clux_module_t*，桶内精确匹配） */
+  bool owns_modules; /* modules 表归属（US202612170001 §5.26）：创建恒
+                        true（本表私有）；share_modules 后 false（借用
+                        会话拥有者的表，dispose 只解绑不释放） */
   clux_module_t *current_module; /* 借用：modules 表中的当前模块 */
   vec_t *functions;    /* clux_function_t*：func 值头部封装对象的托管表 */
   rbtree_t *templates; /* hash(name) -> vec_t*（桶：clux_template_t*，
@@ -124,6 +127,7 @@ clux_context_t *create_clux_context(allocator_t *allocator) {
   ctx->diags = create_vec(allocator);
   ctx->strs = create_rbtree(allocator);
   ctx->modules = create_rbtree(allocator);
+  ctx->owns_modules = true;
   ctx->current_module = NULL;
   ctx->functions = create_vec(allocator);
   ctx->templates = create_rbtree(allocator);
@@ -354,11 +358,18 @@ void delete_clux_context(clux_context_t **self) {
     return;
   }
   clux_context_t *ctx = *self;
-  /* 先销毁模块表（module 不创建/销毁 scope，借用无碍）；模块作用域
-     仍挂在 global 的 children 上，随 scope 树递归销毁。current_module
-     必须先清，否则模块内的 pop 守卫会让下面的 while 循环卡死。 */
-  rbtree_foreach(ctx->modules, module_bucket_dispose, NULL);
-  delete_rbtree(&ctx->modules);
+  /* 模块表归属分叉（US202612170001 §5.26 规则 3）：拥有者销毁模块对象
+     与表（会话内恰释放一次）；共享者（share_modules 接表的 exec-1 等）
+     只解绑引用，不触碰表内容（表归拥有者释放）。module 不创建/销毁
+     scope，借用无碍；模块作用域仍挂在 global 的 children 上，随 scope
+     树递归销毁。current_module 必须先清，否则模块内的 pop 守卫会让
+     下面的 while 循环卡死。 */
+  if (ctx->owns_modules) {
+    rbtree_foreach(ctx->modules, module_bucket_dispose, NULL);
+    delete_rbtree(&ctx->modules);
+  } else {
+    ctx->modules = NULL;
+  }
   ctx->current_module = NULL;
   /* function 对象三指针全借用（AST 树 / modules / strs），此处只释放
      本体；必须在 strs 驻留表销毁之前完成（name 借用它）。 */
@@ -1952,7 +1963,12 @@ static bool struct_tables_valid(clux_context_t *self,
     for (size_t prev = 0; prev < idx; prev++) {
       if (strcmp(method, methods[prev]) == 0) {
         (void)clux_context_create_error_message(
-            self, NULL, "%s '%s' has duplicate method '%s'", kind, name, method);
+            self,
+            NULL,
+            "%s '%s' has duplicate method '%s'",
+            kind,
+            name,
+            method);
         return false;
       }
     }
@@ -2070,10 +2086,10 @@ bool clux_context_complete_struct_type(clux_context_t *self,
   }
   const char *type_name = clux_type_get_name(type);
   if (!struct_fields_valid(self,
-                          "struct",
-                          type_name ? type_name : "struct",
-                          fields,
-                          field_count)) {
+                           "struct",
+                           type_name ? type_name : "struct",
+                           fields,
+                           field_count)) {
     return false;
   }
   /* 零长度 VLA 是 UB，count 为 0 的表占位 1 个槽位（不会被读取）。 */
@@ -2267,12 +2283,12 @@ clux_value_t *clux_context_class_attr(clux_context_t *self,
   const clux_class_attr_t *found = clux_class_find_attr(type, name);
   if (!found) {
     const char *type_name = clux_type_get_name(type);
-    return clux_context_create_error_message(
-        self,
-        loc,
-        "class '%s' has no attribute '%s'",
-        type_name ? type_name : "<unknown>",
-        name);
+    return clux_context_create_error_message(self,
+                                             loc,
+                                             "class '%s' has no attribute '%s'",
+                                             type_name ? type_name
+                                                       : "<unknown>",
+                                             name);
   }
   return found->value;
 }
@@ -2576,6 +2592,36 @@ clux_module_t *clux_context_create_module(clux_context_t *self,
       create_clux_module(self->allocator, name, node, scope);
   vec_push(bucket, module);
   return module;
+}
+void clux_context_share_modules(clux_context_t *dst,
+                                const clux_context_t *src) {
+  /* 会话级共享（US202612170001 §5.26 规则 1）：dst 借用 src 的 modules
+     表。违反前置是编程错误，fail-fast（panic），不静默丢弃自有表、
+     不允许非拥有者转借。调用方保证 src 存活期覆盖 dst（生命周期
+     包含关系，semantic.c 创建/销毁序保证）。 */
+  if (!dst || !src) {
+    fprintf(stderr,
+            "clux_context_share_modules: dst and src must both be valid\n");
+    abort();
+  }
+  if (!src->owns_modules) {
+    fprintf(stderr,
+            "clux_context_share_modules: src does not own its modules table, "
+            "only an owner context can share\n");
+    abort();
+  }
+  if (!dst->owns_modules || rbtree_get_size(dst->modules) != 0) {
+    fprintf(stderr,
+            "clux_context_share_modules: dst must own an empty modules "
+            "table before sharing\n");
+    abort();
+  }
+  /* 借用即整体：dst 的空自有表释放（容器本身，零元素零内容），指针
+     改指 src 的表；此后的注册/填充全部发生在拥有者一侧的表上，
+     dst 销毁走 false 分支只解绑。 */
+  delete_rbtree(&dst->modules);
+  dst->modules = src->modules;
+  dst->owns_modules = false;
 }
 clux_module_t *clux_context_get_module(clux_context_t *self, const char *name) {
   if (!self || !name) {

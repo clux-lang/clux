@@ -25,7 +25,7 @@ clux_value_t *check_safe_cast_gap(clux_sema_t *sema,
 
 /* 规则10 降级门（US202612150001 delta-spec §5.17）：*out T 实参传 *T
    形参放行（已履行/已消解 out 指针降级读）；base 严格判等——不泛化
-   clux_type_extends（struct 向下兼容/const 协变/*void 吸收不连带放
+   clux_type_extends（struct 向下兼容/const 协变、*void 吸收不连带放
    开，维持既有严格判等负例）；TDZ 拒绝由 flowcheck 逃逸门单独把关
    （flowcheck_out.c 分工注释锚定：降级门归 typecheck 层消费）。 */
 static int check_out_downgrade_ok(clux_type_t *atype, clux_type_t *ptype) {

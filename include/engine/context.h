@@ -52,6 +52,12 @@ clux_module_t *clux_context_create_module(clux_context_t *self,
                                           /* 可为 NULL */ node_t *node);
 /* 按名查找模块，未注册返回 NULL。 */
 clux_module_t *clux_context_get_module(clux_context_t *self, const char *name);
+/* 会话级共享（白皮书 §8，modules 表会话级化）：dst 借用 src 的 modules
+   表——share 之后双方查表命中同一批模块；dst 销毁只解绑引用不释放
+   （表归拥有者恰释放一次）。前置：dst 尚无自有模块（owns 且表空）、
+   src 是拥有者（owns_modules 为 true）；违反即 panic（编程错误，
+   fail-fast）。调用方保证 src 存活期覆盖 dst。 */
+void clux_context_share_modules(clux_context_t *dst, const clux_context_t *src);
 /* 当前模块（借用）；无当前模块返回 NULL。 */
 clux_module_t *clux_context_get_current_module(clux_context_t *self);
 /* 进入/离开模块。进入非 NULL 模块时 current scope 切到模块作用域
