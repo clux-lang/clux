@@ -15,6 +15,8 @@
 #include "cbe/printer_internal.h"
 #include "cbe/transform_internal.h" /* tr_is_func_value_mount（M2-7b） */
 #include "parser/node_binary.h"
+#include "parser/node_builtin.h"
+#include "parser/node_call.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
 #include "parser/node_group.h"
@@ -262,10 +264,58 @@ static bool pr_body_refs_name(node_t *node, node_t *name) {
   return false;
 }
 
+/* T2.2b env 首参 ABI：函数体 clux_env 使用扫描——精确镜像 printer_expr.c
+   渲染期注入判据（调用点注入 clux_env 首实参的构造即 clux_env 引用点，
+   AST 文本永不出现合成名，不能按文本扫）：
+   ① EXPR_CALL 且 callee 非标识符（$callee invoke 链等）→ 恒注入；
+   ② EXPR_CALL 且 callee 标识符命中消解表（clux 函数）→ 注入；
+   miss 但带 <module_hash>_ 前缀（跨模块 clux 函数，名字注册在定义方
+   模块表）→ 注入；裸名 miss（FFI cfunc/cluxrt 内建）豁免不注入，
+   实参子树继续扫；
+   ③ #len class 通道（TYPE 槽命中消解表或带模块前缀）渲
+   sym(clux_env, v) 同注入。
+   嵌套函数子树整体跳过（独立 clux_env 链，镜像 pr_body_refs_name）。 */
+static bool pr_body_uses_env(pr_t *pr, node_t *node) {
+  if (!node) {
+    return false;
+  }
+  node_kind_t kind = node_get_kind(node);
+  if (kind == CLUX_NODE_STMT_FUNC || kind == CLUX_NODE_EXPR_FUNC_DECL) {
+    return false;
+  }
+  if (kind == CLUX_NODE_EXPR_CALL) {
+    node_t *callee = call_node_get_callee(node);
+    if (callee &&
+        (node_get_kind(callee) != CLUX_NODE_LITERAL_IDENTIFIER ||
+         pr_lookup_loc(pr->ctx, callee) || pr_loc_is_module_prefixed(callee))) {
+      return true;
+    }
+  } else if (kind == CLUX_NODE_EXPR_BUILTIN) {
+    node_t *name = builtin_node_get_name(node);
+    node_t *channel = builtin_node_get_type(node);
+    if (name && channel && pr_loc_is(name, "len") &&
+        (pr_lookup_loc(pr->ctx, channel) ||
+         pr_loc_is_module_prefixed(channel))) {
+      return true;
+    }
+  }
+  vec_t *children = node_get_children(node);
+  size_t count = children ? vec_get_size(children) : 0;
+  for (size_t i = 0; i < count; i++) {
+    if (pr_body_uses_env(pr, (node_t *)vec_get(children, i))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /* 未引用形参名集合按函数重建：清空后逐形参扫描函数体（形参名
    location 无效跳过——无法文本比对也不渲名），未引用者入
    void_params，pr_block 开括号后发射 "  (void)<name>;\n"
-   （-Wunused-parameter 治理；$env/self 等合成形参同通道）。 */
+   （-Wunused-parameter 治理；$env/self 等合成形参同通道）。
+   T2.2b env 首参 ABI：合成 clux_env 不在 AST 形参表，走
+   pr_body_uses_env 镜像注入判据扫描，未引用置 void_env
+   （pr_block 同通道发射）。 */
 void pr_unused_params_reset(pr_t *pr, node_t *func_stmt) {
   if (!pr->void_params) {
     return;
@@ -273,6 +323,7 @@ void pr_unused_params_reset(pr_t *pr, node_t *func_stmt) {
   while (vec_get_size(pr->void_params) > 0) {
     vec_erase(pr->void_params, 0);
   }
+  pr->void_env = false;
   if (!func_stmt) {
     return;
   }
@@ -283,6 +334,9 @@ void pr_unused_params_reset(pr_t *pr, node_t *func_stmt) {
   node_t *body = func_decl_node_get_body(decl);
   if (!body) {
     return;
+  }
+  if (!pr_body_uses_env(pr, body)) {
+    pr->void_env = true;
   }
   node_t *params = func_decl_node_get_params(decl);
   vec_t *children = params ? node_get_children(params) : NULL;
@@ -308,6 +362,24 @@ bool pr_loc_is_brackets(node_t *node) {
   }
   size_t len = (size_t)(loc->end.offset - loc->begin.offset);
   return loc->begin.offset[0] == '[' && loc->begin.offset[len - 1] == ']';
+}
+
+/* T2.2b 跨模块 clux 符号形态判别（详契约见 printer_internal.h）：
+   "<module_hash>_"（8 hex + '_'）前缀命中=跨模块 clux 函数，
+   注入通道与 FFI cfunc 裸名豁免通道由此分野。 */
+bool pr_loc_is_module_prefixed(node_t *node) {
+  const location_t *loc = node ? node_get_location(node) : NULL;
+  if (!loc || !loc->begin.offset || !loc->end.offset ||
+      loc->end.offset < loc->begin.offset + 9) {
+    return false;
+  }
+  for (size_t i = 0; i < 8; i++) {
+    char c = loc->begin.offset[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+      return false;
+    }
+  }
+  return loc->begin.offset[8] == '_';
 }
 
 /* ---- 落盘工具（mkdir -p + 写文件 + include guard） ---- */
@@ -877,7 +949,8 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
                typedef_names,
                false,
                locals,
-               void_params};
+               void_params,
+               false};
     /* ---- pass0 聚合类型前置声明（批 22 修复 1）：声明先于一切使用
          （值 typedef 前置引用用户类型/递归指针字段）——export→.h
          前置块（typedefs 之前）、非 export→.c 前置块（c_types 之前）。
@@ -1031,10 +1104,12 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
                node_get_kind(body) == CLUX_NODE_STMT_BLOCK &&
                pr_block(&pr, body) && string_push(fns_buf, '\n') != (size_t)-1;
         }
-        /* ---- 入口跳板（M2-6 D6）：cluxrt 固定入口转调 <prefix>_main。
-           clux_slice_str typedef 由 pass1 渲 main 签名 []str 形参时
-           注册进 .h（.c include .h 后可用）；签名与 cluxrt.h 契约
-           int32_t cluxrt_entry(int32_t, const char *const *) 一致。 ---- */
+        /* ---- 入口跳板（M2-6 D6 → T2.2b env ABI）：cluxrt 固定入口
+           转调 <prefix>_main。cluxrt.h 契约为
+           int32_t cluxrt_entry(cluxrt_env_t *)；env 访问器取 argc/argv
+           组装 []str 切片，env 与 args 透传 <prefix>_main（全函数
+           cluxrt_env_t * 首参 ABI）。clux_slice_str typedef 由 pass1
+           渲 main 签名 []str 形参时注册进 .h（.c include .h 后可用）。 ---- */
         if (ok && ctx->entry_main) {
           cbe_name_entry_t *entry = cbe_naming_lookup(ctx, "main");
           if (!entry) {
@@ -1046,13 +1121,13 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
             ok = false;
           } else {
             ok = pr_out_str(&pr,
-                            "\nint32_t cluxrt_entry(int32_t argc, "
-                            "const char *const *argv) {\n"
-                            "  clux_slice_str args = {(const char **)argv, "
-                            "(size_t)argc};\n"
+                            "\nint32_t cluxrt_entry(cluxrt_env_t *env) {\n"
+                            "  clux_slice_str args = "
+                            "{(const char **)cluxrt_env_argv(env), "
+                            "(size_t)cluxrt_env_argc(env)};\n"
                             "  return ") &&
                  pr_out_str(&pr, string_get_data(entry->c_symbol)) &&
-                 pr_out_str(&pr, "(args);\n}\n");
+                 pr_out_str(&pr, "(env, args);\n}\n");
           }
         }
       }
@@ -1060,7 +1135,11 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
            定义 + 模块级 var + 函数段（渲独立串，D7/M2-4/批 25）。 ---- */
       if (ok) {
         pr.out = cbuf;
-        pr_out_str(&pr, "#include \"");
+        /* 自身头按落盘镜像协议加 src/ 前缀（-I<out> 锚点解析
+           <out>/src/<name>.h）：module_name 为图节点 key 可含目录
+           （US202612160001 T3.4），无前缀时同目录解析在 key 带目录
+           场景错位（build 门禁 e2e 语料暴露）。 */
+        pr_out_str(&pr, "#include \"src/");
         pr_out_str(&pr, ctx->module_name);
         pr_out_str(&pr, ".h\"\n");
         /* cluxrt 契约头（D8 分层布局）：复制产物落 <out>/runtime/，
@@ -1134,7 +1213,7 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
           pr_out_str(&pr, string_get_data(guard)) &&
           pr_out_str(&pr,
                      "\n\n#include <stdbool.h>\n#include <stddef.h>\n#include "
-                     "<stdint.h>\n\n") &&
+                     "<stdint.h>\n#include \"runtime/cluxrt.h\"\n\n") &&
           /* T3.3：import 镜像 include（.h 侧）——导出 API 引用被导入
              类型时头文件自包含；空串零拼接，单文件特例逐字节不变。 */
           (string_get_size(includes) == 0 ||
@@ -1221,6 +1300,7 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
   delete_string(&fwd_h);
   delete_string(&fwd_c);
   delete_string(&vars_buf);
+  delete_string(&ext_buf);
   delete_string(&fns_buf);
   delete_string(&includes);
   for (size_t i = 0; i < vec_get_size(typedef_names); i++) {

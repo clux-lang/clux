@@ -23,10 +23,20 @@ static bool pr_stmt_entry(pr_t *pr, node_t *node);
 /* 块体：'{' 入、子句 depth+1、缩进 '}' 收（不写尾部换行）。
    批 32 unused-parameter 治理：函数体首块开括号后发射未引用形参
    "(void)x;"（void_params 由 pr_unused_params_reset 每函数重建，
-   首次消费即清空——嵌套块不重发射）。 */
+   首次消费即清空——嵌套块不重发射）。
+   T2.2b env 首参 ABI：合成 clux_env 未被函数体引用（void_env 置位，
+   pr_body_uses_env 镜像注入判据扫描）时同通道发射 "(void)clux_env;"
+   并复位——env 在 AST 形参表外，单走 bool 旗标不复用 void_params。 */
 bool pr_block(pr_t *pr, node_t *block) {
   string_append_cstr(pr->out, "{\n");
   pr->depth++;
+  if (pr->void_env) {
+    pr_out_indent(pr);
+    if (!pr_out_str(pr, "(void)clux_env;\n")) {
+      return false;
+    }
+    pr->void_env = false;
+  }
   if (pr->void_params) {
     size_t pcount = vec_get_size(pr->void_params);
     for (size_t i = 0; i < pcount; i++) {
@@ -193,8 +203,11 @@ static bool pr_stmt_entry(pr_t *pr, node_t *node) {
 
 /* ---- 函数签名（原型/定义共用） ---- */
 
-/* 签名行：[static ]ret sym(params)，不带 ';'/'{'。sym 经消解表换
-   模块前缀名（transform 注册，printer 共用表）。 */
+/* 签名行：[static ]ret sym(cluxrt_env_t *clux_env, params)，不带
+   ';'/'{'。sym 经消解表换模块前缀名（transform 注册，printer 共用
+   表）。US202612170003 T2.2b env 首参 ABI：全函数 C 签名首参统一
+   cluxrt_env_t *clux_env（调用点逐层透传，见 printer_expr.c）；合成
+   名带 clux 前缀防用户 env 形参名撞车（#300 放行用户名 env）。 */
 bool pr_signature(pr_t *pr, node_t *stmt, bool is_static) {
   node_t *decl = stmt_func_node_get_func_decl(stmt);
   node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
@@ -226,12 +239,11 @@ bool pr_signature(pr_t *pr, node_t *stmt, bool is_static) {
   }
   pr_out_str(pr, string_get_data(entry->c_symbol));
   string_push(pr->out, '(');
+  /* env 首参恒注入（clux 函数至少一参，无 (void) 惯例位）。 */
+  pr_out_str(pr, "cluxrt_env_t *clux_env");
   node_t *params = func_decl_node_get_params(decl);
   vec_t *children = params ? node_get_children(params) : NULL;
   size_t count = children ? vec_get_size(children) : 0;
-  if (count == 0) {
-    pr_out_str(pr, "void"); /* C 惯例：无参写作 (void) */
-  }
   for (size_t i = 0; i < count; i++) {
     node_t *param = (node_t *)vec_get(children, i);
     node_t *param_type = func_param_node_get_type(param);
@@ -240,9 +252,7 @@ bool pr_signature(pr_t *pr, node_t *stmt, bool is_static) {
       return cbe_fail_unsupported(
           pr->ctx, param, "parameter missing name or type");
     }
-    if (i > 0) {
-      string_append_cstr(pr->out, ", ");
-    }
+    string_append_cstr(pr->out, ", ");
     if (!pr_type_then_name(pr, param_type, param_name)) {
       return false;
     }

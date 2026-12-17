@@ -35,6 +35,9 @@ typedef struct {
                          unused-parameter 治理：pr_unused_params_reset
                          每函数重建，pr_block 开括号后发射 "(void)x;"
                          并清空，嵌套块不重发射） */
+  bool void_env; /* 合成 env 首参（clux_env）未被函数体引用（T2.2b：
+                    pr_unused_params_reset 置位，pr_block 开括号后发射
+                    "(void)clux_env;" 并复位，嵌套块不重发射） */
 } pr_t;
 
 /* ---- 优先级刻度（prec 越大结合越紧；表达式最小加括号共用） ---- */
@@ -75,6 +78,15 @@ void pr_locals_reset(pr_t *pr, node_t *func_stmt);
 void pr_unused_params_reset(pr_t *pr, node_t *func_stmt);
 cbe_name_entry_t *pr_lookup_loc(cbe_ctx_t *ctx, node_t *node);
 bool pr_loc_is_brackets(node_t *node);
+
+/* T2.2b env 首参 ABI——跨模块 clux 符号形态判别：sema 输出期消解写回
+   的调用点名带 "<module_hash>_" 前缀（8 hex + '_'，cbe_naming 规则 1），
+   名字注册在定义方模块消解表，消费方 emit 期 lookup miss。FFI cfunc
+   渲用户裸名（printf 等），以该前缀形态区分两 miss 通道：前缀命中=
+   跨模块 clux 函数（注入 clux_env），否则 FFI/内建（豁免不注入）。
+   消费面三处同步：EXPR_CALL 渲染、pr_body_uses_env 扫描、#len class
+   通道（printer_expr.c / printer.c）。 */
+bool pr_loc_is_module_prefixed(node_t *node);
 
 /* ---- printer_type.c：类型渲染（D4 标量映射 + slice/指针/?T） ---- */
 

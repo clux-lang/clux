@@ -246,7 +246,8 @@ bool pr_slice_type(pr_t *pr, node_t *elem) {
                   pr->typedef_names,
                   pr->in_header,
                   pr->locals,
-                  pr->void_params};
+                  pr->void_params,
+                  pr->void_env};
       ok = pr_type(&sub, elem);
       if (ok) {
         /* D4 修订（M2-7b 批 32，2026-12-12 裁决去统一 const）：ptr =
@@ -325,7 +326,8 @@ static bool pr_array_type(pr_t *pr, node_t *len, node_t *elem) {
                   pr->typedef_names,
                   pr->in_header,
                   pr->locals,
-                  pr->void_params};
+                  pr->void_params,
+                  pr->void_env};
       ok = pr_type(&sub, elem);
       if (ok) {
         string_t *td = pr->in_header ? pr->typedefs : pr->typedefs_c;
@@ -355,8 +357,9 @@ static bool pr_array_type(pr_t *pr, node_t *len, node_t *elem) {
 /* ---- 函数类型 typedef（M2-7b：typedef <ret> (*name)(<params>);） ---- */
 
 /* func(i32) -> i32 渲 clux_fn_<ret>_<p1>_<...> typedef 名（同 slice
-   通道——首遇注册/去重/typedef_names 持有）；ret NULL=void，零参渲
-   (void)（C 空参列表=未定形参，须显式 void）。 */
+   通道——首遇注册/去重/typedef_names 持有）；ret NULL=void。T2.2b：
+   参数表统一首注 cluxrt_env_t *（全函数 env 首参 ABI），零参渲单 env
+   形参（无 (void) 惯例位）；mangle 名仍由 clux 语义参数生成。 */
 static bool pr_func_type(pr_t *pr, node_t *type) {
   string_t *mangle = create_string(pr->ctx->a);
   if (!mangle) {
@@ -382,7 +385,8 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
                     pr->typedef_names,
                     pr->in_header,
                     pr->locals,
-                    pr->void_params};
+                    pr->void_params,
+                    pr->void_env};
         ok = pr_type(&sub, ret);
       } else {
         ok = string_append_cstr(ret_c, "void") != (size_t)-1;
@@ -395,9 +399,11 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
         node_t *params = func_type_node_get_params(type);
         vec_t *children = params ? node_get_children(params) : NULL;
         size_t count = children ? vec_get_size(children) : 0;
-        if (count == 0) {
-          string_append_cstr(params_c, "void");
-        }
+        /* T2.2b env 首参 ABI：函数类型 typedef 参数表统一以
+           cluxrt_env_t * 打头（clux 函数 C 签名 env 首参，函数指针
+           赋值/调用形态对位）；零参渲单 env 形参（无 (void) 惯例位）；
+           mangle 名仍由 clux 语义参数生成（env 不入名）。 */
+        string_append_cstr(params_c, "cluxrt_env_t *");
         for (size_t i = 0; ok && i < count; i++) {
           /* 双形态：裸类型表达式 / closure.c 合成的 FUNC_PARAM 包装
              （transform_type.c 同款解包）。 */
@@ -409,9 +415,7 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
             ok = false;
             break;
           }
-          if (i > 0) {
-            string_append_cstr(params_c, ", ");
-          }
+          string_append_cstr(params_c, ", ");
           pr_t sub = {pr->ctx,
                       params_c,
                       0,
@@ -420,7 +424,8 @@ static bool pr_func_type(pr_t *pr, node_t *type) {
                       pr->typedef_names,
                       pr->in_header,
                       pr->locals,
-                      pr->void_params};
+                      pr->void_params,
+                      pr->void_env};
           ok = pr_type(&sub, child);
         }
         if (ok) {
@@ -500,7 +505,8 @@ static bool pr_optional_type(pr_t *pr, node_t *elem) {
               pr->typedef_names,
               pr->in_header,
               pr->locals,
-              pr->void_params};
+              pr->void_params,
+              pr->void_env};
   bool ok = pr_type(&sub, elem);
   if (ok) {
     size_t csize = string_get_size(elem_c);
@@ -550,7 +556,8 @@ bool pr_optional_construct(pr_t *pr, node_t *base, node_t *value, int min) {
               pr->typedef_names,
               pr->in_header,
               pr->locals,
-              pr->void_params};
+              pr->void_params,
+              pr->void_env};
   bool ok = pr_type(&sub, base);
   if (ok) {
     size_t csize = string_get_size(elem_c);

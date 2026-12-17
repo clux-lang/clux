@@ -228,7 +228,12 @@ void sema_anchor_module_hash(program_t *program, const char *name) {
   char text[9];
   static const char kHex[] = "0123456789abcdef";
   for (size_t i = 0; i < 8; ++i) {
-    text[7 - i] = kHex[hash & 0xFu];
+    unsigned nib = hash & 0xFu;
+    /* 首字符强制标识符安全域：纯 hex 前缀 62.5% 概率数字开头，非合法
+       C 标识符（build 端到端 cc 编译暴露）。数字 nibble 映射 a-j，
+       字母 nibble 维持原文——存量字母开头 hash 幂等不变。 */
+    text[7 - i] =
+        (i == 7 && nib < 10u) ? (char)('a' + (int)nib) : kHex[nib];
     hash >>= 4;
   }
   text[8] = '\0';

@@ -52,19 +52,19 @@
 
 ## 批 T2 build 驱动集成（src/cmd/build.c，delta-design §2.3/2.6）
 
-- [ ] T2.1 选项与 flag 清理：`--release` BOOL 选项新增（`--mode` 选项随
+- [x] T2.1 选项与 flag 清理：`--release` BOOL 选项新增（`--mode` 选项随
   cdylib/staticlib 库模式暂缓另立项，2026-12-17 裁决——本 story 不注册，
   用户传入走 cmd 层未知选项既有报错，规则 4 异常场景 4）；
   `--keep-c` 删除（先 grep 脚本/测试/文档确认零消费者，有外部消费者则
   降级为不消费兼容占位并注记，delta-spec REMOVED）；perf/emit-ast/emit-c
   零变动确认
-- [ ] T2.2 驱动编排 `build_run`：替换 `cmd_not_implemented("build", ...)`
+- [x] T2.2 驱动编排 `build_run`：替换 `cmd_not_implemented("build", ...)`
   默认路径——`module_orchestrate(allocator, context, entry_path,
   &programs)` 失败透传 context 诊断返回非 0（规则 5）→ 逐 program
   `cbe_emit_program(prog, out_dir, ...)` 同一 `<out>`（诊断全量打印后返
   回，规则 7；cluxrt 覆盖写单份幂等，§2.3）→ `toolchain_probe` → 组装
   执行 → 产物路径打印；`--output` 目录按需创建沿用 cbe 既有行为（规则 6）
-- [ ] T2.2b 入口协议归一化 + 全函数 env 首参 ABI
+- [x] T2.2b 入口协议归一化 + 全函数 env 首参 ABI
   （delta-design §2.5 归一化设计四条；2026-12-17 用户
   裁决并入本批）：
   ① cluxrt env：`cluxrt_env_t` 不透明环境（定义私有 cluxrt.c，
@@ -86,10 +86,10 @@
   ⑤ 测试面：白盒 golden 全量更新（env 首参属预期 ABI 变更）+ cfunc
   边界豁免测试 + e2e 门禁真编译运行终验（cbe_e2e.sh 脚本零改动，
   golden 随批同步）
-- [ ] T2.3 cmd 侧测试：--mode 按未知选项既有报错形态断言（本 story 不
+- [x] T2.3 cmd 侧测试：--mode 按未知选项既有报错形态断言（本 story 不
   注册该选项）、emit 后诊断不进编译调用
   验证（源含 sema 错误断言无编译器调用）、orchestrate 失败透传用例
-- [ ] T2.4 批收口：构建 + 全量绿 + WSL ASAN 零泄漏 + clang-format + 提交
+- [x] T2.4 批收口：构建 + 全量绿 + WSL ASAN 零泄漏 + clang-format + 提交
 
 ## 批 T3 冒烟门禁（scripts/build_smoke.sh，delta-design §2.7）
 

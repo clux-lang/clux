@@ -349,13 +349,31 @@ static bool tc_spawn_windows(allocator_t *allocator,
   si.cb = sizeof(si);
   HANDLE null_out = NULL;
   if (silence_stdout) {
-    null_out = CreateFileW(
-        L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    /* NUL 句柄须可继承（STARTF_USESTDHANDLES 生效前提：三个 std 槽
+       都必须在子进程句柄表中存在；不可继承句柄让 clang 报 IO
+       failure on output stream）。 */
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+    null_out = CreateFileW(L"NUL",
+                           GENERIC_WRITE,
+                           FILE_SHARE_WRITE,
+                           &sa,
+                           OPEN_EXISTING,
+                           0,
+                           NULL);
     if (null_out != INVALID_HANDLE_VALUE) {
+      /* stdin/stderr 沿用父进程句柄，强制标记可继承（失败容忍：
+         bash 管道下部分句柄无法改标，子进程退回无效句柄）。 */
+      HANDLE hstdin = GetStdHandle(STD_INPUT_HANDLE);
+      HANDLE hstderr = GetStdHandle(STD_ERROR_HANDLE);
+      SetHandleInformation(hstdin, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+      SetHandleInformation(hstderr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
       si.dwFlags = STARTF_USESTDHANDLES;
-      si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+      si.hStdInput = hstdin;
       si.hStdOutput = null_out;
-      si.hStdError = GetStdHandle(STD_ERROR_HANDLE); /* stderr 恒透传 */
+      si.hStdError = hstderr; /* stderr 恒透传 */
     }
   }
 

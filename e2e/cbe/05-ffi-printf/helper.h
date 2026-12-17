@@ -4,7 +4,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
-int32_t fc0ecd69_answer(void);
+int32_t fc0ecd69_answer(cluxrt_env_t *clux_env);
 
 #endif /* _HELPER_H */

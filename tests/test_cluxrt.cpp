@@ -48,9 +48,8 @@ TEST(CluxRtTest, CMainDefinedExactlyOnce) {
 TEST(CluxRtTest, HeaderDeclaresContractSurface) {
   std::string h = read_source("runtime/cluxrt.h");
   ASSERT_FALSE(h.empty());
-  EXPECT_NE(
-      h.find("int32_t cluxrt_entry(int32_t argc, const char *const *argv);"),
-      std::string::npos);
+  EXPECT_NE(h.find("int32_t cluxrt_entry(cluxrt_env_t *env);"),
+            std::string::npos);
   EXPECT_NE(h.find("void cluxrt_panic(const char *msg);"), std::string::npos);
   EXPECT_NE(h.find("void cluxrt_assert(bool cond, const char *msg);"),
             std::string::npos);
@@ -74,14 +73,19 @@ TEST(CluxRtTest, PanicIsSemanticAndNonZeroExit) {
   EXPECT_NE(rt.find("exit(CLUXRT_PANIC_EXIT)"), std::string::npos);
 }
 
-/* main 转发形态：argc/argv 经固定名跳板进入模块入口，返回值透传
-   （i32 → int 退出码）。 */
+/* main 转发形态（T2.2b env ABI）：main 创建 env（argc/argv 装载）→
+   固定名跳板 cluxrt_entry(env) → destroy → 返回值透传（i32 → int 退出
+   码）。env 创建失败走 panic 通道。 */
 TEST(CluxRtTest, MainForwardsThroughFixedEntryTrampoline) {
   std::string rt = read_source("runtime/cluxrt.c");
   ASSERT_FALSE(rt.empty());
-  EXPECT_NE(rt.find("return (int)cluxrt_entry((int32_t)argc, "
+  EXPECT_NE(rt.find("cluxrt_env_t *env =\n"
+                    "      cluxrt_env_create((int32_t)argc, "
                     "(const char *const *)argv);"),
             std::string::npos);
+  EXPECT_NE(rt.find("int32_t rc = cluxrt_entry(env);"), std::string::npos);
+  EXPECT_NE(rt.find("cluxrt_env_destroy(env);"), std::string::npos);
+  EXPECT_NE(rt.find("return (int)rc;"), std::string::npos);
 }
 
 /* cluxrt 不依赖任何生成侧/源码树路径——可移植 C11 独立编译单元。 */

@@ -379,19 +379,6 @@ static void expect_single_whitelist_error(cbe_result_t *result,
   EXPECT_EQ(result->errors, nullptr);
 }
 
-/* 精确消息断言（M2-6 入口协议等非"尚不支持"通道错误）：恰 1 条
-   错误且消息全等；产物路径不落；destroy 后全清零。 */
-static void expect_single_error(cbe_result_t *result, const char *message) {
-  ASSERT_NE(result->errors, nullptr);
-  ASSERT_EQ(vec_get_size(result->errors), 1u);
-  clux_error_t *error = (clux_error_t *)vec_get(result->errors, 0);
-  EXPECT_STREQ(error_get_message(error), message);
-  EXPECT_EQ(result->c_path, nullptr);
-  EXPECT_EQ(result->h_path, nullptr);
-  cbe_result_destroy(result);
-  EXPECT_EQ(result->errors, nullptr);
-}
-
 /* ---- 入参与结果防御 ---- */
 
 TEST(CbeEmitTest, NullArgsRejected) {
@@ -472,7 +459,7 @@ TEST(CbeEmitTest, ModuleVarStaticInitializerGolden) {
   ASSERT_TRUE(
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_var", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_var/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
 
 static int32_t m3f9a2c1d_limit = 42;
@@ -481,7 +468,8 @@ static bool m3f9a2c1d_verbose = true;
 static int32_t *m3f9a2c1d_p = &m3f9a2c1d_limit;
 static int32_t m3f9a2c1d_limit2 = 7;
 static int32_t *m3f9a2c1d_q = &m3f9a2c1d_limit2;
-int32_t m3f9a2c1d_get(void) {
+int32_t m3f9a2c1d_get(cluxrt_env_t *clux_env) {
+  (void)clux_env;
   return m3f9a2c1d_limit;
 }
 )CBE");
@@ -492,8 +480,9 @@ int32_t m3f9a2c1d_get(void) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
-int32_t m3f9a2c1d_get(void);
+int32_t m3f9a2c1d_get(cluxrt_env_t *clux_env);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -826,21 +815,22 @@ TEST(CbeEmitTest, TrivialSubsetGolden) {
   EXPECT_STREQ(string_get_data(result.h_path),
                CLUX_TEST_TMP_DIR "/cbe_m1_trivial/src/main.h");
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m1_trivial/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
 
 /* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
-static int32_t m3f9a2c1d_helper(int32_t x);
-static int32_t m3f9a2c1d_helper(int32_t x) {
+static int32_t m3f9a2c1d_helper(cluxrt_env_t *clux_env, int32_t x);
+static int32_t m3f9a2c1d_helper(cluxrt_env_t *clux_env, int32_t x) {
+  (void)clux_env;
   return x + 1;
 }
 
-int32_t m3f9a2c1d_start(void) {
-  int32_t r = m3f9a2c1d_helper(15);
+int32_t m3f9a2c1d_start(cluxrt_env_t *clux_env) {
+  int32_t r = m3f9a2c1d_helper(clux_env, 15);
   const char *s = "hi";
   const char *t = "go";
   if (cluxrt_str_eq(s, t)) {
-    r = m3f9a2c1d_helper(r);
+    r = m3f9a2c1d_helper(clux_env, r);
   }
   return r;
 }
@@ -852,8 +842,9 @@ int32_t m3f9a2c1d_start(void) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
-int32_t m3f9a2c1d_start(void);
+int32_t m3f9a2c1d_start(cluxrt_env_t *clux_env);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -886,9 +877,10 @@ TEST(CbeEmitTest, NumericSuffixStrippedGolden) {
       program, CLUX_TEST_TMP_DIR "/cbe_m1_numsuffix", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m1_numsuffix/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-int32_t m3f9a2c1d_start(void) {
+int32_t m3f9a2c1d_start(cluxrt_env_t *clux_env) {
+  (void)clux_env;
   int32_t n = 0;
   int32_t m = 15;
   double f = 2.5;
@@ -904,8 +896,9 @@ int32_t m3f9a2c1d_start(void) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
-int32_t m3f9a2c1d_start(void);
+int32_t m3f9a2c1d_start(cluxrt_env_t *clux_env);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -932,9 +925,10 @@ TEST(CbeEmitTest, PtrMemberAccessRendersArrow) {
   ASSERT_TRUE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_ptr_member", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_ptr_member/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-int32_t m3f9a2c1d_start(void) {
+int32_t m3f9a2c1d_start(cluxrt_env_t *clux_env) {
+  (void)clux_env;
   return p->x;
 }
 )CBE");
@@ -1048,27 +1042,29 @@ TEST(CbeEmitTest, FuncValueMountMechanicalCallGolden) {
   ASSERT_TRUE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_closure_call", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_closure_call/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
 
 /* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
-static void m3f9a2c1d_push($closure$1 *$env, int32_t v);
-static void m3f9a2c1d_ping($closure$2 *$env);
-static void m3f9a2c1d_run(void);
+static void m3f9a2c1d_push(cluxrt_env_t *clux_env, $closure$1 *$env, int32_t v);
+static void m3f9a2c1d_ping(cluxrt_env_t *clux_env, $closure$2 *$env);
+static void m3f9a2c1d_run(cluxrt_env_t *clux_env);
 static $closure$1 m3f9a2c1d_push_m = {.$callee = m3f9a2c1d_push};
 static $closure$2 m3f9a2c1d_ping_m = {.$callee = m3f9a2c1d_ping};
-static void m3f9a2c1d_push($closure$1 *$env, int32_t v) {
+static void m3f9a2c1d_push(cluxrt_env_t *clux_env, $closure$1 *$env, int32_t v) {
+  (void)clux_env;
   (void)$env;
   (void)v;
 }
 
-static void m3f9a2c1d_ping($closure$2 *$env) {
+static void m3f9a2c1d_ping(cluxrt_env_t *clux_env, $closure$2 *$env) {
+  (void)clux_env;
   (void)$env;
 }
 
-static void m3f9a2c1d_run(void) {
-  m3f9a2c1d_push_m.$callee(&(m3f9a2c1d_push_m), 1);
-  m3f9a2c1d_ping_m.$callee(&(m3f9a2c1d_ping_m));
+static void m3f9a2c1d_run(cluxrt_env_t *clux_env) {
+  m3f9a2c1d_push_m.$callee(clux_env, &(m3f9a2c1d_push_m), 1);
+  m3f9a2c1d_ping_m.$callee(clux_env, &(m3f9a2c1d_ping_m));
 }
 )CBE");
   cbe_result_destroy(&result);
@@ -1324,8 +1320,10 @@ TEST(CbeEmitTest, MultiModuleEmitLaysOutAndIncludes) {
             std::string::npos);
   /* 符号消歧：同名导出 value 经 module_hash 前缀零冲突——各 .c 只含
      本模块前缀定义（naming 规则 1：<module_hash>_<name>）。 */
-  EXPECT_NE(shapes_c.find("int32_t a1b2c3d4_value(void) {"), std::string::npos);
-  EXPECT_NE(main_c.find("int32_t m3f9a2c1d_value(void) {"), std::string::npos);
+  EXPECT_NE(shapes_c.find("int32_t a1b2c3d4_value(cluxrt_env_t *clux_env) {"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("int32_t m3f9a2c1d_value(cluxrt_env_t *clux_env) {"),
+            std::string::npos);
   EXPECT_EQ(shapes_c.find("m3f9a2c1d_value"), std::string::npos);
   EXPECT_EQ(main_c.find("a1b2c3d4_value"), std::string::npos);
   cbe_result_destroy(&result_shapes);
@@ -1391,12 +1389,13 @@ TEST(CbeEmitTest, MultiModuleInstantiationOwnedByDefiner) {
   std::string shapes_c = read_file((out + "/src/lib/shapes.c").c_str());
   std::string main_c = read_file((out + "/src/main.c").c_str());
   /* 定义方：naming $→_ 消解 + module_hash 前缀定义体渲染在本 .c。 */
-  EXPECT_NE(shapes_c.find("int32_t a1b2c3d4_Box_i32(void) {"),
+  EXPECT_NE(shapes_c.find("int32_t a1b2c3d4_Box_i32(cluxrt_env_t *clux_env) {"),
             std::string::npos);
   /* 使用方：仅引用（调用点 + include），零定义体。 */
-  EXPECT_NE(main_c.find("a1b2c3d4_Box_i32()"), std::string::npos);
+  EXPECT_NE(main_c.find("a1b2c3d4_Box_i32(clux_env)"), std::string::npos);
   EXPECT_NE(main_c.find("#include \"src/lib/shapes.h\"\n"), std::string::npos);
-  EXPECT_EQ(main_c.find("int32_t a1b2c3d4_Box_i32(void) {"), std::string::npos);
+  EXPECT_EQ(main_c.find("int32_t a1b2c3d4_Box_i32(cluxrt_env_t *clux_env) {"),
+            std::string::npos);
   cbe_result_destroy(&result_shapes);
   cbe_result_destroy(&result_main);
   delete_program(&shapes);
@@ -1551,9 +1550,10 @@ TEST(CbeEmitTest, ParensAndChainGolden) {
   ASSERT_NE(result.c_path, nullptr);
   ASSERT_NE(result.h_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m1_parens/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-int32_t m3f9a2c1d_start(void) {
+int32_t m3f9a2c1d_start(cluxrt_env_t *clux_env) {
+  (void)clux_env;
   int32_t a = 1 + 2 * 3;
   int32_t b = (1 + 2) * 3;
   int64_t c = (int64_t)((a + b));
@@ -1587,8 +1587,9 @@ int32_t m3f9a2c1d_start(void) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
-int32_t m3f9a2c1d_start(void);
+int32_t m3f9a2c1d_start(cluxrt_env_t *clux_env);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -1647,9 +1648,10 @@ TEST(CbeEmitTest, ScalarSignatureGolden) {
       program, CLUX_TEST_TMP_DIR "/cbe_m1_scalars", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m1_scalars/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-const char *m3f9a2c1d_conv(int64_t x, double y, bool z) {
+const char *m3f9a2c1d_conv(cluxrt_env_t *clux_env, int64_t x, double y, bool z) {
+  (void)clux_env;
   if (x > y) {
     return "big";
   }
@@ -1666,8 +1668,9 @@ const char *m3f9a2c1d_conv(int64_t x, double y, bool z) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
-const char *m3f9a2c1d_conv(int64_t x, double y, bool z);
+const char *m3f9a2c1d_conv(cluxrt_env_t *clux_env, int64_t x, double y, bool z);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -1759,22 +1762,24 @@ TEST(CbeEmitTest, SliceTypedefGolden) {
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_slice", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_slice/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
 
 /* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
-static clux_slice_str m3f9a2c1d_words(clux_slice_str w);
-clux_slice_i32 m3f9a2c1d_take(clux_slice_i32 v, clux_slice_str t) {
+static clux_slice_str m3f9a2c1d_words(cluxrt_env_t *clux_env, clux_slice_str w);
+clux_slice_i32 m3f9a2c1d_take(cluxrt_env_t *clux_env, clux_slice_i32 v, clux_slice_str t) {
   clux_slice_i32 s = v;
-  m3f9a2c1d_words(t);
+  m3f9a2c1d_words(clux_env, t);
   return s;
 }
 
-static clux_slice_str m3f9a2c1d_words(clux_slice_str w) {
+static clux_slice_str m3f9a2c1d_words(cluxrt_env_t *clux_env, clux_slice_str w) {
+  (void)clux_env;
   return w;
 }
 
-clux_slice_clux_slice_i32 m3f9a2c1d_nest(clux_slice_clux_slice_i32 m) {
+clux_slice_clux_slice_i32 m3f9a2c1d_nest(cluxrt_env_t *clux_env, clux_slice_clux_slice_i32 m) {
+  (void)clux_env;
   return m;
 }
 )CBE");
@@ -1785,6 +1790,7 @@ clux_slice_clux_slice_i32 m3f9a2c1d_nest(clux_slice_clux_slice_i32 m) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct clux_slice_i32 {
   int32_t *ptr;
@@ -1801,8 +1807,8 @@ typedef struct clux_slice_clux_slice_i32 {
   size_t len;
 } clux_slice_clux_slice_i32;
 
-clux_slice_i32 m3f9a2c1d_take(clux_slice_i32 v, clux_slice_str t);
-clux_slice_clux_slice_i32 m3f9a2c1d_nest(clux_slice_clux_slice_i32 m);
+clux_slice_i32 m3f9a2c1d_take(cluxrt_env_t *clux_env, clux_slice_i32 v, clux_slice_str t);
+clux_slice_clux_slice_i32 m3f9a2c1d_nest(cluxrt_env_t *clux_env, clux_slice_clux_slice_i32 m);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -1837,13 +1843,14 @@ TEST(CbeEmitTest, FixedLengthArrayTypeEmitted) {
   ASSERT_TRUE(
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_array", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_array/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
 typedef struct clux_arr_2_i32 {
   int32_t data[2];
 } clux_arr_2_i32;
 
-int32_t m3f9a2c1d_f(void) {
+int32_t m3f9a2c1d_f(cluxrt_env_t *clux_env) {
+  (void)clux_env;
   clux_arr_2_i32 arr = 0;
 }
 )CBE");
@@ -1854,8 +1861,9 @@ int32_t m3f9a2c1d_f(void) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
-int32_t m3f9a2c1d_f(void);
+int32_t m3f9a2c1d_f(cluxrt_env_t *clux_env);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -1947,17 +1955,20 @@ TEST(CbeEmitTest, SliceBaseChannelGolden) {
   ASSERT_TRUE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_m2_slice_channel", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_slice_channel/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-clux_slice_i32 m3f9a2c1d_f(clux_slice_i32 v, size_t lo, size_t hi) {
+clux_slice_i32 m3f9a2c1d_f(cluxrt_env_t *clux_env, clux_slice_i32 v, size_t lo, size_t hi) {
+  (void)clux_env;
   return (clux_slice_i32){ (v).ptr + lo, (size_t)(hi - lo) };
 }
 
-clux_slice_i32 m3f9a2c1d_g(clux_arr_4_i32 d, size_t lo, size_t hi) {
+clux_slice_i32 m3f9a2c1d_g(cluxrt_env_t *clux_env, clux_arr_4_i32 d, size_t lo, size_t hi) {
+  (void)clux_env;
   return (clux_slice_i32){ (d).data + lo, (size_t)(hi - lo) };
 }
 
-clux_slice_i32 m3f9a2c1d_h(int32_t *p, size_t lo, size_t hi) {
+clux_slice_i32 m3f9a2c1d_h(cluxrt_env_t *clux_env, int32_t *p, size_t lo, size_t hi) {
+  (void)clux_env;
   return (clux_slice_i32){ p + lo, (size_t)(hi - lo) };
 }
 )CBE");
@@ -2044,9 +2055,10 @@ TEST(CbeEmitTest, SlicePointerElementEmitted) {
   ASSERT_TRUE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_m2_slice_ptr", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_slice_ptr/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-void m3f9a2c1d_take(clux_slice_ptr_i32 v) {
+void m3f9a2c1d_take(cluxrt_env_t *clux_env, clux_slice_ptr_i32 v) {
+  (void)clux_env;
   (void)v;
 }
 )CBE");
@@ -2057,13 +2069,14 @@ void m3f9a2c1d_take(clux_slice_ptr_i32 v) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct clux_slice_ptr_i32 {
   int32_t **ptr;
   size_t len;
 } clux_slice_ptr_i32;
 
-void m3f9a2c1d_take(clux_slice_ptr_i32 v);
+void m3f9a2c1d_take(cluxrt_env_t *clux_env, clux_slice_ptr_i32 v);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -2134,18 +2147,20 @@ TEST(CbeEmitTest, OptionalTypedefGolden) {
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_opt", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_opt/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
 
 /* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
-static clux_opt_i32 m3f9a2c1d_give(clux_opt_i32 m);
-clux_opt_i32 m3f9a2c1d_take(clux_opt_i32 o, const char *c, int32_t *d) {
+static clux_opt_i32 m3f9a2c1d_give(cluxrt_env_t *clux_env, clux_opt_i32 m);
+clux_opt_i32 m3f9a2c1d_take(cluxrt_env_t *clux_env, clux_opt_i32 o, const char *c, int32_t *d) {
+  (void)clux_env;
   const char *s = c;
   int32_t *u = d;
   return o;
 }
 
-static clux_opt_i32 m3f9a2c1d_give(clux_opt_i32 m) {
+static clux_opt_i32 m3f9a2c1d_give(cluxrt_env_t *clux_env, clux_opt_i32 m) {
+  (void)clux_env;
   return m;
 }
 )CBE");
@@ -2156,13 +2171,14 @@ static clux_opt_i32 m3f9a2c1d_give(clux_opt_i32 m) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct clux_opt_i32 {
   int32_t val;
   bool has;
 } clux_opt_i32;
 
-clux_opt_i32 m3f9a2c1d_take(clux_opt_i32 o, const char *c, int32_t *d);
+clux_opt_i32 m3f9a2c1d_take(cluxrt_env_t *clux_env, clux_opt_i32 o, const char *c, int32_t *d);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -2252,17 +2268,20 @@ TEST(CbeEmitTest, BuiltinIsNoneAndSizeofGolden) {
       program, CLUX_TEST_TMP_DIR "/cbe_m2_builtin", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_builtin/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-bool m3f9a2c1d_ip(int32_t *p) {
+bool m3f9a2c1d_ip(cluxrt_env_t *clux_env, int32_t *p) {
+  (void)clux_env;
   return (p) == NULL;
 }
 
-bool m3f9a2c1d_io(clux_opt_i32 o) {
+bool m3f9a2c1d_io(cluxrt_env_t *clux_env, clux_opt_i32 o) {
+  (void)clux_env;
   return (!(o).has);
 }
 
-int32_t m3f9a2c1d_sizes(void) {
+int32_t m3f9a2c1d_sizes(cluxrt_env_t *clux_env) {
+  (void)clux_env;
   int32_t n = sizeof(int32_t);
   int32_t m = _Alignof(int32_t);
   return n + m;
@@ -2275,15 +2294,16 @@ int32_t m3f9a2c1d_sizes(void) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct clux_opt_i32 {
   int32_t val;
   bool has;
 } clux_opt_i32;
 
-bool m3f9a2c1d_ip(int32_t *p);
-bool m3f9a2c1d_io(clux_opt_i32 o);
-int32_t m3f9a2c1d_sizes(void);
+bool m3f9a2c1d_ip(cluxrt_env_t *clux_env, int32_t *p);
+bool m3f9a2c1d_io(cluxrt_env_t *clux_env, clux_opt_i32 o);
+int32_t m3f9a2c1d_sizes(cluxrt_env_t *clux_env);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -2525,21 +2545,25 @@ TEST(CbeEmitTest, BuiltinSomeNoneGolden) {
       program, CLUX_TEST_TMP_DIR "/cbe_m2_some_none", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_some_none/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-int32_t *m3f9a2c1d_sp(int32_t *p) {
+int32_t *m3f9a2c1d_sp(cluxrt_env_t *clux_env, int32_t *p) {
+  (void)clux_env;
   return p;
 }
 
-int32_t *m3f9a2c1d_np(void) {
+int32_t *m3f9a2c1d_np(cluxrt_env_t *clux_env) {
+  (void)clux_env;
   return NULL;
 }
 
-clux_opt_i32 m3f9a2c1d_oi(int32_t v) {
+clux_opt_i32 m3f9a2c1d_oi(cluxrt_env_t *clux_env, int32_t v) {
+  (void)clux_env;
   return (clux_opt_i32){ v, true };
 }
 
-clux_opt_i32 m3f9a2c1d_on(void) {
+clux_opt_i32 m3f9a2c1d_on(cluxrt_env_t *clux_env) {
+  (void)clux_env;
   return (clux_opt_i32){0};
 }
 )CBE");
@@ -2550,16 +2574,17 @@ clux_opt_i32 m3f9a2c1d_on(void) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct clux_opt_i32 {
   int32_t val;
   bool has;
 } clux_opt_i32;
 
-int32_t *m3f9a2c1d_sp(int32_t *p);
-int32_t *m3f9a2c1d_np(void);
-clux_opt_i32 m3f9a2c1d_oi(int32_t v);
-clux_opt_i32 m3f9a2c1d_on(void);
+int32_t *m3f9a2c1d_sp(cluxrt_env_t *clux_env, int32_t *p);
+int32_t *m3f9a2c1d_np(cluxrt_env_t *clux_env);
+clux_opt_i32 m3f9a2c1d_oi(cluxrt_env_t *clux_env, int32_t v);
+clux_opt_i32 m3f9a2c1d_on(cluxrt_env_t *clux_env);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -2648,23 +2673,26 @@ TEST(CbeEmitTest, BuiltinLenGolden) {
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_len", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_len/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-size_t m3f9a2c1d_sl(clux_slice_i32 v) {
+size_t m3f9a2c1d_sl(cluxrt_env_t *clux_env, clux_slice_i32 v) {
+  (void)clux_env;
   return (v).len;
 }
 
-size_t m3f9a2c1d_ls(const char *s) {
+size_t m3f9a2c1d_ls(cluxrt_env_t *clux_env, const char *s) {
+  (void)clux_env;
   return cluxrt_str_len(s);
 }
 
-size_t m3f9a2c1d_len_of(int32_t *p) {
+size_t m3f9a2c1d_len_of(cluxrt_env_t *clux_env, int32_t *p) {
+  (void)clux_env;
   (void)p;
   return 0;
 }
 
-size_t m3f9a2c1d_bl(int32_t *b) {
-  return m3f9a2c1d_len_of(b);
+size_t m3f9a2c1d_bl(cluxrt_env_t *clux_env, int32_t *b) {
+  return m3f9a2c1d_len_of(clux_env, b);
 }
 )CBE");
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_len/src/main.h"),
@@ -2674,16 +2702,17 @@ size_t m3f9a2c1d_bl(int32_t *b) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct clux_slice_i32 {
   int32_t *ptr;
   size_t len;
 } clux_slice_i32;
 
-size_t m3f9a2c1d_sl(clux_slice_i32 v);
-size_t m3f9a2c1d_ls(const char *s);
-size_t m3f9a2c1d_len_of(int32_t *p);
-size_t m3f9a2c1d_bl(int32_t *b);
+size_t m3f9a2c1d_sl(cluxrt_env_t *clux_env, clux_slice_i32 v);
+size_t m3f9a2c1d_ls(cluxrt_env_t *clux_env, const char *s);
+size_t m3f9a2c1d_len_of(cluxrt_env_t *clux_env, int32_t *p);
+size_t m3f9a2c1d_bl(cluxrt_env_t *clux_env, int32_t *b);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -2762,19 +2791,22 @@ TEST(CbeEmitTest, QualifiedPointerTypeGolden) {
       program, CLUX_TEST_TMP_DIR "/cbe_m2_qualifier", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_qualifier/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-int32_t m3f9a2c1d_get(const m3f9a2c1d_Num *self) {
+int32_t m3f9a2c1d_get(cluxrt_env_t *clux_env, const m3f9a2c1d_Num *self) {
+  (void)clux_env;
   (void)self;
   return 0;
 }
 
-int32_t m3f9a2c1d_probe(volatile int32_t *p) {
+int32_t m3f9a2c1d_probe(cluxrt_env_t *clux_env, volatile int32_t *p) {
+  (void)clux_env;
   (void)p;
   return 0;
 }
 
-int32_t m3f9a2c1d_count(clux_slice_const_u8 s) {
+int32_t m3f9a2c1d_count(cluxrt_env_t *clux_env, clux_slice_const_u8 s) {
+  (void)clux_env;
   (void)s;
   return 0;
 }
@@ -2786,6 +2818,7 @@ int32_t m3f9a2c1d_count(clux_slice_const_u8 s) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct m3f9a2c1d_Num m3f9a2c1d_Num;
 
@@ -2798,9 +2831,9 @@ struct m3f9a2c1d_Num {
   int32_t v;
 };
 
-int32_t m3f9a2c1d_get(const m3f9a2c1d_Num *self);
-int32_t m3f9a2c1d_probe(volatile int32_t *p);
-int32_t m3f9a2c1d_count(clux_slice_const_u8 s);
+int32_t m3f9a2c1d_get(cluxrt_env_t *clux_env, const m3f9a2c1d_Num *self);
+int32_t m3f9a2c1d_probe(cluxrt_env_t *clux_env, volatile int32_t *p);
+int32_t m3f9a2c1d_count(cluxrt_env_t *clux_env, clux_slice_const_u8 s);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -2887,7 +2920,7 @@ TEST(CbeEmitTest, StructDefGolden) {
       program, CLUX_TEST_TMP_DIR "/cbe_m2_struct", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_struct/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
 typedef struct m3f9a2c1d_Inner m3f9a2c1d_Inner;
 typedef struct clux_slice_i32 {
@@ -2900,7 +2933,8 @@ struct m3f9a2c1d_Inner {
   clux_slice_i32 c;
 };
 
-int32_t m3f9a2c1d_make(void) {
+int32_t m3f9a2c1d_make(cluxrt_env_t *clux_env) {
+  (void)clux_env;
   int32_t v = 1;
   return v;
 }
@@ -2912,6 +2946,7 @@ int32_t m3f9a2c1d_make(void) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct m3f9a2c1d_Point m3f9a2c1d_Point;
 typedef struct m3f9a2c1d_Unit m3f9a2c1d_Unit;
@@ -2925,7 +2960,7 @@ struct m3f9a2c1d_Unit {
   char _clux_placeholder;
 };
 
-int32_t m3f9a2c1d_make(void);
+int32_t m3f9a2c1d_make(cluxrt_env_t *clux_env);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -2966,9 +3001,10 @@ TEST(CbeEmitTest, TagUnionDefGolden) {
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_union", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_union/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-m3f9a2c1d_Shape m3f9a2c1d_use(m3f9a2c1d_Shape s) {
+m3f9a2c1d_Shape m3f9a2c1d_use(cluxrt_env_t *clux_env, m3f9a2c1d_Shape s) {
+  (void)clux_env;
   return s;
 }
 )CBE");
@@ -2979,6 +3015,7 @@ m3f9a2c1d_Shape m3f9a2c1d_use(m3f9a2c1d_Shape s) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct m3f9a2c1d_Shape m3f9a2c1d_Shape;
 
@@ -2996,7 +3033,7 @@ struct m3f9a2c1d_Shape {
   } as;
 };
 
-m3f9a2c1d_Shape m3f9a2c1d_use(m3f9a2c1d_Shape s);
+m3f9a2c1d_Shape m3f9a2c1d_use(cluxrt_env_t *clux_env, m3f9a2c1d_Shape s);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -3054,16 +3091,18 @@ TEST(CbeEmitTest, ExportVisibilityGolden) {
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_visib", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_visib/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
 
 /* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
-static int32_t m3f9a2c1d_helper(int32_t x);
-static int32_t m3f9a2c1d_helper(int32_t x) {
+static int32_t m3f9a2c1d_helper(cluxrt_env_t *clux_env, int32_t x);
+static int32_t m3f9a2c1d_helper(cluxrt_env_t *clux_env, int32_t x) {
+  (void)clux_env;
   return x;
 }
 
-int32_t m3f9a2c1d_get(m3f9a2c1d_Pair p) {
+int32_t m3f9a2c1d_get(cluxrt_env_t *clux_env, m3f9a2c1d_Pair p) {
+  (void)clux_env;
   (void)p;
   int32_t v = 1;
   return v;
@@ -3076,6 +3115,7 @@ int32_t m3f9a2c1d_get(m3f9a2c1d_Pair p) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct m3f9a2c1d_Pair m3f9a2c1d_Pair;
 
@@ -3083,7 +3123,7 @@ struct m3f9a2c1d_Pair {
   int32_t a;
 };
 
-int32_t m3f9a2c1d_get(m3f9a2c1d_Pair p);
+int32_t m3f9a2c1d_get(cluxrt_env_t *clux_env, m3f9a2c1d_Pair p);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -3256,7 +3296,7 @@ TEST(CbeEmitTest, CunionDeclEmitted) {
   ASSERT_TRUE(cbe_emit_program(
       program, CLUX_TEST_TMP_DIR "/cbe_m2_cunion", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_cunion/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
 )CBE");
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_cunion/src/main.h"),
@@ -3266,6 +3306,7 @@ TEST(CbeEmitTest, CunionDeclEmitted) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef union m3f9a2c1d_Raw m3f9a2c1d_Raw;
 
@@ -3384,16 +3425,17 @@ TEST(CbeEmitTest, EntryTrampolineGolden) {
   ASSERT_TRUE(
       cbe_emit_program(program, CLUX_TEST_TMP_DIR "/cbe_m2_entry", a, &result));
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_entry/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-int32_t m3f9a2c1d_main(clux_slice_str args) {
+int32_t m3f9a2c1d_main(cluxrt_env_t *clux_env, clux_slice_str args) {
+  (void)clux_env;
   (void)args;
   return 0;
 }
 
-int32_t cluxrt_entry(int32_t argc, const char *const *argv) {
-  clux_slice_str args = {(const char **)argv, (size_t)argc};
-  return m3f9a2c1d_main(args);
+int32_t cluxrt_entry(cluxrt_env_t *env) {
+  clux_slice_str args = {(const char **)cluxrt_env_argv(env), (size_t)cluxrt_env_argc(env)};
+  return m3f9a2c1d_main(env, args);
 }
 )CBE");
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_entry/src/main.h"),
@@ -3403,13 +3445,14 @@ int32_t cluxrt_entry(int32_t argc, const char *const *argv) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct clux_slice_str {
   const char **ptr;
   size_t len;
 } clux_slice_str;
 
-int32_t m3f9a2c1d_main(clux_slice_str args);
+int32_t m3f9a2c1d_main(cluxrt_env_t *clux_env, clux_slice_str args);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -3418,13 +3461,15 @@ int32_t m3f9a2c1d_main(clux_slice_str args);
   delete_allocator(&a);
 }
 
-/* 入口校验错误面：不 export / 无形参 / 形参非 []str / 返回非 i32
-   四形态同报统一英文文案（含标准签名提示，非"尚不支持"通道）。 */
+/* 入口协议历史错误面（T2.2b 重设计）：不 export / 无形参 / 形参非
+   []str / 返回非 i32 四形态。T2.2b 签名门禁删除——main 零特例按名
+   代理，非法签名不再于 transform 期拒绝，改由跳板固定调用形态
+   （cluxrt_entry 以 (env, args) 调用 main 导出名）在 C 编译期拒绝。
+   此处固化：四形态 emit 成功（跳板照常渲染），非法性移交下游 C 编
+   译器。 */
 TEST(CbeEmitTest, EntryProtocolRejectedForms) {
   allocator_t *a = create_allocator(malloc, free);
-  const char *dir = CLUX_TEST_TMP_DIR "/cbe_m2_entry_err";
-  const char *message = "entry 'main' must be exported with signature "
-                        "'func main(args: []str): i32'";
+  const char *trampoline = "int32_t cluxrt_entry(cluxrt_env_t *env) {";
   /* 形态一：合法签名但不 export。 */
   {
     program_t *program = make_program(a, "m3f9a2c1d");
@@ -3443,8 +3488,13 @@ TEST(CbeEmitTest, EntryProtocolRejectedForms) {
             make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
             false));
     cbe_result_t result;
-    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_error(&result, message);
+    EXPECT_TRUE(cbe_emit_program(
+        program, CLUX_TEST_TMP_DIR "/cbe_m2_entry_err1", a, &result));
+    EXPECT_EQ(result.errors ? vec_get_size(result.errors) : 0, 0u);
+    EXPECT_NE(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_entry_err1/src/main.c")
+                  .find(trampoline),
+              std::string::npos);
+    cbe_result_destroy(&result);
     delete_program(&program);
   }
   /* 形态二：无形参。 */
@@ -3460,8 +3510,13 @@ TEST(CbeEmitTest, EntryProtocolRejectedForms) {
             make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
             true));
     cbe_result_t result;
-    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_error(&result, message);
+    EXPECT_TRUE(cbe_emit_program(
+        program, CLUX_TEST_TMP_DIR "/cbe_m2_entry_err2", a, &result));
+    EXPECT_EQ(result.errors ? vec_get_size(result.errors) : 0, 0u);
+    EXPECT_NE(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_entry_err2/src/main.c")
+                  .find(trampoline),
+              std::string::npos);
+    cbe_result_destroy(&result);
     delete_program(&program);
   }
   /* 形态三：形参类型为标量 i32（须 []str 切片）。 */
@@ -3479,8 +3534,13 @@ TEST(CbeEmitTest, EntryProtocolRejectedForms) {
             make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
             true));
     cbe_result_t result;
-    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_error(&result, message);
+    EXPECT_TRUE(cbe_emit_program(
+        program, CLUX_TEST_TMP_DIR "/cbe_m2_entry_err3", a, &result));
+    EXPECT_EQ(result.errors ? vec_get_size(result.errors) : 0, 0u);
+    EXPECT_NE(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_entry_err3/src/main.c")
+                  .find(trampoline),
+              std::string::npos);
+    cbe_result_destroy(&result);
     delete_program(&program);
   }
   /* 形态四：返回类型 u32（须 i32）。 */
@@ -3501,8 +3561,13 @@ TEST(CbeEmitTest, EntryProtocolRejectedForms) {
             make_block(a, make_stmt_return(a, make_num(a, "0")), nullptr),
             true));
     cbe_result_t result;
-    EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
-    expect_single_error(&result, message);
+    EXPECT_TRUE(cbe_emit_program(
+        program, CLUX_TEST_TMP_DIR "/cbe_m2_entry_err4", a, &result));
+    EXPECT_EQ(result.errors ? vec_get_size(result.errors) : 0, 0u);
+    EXPECT_NE(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_entry_err4/src/main.c")
+                  .find(trampoline),
+              std::string::npos);
+    cbe_result_destroy(&result);
     delete_program(&program);
   }
   delete_allocator(&a);
@@ -3829,21 +3894,25 @@ TEST(CbeEmitTest, PostfixAndTakeGolden) {
       program, CLUX_TEST_TMP_DIR "/cbe_m2_postfix", a, &result));
   ASSERT_NE(result.c_path, nullptr);
   EXPECT_EQ(read_file(CLUX_TEST_TMP_DIR "/cbe_m2_postfix/src/main.c"),
-            R"CBE(#include "main.h"
+            R"CBE(#include "src/main.h"
 #include "runtime/cluxrt.h"
-int32_t m3f9a2c1d_ta(clux_opt_i32 o) {
+int32_t m3f9a2c1d_ta(cluxrt_env_t *clux_env, clux_opt_i32 o) {
+  (void)clux_env;
   return (cluxrt_check_opt((o).has, "optional take on none"), (o).val);
 }
 
-int32_t *m3f9a2c1d_tp(int32_t *p) {
+int32_t *m3f9a2c1d_tp(cluxrt_env_t *clux_env, int32_t *p) {
+  (void)clux_env;
   return (cluxrt_check_opt((p) != NULL, "optional take on none"), (p));
 }
 
-int32_t *m3f9a2c1d_ad(int32_t x) {
+int32_t *m3f9a2c1d_ad(cluxrt_env_t *clux_env, int32_t x) {
+  (void)clux_env;
   return &(x);
 }
 
-int32_t m3f9a2c1d_de(int32_t *p) {
+int32_t m3f9a2c1d_de(cluxrt_env_t *clux_env, int32_t *p) {
+  (void)clux_env;
   return (*p);
 }
 )CBE");
@@ -3854,16 +3923,17 @@ int32_t m3f9a2c1d_de(int32_t *p) {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "runtime/cluxrt.h"
 
 typedef struct clux_opt_i32 {
   int32_t val;
   bool has;
 } clux_opt_i32;
 
-int32_t m3f9a2c1d_ta(clux_opt_i32 o);
-int32_t *m3f9a2c1d_tp(int32_t *p);
-int32_t *m3f9a2c1d_ad(int32_t x);
-int32_t m3f9a2c1d_de(int32_t *p);
+int32_t m3f9a2c1d_ta(cluxrt_env_t *clux_env, clux_opt_i32 o);
+int32_t *m3f9a2c1d_tp(cluxrt_env_t *clux_env, int32_t *p);
+int32_t *m3f9a2c1d_ad(cluxrt_env_t *clux_env, int32_t x);
+int32_t m3f9a2c1d_de(cluxrt_env_t *clux_env, int32_t *p);
 
 #endif /* _MAIN_H */
 )CBE");
@@ -4094,25 +4164,25 @@ func fshl(a: Num, b: Num): i32 { return a << b; }
 func fshr(a: Num, b: Num): i32 { return a >> b; }
 )SRC");
   /* 10 op 逐一断言钩子调用形态（精确子串防 unparse fallback）。 */
-  EXPECT_NE(main_c.find("return fc0ecd69_Num___add__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___add__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Num___sub__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___sub__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Num___mul__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___mul__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Num___div__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___div__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Num___mod__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___mod__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Num___and__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___and__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Num___or__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___or__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Num___xor__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___xor__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Num___shl__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___shl__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Num___shr__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Num___shr__(clux_env, &(a), &(b));"),
             std::string::npos);
   /* 无原生 class 运算残留（固化后残留即无效 C）。 */
   EXPECT_EQ(main_c.find("return a + b;"), std::string::npos);
@@ -4142,13 +4212,13 @@ func fle(a: Cmp, b: Cmp): bool { return a <= b; }
 func fgt(a: Cmp, b: Cmp): bool { return a > b; }
 func fge(a: Cmp, b: Cmp): bool { return a >= b; }
 )SRC");
-  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___lt__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___lt__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___le__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___le__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___gt__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___gt__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___ge__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Cmp___ge__(clux_env, &(a), &(b));"),
             std::string::npos);
   EXPECT_EQ(main_c.find("return a < b;"), std::string::npos);
   EXPECT_EQ(main_c.find("return a <= b;"), std::string::npos);
@@ -4168,9 +4238,9 @@ TEST(CbeMountMagicTest, EqNeGolden) {
 func feq(a: Eq, b: Eq): bool { return a == b; }
 func fne(a: Eq, b: Eq): bool { return a != b; }
 )SRC");
-  EXPECT_NE(main_c.find("return fc0ecd69_Eq___eq__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Eq___eq__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return !fc0ecd69_Eq___eq__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("return !fc0ecd69_Eq___eq__(clux_env, &(a), &(b));"),
             std::string::npos);
   EXPECT_EQ(main_c.find("return a == b;"), std::string::npos);
   EXPECT_EQ(main_c.find("return a != b;"), std::string::npos);
@@ -4185,7 +4255,7 @@ TEST(CbeMountMagicTest, PointerRhsRawGolden) {
 }
 func vp(a: Box, q: *const Box): i32 { return a + q; }
 )SRC");
-  EXPECT_NE(main_c.find("return fc0ecd69_Box___add__(&(a), q);"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Box___add__(clux_env, &(a), q);"),
             std::string::npos);
   /* rhs 不得包地址（直传指针）。 */
   EXPECT_EQ(main_c.find("&(q)"), std::string::npos);
@@ -4226,11 +4296,11 @@ func fneg(a: Sgn): i32 { return -a; }
 func fbnot(a: Sgn): i32 { return ~a; }
 func fnot(a: Sgn): bool { return !a; }
 )SRC");
-  EXPECT_NE(main_c.find("return fc0ecd69_Sgn___neg__(&(a));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Sgn___neg__(clux_env, &(a));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Sgn___bnot__(&(a));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Sgn___bnot__(clux_env, &(a));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Sgn___not__(&(a));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Sgn___not__(clux_env, &(a));"),
             std::string::npos);
   EXPECT_EQ(main_c.find("return -a;"), std::string::npos);
   EXPECT_EQ(main_c.find("return ~a;"), std::string::npos);
@@ -4330,16 +4400,20 @@ func call_member(p: Calc, n: i32): i32 { return p.add(n); }
 )SRC");
   /* `::` static calls solidify to plain calls on the "C.m" dot-key id
      leaf: args in place, receiver (type name) NOT prepended. */
-  EXPECT_NE(main_c.find("return fc0ecd69_Calc_twice(a);"), std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Calc_zero();"), std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Calc_twice(clux_env, a);"),
+            std::string::npos);
+  EXPECT_NE(main_c.find("return fc0ecd69_Calc_zero(clux_env);"),
+            std::string::npos);
   /* Static method signatures carry no self parameter. */
-  EXPECT_NE(main_c.find("static int32_t fc0ecd69_Calc_twice(int32_t x);"),
+  EXPECT_NE(main_c.find("static int32_t fc0ecd69_Calc_twice(cluxrt_env_t "
+                        "*clux_env, int32_t x);"),
             std::string::npos);
-  EXPECT_NE(main_c.find("static int32_t fc0ecd69_Calc_zero(void);"),
-            std::string::npos);
+  EXPECT_NE(
+      main_c.find("static int32_t fc0ecd69_Calc_zero(cluxrt_env_t *clux_env);"),
+      std::string::npos);
   /* Member "." channel unregressed: receiver prepended as first arg,
      value receiver wrapped with .& -> C-side &(p). */
-  EXPECT_NE(main_c.find("return fc0ecd69_Calc_add(&(p), n);"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Calc_add(clux_env, &(p), n);"),
             std::string::npos);
   /* No receiver placeholder / address wrap leaked into static calls. */
   EXPECT_EQ(main_c.find("fc0ecd69_Calc_twice(fc0ecd69_Calc"),
@@ -4395,15 +4469,15 @@ func nec(x: Calc, y: Calc): bool { return x != y; }
      _, closure-degraded dispatch form); == undecorated, != with
      prefix `!`; value operands addressed with &(x)/&(y). */
   EXPECT_NE(main_c.find("return fc0ecd69_Calc__eq_m.$callee("
-                        "&(fc0ecd69_Calc__eq_m), &(x), &(y));"),
+                        "clux_env, &(fc0ecd69_Calc__eq_m), &(x), &(y));"),
             std::string::npos);
   EXPECT_NE(main_c.find("return !fc0ecd69_Calc__eq_m.$callee("
-                        "&(fc0ecd69_Calc__eq_m), &(x), &(y));"),
+                        "clux_env, &(fc0ecd69_Calc__eq_m), &(x), &(y));"),
             std::string::npos);
   /* Synthesized definition present: self/o pointer signature and a
      left-associated && chain over the scalar fields (-> member form). */
   EXPECT_NE(main_c.find("static bool fc0ecd69_Calc__eq("
-                        "fc0ecd69__closure_3 *$env, "
+                        "cluxrt_env_t *clux_env, fc0ecd69__closure_3 *$env, "
                         "fc0ecd69_Calc *self, fc0ecd69_Calc *o) {"),
             std::string::npos);
   EXPECT_NE(main_c.find("return self->a == o->a && self->b == o->b;"),
@@ -4425,7 +4499,7 @@ TEST(CbeMountMagicTest, EqHookPrecedenceGolden) {
 func eqh(x: Hk, y: Hk): bool { return x == y; }
 )SRC");
   /* Hook wins: call site goes through the batch-1 "C.__eq__" key. */
-  EXPECT_NE(main_c.find("return fc0ecd69_Hk___eq__(&(x), &(y));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Hk___eq__(clux_env, &(x), &(y));"),
             std::string::npos);
   /* No $eq synthesis at all: neither call site nor definition. */
   EXPECT_EQ(main_c.find("fc0ecd69_Hk__eq"), std::string::npos);
@@ -4454,12 +4528,12 @@ func eqo(x: Outer, y: Outer): bool { return x == y; }
      synthesized call (args addressed with &(self->i)/&(o->i)),
      scalar native ==. */
   EXPECT_NE(main_c.find("return fc0ecd69_Outer__eq_m.$callee("
-                        "&(fc0ecd69_Outer__eq_m), &(x), &(y));"),
+                        "clux_env, &(fc0ecd69_Outer__eq_m), &(x), &(y));"),
             std::string::npos);
   EXPECT_NE(main_c.find("return cluxrt_str_eq(self->s, o->s) && "
                         "self->p == o->p && "
                         "fc0ecd69_Inner__eq_m.$callee("
-                        "&(fc0ecd69_Inner__eq_m), "
+                        "clux_env, &(fc0ecd69_Inner__eq_m), "
                         "&(self->i), &(o->i)) && "
                         "self->n == o->n;"),
             std::string::npos);
@@ -4591,13 +4665,15 @@ func fc(a: const Idx): i32 { return a[1]; }
 func fd(a: IdxO): i32 { return a[2]; }
 )SRC");
   /* Prefer hook wins on a non-const receiver; PTR result deref-wrapped. */
-  EXPECT_NE(main_c.find("return (*fc0ecd69_Idx___index__(&(a), i));"),
+  EXPECT_NE(main_c.find("return (*fc0ecd69_Idx___index__(clux_env, &(a), i));"),
             std::string::npos);
   /* Const-receiver quadrant: fallback __const_index__. */
-  EXPECT_NE(main_c.find("return (*fc0ecd69_Idx___const_index__(&(a), 1));"),
-            std::string::npos);
+  EXPECT_NE(
+      main_c.find("return (*fc0ecd69_Idx___const_index__(clux_env, &(a), 1));"),
+      std::string::npos);
   /* Prefer-missing degrade: only the fallback hook is present. */
-  EXPECT_NE(main_c.find("return (*fc0ecd69_IdxO___const_index__(&(a), 2));"),
+  EXPECT_NE(main_c.find(
+                "return (*fc0ecd69_IdxO___const_index__(clux_env, &(a), 2));"),
             std::string::npos);
   /* No unsolidified native subscript left on the tree. */
   EXPECT_EQ(main_c.find("return a[i];"), std::string::npos);
@@ -4618,7 +4694,7 @@ TEST(CbeMountMagicTest, IndexReturnsPtrDerefGolden) {
 func fx(a: Box, i: i32): i32 { return a[i]; }
 )SRC");
   /* Solidified + wrapped: deref wraps the whole hook call. */
-  EXPECT_NE(main_c.find("return (*fc0ecd69_Box___index__(&(a), i));"),
+  EXPECT_NE(main_c.find("return (*fc0ecd69_Box___index__(clux_env, &(a), i));"),
             std::string::npos);
   /* The unwrapped call must not leak alone (wrap is the element view). */
   EXPECT_EQ(main_c.find("return fc0ecd69_Box___index__"), std::string::npos);
@@ -4635,7 +4711,7 @@ TEST(CbeMountMagicTest, SliceSolidifyGolden) {
 }
 func fs(a: Sl): i32 { return a[1usize:4usize]; }
 )SRC");
-  EXPECT_NE(main_c.find("return fc0ecd69_Sl___slice__(&(a), 1, 4);"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Sl___slice__(clux_env, &(a), 1, 4);"),
             std::string::npos);
   EXPECT_EQ(main_c.find("return a[1usize:4usize];"), std::string::npos);
   EXPECT_EQ(main_c.find("a[1usize"), std::string::npos);
@@ -4657,7 +4733,8 @@ func fl(a: Sl): i32 { return a[0usize:]; }
 )SRC");
   /* hi defaults to the __len__ sub-call on the duplicated name leaf. */
   EXPECT_NE(main_c.find("return fc0ecd69_Sl___slice__("
-                        "&(a), 0, fc0ecd69_Sl___len__(&(a)));"),
+                        "clux_env, &(a), 0, "
+                        "fc0ecd69_Sl___len__(clux_env, &(a)));"),
             std::string::npos);
   EXPECT_EQ(main_c.find("return a[0usize:];"), std::string::npos);
 
@@ -4690,7 +4767,7 @@ TEST(CbeMountMagicTest, SliceLoDefaultZeroGolden) {
 }
 func fz(a: Sz): i32 { return a[:3usize]; }
 )SRC");
-  EXPECT_NE(main_c.find("return fc0ecd69_Sz___slice__(&(a), 0, 3);"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Sz___slice__(clux_env, &(a), 0, 3);"),
             std::string::npos);
   EXPECT_EQ(main_c.find("return a[:3usize];"), std::string::npos);
 }
@@ -4709,9 +4786,10 @@ TEST(CbeMountMagicTest, AssignSolidifyGolden) {
 func fa(a: As, b: As): void { a = b; }
 func fp(a: As, q: *const As): void { a = q; }
 )SRC");
-  EXPECT_NE(main_c.find("fc0ecd69_As___assign__(&(a), &(b));"),
+  EXPECT_NE(main_c.find("fc0ecd69_As___assign__(clux_env, &(a), &(b));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("fc0ecd69_As___assign__(&(a), q);"), std::string::npos);
+  EXPECT_NE(main_c.find("fc0ecd69_As___assign__(clux_env, &(a), q);"),
+            std::string::npos);
   /* The native assignment node is gone in both forms. */
   EXPECT_EQ(main_c.find("a = b;"), std::string::npos);
   EXPECT_EQ(main_c.find("a = q;"), std::string::npos);
@@ -4788,15 +4866,18 @@ class E {
 }
 )SRC");
   /* 验收1：TDZ 整体赋值固化派发 __init_copy__（构造出生）。 */
-  EXPECT_NE(main_c.find("fc0ecd69_D___init_copy__(&((*self)), &((*src)));"),
-            std::string::npos);
+  EXPECT_NE(
+      main_c.find("fc0ecd69_D___init_copy__(clux_env, &((*self)), &((*src)));"),
+      std::string::npos);
   /* 验收2：整体固化成功后离开 TDZ，第二次整体赋值回 __assign__。 */
-  EXPECT_NE(main_c.find("fc0ecd69_D___assign__(&((*self)), &((*src)));"),
-            std::string::npos);
+  EXPECT_NE(
+      main_c.find("fc0ecd69_D___assign__(clux_env, &((*self)), &((*src)));"),
+      std::string::npos);
   /* 验收3：字段赋值不消整体位——E 的字段赋值后再整体赋值仍派发
      __init_copy__（E 无用户 __init_copy__，classhook 默认合成体承接）。 */
-  EXPECT_NE(main_c.find("fc0ecd69_E___init_copy__(&((*self)), &((*src)));"),
-            std::string::npos);
+  EXPECT_NE(
+      main_c.find("fc0ecd69_E___init_copy__(clux_env, &((*self)), &((*src)));"),
+      std::string::npos);
   EXPECT_EQ(main_c.find("fc0ecd69_E___assign__(&((*self)), &((*src)));"),
             std::string::npos);
   /* 固化后原生整体赋值形态不残留（两条语句均被改写）。 */
@@ -4823,7 +4904,7 @@ func f(d: *D, s: *D): void {
   return;
 }
 )SRC");
-  EXPECT_NE(main_c.find("fc0ecd69_D___assign__(&((*d)), &((*s)));"),
+  EXPECT_NE(main_c.find("fc0ecd69_D___assign__(clux_env, &((*d)), &((*s)));"),
             std::string::npos);
   EXPECT_EQ(main_c.find("fc0ecd69_D___init_copy__(&((*d)), &((*s)));"),
             std::string::npos);
@@ -4852,17 +4933,17 @@ func fp(p: *const Df): i32 { return p.*.w; }
 func fq(seed: Df): i32 { return Df::mk(seed).*; }
 )SRC");
   /* Name-leaf solidified forms: const host routes to __const_deref__. */
-  EXPECT_NE(main_c.find("return fc0ecd69_Df___deref__(&(v));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Df___deref__(clux_env, &(v));"),
             std::string::npos);
-  EXPECT_NE(main_c.find("return fc0ecd69_Df___const_deref__(&(w));"),
+  EXPECT_NE(main_c.find("return fc0ecd69_Df___const_deref__(clux_env, &(w));"),
             std::string::npos);
   EXPECT_EQ(main_c.find("return (*v);"), std::string::npos);
   EXPECT_EQ(main_c.find("return (*w);"), std::string::npos);
   /* Live solidified form: call-left deref rewrites into the plain hook
      call; cbe lifts the receiver call into a temp and addresses it. */
-  EXPECT_NE(main_c.find("fc0ecd69_Df $tmp$0 = fc0ecd69_Df_mk(seed);"),
+  EXPECT_NE(main_c.find("fc0ecd69_Df $tmp$0 = fc0ecd69_Df_mk(clux_env, seed);"),
             std::string::npos);
-  EXPECT_NE(main_c.find("fc0ecd69_Df___deref__(&($tmp$0));"),
+  EXPECT_NE(main_c.find("fc0ecd69_Df___deref__(clux_env, &($tmp$0));"),
             std::string::npos);
   EXPECT_EQ(main_c.find("::mk("), std::string::npos);
   /* Pointer base: engine-native deref, no hook call, no .& wrap. */
@@ -4908,26 +4989,30 @@ func fk(h: Hit): i32 { return Hit::ik(h).n; }
   /* Member miss: value self wrapped with .& -> &(w), the *Inner hook
      return gets the postfix-deref ((*...)) protocol wrap, then the member
      access renders .n. */
-  EXPECT_NE(main_c.find("return ((*fc0ecd69_Wrap___deref__(&(w)))).n;"),
-            std::string::npos);
+  EXPECT_NE(
+      main_c.find("return ((*fc0ecd69_Wrap___deref__(clux_env, &(w)))).n;"),
+      std::string::npos);
   EXPECT_EQ(main_c.find("return w.n;"), std::string::npos);
   /* Const receiver: only the fallback hook name in the const matrix —
      the non-const hook is declared but never called on w. */
-  EXPECT_NE(main_c.find("return ((*fc0ecd69_WrapC___const_deref__(&(w)))).n;"),
-            std::string::npos);
+  EXPECT_NE(
+      main_c.find(
+          "return ((*fc0ecd69_WrapC___const_deref__(clux_env, &(w)))).n;"),
+      std::string::npos);
   EXPECT_EQ(main_c.find("WrapC___deref__(&(w)"), std::string::npos);
   /* Call-left member miss: the receiver call is lifted into a temp and
      addressed; the return slot goes through RAII $ret materialization. */
-  EXPECT_NE(main_c.find("fc0ecd69_Wrap $tmp$0 = fc0ecd69_Wrap_mk(w);"),
-            std::string::npos);
-  EXPECT_NE(main_c.find(
-                "int32_t $ret$1 = ((*fc0ecd69_Wrap___deref__(&($tmp$0)))).n;"),
+  EXPECT_NE(
+      main_c.find("fc0ecd69_Wrap $tmp$0 = fc0ecd69_Wrap_mk(clux_env, w);"),
+      std::string::npos);
+  EXPECT_NE(main_c.find("int32_t $ret$1 = "
+                        "((*fc0ecd69_Wrap___deref__(clux_env, &($tmp$0)))).n;"),
             std::string::npos);
   EXPECT_EQ(main_c.find("::mk("), std::string::npos);
   /* Member hit: the field is on the host, no hook routing for value or
      call-left receivers. */
   EXPECT_NE(main_c.find("return h.n;"), std::string::npos);
-  EXPECT_NE(main_c.find("fc0ecd69_Hit $tmp$2 = fc0ecd69_Hit_ik(h);"),
+  EXPECT_NE(main_c.find("fc0ecd69_Hit $tmp$2 = fc0ecd69_Hit_ik(clux_env, h);"),
             std::string::npos);
   EXPECT_NE(main_c.find("return $tmp$2.n;"), std::string::npos);
   EXPECT_EQ(main_c.find("Hit___deref__(&(h)"), std::string::npos);
@@ -5476,7 +5561,7 @@ TEST(CbeExternTest, IncludeChainNoIoHeaders) {
   ASSERT_TRUE(extern_emit_files(
       "t_extern_includes.clux", cbe_extern_golden_src(), &main_c, &main_h));
   /* .c：恰 2 条 include，精确文本。 */
-  EXPECT_NE(main_c.find("#include \"main.h\"\n"), std::string::npos);
+  EXPECT_NE(main_c.find("#include \"src/main.h\"\n"), std::string::npos);
   EXPECT_NE(main_c.find("#include \"runtime/cluxrt.h\"\n"), std::string::npos);
   size_t include_count = 0;
   for (size_t pos = 0;

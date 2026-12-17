@@ -405,14 +405,27 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
     if (!callee) {
       return cbe_fail_unsupported(pr->ctx, node, cbe_kind_desc(node));
     }
+    /* T2.2b env 首参 ABI：clux 函数调用点注入 clux_env 首实参（全函数
+       C 签名首参统一 cluxrt_env_t *clux_env，pr_signature 对位）。
+       注入判别镜像定义侧：callee 标识符命中消解表=clux 函数（注入）；
+       miss 但带 <module_hash>_ 前缀=跨模块 clux 函数（名字注册在定义
+       方模块表，消费方 emit 期 miss；注入）；裸名 miss（FFI cfunc/
+       cluxrt 内建——不进消解表）豁免不注入；非标识符 callee
+       （$callee invoke 链/methodcall 等）恒注入（闭包 C 签名
+       env 前 captured $env 后，调用点实参序 clux_env, $env, ... 对位）。
+       void_env 判定（pr_body_uses_env）镜像本判据——改此处须同步。 */
+    bool inject_env = true;
     if (node_get_kind(callee) == CLUX_NODE_LITERAL_IDENTIFIER) {
       /* 调用点消解：callee 位置语义是函数，渲函数符号；未命中原文
          放行（M2 cluxrt/跨模块消费收敛）。 */
       cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, callee);
       if (entry) {
         pr_out_str(pr, string_get_data(entry->c_symbol));
-      } else if (!pr_append_loc(pr, callee)) {
-        return false;
+      } else {
+        if (!pr_append_loc(pr, callee)) {
+          return false;
+        }
+        inject_env = pr_loc_is_module_prefixed(callee);
       }
     } else if (!pr_expr_min(pr, callee, 0)) {
       /* 批 26 机械渲染：binary callee（X.$callee 协议形态）走通用
@@ -421,9 +434,12 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
       return false;
     }
     string_push(pr->out, '(');
+    if (inject_env) {
+      pr_out_str(pr, "clux_env");
+    }
     size_t argc = call_node_get_arg_count(node);
     for (size_t i = 0; i < argc; i++) {
-      if (i > 0) {
+      if (inject_env || i > 0) {
         string_append_cstr(pr->out, ", ");
       }
       if (!pr_expr_min(pr, call_node_get_arg(node, i), PR_PREC_ASSIGN + 1)) {
@@ -653,13 +669,27 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min) {
           return false;
         }
       } else {
+        /* T2.2b：class __len__ 方法是 clux 函数（C 签名 env 首参），
+           命中消解表或带 <module_hash>_ 前缀（跨模块）时注入
+           clux_env 首实参；裸名 miss 原文放行不注入
+           （与 EXPR_CALL 调用点注入判别同款，void_env 扫描已镜像）。 */
         cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, channel);
-        if (entry ? !pr_out_str(pr, string_get_data(entry->c_symbol))
-                  : !pr_append_loc(pr, channel)) {
-          return false;
-        }
-        if (!pr_out_str(pr, "(") || !pr_expr_min(pr, arg, PR_PREC_ASSIGN + 1) ||
-            !pr_out_str(pr, ")")) {
+        bool prefixed = pr_loc_is_module_prefixed(channel);
+        if (entry || prefixed) {
+          if (entry && !pr_out_str(pr, string_get_data(entry->c_symbol))) {
+            return false;
+          }
+          if (!entry && !pr_append_loc(pr, channel)) {
+            return false;
+          }
+          if (!pr_out_str(pr, "(clux_env, ") ||
+              !pr_expr_min(pr, arg, PR_PREC_ASSIGN + 1) ||
+              !pr_out_str(pr, ")")) {
+            return false;
+          }
+        } else if (!pr_append_loc(pr, channel) || !pr_out_str(pr, "(") ||
+                   !pr_expr_min(pr, arg, PR_PREC_ASSIGN + 1) ||
+                   !pr_out_str(pr, ")")) {
           return false;
         }
       }

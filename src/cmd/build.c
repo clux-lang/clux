@@ -2,6 +2,7 @@
 #include "cmd/build.h"
 #include "cmd/common.h"
 #include "cmd/perf.h"
+#include "cmd/toolchain.h"
 #include "core/error.h"
 #include "core/json.h"
 #include "core/program.h"
@@ -9,6 +10,7 @@
 #include "core/vec.h"
 #include "engine/context.h"
 #include "engine/diag.h"
+#include "module/orchestrate.h"
 #include "parser/node.h"
 #include "parser/node_program.h"
 #include "parser/parser.h"
@@ -16,6 +18,7 @@
 #include "sema/pipeline.h"
 #include "sema/sema.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* perf 全局唯一定义点：归 cmd 层（CMD_SOURCE 同时进入 clux 与
@@ -209,6 +212,143 @@ static int emit_c(allocator_t *allocator,
   return status;
 }
 
+/* ---- build 默认路径（US202612170003 delta-design §2.6/§5.1）---- */
+
+/* allocator 通道字符串拷贝（源文件路径收集跨 cbe_result_destroy 存活）。 */
+static char *build_strdup(allocator_t *allocator, const char *s) {
+  size_t len = strlen(s) + 1;
+  char *copy = (char *)allocator_alloc(allocator, len);
+  if (copy != NULL) {
+    memcpy(copy, s, len);
+  }
+  return copy;
+}
+
+/* context 托管诊断全量打印（orchestrate 四类 import 诊断透传，规则 5）。 */
+static void build_print_diags(allocator_t *allocator, clux_context_t *ctx) {
+  size_t n = clux_context_diag_count(ctx);
+  for (size_t i = 0; i < n; i++) {
+    string_t *d = clux_diag_to_string(
+        (clux_diag_t *)clux_context_get_diag(ctx, i), allocator);
+    fprintf(stderr, "%s\n", d ? string_get_data(d) : "?");
+    delete_string(&d);
+  }
+}
+
+/* build_run 管线：orchestrate → 逐 program cbe_emit_program 同一 <out>
+   （cluxrt 覆盖写单份幂等）→ toolchain_probe → bin 单命令编译链接 →
+   产物路径打印。任一阶段诊断全量打印后快速失败，杜绝编译调用。 */
+static int build_run(allocator_t *allocator,
+                     const cmdline_options_t *options,
+                     const char *input) {
+  clux_context_t *ctx = create_clux_context(allocator);
+  vec_t *programs = NULL;
+  int status = 0;
+  if (module_orchestrate(allocator, ctx, input, &programs) != 0) {
+    build_print_diags(allocator, ctx);
+    status = 1;
+  } else {
+    const char *output = cmdline_options_get_string(options, "output");
+    const char *out_dir = output ? output : "out";
+    char *stem = emit_c_stem(allocator, input);
+
+    /* emit 循环：全部 program 落同一 <out>，src 下 .c 路径收集入编译
+       输入集合（路径拷贝，跨 cbe_result_destroy 存活）。 */
+    vec_t *src_files = create_vec(allocator);
+    size_t n = vec_get_size(programs);
+    for (size_t i = 0; i < n && status == 0; i++) {
+      program_t *prog = (program_t *)vec_get(programs, i);
+      cbe_result_t result;
+      if (cbe_emit_program(prog, out_dir, allocator, &result)) {
+        char *cpath = build_strdup(allocator, string_get_data(result.c_path));
+        if (cpath != NULL) {
+          vec_push(src_files, cpath);
+        }
+        cbe_result_destroy(&result);
+      } else {
+        status = 1;
+        size_t en = result.errors ? vec_get_size(result.errors) : 0;
+        for (size_t j = 0; j < en; j++) {
+          clux_error_t *e = (clux_error_t *)vec_get(result.errors, j);
+          string_t *d = error_to_string(e, allocator);
+          fprintf(
+              stderr, "%s\n", d ? string_get_data(d) : error_get_message(e));
+          delete_string(&d);
+        }
+        cbe_result_destroy(&result);
+      }
+    }
+
+    if (status == 0 && stem != NULL && *stem != '\0') {
+      /* cluxrt 单份：最后一个 emit 覆盖写入的副本即编译输入。 */
+      char rt_path[1024];
+      snprintf(rt_path, sizeof(rt_path), "%s/runtime/cluxrt.c", out_dir);
+      char *rt = build_strdup(allocator, rt_path);
+      if (rt != NULL) {
+        vec_push(src_files, rt);
+      }
+
+      toolchain_t tc;
+      char *err = NULL;
+      if (!toolchain_probe(allocator, &tc, &err)) {
+        fprintf(stderr, "error: %s\n", err ? err : "out of memory");
+        allocator_free(allocator, (void **)&err);
+        status = 1;
+      } else {
+        build_compile_cfg_t cfg;
+        cfg.mode = BUILD_MODE_BIN;
+        cfg.release = cmdline_options_get_flag(options, "release");
+        cfg.out_dir = out_dir;
+        cfg.stem = stem;
+        cfg.src_files = src_files;
+        cfg.cflags_env = getenv("CFLAGS");
+
+        vec_t *argv = create_vec(allocator);
+        toolchain_build_compile_cmd(allocator, &tc, &cfg, argv);
+        char *spawn_err = NULL;
+        if (!toolchain_spawn(
+                allocator, &tc, argv, false, "compile and link", &spawn_err)) {
+          fprintf(
+              stderr, "error: %s\n", spawn_err ? spawn_err : "out of memory");
+          allocator_free(allocator, (void **)&spawn_err);
+          status = 1;
+        } else {
+          /* 产物路径：Windows 显带 .exe 后缀（posix 无后缀）。 */
+          char artifact[1024];
+#ifdef _WIN32
+          snprintf(artifact, sizeof(artifact), "%s/%s.exe", out_dir, stem);
+#else
+          snprintf(artifact, sizeof(artifact), "%s/%s", out_dir, stem);
+#endif
+          fprintf(stdout, "%s\n", artifact);
+        }
+        toolchain_argv_free(allocator, argv);
+        delete_vec(&argv);
+        toolchain_destroy(allocator, &tc);
+      }
+    } else if (status == 0) {
+      fprintf(stderr, "error: cannot derive module stem from '%s'\n", input);
+      status = 1;
+    }
+
+    while (vec_get_size(src_files) > 0) {
+      char *path = (char *)vec_erase(src_files, vec_get_size(src_files) - 1);
+      allocator_free(allocator, (void **)&path);
+    }
+    delete_vec(&src_files);
+    allocator_free(allocator, (void **)&stem);
+
+    while (vec_get_size(programs) > 0) {
+      program_t *prog =
+          (program_t *)vec_erase(programs, vec_get_size(programs) - 1);
+      delete_program(&prog);
+    }
+    delete_vec(&programs);
+  }
+  delete_clux_context(&ctx);
+  return status;
+}
+
 static int cmd_build(const cmdline_options_t *options, void *userdata) {
   allocator_t *allocator = userdata;
   const char *input = cmd_first_positional(options);
@@ -225,7 +365,7 @@ static int cmd_build(const cmdline_options_t *options, void *userdata) {
   if (cmdline_options_get_flag(options, "emit-c")) {
     return emit_c(allocator, options, input);
   }
-  return cmd_not_implemented("build", input);
+  return build_run(allocator, options, input);
 }
 
 static const cmdline_option_t build_options[] = {
@@ -253,13 +393,13 @@ static const cmdline_option_t build_options[] = {
      NULL,
      "write generated C without compiling (under --output)",
      NULL},
-    {"keep-c",
+    {"release",
      0,
      CMDLINE_OPTION_FLAG,
      false,
      false,
      NULL,
-     "keep generated C after building",
+     "build with optimizations (-O2) instead of debug (-g -O0)",
      NULL},
     {"output",
      'o',

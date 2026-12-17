@@ -3,11 +3,18 @@
    <out>/runtime/；生成代码与 cluxrt 之间的协议漂移在此显式暴露。
 
    契约面（M2-5 定稿，M2-6/M2-7 接线时扩展）：
-   - cluxrt_entry：固定名模块入口跳板。cluxrt 的 C main 包装好
-     argc/argv 后调用它；生成代码在入口模块定义同名函数，转调模块
-     前缀 clux main（<prefix>_main）。跳板签名不依赖任何生成侧
-     typedef，仅用原始 C 形参——两个翻译单元各自的 struct 定义只要
-     布局一致即可（切片 = { 指针, size_t len } 胖指针）。
+   - cluxrt_env_t 不透明环境（US202612170003 T2.2b env 首参 ABI）：
+     定义私有 cluxrt.c，本头仅前向声明 + create/destroy/argc/argv
+     访问器。C main 创建 env → cluxrt_entry(env) → destroy，返回值
+     透传退出码；env 是生成代码全函数首参（cluxrt_env_t *）的唯一
+     来源——未来运行期服务（GC/异常/profile）经 env 扩展，不改函数
+     ABI。
+   - cluxrt_entry：固定名模块入口跳板。cluxrt 的 C main 创建 env 后
+     调用它；生成代码在入口模块定义同名函数，经 env 访问器构造
+     args 切片后转调模块前缀 clux main（<prefix>_main）。跳板签名不
+     依赖任何生成侧 typedef，仅用原始 C 形参——两个翻译单元各自的
+     struct 定义只要布局一致即可（切片 = { 指针, size_t len } 胖
+     指针）。
    - panic/assert 通道：语义化消息 + 非零退出码（确定性失败非 UB）。
    - slice 越界检查 / optional 判别辅助：越界访问在运行期确定性
      报错退出，不进入未定义行为。
@@ -27,9 +34,20 @@
 extern "C" {
 #endif
 
-/* 固定名模块入口跳板（由生成代码定义，M2-6 落地）：argc/argv 为
-   C main 的原始形参；返回值经 cluxrt 的 main 透传为进程退出码。 */
-int32_t cluxrt_entry(int32_t argc, const char *const *argv);
+/* cluxrt_env_t 前向声明（定义私有 cluxrt.c）：运行期环境不透明
+   句柄。create 失败（OOM）返回 NULL——调用方（C main）以 panic
+   通道终止而非带空 env 续行。 */
+typedef struct cluxrt_env cluxrt_env_t;
+
+/* env 生命周期与访问器（US202612170003 T2.2b）。 */
+cluxrt_env_t *cluxrt_env_create(int32_t argc, const char *const *argv);
+void cluxrt_env_destroy(cluxrt_env_t *env);
+int32_t cluxrt_env_argc(const cluxrt_env_t *env);
+const char *const *cluxrt_env_argv(const cluxrt_env_t *env);
+
+/* 固定名模块入口跳板（由生成代码定义，M2-6 落地）：env 由 cluxrt
+   的 C main 创建后传入；返回值经 cluxrt 的 main 透传为进程退出码。 */
+int32_t cluxrt_entry(cluxrt_env_t *env);
 
 /* panic 通道：向 stderr 打印 "clux panic: <msg>" 后以非零码退出
    （确定性失败）。msg 为 NULL 时打印占位 "(null)"。 */
