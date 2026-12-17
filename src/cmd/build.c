@@ -18,6 +18,13 @@
 #include <stdio.h>
 #include <string.h>
 
+/* perf 全局唯一定义点：归 cmd 层（CMD_SOURCE 同时进入 clux 与
+   clux_test 链接闭包），main.c 经 cmd/perf.h extern 消费。 */
+perf_state_t *g_perf_state;
+uint32_t g_perf_parse_name;
+uint32_t g_perf_json_name;
+bool g_perf_report_enabled;
+
 static char *read_source_file(allocator_t *allocator, const char *path) {
   FILE *file = fopen(path, "rb");
   if (!file) {

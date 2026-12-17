@@ -121,7 +121,8 @@ if(BUILD_TESTS)
   set(CLUX_TEST_TMP_DIR "${CMAKE_CURRENT_BINARY_DIR}/tmp")
   file(MAKE_DIRECTORY "${CLUX_TEST_TMP_DIR}")
 
-  add_executable(clux_test ${TEST_SOURCES} ${CORE_SOURCE} ${PARSER_SOURCE} ${ENGINE_SOURCE} ${EXEC_SOURCE} ${SEMA_SOURCE} ${CBE_SOURCE} ${MODULE_SOURCE})
+  # CMD_SOURCE：test_toolchain.cpp 等白盒单测直测 src/cmd 工具链层。
+  add_executable(clux_test ${TEST_SOURCES} ${CORE_SOURCE} ${PARSER_SOURCE} ${CMD_SOURCE} ${ENGINE_SOURCE} ${EXEC_SOURCE} ${SEMA_SOURCE} ${CBE_SOURCE} ${MODULE_SOURCE})
   target_include_directories(clux_test PRIVATE include)
   target_include_directories(clux_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
   target_compile_definitions(clux_test PRIVATE

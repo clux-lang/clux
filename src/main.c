@@ -9,10 +9,8 @@
 #include "core/cmdline.h"
 #include <stdlib.h>
 
-perf_state_t *g_perf_state;
-uint32_t g_perf_parse_name;
-uint32_t g_perf_json_name;
-bool g_perf_report_enabled;
+/* perf 全局定义已下沉 src/cmd/build.c（链接闭包共享），此处经
+   cmd/perf.h extern 消费。 */
 
 int main(int argc, char *argv[]) {
   allocator_t *allocator = create_allocator(malloc, free);
