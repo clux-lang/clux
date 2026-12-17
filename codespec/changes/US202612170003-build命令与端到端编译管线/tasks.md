@@ -104,14 +104,14 @@
 
 ## 批 T4 文档链收口
 
-- [ ] T4.1 白皮书 build 命令章节修订（§8 或对应工具链章节）+ `--keep-c`
+- [x] T4.1 白皮书 build 命令章节修订（§8 或对应工具链章节）+ `--keep-c`
   文档残留清理
-- [ ] T4.2 合并 delta-spec.md 到全量 SPEC.md（ADDED §5.28 + MODIFIED
+- [x] T4.2 合并 delta-spec.md 到全量 SPEC.md（ADDED §5.28 + MODIFIED
   §5.27 规则 7 注记 + REMOVED --keep-c + 术语三条）
-- [ ] T4.3 合并 delta-design.md 到全量 DESIGN.md（新增 §4.11）；原待解决
+- [x] T4.3 合并 delta-design.md 到全量 DESIGN.md（新增 §4.11）；原待解决
   问题两项（--mode 错误文案、`<out>/obj/` §5.24 布局注记）均随库模式
   暂缓裁决另立项，本 story 无合并期定夺项
-- [ ] T4.4 收口提交推送（逐个推送，单提交过大拆分）
+- [x] T4.4 收口提交推送（逐个推送，单提交过大拆分）
 
 ---
 

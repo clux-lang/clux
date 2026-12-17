@@ -11,7 +11,7 @@
 
 ```sh
 clux run [<file.cx> | <subpkg>]
-clux build <file.cx> [options]
+clux build <file.cx> [--release] [--emit-c[=PATH]] [--output=PATH] [--locked]
 clux test [<file.cx>]
 clux format [<file.cx> | -o PATH]
 clux install [--allow-scripts] [--force] [--locked]
@@ -19,7 +19,17 @@ clux version
 ```
 
 - `clux run` 执行程序；有 `clux.mod` 时从入口查找。
-- `clux build` 生成目标平台可执行文件；`--emit-c` / `--emit-obj` 只生成中间产物。
+- `clux build` 编译并链接生成目标平台可执行文件：入口 `.cx` 的 import
+  闭包全部模块经 C 后端 emit 到 `<out>/src/`（默认 `--output` 为 `./out`
+  目录，按需创建），再经嗅探到的 C 编译器（`CC` 环境变量 ＞ clang ＞
+  gcc ＞ cc）单命令编译链接为 `<out>/<stem>`（Windows 宿主带 `.exe`）。
+  编译选项强制追加 `-std=c11` 与 `-I<out>`（不可被 `CFLAGS` 覆盖）；
+  `CFLAGS` 内容按追加方式并入。默认 debug 档（`-g -O0 -Wall -Wextra`），
+  `--release` 切 release 档（`-O2`），两档均不含 `-Werror`。C 中间产物
+  默认保留在 `<out>`（编译失败时已 emit 产物不清理）；MSVC 风格编译器
+  （`cl`/`clang-cl`）显式拒绝。
+- `--emit-c` 只生成 C 中间产物（不编译链接）；`--emit-obj` 只生成
+  中间目标文件。
 - `clux test` 执行测试（仅 C 后端）。
 - `clux format` 格式化源码。
 - `clux install` 安装依赖并执行 `postinstall`（见 port 包文档）。

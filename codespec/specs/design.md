@@ -859,6 +859,202 @@ sequenceDiagram
 - run_stdout 尾换行规约歧义（中/低）：声明值不含尾换行，比对剥除实际
   输出末尾单个换行（`\r\n` 视作单个换行）。
 
+### 4.11 build 命令与端到端编译管线（US202612170003）
+
+#### 4.11.1 设计目标与约束
+
+将 e2e 门禁已验证的 "emit→cc→链接→运行" shell 原型（scripts/cbe_e2e.sh
+五步门禁）内化为 `clux build` 产品路径：多模块聚合 emit（orchestrate 模块
+图）→ 工具链嗅探（CC 环境变量 + PATH 候选）→ 选项组装（致命项后置 +
+CFLAGS 追加 + 档位）→ bin 编译链接 → 产物落 `<out>`（cdylib/staticlib
+库模式整体暂缓另立项——2026-12-17 用户裁决，C API 导出系统缺口前置）。
+全程快速失败：sema 诊断绝不进编译调用，子进程 stderr 原样透传。
+
+设计约束：`--emit-c` 既有语义零变动（build 是其上叠加）；e2e 门禁
+（cbe_e2e.sh）零改动（build 冒烟门禁为并行补充通道）；cbe deferred face
+报错文本零改写只透传；新代码报错/打印一律英文；架构分离——子命令各一
+文件（src/cmd 布局延续）。
+
+非目标：MSVC 支持（显式拒绝）、交叉编译、`clux run`/`clux test` 语义、
+并行编译、lockfile。
+
+#### 4.11.2 子进程执行机制：自建 spawn 双实现（禁止 system()）
+
+子进程（嗅探探测、编译）统一走自建轻量 spawn 抽象层——POSIX 侧
+`posix_spawnp` + `waitpid` 取 `WEXITSTATUS`，Windows 侧 `CreateProcessW` +
+`GetExitCodeProcess`。**禁止 `system()`**（2026-12-17 用户裁决）。
+
+理由：spec §5.28 规则 1 要求"CC 指向不可执行路径"给出精确诊断且不静默
+回退——需把**启动失败**（程序不存在/权限拒绝，ENOENT/EACCES/
+ERROR_FILE_*）与**子进程运行失败**（编译器自报错误，非零退出码）两类
+失败分开；system() 经 shell 把两者混在同一个退出码里。argv 数组直传零
+shell——引号问题收敛为 Windows 侧单个 CRT 转义 join 函数
+（`toolchain_join_argv_windows`：反斜杠加倍 + 引号转义 + 结尾反斜杠
+处理），顺带消除 cmd.exe 元字符解释风险。探针 stdout 经
+`posix_spawn_file_actions` dup2 空设备 / `STARTF_USESTDHANDLES` + NUL
+句柄重定向（版本文本噪声不污染终端）；编译期 stderr 不重定向恒透传——
+两类语义一个开关（`silence_stdout`）。
+
+**实现教训（T3 修复固化）**：POSIX 侧必须用 `posix_spawnp` 而非
+`posix_spawn`——裸名候选（cc/gcc/clang）须经 PATH 查找（execvp 语义）；
+`posix_spawn` 只接受含斜杠路径，裸名一律 ENOENT 被探针当"不可用"吞掉，
+WSL 下三候选全灭报 no C compiler found。Windows 侧 `CreateProcessW`
+（应用名传 NULL）自带标准搜索序含 PATH，无此坑。
+
+#### 4.11.3 工具链嗅探层：名字判别先行 + `--version` 探测
+
+嗅探顺序 CC 环境变量（若设置且可用）＞ clang ＞ gcc ＞ cc（AR 嗅探随库
+模式暂缓）。候选可用性 = 实际运行 `<候选> --version`（spawn 启动成功且
+退出码 0 判可用；启动失败 = "不可执行"判别信号）。相对 access(X_OK)
+（Windows 下语义近似无效）与 which/where 解析（多一层子进程），实跑探测
+跨平台统一且顺带验证可执行。CC 显式设置但探测失败 → 直接按规则 1 报错，
+**不静默回退** PATH 嗅探。MSVC 判别在探测**之前**按名字短路两级：候选
+基名（basename 去后缀）全等 `cl`/`clang-cl` → 拒绝；CC 值含 `msvc`
+三元组子串 → 同一拒绝诊断 `MSVC-style compilers are not supported yet`。
+
+候选名不预先解析为绝对路径——PATH 查找交给各平台 spawn 的原生语义
+（posix_spawnp / CreateProcessW 搜索序），与用户终端行为一致；CC 值含
+路径分隔符时按原样传入 spawn（启动失败错误码即"不可执行"）。
+
+嗅探结果结构体（toolchain.h）：`toolchain_t { char *cc_path; bool
+is_windows; }`——cc_path 拷贝自环境变量或候选名；is_windows 由
+`#if defined(_WIN32)` 注入，控制产物后缀。
+
+#### 4.11.4 cluxrt 单份形态：`<out>/runtime/` 落盘副本
+
+多模块聚合 emit 时，cluxrt 以 `cbe_emit_program` 落盘的
+`<out>/runtime/cluxrt.{c,h}` 副本参与编译链接；不直引源码树
+runtime/cluxrt.c。理由：`cbe_emit_program` 既有行为即产出自包含目录
+（§5.24 布局契约）——每次调用都写 runtime 副本，多模块循环调用天然幂等
+（同内容覆盖写），单份语义由"循环 N 次 + 覆盖写"构造保证，零新代码；
+与 e2e 门禁形态逐字对齐。编译输入集合 = `<out>/src/*.c`（全部模块翻译
+单元逐个显式列出，不用通配符）+ `<out>/runtime/cluxrt.c`。
+
+#### 4.11.5 选项组装：致命项后置覆盖策略
+
+argv 顺序固定为——`<cc> [模式前置项] [档位项] <CFLAGS 拆分项> <致命项>
+<-o 目标> <输入集合>`。致命项（`-std=c11`、`-I<out>`）固定置于 CFLAGS
+之后，依赖 GCC/Clang"后项覆盖前项"语义构造不可覆盖性——零解析，不需要
+理解/过滤 CFLAGS 内容，纯顺序构造（`CFLAGS="-std=c99"` 在前、
+`-std=c11` 在后 → C11 生效）。CFLAGS 按空白拆分追加（不支持引号内嵌
+空格，首版收窄）。档位：debug → `-g -O0 -Wall -Wextra`；release →
+`-O2 -Wall -Wextra`；**永远不含 `-Werror`**（规则 3 禁止项）。`-o` 目标
+Windows 显带 `.exe` 后缀（posix 无后缀）。
+
+#### 4.11.6 bin 链接分派 + 入口协议归一化 + env 首参 ABI
+
+bin 单命令直出（编译+链接一体，编译器自行驱动链接）——与 e2e 原型一致，
+最短路径。库模式（cdylib/staticlib + `--mode` + AR 嗅探 + staticlib 两
+阶段归档）随 C API 导出系统缺口（cfunc 函数定义/裸名导出/符号冲突检查/
+extern "C" 关键字四件套）整体暂缓另立项；恢复时 `cbe_emit_program` 入口
+参数化 gen_entry=false（库模式不生成 main 跳板）。
+
+**入口协议归一化 + 全函数 env 首参 ABI**（2026-12-17 用户裁决）：
+1. **cluxrt 拥有 env**：`cluxrt_env_t` 不透明运行期环境（struct 定义私有
+   于 cluxrt.c）——cluxrt 的 C main 创建 env → `int32_t
+   cluxrt_entry(cluxrt_env_t *env)` → destroy，返回值透传退出码；未来
+   运行期特性挂 env 扩展，入口 ABI 不再变。
+2. **全函数 env 首参**：cbe 生成的一切函数 C 签名首参统一
+   `cluxrt_env_t *env`，调用点逐层透传；闭包 captured `$env` 顺移第二参；
+   **cfunc 豁免**（extern cfunc 是 C ABI 边界不注入 env）。
+3. **main 零特例**：入口特例签名门禁删除，main 按普通导出函数渲染；
+   入口唯一感知点是**名字**——存在名为 main 的 export 函数时，跳板以
+   固定调用形态按名代理（`return <prefix>_main(env, args);`，args 经
+   env 访问器构造）；签名不合法由固定调用形态天然拒绝（C 编译器报错经
+   stderr 透传）。
+4. `--emit-c` clux 级语义零变动，但生成 C 产物全量携带 env 首参——白盒
+   golden 与 e2e golden 属预期全量更新（cbe_e2e.sh 脚本本身零改动，
+   golden 文件同步）。
+
+#### 4.11.7 文件布局与接口边界
+
+`src/cmd/build.c` 保留（flag 解析 + emit_c 既有路径 + build 管线驱动
+编排），新增 `src/cmd/toolchain.{c,h}` 承载工具链层全量逻辑；不建
+src/toolchain/ 新目录（单文件对不建目录，CMake 零变更）。
+
+```c
+/* toolchain.h —— 工具链层：与 CLI flag 解析彻底解耦 */
+bool toolchain_probe(allocator_t *a, toolchain_t *tc, char **err_msg);
+void toolchain_build_compile_cmd(const toolchain_t *tc,
+                                 const build_compile_cfg_t *cfg,
+                                 vec_t *argv /* 出参，借用 */);
+bool toolchain_spawn(const toolchain_t *tc, vec_t *argv /* 借用 */,
+                     bool silence_stdout, const char *stage_desc,
+                     char **err_msg);
+```
+
+`build_compile_cfg_t`：`{ mode; release; out_dir; stem; src_files;
+cflags_env; }`——全部借用指针，toolchain 层零所有权。错误通道：
+`char **err_msg` 出参（allocator 分配，调用方释放）；管线级错误无 AST
+锚点，不含位置信息。
+
+`build.c` 侧驱动序列（build_run）：① module_orchestrate（失败透传
+context 既有诊断）；② 逐 program cbe_emit_program 到同一 `<out>`（诊断
+存在则全量打印后返回，杜绝编译调用）；③ toolchain_probe；④ bin 单命令
+编译链接（build_compile_cmd + spawn）；⑤ 打印产物路径退出码 0。
+`--output` 目录按需创建沿用 cbe_emit_program 既有行为。
+
+#### 4.11.8 测试基建：白盒纯函数单测 + build 冒烟门禁
+
+两级测试：①toolchain 层白盒单测（tests/test_toolchain.cpp +
+test_build_cmd.cpp）——命令组装/嗅探顺序/MSVC 拒绝/诊断文案/Windows CRT
+转义 join 全部纯函数断言，零真实子进程依赖，双端稳定；②冒烟门禁
+（scripts/build_smoke.sh）——真实 `clux build` bin 模式 + 产物运行验收
+（用例语料 e2e/build/<case>/，README 机器可读期望行 run_exit/run_stdout，
+协议同 §5.27.1 规则 6），与 cbe_e2e.sh 互不替代、后者零改动。
+
+#### 4.11.9 流程：build 主流程（bin 路径）
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant B as cmd_build/build_run
+    participant O as module_orchestrate
+    participant CB as cbe_emit_program
+    participant T as toolchain 层
+    participant CC as cc 子进程
+
+    U->>B: clux build main.cx [--release|-o]
+    B->>B: 选项解析
+    B->>O: orchestrate(entry_path)
+    alt 图构建失败
+        O-->>B: context 既有诊断（透传）
+        B-->>U: 退出码非 0
+    end
+    O-->>B: programs（拓扑序）
+    loop 每模块
+        B->>CB: emit_program(prog, out_dir)
+        alt 诊断非空
+            B-->>U: 全量打印诊断,退出码非 0
+        end
+    end
+    B->>T: toolchain_probe
+    alt 嗅探失败/MSVC 命中
+        T-->>B: err_msg
+        B-->>U: 英文诊断,退出码非 0
+    end
+    B->>T: build_compile_cmd + toolchain_spawn
+    T->>CC: spawn([cc, 档位, CFLAGS 拆分项, 致命项, -o 产物, 输入集])
+    alt 编译/链接失败
+        CC-->>U: stderr 原样透传
+        T-->>B: 定位行(阶段+翻译单元)
+        B-->>U: 退出码非 0
+    end
+    B-->>U: 产物路径,退出码 0
+```
+
+#### 4.11.10 风险与缓解
+
+| 风险 | 可能性 | 影响 | 缓解措施 |
+|------|--------|------|----------|
+| Windows CreateProcess lpCommandLine CRT 转义（空格路径/尾反斜杠） | 高 | 高（参数被吃导致编译调用静默失败） | 转义收敛 spawn 层单点 join；白盒单测断言拼装结果；argv 内部表示平台无关；不经 cmd.exe 元字符解释整体消除 |
+| 嗅探探测在受污染 PATH 下命中损坏编译器 | 中 | 中 | spawn 启动失败与退出码失败两类可辨；`--version` 实跑探测自身即过滤"存在但坏"；CC 显式设置优先且不回退 |
+| cbe_emit_program 循环调用对 runtime 副本覆盖写竞态 | 低 | 低 | 单线程串行循环，覆盖写幂等；冒烟门禁覆盖验证 |
+| MSVC 误判 | 低 | 中 | 基名判别 basename 去后缀全等比较，不做子串匹配 |
+| CFLAGS 含带引号内嵌空格参数拆分错误 | 中 | 低 | 首版文档注记不支持（简单空白拆分）；致命项后置保证核心语义不受拆分影响 |
+| 全函数 env 首参 ABI 变更渲染点遗漏 | 中 | 高（漏点=编译失败或 env 断链） | ABI 变更收敛单批一次切换；白盒 golden 全量对照抓漏点；e2e 门禁（真编译+运行）终验；cfunc 边界显式豁免测试 |
+| POSIX 裸名候选 PATH 查找失效 | 已发生→已修 | 高（全部候选不可用） | posix_spawnp 替代 posix_spawn（4.11.2 实现教训）；WSL 冒烟门禁双端守门 |
+
 ## 5. 部署架构
 
 单仓自举构建：CMake 3.14+，C11 + C++20（测试）；第三方仅 ICU（源码子目录）

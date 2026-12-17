@@ -174,9 +174,9 @@ Known exemptions when reading the report:
 ## Usage
 
 ```
-clux run <file.cx> [--keep-c] [--emit-c[=PATH]]  # build with C backend, then run
-clux build <file.cx> [--emit-c[=PATH]] [--keep-c] [--output=PATH] [--locked]
-clux test [<file.cx>] [--backend=c] [--keep-c]   # run test blocks through C
+clux run <file.cx> [--emit-c[=PATH]]  # build with C backend, then run
+clux build <file.cx> [--release] [--emit-c[=PATH]] [--output=PATH] [--locked]
+clux test [<file.cx>] [--backend=c]   # run test blocks through C
 clux install [--allow-scripts] [--force] [--locked]  # run postinstall hooks
 clux format <file.cx> [-o PATH]       # format source in place (or to PATH / stdout)
 clux version                          # version info
@@ -192,8 +192,12 @@ hashes and native artifact hashes. `clux build --locked` / `clux install
 --locked` verify that lockfile before proceeding.
 
 `--emit-c` writes the generated C (and headers) without compiling/linking;
-`--keep-c` keeps it for inspection after a normal build/run/test. Only `.cx`
-source files are accepted.
+`clux build` keeps the emitted C under the output directory by default
+(`src/` + `runtime/`, alongside the binary). The C compiler is sniffed from
+`CC` > clang > gcc > cc; `-std=c11` and the include path are always appended
+and cannot be overridden by `CFLAGS`. Default profile is debug
+(`-g -O0 -Wall -Wextra`), `--release` switches to `-O2`; neither adds
+`-Werror`. Only `.cx` source files are accepted.
 
 Exit codes: `0` success, `1` compile error (unreadable file, lexical / syntax /
 semantic error) or runtime error. `clux run` (source) and the executables
@@ -219,7 +223,7 @@ properties are covered by regression tests (`tests/fmt_test.cpp`, `FmtRegression
 C-backend debugging:
 
 ```sh
-./build/clux build conformance/02-types.cx --keep-c   # C kept next to the exe
+./build/clux build conformance/02-types.cx   # C kept in ./out alongside the exe
 ```
 
 ## Project layout
