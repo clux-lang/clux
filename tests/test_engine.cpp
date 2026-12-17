@@ -8986,6 +8986,64 @@ TEST(EngineDeathTest, ModuleTableShareRequiresOwnerSrc) {
   delete_allocator(&a);
 }
 
+/* T2.2（§5.26 规则 4）：共享 context 的 modules 表只读——注册即 panic。 */
+TEST(EngineDeathTest, ModuleTableShareCreateModulePanics) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *owner = create_clux_context(a);
+  clux_context_t *exec1 = create_clux_context(a);
+  clux_context_share_modules(exec1, owner);
+  EXPECT_DEATH(
+      {
+        CLUX_LSAN_DISABLE();
+        clux_context_create_module(exec1, "rogue", NULL);
+      },
+      "modules table is read-only");
+  delete_clux_context(&exec1);
+  delete_clux_context(&owner);
+  delete_allocator(&a);
+}
+
+/* T2.3（§5.26 规则 5，delta-design §2.4 三断言）：exec-1 全生命周期内
+   modules 表面不变——(a) 消费前后键集合/表观不变（快照=已注册模块指针
+   集，共享者查表 miss 不落表）；(b) 消费 A::b 命中后 exports/scope 与
+   engine 侧观察一致（写入只来自拥有者填充）；(c) 共享者销毁后拥有者
+   继续消费模块导出物无 UAF。 */
+TEST(EngineTest, ModuleTableShareExec1ReadOnlyInvariants) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *owner = create_clux_context(a);
+  clux_context_t *exec1 = create_clux_context(a);
+
+  clux_module_t *shapes = clux_context_create_module(owner, "shapes", NULL);
+  ASSERT_NE(shapes, nullptr);
+  ASSERT_TRUE(clux_module_declare(shapes, "scale", true));
+  clux_module_t *main_mod = clux_context_create_module(owner, "main", NULL);
+  ASSERT_NE(main_mod, nullptr);
+  clux_context_share_modules(exec1, owner);
+
+  /* (a)+(b)：exec-1 消费 shapes::scale——同表命中、exports/scope 双侧
+     同指针同内容；miss 查询不落表（表观键集合前后一致）。 */
+  clux_module_t *seen = clux_context_get_module(exec1, "shapes");
+  ASSERT_EQ(seen, shapes);
+  EXPECT_EQ(clux_module_get_exports(seen), clux_module_get_exports(shapes));
+  EXPECT_EQ(clux_module_get_scope(seen), clux_module_get_scope(shapes));
+  vec_t *exports = clux_module_get_exports(shapes);
+  ASSERT_EQ(vec_get_size(exports), 1u);
+  EXPECT_STREQ((const char *)vec_get(exports, 0), "scale");
+  EXPECT_EQ(clux_context_get_module(exec1, "absent"), nullptr);
+  EXPECT_EQ(clux_context_get_module(owner, "main"), main_mod);
+
+  /* (c)：exec-1 销毁后拥有者继续消费导出物（读 exports 内容）无 UAF。 */
+  delete_clux_context(&exec1);
+  clux_module_t *after = clux_context_get_module(owner, "shapes");
+  ASSERT_EQ(after, shapes);
+  vec_t *exports_after = clux_module_get_exports(after);
+  ASSERT_EQ(vec_get_size(exports_after), 1u);
+  EXPECT_STREQ((const char *)vec_get(exports_after, 0), "scale");
+
+  delete_clux_context(&owner);
+  delete_allocator(&a);
+}
+
 /* 名字登记：globals 收全部、exports 只收导出子集，重复登记拒绝；
    模块作用域挂 global 之下（parent 链）。 */
 TEST(EngineTest, ModuleDeclareNamesAndExports) {

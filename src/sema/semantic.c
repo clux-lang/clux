@@ -4471,6 +4471,11 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   }
   ctx->exec1 = exec1;
   exec_call_install_executor(exec1);
+  /* T2.1（US202612170001 §5.26 规则 1）：modules 表级共享——exec-1 借用
+     会话拥有者（engine）的 modules 表，A::b 解析命中 engine 注册模块；
+     exec-1 永不注册（owns_modules=false，create_module 被 T2.2 panic
+     防护拦截），写入只来自 engine 填充。 */
+  clux_context_share_modules(exec1, engine);
   /* ②b 泛型不动点外壳：物化环境堆迁移且随段轮存活（ctx->fixpoint，
      残段消费后销毁）；安装段游标 ctx->install_cursor 跨轮续跑（T2.0
      升 ctx 显式字段——持久游标，pkg 交接保留"游标即状态"语义）。 */

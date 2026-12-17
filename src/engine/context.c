@@ -2576,6 +2576,17 @@ clux_module_t *clux_context_create_module(clux_context_t *self,
   if (!self || !name) {
     return NULL;
   }
+  /* T2.2（US202612170001 §5.26 规则 4）：共享 context 的 modules 表为
+     只读借用——注册是拥有者（engine）的专职，exec-1 等共享者注册即
+     编码错误，panic 快速失败。 */
+  if (!self->owns_modules) {
+    fprintf(stderr,
+            "clux_context_create_module: modules table is read-only on a "
+            "sharing context, module '%s' must be registered by the owner "
+            "context\n",
+            name);
+    abort();
+  }
   uint32_t key = hash_sdb(name);
   vec_t *bucket = rbtree_find(self->modules, key);
   if (!bucket) {
