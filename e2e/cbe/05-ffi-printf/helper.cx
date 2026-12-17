@@ -1,0 +1,6 @@
+// 05-ffi-printf 辅助模块——被 main import，作为多模块 e2e 门禁的第二
+// emit 翻译单元：产物 helper.c 参与最终链接（golden 钉死 include 镜像
+// 与布局同构：out/src/helper.{c,h}）。
+export func answer(): i32 {
+    return 42;
+}

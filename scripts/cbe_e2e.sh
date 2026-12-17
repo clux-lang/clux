@@ -4,12 +4,18 @@
 # 用例语料：e2e/cbe/<case>/（main.cx 输入 + main.c/main.h golden +
 # README.md 用例说明，机器可读期望行 run_exit=<N>）。
 #
-# 判定（现阶段口径，2026-12-12 裁决：完全黑盒，只经 CLI 进编译器）：
-# 1. emit-c 输出符合预期——产物 src/main.c|main.h 与 golden 逐字节
-#    diff 零差异；runtime/cluxrt.{c,h} 复制齐备（D8 分层自包含）。
-# 2. C 编译器对产物的编译结果符合预期——cc -std=c11 -Wall -Wextra
-#    -Werror 严格零警告编译通过；声明 run_exit 的用例进一步链接
-#    cluxrt 运行断言退出码。
+# 判定（现阶段口径，2026-12-12 裁决：完全黑盒，只经 CLI 进编译器；
+# US202612170002 T3 扩展：多模块 emit + run_stdout 协议）：
+# 1. emit-c 输出符合预期——用例目录全部 *.cx 各自经 CLI emit 到同一
+#    <out>（产物落 <out>/src/<词干>.c|.h，多模块布局同构）；用例目录
+#    内每个 golden（*.c/*.h）与 <out>/src/ 下同名产物逐字节 diff 零
+#    差异；runtime/cluxrt.{c,h} 复制齐备（D8 分层自包含）。
+# 2. C 编译器对产物的编译结果符合预期——<out>/src/*.c 每个翻译单元
+#    cc -std=c11 -Wall -Wextra -Werror 严格零警告编译通过。
+# 3. README 声明 run_exit=<N> 或 run_stdout=<...> 的用例——全部翻译
+#    单元 + cluxrt 链接运行：run_stdout 声明值与实际 stdout 比对
+#    （声明值不含尾换行，剥除实际输出末尾单个 \n 后逐字节比对，先断言
+#    输出再断言退出码）；run_exit 声明值比对退出码。
 #
 # 前置提示：先确保 CLI 产物新鲜（ninja -C build clux），脚本对陈旧
 # 二进制照常执行——陈旧产物导致的失败先查 clux.exe 时间戳再疑输入
@@ -40,6 +46,12 @@ fi
 
 CC="${CC:-cc}"
 CFLAGS=(-std=c11 -Wall -Wextra -Werror)
+# Windows Git-Bash 下可执行产物须显带 .exe（MSYS/MINGW 链接器不带
+# 后缀不产出可执行文件）；WSL/Linux 空。
+exe_suffix=""
+case "$(uname)" in
+  MINGW*|MSYS*|CYGWIN*) exe_suffix=".exe" ;;
+esac
 E2E_ROOT="e2e/cbe"
 OUT_ROOT="build/tmp/cbe_e2e"
 
@@ -62,17 +74,28 @@ for case_dir in "${cases[@]}"; do
 
   out="$OUT_ROOT/$name"
   rm -rf "$out"
-  if ! "$CLUX" build "$src" --emit-c --output "$out" > "$OUT_ROOT.last_cmd.log" 2>&1; then
-    echo "FAIL  $name: clux build --emit-c exited non-zero"
-    sed 's/^/      /' "$OUT_ROOT.last_cmd.log"
-    fail=$((fail + 1)); continue
-  fi
+  # 多模块 emit（US202612170002 T3.2）：用例目录全部 *.cx 逐一经 CLI
+  # emit 到同一 <out>——main.cx 是必有入口，辅助模块（如 helper.cx）
+  # 各自独立 emit，产物布局同构（<out>/src/<词干>.c|.h）。
+  build_fail=0
+  for cx in "$case_dir"/*.cx; do
+    [ -e "$cx" ] || continue
+    if ! "$CLUX" build "$cx" --emit-c --output "$out" > "$OUT_ROOT.last_cmd.log" 2>&1; then
+      echo "FAIL  $name: clux build --emit-c exited non-zero ($cx)"
+      sed 's/^/      /' "$OUT_ROOT.last_cmd.log"
+      build_fail=1
+      break
+    fi
+  done
+  [ "$build_fail" -eq 0 ] || { fail=$((fail + 1)); continue; }
 
-  # 1. golden diff（emit-c 输出符合预期）。
+  # 1. golden diff（emit-c 输出符合预期）：用例目录每个 golden
+  #    （*.c/*.h）对应 <out>/src/ 同名产物。
   golden_fail=0
-  for f in src/main.c src/main.h; do
+  for f in "$case_dir"/*.c "$case_dir"/*.h; do
+    [ -e "$f" ] || continue
     base=$(basename "$f")
-    if ! diff -u "$case_dir/$base" "$out/$f" > "$OUT_ROOT.last_diff.log" 2>&1; then
+    if ! diff -u "$f" "$out/src/$base" > "$OUT_ROOT.last_diff.log" 2>&1; then
       echo "FAIL  $name: golden mismatch on $base"
       sed 's/^/      /' "$OUT_ROOT.last_diff.log" | head -30
       golden_fail=1
@@ -87,31 +110,58 @@ for case_dir in "${cases[@]}"; do
   done
   [ "$golden_fail" -eq 0 ] || { fail=$((fail + 1)); continue; }
 
-  # 2. 编译验证：严格 C11 零警告。
-  obj=$(mktemp /tmp/cbe_e2e_XXXXXX.o)
-  if ! "$CC" "${CFLAGS[@]}" -I"$out" -c -o "$obj" "$out/src/main.c" \
-      > "$OUT_ROOT.last_cc.log" 2>&1; then
-    echo "FAIL  $name: strict C11 compile"
-    sed 's/^/      /' "$OUT_ROOT.last_cc.log"
+  # 2. 编译验证：严格 C11 零警告——<out>/src/ 每个翻译单元。
+  compile_fail=0
+  for src_c in "$out"/src/*.c; do
+    [ -e "$src_c" ] || continue
+    obj=$(mktemp /tmp/cbe_e2e_XXXXXX.o)
+    if ! "$CC" "${CFLAGS[@]}" -I"$out" -c -o "$obj" "$src_c" \
+        > "$OUT_ROOT.last_cc.log" 2>&1; then
+      echo "FAIL  $name: strict C11 compile ($src_c)"
+      sed 's/^/      /' "$OUT_ROOT.last_cc.log"
+      compile_fail=1
+    fi
     rm -f "$obj"
-    fail=$((fail + 1)); continue
-  fi
-  rm -f "$obj"
+    [ "$compile_fail" -eq 0 ] || break
+  done
+  [ "$compile_fail" -eq 0 ] || { fail=$((fail + 1)); continue; }
 
-  # 3. 链接运行（README 声明 run_exit=<N> 的用例）。
+  # 3. 链接运行（README 声明 run_exit=<N> 或 run_stdout=<...> 的用例）。
   run_exit=$(grep -oE '^[[:space:]]*run_exit=[0-9]+' "$case_dir/README.md" \
              | head -1 | cut -d= -f2 || true)
-  if [ -n "${run_exit:-}" ]; then
-    app="$OUT_ROOT/${name}_app"
-    if ! "$CC" -std=c11 -I"$out" "$out/src/main.c" "$out/runtime/cluxrt.c" \
+  run_stdout=$(sed -n 's/^[[:space:]]*run_stdout=\(.*\)$/\1/p' \
+                   "$case_dir/README.md" | head -1)
+  if [ -n "${run_exit:-}" ] || [ -n "${run_stdout:-}" ]; then
+    app="$OUT_ROOT/${name}_app$exe_suffix"
+    if ! "$CC" -std=c11 -I"$out" "$out"/src/*.c "$out/runtime/cluxrt.c" \
         -o "$app" >> "$OUT_ROOT.last_cc.log" 2>&1; then
       echo "FAIL  $name: link"
       sed 's/^/      /' "$OUT_ROOT.last_cc.log"
       fail=$((fail + 1)); continue
     fi
-    "$app"
+    stdout_f="$OUT_ROOT/${name}_stdout.txt"
+    "$app" > "$stdout_f"
     actual=$?
-    if [ "$actual" -ne "$run_exit" ]; then
+    # run_stdout 比对（US202612170002 T3.1）：声明值不含尾换行；剥除
+    # 实际输出末尾单个 \n 后逐字节比对（printf 不自动补换行，用例自行
+    # 控制）。先断言输出再断言退出码。
+    if [ -n "${run_stdout:-}" ]; then
+      raw=$(cat "$stdout_f" && printf x) # 哨兵防命令替换吞尾换行
+      raw=${raw%x}
+      case "$raw" in
+        *$'\n') raw=${raw%$'\n'} ;; # 剥除末尾单个 \n
+      esac
+      case "$raw" in
+        *$'\r') raw=${raw%$'\r'} ;; # Windows 文本模式行尾 \r\n 视作单个换行
+      esac
+      if [ "$raw" != "$run_stdout" ]; then
+        echo "FAIL  $name: run_stdout mismatch"
+        echo "      expected: $run_stdout"
+        echo "      actual  : $raw"
+        fail=$((fail + 1)); continue
+      fi
+    fi
+    if [ -n "${run_exit:-}" ] && [ "$actual" -ne "$run_exit" ]; then
       echo "FAIL  $name: run_exit expected $run_exit, got $actual"
       fail=$((fail + 1)); continue
     fi

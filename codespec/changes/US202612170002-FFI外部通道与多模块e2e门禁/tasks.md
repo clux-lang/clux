@@ -114,20 +114,20 @@
 
 ## T3 e2e 门禁批（F-03，M2）
 
-- [ ] **T3.1 run_stdout 协议**：`scripts/cbe_e2e.sh`
+- [x] **T3.1 run_stdout 协议**：`scripts/cbe_e2e.sh`
   - 解析 `^[[:space:]]*run_stdout=.*$`（与 run_exit 同模式，可并列）
   - 运行捕获 stdout 与声明值逐字节比对（规约：声明值不含尾换行，
     剥除实际输出末尾单个 `\n` 后比对）
   - 验收：声明 run_stdout 的用例输出正确全绿、输出偏差失败
 
-- [ ] **T3.2 多模块 FFI printf 用例**
+- [x] **T3.2 多模块 FFI printf 用例**
   - e2e/cbe/ 新用例：main.cx import 辅助模块 .cx +
     `extern lib libc from "*";` + `extern cfunc libc::printf(fmt: str,
     ...): i32;` + 字符串/数值格式化输出（避免平台格式符）
   - golden main.c/main.h + README 机器可读 `run_exit=0` + `run_stdout=...`
   - 验收：cbe_e2e.sh 新用例全绿（emit→golden→cc→运行→输出/退出码断言）
 
-- [ ] **T3.3 e2e 回归收口**
+- [x] **T3.3 e2e 回归收口**
   - 既有 01-entry~04-magic 全量零回归
   - cluxrt.h 契约注释固化（runtime/cluxrt.h 头部：include 契约——只引
     stdbool/stddef/stdint，标准库 IO 头只在 cluxrt.c 翻译单元）

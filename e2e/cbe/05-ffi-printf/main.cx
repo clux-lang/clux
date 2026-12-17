@@ -1,0 +1,13 @@
+// 05-ffi-printf — FFI extern 通道 + variadic printf + 多模块 e2e 门禁。
+// main import helper（include 镜像 src/helper.h + 多翻译单元链接）；
+// printf 经 extern 三声明取得——不引 stdio.h，隔离不变式由 golden 钉死
+// （§5.27 规则 1/2：零标准库 IO 头，原型自包含渲染）。
+import helper from "./helper";
+
+extern lib libc from "*";
+extern cfunc libc::printf(fmt: str, ...): i32;
+
+export func main(args: []str): i32 {
+    _ = printf("clux ffi: str=%s num=%d\n", "printf", 42);
+    return 0;
+}

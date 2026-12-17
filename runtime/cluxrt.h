@@ -10,7 +10,12 @@
      布局一致即可（切片 = { 指针, size_t len } 胖指针）。
    - panic/assert 通道：语义化消息 + 非零退出码（确定性失败非 UB）。
    - slice 越界检查 / optional 判别辅助：越界访问在运行期确定性
-     报错退出，不进入未定义行为。 */
+     报错退出，不进入未定义行为。
+
+   include 契约（US202612170002 T3.3 固化）：本头只引 <stdbool.h>/
+   <stddef.h>/<stdint.h> 三个 freestanding 可用头；标准库 IO 头
+   （stdio.h 等）只允许出现在 cluxrt.c 翻译单元——生成产物据此保持
+   零标准库 IO 头的隔离不变式（§5.27 规则 6）。 */
 #ifndef CLUXRT_H
 #define CLUXRT_H
 
