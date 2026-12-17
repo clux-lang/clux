@@ -215,7 +215,9 @@ explicitly`——丢弃必须显式。`void` 调用语句放行。
   `'_' is reserved for discarding values and cannot be declared`
 
 `_ = expr;` 只求值右侧（副作用保留，参与 RAII 析构等一切求值期语义），
-求值结果不绑定任何名字。
+求值结果不绑定任何名字。sema 阶段把 `_ = expr;` 转写为**丢弃语句**
+（discard）并登记丢弃返回值检查（§4.13）：C 后端（`--emit-c`）将丢弃
+语句渲染为 `(void)(expr);`。
 
 ## 4.14 空语句
 
@@ -435,7 +437,8 @@ C 侧无法执行 clux 的生命周期协议（析构与拷贝构造都是钩子
 含 class 字段的 struct、含 class 变体/ 成员的 union 聚合非平凡；指针、
 基础类型、切片视图平凡。**FFI 内部实现不禁止**——clux 侧实现的 FFI
 包装函数内部可以操作非平凡值，但其公开签名必须平凡；跨边界传非平凡
-数据只能经 `*void` 通道显式接管（见下）。
+数据只能经 `*void` 通道显式接管（见下）。匿名 variadic 尾参 `...`
+无类型，不参与本条 trivial 逐位检查（§8.9）。
 
 ```clux
 class Guard { ... func __dispose__(self: *Guard): void { ... } }

@@ -145,20 +145,46 @@ extern lib crt from "c";
 
 `"*"` 表示当前进程自身已链接的符号。
 
+`extern lib` 是纯 clux 侧登记语句（供 cfunc/var 限定名解析与 `*`/具名形态
+区分）——C 后端产物**零渲染**，不出现在 `.c`/`.h` 中。
+
 ## 8.9 外部 C 函数
 
 ```clux
 extern cfunc crt::puts(s: *const u8): i32;
+extern cfunc libc::printf(fmt: str, ...): i32;   // 匿名 variadic 尾参
 ```
 
 `extern cfunc` 的函数没有函数体，由运行时动态解析符号。只有 `cfunc` 能出现在
 `extern` 后面；`extern func ...;` 会被明确拒绝，因为 clux `func` 是 env-first
 调用约定，不是 C ABI。
 
+**匿名 variadic 尾参 `...`**（C variadic）：形参表尾位的孤立 `...` 表示 C
+可变参数。两个 check 层门禁：`...` **仅允许出现在 extern cfunc 形参表**
+（普通 `func` 形参表中的孤立 `...` 报编译错误）；`...` **仅允许尾位**
+（非尾位报编译错误）。具名 `...args: Args` 是模板 Rest 参数包语法（§6.4），
+有类型载体、走模板通道，不受此约束。调用点签名交验按「定参逐位类型检查 +
+超额实参放行」收口——`...` 前的定参（如 `printf` 的 `fmt`）逐位类型检查不
+放松，越过定参的超额实参不做逐位交验（与 C 编译器对变参调用的行为一致）；
+`...` 无类型，不参与 FFI trivial 逐位检查（§4.17.6）。
+
 `export extern cfunc <lib>::<name>(...): T;` / `export extern var <lib>::<name>: T;`
 把 C 声明放进当前模块的导出表，导入方以 `<module>::<name>` 使用。这样一组
 纯声明可以构成 **port 包**，描述第三方 C 库；链接信息由包自己的 `clux.mod`
-`native` 段提供（见 `docs/port-packages.md`）。
+`native` 段提供（见 `docs/port-packages.md`）。**C 后端（`--emit-c`）显式
+拒绝 `[export] extern` 声明**（报错 `export extern declarations are not
+supported by the C backend`）——cbe 只做 clux 消费 C 方向，导出方向属于
+port 包形态、不在 cbe 范围。
+
+**C 后端渲染形态**（`--emit-c`）：`extern cfunc` 由声明方模块 `.c` 自渲染
+**自包含 C extern 原型**（按签名逐位渲染，零 include 依赖）——clux 无
+`int` 等无指明长度的 C 类型，原型一律渲染定长类型（`i32 → int32_t`、
+`str → const char *`）；variadic 尾参渲染 `, ...`。调用点直名调用（lib
+alias 不进符号名，C 侧符号即库内名）。**隔离不变式**：产物 include 链
+永不出现标准库 IO 头——`runtime/cluxrt.h` 只引
+`<stdbool.h>`/`<stddef.h>`/`<stdint.h>` 三个 freestanding 可用头，
+stdio/stdlib/string 仅出现在 `cluxrt.c` 翻译单元；自渲染原型与 libc
+系统头原型构造性不同现，声明冲突被排除。
 
 ## 8.10 外部变量
 
@@ -167,6 +193,9 @@ extern var crt::errno: i32;
 ```
 
 外部变量可读写，读写直接作用于动态库中的符号地址。
+
+C 后端渲染 `extern <type> <name>;` 进声明方模块 `.c`（定长类型映射同
+§8.9），引用点直名引用。
 
 ## 8.11 C ABI 定义
 

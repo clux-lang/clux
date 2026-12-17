@@ -776,6 +776,89 @@ create_module 建立名字→模块映射）在图构建完成后、任何 pipel
   全链路验收，详见 codespec/changes/US202612170001-modules表会话级化/
   四文档链。
 
+### 4.10 FFI extern C 消费通道与 variadic 语义（US202612170002）
+
+clux → C 的函数消费通道：cbe extern 三声明渲染 + variadic 语义收口，
+以 printf 输出断言收口 #598 多模块 e2e 正向门禁。
+
+**extern 三声明渲染落位**：cbe 白名单（`va_kind_allowed`）追加
+STMT_EXTERN_LIB/CFUNC/VAR 三 kind 放行 + 渲染分支分层——`extern lib`
+**零渲染**（transform 主循环跳过，纯 clux 侧登记）；`extern cfunc`
+声明方模块 `.c` 自渲染**自包含 extern 原型**（含 variadic `...`；
+不进 .h——extern 声明是模块内部消费，不构成导出面）；`extern var`
+渲染 `extern <type> <name>;`。符号名消解：`libc::printf` → C 符号直名
+`printf`（lib alias 不进符号名）；类型复用 printer_type 既有定长映射
+（`i32 → int32_t`、`str → const char *`）。原型渲染进声明方 .c 的
+方案对比（.h 共享 vs .c 自包含）取后者——自包含、不污染导出面、与
+调用点同翻译单元天然合法。
+
+**调用点直连**：复用 flowcheck 外部符号登记既有通道，cbe 调用点渲染
+直名调用（`printf("x", 1)`），无跳板无包装（extern cfunc 是 C ABI
+直连非 clux env-first 约定，cc 链接期消解——`from "*"` 即 libc 默认链接）。
+
+**variadic 两个 check 层门禁**：统一落位 check 层形参表遍历（与 FFI
+trivial 门禁同层）——(1) 孤立 `...` 仅允许 extern cfunc 形参表（普通
+func 报 `anonymous variadic '...' is only allowed in extern cfunc
+parameter lists`）；(2) `...` 仅允许尾位（报 `variadic '...' must be
+the last parameter`）。具名 `...args: Args` 有类型载体走模板 Rest
+参数包通道，AST 形态天然区分（孤立 rest 无类型子节点），零改动。
+拒绝点前移 check 层与快速失败原则一致。
+
+**variadic 调用点交验分流**：typecheck 按 callee 签名分流——签名尾参
+为孤立 rest 时定参逐位类型检查照旧 + 超额实参放行（超额位不做逐位
+交验；C varargs 语义，与 C 编译器对变参调用行为一致）。
+
+**`[export] extern` cbe 显式拒绝**：parser 侧 export 是同 kind 子节点
+标志（`[export] extern` 与普通 extern 共享 STMT_EXTERN_CFUNC/VAR），
+白名单按 kind 放行不区分——拒绝判别按 export 子节点标志（getter
+非 NULL 即拒，报 `export extern declarations are not supported by
+the C backend`）；普通 extern getter 为 NULL 照常放行。
+
+**隔离不变式（cluxrt.h 契约）**：`runtime/cluxrt.h` 只引
+`<stdbool.h>`/`<stddef.h>`/`<stdint.h>` 三个 freestanding 头，标准库
+IO 头（stdio/stdlib/string）只允许出现在 `cluxrt.c` 翻译单元——生成
+产物 include 链零标准库 IO 头，自渲染原型与 libc 系统头原型构造性
+不同现，声明冲突被排除（FFI 原型一律定长类型渲染）。
+
+**e2e `run_stdout` 协议**：scripts/cbe_e2e.sh 机器可读行
+`run_stdout=<text>`（与 run_exit 可并列）——驱动脚本运行捕获 stdout，
+剥除末尾单个换行（Windows `\r\n` 行尾视作单个换行）后与声明值逐字节
+比对；先断言输出再断言退出码；声明值避免平台相关格式符保门禁确定性。
+
+**多模块 e2e 门禁形态（#598 收口）**：用例目录全部 `*.cx` 各经 CLI
+emit 到同一 `<out>`（布局同构 `<out>/src/<词干>.c|.h`）→ golden 逐字节
+diff → 每翻译单元 cc 严格 C11 零警告 → 全部翻译单元 + cluxrt 链接
+运行 → run_stdout/run_exit 断言。门禁用例 05-ffi-printf（import include
+镜像 + extern printf + 双翻译单元链接运行）。
+
+#### 4.10.1 流程
+
+```mermaid
+sequenceDiagram
+    participant P as parser
+    participant S as check/sema
+    participant CB as cbe
+    participant CC as cc
+
+    P->>S: STMT_EXTERN_CFUNC(lib::name, params, ret)
+    Note over S: trivial 门禁（既有）<br/>+ variadic 两新检查（仅 cfunc/仅尾位）<br/>+ flowcheck 符号登记（既有）
+    S->>CB: 白名单放行 + transform（export 子节点判别拒绝）
+    Note over CB: extern lib 零渲染<br/>cfunc 自渲染原型进声明方 .c<br/>调用点直名渲染
+    CB->>CC: out/src/*.c（零标准库 IO 头）
+    Note over CC: cc 链接期消解符号<br/>（from "*" = libc 默认链接）
+```
+
+#### 4.10.2 风险与缓解
+
+- extern 符号与产物内 clux 符号同名冲突（低/中）：C 侧兼容重复声明合法；
+  naming 模块前缀隔离 clux 侧符号。
+- variadic 检查误伤模板参数包（中/高）：检查点仅针对孤立 rest（无类型
+  子节点），AST 形态天然区分；#227 参数包回归测试守门。
+- printf 输出平台差异（中/中）：run_stdout 断言值避免平台格式符；
+  golden/run_stdout 断言值固定。
+- run_stdout 尾换行规约歧义（中/低）：声明值不含尾换行，比对剥除实际
+  输出末尾单个换行（`\r\n` 视作单个换行）。
+
 ## 5. 部署架构
 
 单仓自举构建：CMake 3.14+，C11 + C++20（测试）；第三方仅 ICU（源码子目录）
