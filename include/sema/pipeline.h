@@ -4,6 +4,7 @@
 #include "sema/onion.h"
 #include "sema/pass_ctx.h"
 #include "sema/sema.h"
+#include "sema/use_registry.h"
 #include <stdbool.h>
 #include <stddef.h>
 #ifdef __cplusplus
@@ -115,6 +116,12 @@ node_t *pass_erase_out(pipe_ctx_t *ctx, node_t *tree_in);
    死闭包源码序报根 warning + 可达函数未读形参 warning/discard 插入；
    带错 identity 直通。T2.1 骨架（实装 T2.3）。 */
 node_t *pass_unused(pipe_ctx_t *ctx, node_t *tree_in);
+/* T2.2 白盒查询 seam（US202612180001 tasks T2.2）：probe 非 NULL 时
+   pass_unused 收到登记表指针即回调（ctx->uses 只读——此时仍在
+   pipeline_onion_run 内，registry 收尾才销毁；probe 内同步查询断言，
+   返回后勿持有）。测试外恒 NULL，生产路径零开销。 */
+typedef void (*unused_use_probe_t)(use_registry_t *uses, void *user);
+void pass_unused_set_probe(unused_use_probe_t probe, void *user);
 /* classdown（#547 class 纯化单批，表位 18 自 17 顺移，语义不变）：
    固化后 class→struct 机械性语法糖转写——STMT_CLASS 逐槽重建为
    STMT_STRUCT（EXTENDS 丢弃、BODY 解壳 CLASS_MEMBER→FIELD、KEYWORD

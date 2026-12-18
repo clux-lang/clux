@@ -119,6 +119,21 @@ const char *sema_fixpoint_func_id(sema_fixpoint_t *fp, const char *key) {
   return id;
 }
 
+const char *sema_fixpoint_func_id_by_key(sema_fixpoint_t *fp,
+                                         const char *key) {
+  if (!fp->allocator || !key || !key[0]) {
+    return NULL;
+  }
+  for (size_t idx = 0; idx < vec_get_size(fp->funcs); idx++) {
+    sema_fixpoint_func_t *entry =
+        (sema_fixpoint_func_t *)vec_get(fp->funcs, idx);
+    if (strcmp(entry->key, key) == 0) {
+      return entry->id;
+    }
+  }
+  return NULL; /* 未取号（嵌套/未挂载形态）：消费方回落原名 */
+}
+
 sema_fixpoint_type_t *sema_fixpoint_find_type(sema_fixpoint_t *fp,
                                               const char *id) {
   if (!fp->allocator || !id) {

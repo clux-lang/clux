@@ -888,6 +888,11 @@ mnt_eq_callee_id(mnt_env_t *m, clux_type_t *type, const location_t *ref) {
     return NULL;
   }
   entry->stmt = stmt;
+  /* T2.2 登记接线：合成判等核登记为 magic 豁免（比较点消费与合成同点
+     发生，typecheck 不再途经引用——不登记则 unused 报根误报合成体）。
+     D4「$eq 折叠消费 | typecheck」行的落点偏差：#546 批 3 折叠已前移
+     mount，本点即消费点。 */
+  (void)use_mark_exempt(m->ctx->uses, id, USE_EXEMPT_MAGIC);
   return id;
 }
 
@@ -2668,6 +2673,18 @@ static int mnt_visit_var(mnt_env_t *m, node_t *node) {
   return m->failed ? -1 : 0;
 }
 
+/* T2.2 magic 钩子名单判据：__name__ 形态（名字合成三分法保留域全部
+   钩子——生命周期四钩子/运算符 15+3/链族/__call__/__len__/__eq__ 等）
+   的并集谓词（len>=5 排除裸 "__"/"____"）。USE_EXEMPT_MAGIC 豁免登记
+   落本挂载点而非 D4 表的 classhook 行：classhook 层 $f$N 尚未取号，
+   name+id 只在本点共存；方法与顶层自由函数同名单判定（三分法保留
+   域语义一致）。 */
+static int mnt_is_magic_name(const char *text) {
+  size_t len = strlen(text);
+  return len >= 5 && strncmp(text, "__", 2) == 0 &&
+         strcmp(text + len - 2, "__") == 0;
+}
+
 static int mnt_visit_func(mnt_env_t *m, node_t *node) {
   node_t *decl = stmt_func_node_get_func_decl(node);
   if (!decl) {
@@ -2688,6 +2705,7 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
      self 整体 TDZ，整体赋值派发 __init_copy__（构造出生）。 */
   int is_ctor =
       strcmp(text, "__init__") == 0 || strcmp(text, "__init_copy__") == 0;
+  int is_magic = mnt_is_magic_name(text);
   mnt_frame_t *frame = mnt_top_frame(m);
   char *key = mnt_join_key(m, frame ? frame->prefix : "", text);
   allocator_free(m->scratch, (void **)&text);
@@ -2697,6 +2715,13 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
   const char *id = sema_fixpoint_func_id(m->fp, key);
   if (!id) {
     return -1;
+  }
+  /* T2.2 登记：①magic 名单豁免（活根保证派发链免剪）；②mount 前按
+     原名登记的状态（install/decorate 层）归并到本 id 条目——方法/嵌
+     函数与顶层同名归并是保守放行（误豁免方向安全）。归并幂等，
+     顶层函数已由 mount_ids 预登记环节数归并（同键同 id）。 */
+  if (is_magic) {
+    (void)use_mark_exempt(m->ctx->uses, id, USE_EXEMPT_MAGIC);
   }
   node_t *leaf =
       sema_ident_leaf(m->ctx, m->channel, id, node_get_location(name));
@@ -2710,6 +2735,11 @@ static int mnt_visit_func(mnt_env_t *m, node_t *node) {
     return -1;
   }
   int rc = mnt_register(m, text, id);
+  if (rc == 0 && m->ctx->uses) {
+    /* 挂载本身不构成引用（不加 module_used 活根）——仅归并 pre-mount
+       原名登记（install/decorate；归并幂等，顶层已由预登记环节处理）。 */
+    rc = use_alias(m->ctx->uses, text, id) == 0 ? 0 : -1;
+  }
   allocator_free(m->scratch, (void **)&text);
   if (rc != 0) {
     return -1;
@@ -2933,6 +2963,13 @@ int mount_ids(pipe_ctx_t *ctx, node_t *tree) {
         const char *id = sema_fixpoint_func_id(env.fp, key);
         if (id && mnt_register(&env, text, id) != 0) {
           key = NULL;
+        }
+        /* T2.2：模块级函数预登记环节兼任名字→id 归并点——install/
+           decorate 层按源码原名登记的引用/豁免（彼时 $f$N 未取号）
+           在 name+id 共存点归并；登记侧不预取号以维持 $f$N 分配序
+           （golden 稳定），归并在此单点补账。 */
+        if (id) {
+          (void)use_alias(ctx->uses, text, id);
         }
       }
       allocator_free(env.scratch, (void **)&text);

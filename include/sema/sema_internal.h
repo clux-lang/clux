@@ -108,6 +108,17 @@ struct _clux_sema_t {
   vec_t *cross_requests;     /* sema_cross_request_t* */
   vec_t *seed_instances;     /* char*（种子实例合成名） */
   vec_t *materialized_names; /* char*（已物化实例名） */
+  /* US202612180001 T2.2 typecheck 段登记桥接（delta-design D4 typecheck
+     行）：pipe_ctx->uses 为 per-run 表而 typecheck_run 通道只携带 sema，
+     pipeline 入口建表后桥接借用至此（destroy 前清 NULL，sema_destroy 不
+     碰——纯借用）。use_func_id/use_params 是 check 帧上下文：当前检查中
+     的函数 id 文本（post-mount $f$N，引用边 referrer 键）与本帧形参名表
+     （形参读判别），check_func_decl 进出体保存恢复配对，均 independent
+     持有（ctx channel，帧尾释放；NULL=模块级语句检查，名字引用登记为
+     模块级活根候选）。 */
+  use_registry_t *uses;   /* 借用：pipeline 入口桥接 pipe_ctx->uses */
+  char *use_func_id;      /* channel：当前检查函数 id 文本（帧内有效） */
+  vec_t *use_params;      /* char*：本帧形参名（帧内有效） */
 };
 
 /* T2.2 跨模块实例化请求（instantiate 层登记 → 编排器聚合路由）。

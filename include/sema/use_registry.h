@@ -40,6 +40,12 @@ void use_registry_destroy(use_registry_t **reg);
 
 /* ---- 登记谓词 API（唯一写入通道；单次 O(1)，set 语义幂等） ---- */
 
+/* 声明建项：install 层对模块级声明（函数/全局 var）零登记兜底——
+   仅入表不置任何标志位，保证「无引用无豁免」实体也有条目可报死根；
+   声明不构成引用（module_used 不置位）。幂等，返回 0 成功，
+   -1 参数/分配失败。 */
+int use_mark_declare(use_registry_t *reg, const char *entity_id);
+
 /* 引用登记：referrer 引用了 entity_id——登记即建引用边（级联抑制的
    边来源）。referrer 为 NULL 表示模块级/init 引用（活根候选）。
    返回 0 成功，-1 参数/分配失败。 */
@@ -55,13 +61,22 @@ int use_mark_exempt(use_registry_t *reg,
 /* 形参读登记：func_id 函数体内读取形参 param。 */
 int use_mark_param(use_registry_t *reg, const char *func_id, const char *param);
 
+/* 别名归并：mount 前按源码原名登记的状态（install/decorate 层——
+   彼时 $f$N 尚未取号，登记只能用原名），在 mount 取号环节归并到
+   不动点 id 条目（豁免位/模块级引用/出边/形参读全量转移）。
+   alias 条目自身不撤销（豁免位保留，消费面按树上 id 叶查询不再
+   命中原名）——归并幂等，重复调用零漂移。alias 无条目时 no-op
+   （多数函数无 pre-mount 登记）。返回 0 成功，-1 参数/分配失败。 */
+int use_alias(use_registry_t *reg, const char *alias_id, const char *canonical_id);
+
 /* ---- 闭包计算（unused 层单点触发，幂等） ---- */
 
 /* 活根可达闭包（delta-design D6）：活根 = 豁免位图非零 ∪ 模块级引用
    边目标；worklist BFS 沿出边传播 reachable（O(V+E)，死环天然安全）；
-   死集合按登记序（源码序代理）报根——每根沿死内部边二次 BFS 传播
-   抑制标记（死闭包只报源码序首根）。返回 0 成功，-1 参数/分配失败；
-   重复调用幂等（结果位只读复用）。 */
+   死集合按 Kahn 剥离判别（与登记序无关——登记序是跨实体混合序，
+   不作源码序报根依据）：死内部入度 0 者报根，剥离级联吸收（仅被死
+   B 引用者不报）；残料死环按登记序取首报根并抑制连通分量。
+   返回 0 成功，-1 参数/分配失败；重复调用幂等（结果位只读复用）。 */
 int use_registry_finalize(use_registry_t *reg);
 
 /* ---- 查询（unused/prune 层只读；finalize 后生效） ---- */

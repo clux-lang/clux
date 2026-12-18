@@ -19,9 +19,23 @@
    入）；T2.2 七层登记接线完成前登记表为空，finalize 空表 = 全体
    unreachable，实装必须晚于接线。 */
 
+/* T2.2 白盒查询 seam（pipeline.h 注记）：生产恒 NULL。 */
+static unused_use_probe_t g_use_probe = NULL;
+static void *g_use_probe_user = NULL;
+
+void pass_unused_set_probe(unused_use_probe_t probe, void *user) {
+  g_use_probe = probe;
+  g_use_probe_user = user;
+}
+
 node_t *pass_unused(pipe_ctx_t *ctx, node_t *tree_in) {
   if (!ctx || !ctx->arena || !ctx->engine || !tree_in) {
     return NULL;
+  }
+  /* T2.2 白盒查询 seam：登记接线断言通道（pipeline.h 注记）——带错
+     免检分支之前回调，使带错态登记面同样可观测。生产恒 NULL 零开销。 */
+  if (g_use_probe) {
+    g_use_probe(ctx->uses, g_use_probe_user);
   }
   /* 带错免检放行（检查期收尾：上游诊断残留不放大为二次噪声；输出门
      sema_has_error 拦截产物）。 */

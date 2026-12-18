@@ -327,6 +327,47 @@ clux_value_t *check_lookup_value(clux_sema_t *sema, node_t *node) {
   clux_context_t *ctx = sema->ctx;
   allocator_t *allocator = clux_context_get_allocator(ctx);
   char *name = check_name_of(allocator, node);
+  /* T2.2 登记点（US202612180001 D4 typecheck 行）：名字解析统一通道
+     ——帧内非局部名（DFA 未命中，遮蔽局部 var 不登记）按当前函数 id
+     登引用边，命中本帧形参表走 use_mark_param（形参未读候选）；模块级
+     名字（无帧）登记模块级引用（活根候选——全局 var init/模块语句
+     引用即死闭包活根源）。类型名走 check_type_find 不经此处；登记
+     失败静默（统一通道 OOM panic，防御路径不失败管线）。 */
+  if (name && sema->uses && !check_dfa_find(sema, name)) {
+    if (sema->use_func_id) {
+      int is_param = 0;
+      for (size_t pidx = 0; sema->use_params &&
+                             pidx < vec_get_size(sema->use_params);
+           pidx++) {
+        if (strcmp((const char *)vec_get(sema->use_params, pidx), name) == 0) {
+          is_param = 1;
+          break;
+        }
+      }
+      if (is_param) {
+        (void)use_mark_param(sema->uses, sema->use_func_id, name);
+      } else {
+        /* callee=被解析实体 id（D4 键协议）：typecheck 位于 mount 取号
+           之后，调用边须落不动点 id 条目（树上 id 叶消费面按 $f$N 查
+           询）——key 纯查询 resolve（顶层 plain 函数键即源码名），嵌套
+           /未取号形态 miss 落原名条目（树上查询 miss = 漏报方向保守
+           安全，不误剪实体由 install 声明建项+alias 归并兜底）。 */
+        const char *entity =
+            sema_fixpoint_func_id_by_key(&sema->fixpoint, name);
+        if (!entity) {
+          entity = name;
+        }
+        (void)use_mark_use(sema->uses, sema->use_func_id, entity);
+      }
+    } else {
+      const char *entity =
+          sema_fixpoint_func_id_by_key(&sema->fixpoint, name);
+      if (!entity) {
+        entity = name;
+      }
+      (void)use_mark_use(sema->uses, NULL, entity);
+    }
+  }
   clux_value_t *found =
       name ? clux_scope_get(clux_context_get_scope(ctx), name) : NULL;
   /* '_' 丢弃绑定不可读取（纯 '=' 赋值目标在 EXPR_ASSIGN 通道拦截，

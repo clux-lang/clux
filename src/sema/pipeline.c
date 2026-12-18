@@ -556,6 +556,10 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
     onion_destroy(&onion);
     return NULL;
   }
+  /* T2.2 桥接（sema_internal.h 字段注释）：typecheck_run 通道只带 sema，
+     登记表借用挂 sema 供 check 帧上下文三字段消费；收尾 destroy 前清
+     NULL（所有 return 点，sema_destroy 不碰借用指针）。 */
+  sema->uses = ctx.uses;
   /* T1.6→T3.2：截断从安装期裁表移到运行期点名——层表恒全量安装，
      last_layer 已对层表校验必命中（onion_run_upto 点名含该层）；
      NULL = 全量（onion_run）。 */
@@ -566,6 +570,7 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
     /* T2.1：fixpoint 段跨轮状态（genv/comptime 名表/exec-1）失败单点
        回收——残段与段内层的成功/失败路径已自行摘空，abort 幂等。 */
     pass_semantic_abort(&ctx);
+    sema->uses = NULL;
     use_registry_destroy(&ctx.uses);
     return NULL;
   }
@@ -575,6 +580,7 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
   if (last_layer) {
     pass_semantic_abort(&ctx);
   }
+  sema->uses = NULL;
   use_registry_destroy(&ctx.uses);
   if (sema->final_arena) {
     pass_arena_destroy(&sema->final_arena);

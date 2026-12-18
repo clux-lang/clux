@@ -684,6 +684,23 @@ void check_func_decl(clux_sema_t *sema, node_t *decl) {
   }
   clux_context_t *ctx = sema->ctx;
   check_dfa_capture_consumes(sema, func_decl_node_get_captures(decl));
+  /* T2.2 登记帧上下文（US202612180001 D4 typecheck 行）：当前检查函数
+     id 文本（post-mount 名叶 = $f$N）与本帧形参名表（check_lookup_value
+     形参读判别）。无登记表（uses NULL）或名叶缺失时保持 NULL——体内
+     名字引用保守降级模块级活根登记（不误剪优先）。帧进出保存恢复配对，
+     帧私有文本 independent 持有（ctx channel，帧尾释放）。 */
+  char *saved_use_func_id = sema->use_func_id;
+  vec_t *saved_use_params = sema->use_params;
+  sema->use_func_id = NULL;
+  sema->use_params = NULL;
+  if (sema->uses) {
+    allocator_t *use_channel = clux_context_get_allocator(ctx);
+    sema->use_params = create_vec(use_channel);
+    if (sema->use_params) {
+      sema->use_func_id =
+          check_name_of(use_channel, func_decl_node_get_name(decl));
+    }
+  }
   vec_t *saved_entries = sema->dfa_entries;
   sema->dfa_entries = create_vec(clux_context_get_allocator(ctx));
   sema->dfa_frames++;
@@ -697,6 +714,14 @@ void check_func_decl(clux_sema_t *sema, node_t *decl) {
     clux_type_t *type =
         check_type_eval(sema, func_param_node_get_type(param), 1);
     check_define_value_name(sema, func_param_node_get_name(param), type, 1);
+    if (sema->use_params) {
+      char *use_pname =
+          check_name_of(clux_context_get_allocator(ctx),
+                        func_param_node_get_name(param));
+      if (use_pname) {
+        vec_push(sema->use_params, use_pname);
+      }
+    }
   }
   for (size_t idx = 0; idx < count; idx++) {
     node_t *param = func_params_node_get_param(params, idx);
@@ -730,6 +755,20 @@ void check_func_decl(clux_sema_t *sema, node_t *decl) {
   }
   sema->dfa_entries = saved_entries;
   sema->dfa_frames--;
+  /* T2.2 登记帧收尾：释放帧私有 id/形参名文本与容器，还原外层上下文
+     （嵌套函数配对，模块级语句恢复 NULL=模块级登记面）。 */
+  if (sema->uses) {
+    allocator_t *use_channel = clux_context_get_allocator(ctx);
+    allocator_free(use_channel, (void **)&sema->use_func_id);
+    for (size_t idx = 0; sema->use_params && idx < vec_get_size(sema->use_params);
+         idx++) {
+      char *use_pname = vec_get(sema->use_params, idx);
+      allocator_free(use_channel, (void **)&use_pname);
+    }
+    delete_vec(&sema->use_params);
+  }
+  sema->use_func_id = saved_use_func_id;
+  sema->use_params = saved_use_params;
 }
 
 /* ---- 语句检查 ---- */

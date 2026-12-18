@@ -48,7 +48,7 @@
   - 白盒层表数字迁移：test_pipeline 表位断言归因（classdown 17→18，
     先开发后归因纪律）
   - 验收：全量绿；onion_run_upto 层名校验域自动覆盖新层名
-- [ ] **T2.2 登记点接线（逐层 mark，delta-design §2.4 D4 清单）**
+- [x] **T2.2 登记点接线（逐层 mark，delta-design §2.4 D4 清单）**
   - `src/sema/semantic.c`（install 层）：pub/export 声明 →
     use_mark_exempt(USE_EXEMPT_EXPORT)；main 按名 →
     USE_EXEMPT_ENTRY；comptime var/init 求值前 init AST 标识扫描 →

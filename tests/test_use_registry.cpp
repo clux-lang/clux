@@ -3,7 +3,9 @@
 #include "core/string.h"
 #include "engine/context.h"
 #include "engine/diag.h"
+#include "sema/pipeline.h"
 #include "sema/use_registry.h"
+#include "sema_golden.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -215,3 +217,113 @@ TEST(WarningDiagSmoke, WarningPrefixAndErrorCount) {
   delete_clux_context(&ctx);
   delete_allocator(&a);
 }
+
+/* ---- T2.2 七层登记接线白盒（tasks T2.2：代表性源码登记状态断言） ----
+   经 pass_unused probe seam（pipeline.h）在 registry 销毁前捕获，
+   finalize 后查可达/死根/形参读。run_upto("unused") 全层驱动——
+   install（export/entry/comptime init）→ ... → typecheck（调用边/
+   形参读）→ hoist（合成 callee 补登记）全链接线一次到位。 */
+
+namespace {
+
+/* probe 捕获：registry 只在回调内存活，查询结果拷贝出回调再断言。 */
+struct ProbeCapture {
+  bool helper_reachable = false;
+  bool main_reachable = false;
+  bool helper_param_read = false;
+  bool dead_fn_dead_root = false;
+  bool dead_fn_reachable = false;
+  bool g_dead_root = false; /* 死函数引用的 var：级联抑制不报根 */
+  bool g_reachable = false;
+  bool orphan_var_dead_root = false;
+  bool export_var_reachable = false;
+  bool comptime_ref_reachable = false; /* init 扫描登记 c 模块级引用 */
+  bool y_dead_root = false;            /* y 自身无引用无豁免：声明建项报根 */
+};
+
+ProbeCapture *g_capture = nullptr;
+
+void capture_probe(use_registry_t *uses, void * /*user*/) {
+  ASSERT_NE(uses, nullptr);
+  ASSERT_NE(g_capture, nullptr);
+  ASSERT_EQ(use_registry_finalize(uses), 0);
+  static const char *kDiag[] = {"helper",
+                                "$f$1",
+                                "main",
+                                "$f$2",
+                                "dead_fn",
+                                "$f$3",
+                                "g",
+                                "orphan",
+                                "exported",
+                                "y",
+                                "c",
+                                "$f$4",
+                                "$f$5"};
+  for (size_t i = 0; i < sizeof(kDiag) / sizeof(kDiag[0]); i++) {
+    printf("[diag] '%s' reachable=%d dead_root=%d\n",
+           kDiag[i],
+           (int)use_query_reachable(uses, kDiag[i]),
+           (int)use_query_dead_root(uses, kDiag[i]));
+  }
+  ProbeCapture *c = g_capture;
+  c->helper_reachable = use_query_reachable(uses, "$f$1");
+  c->main_reachable = use_query_reachable(uses, "$f$2");
+  c->helper_param_read = use_query_param_read(uses, "$f$1", "v");
+  c->dead_fn_dead_root = use_query_dead_root(uses, "$f$3");
+  c->dead_fn_reachable = use_query_reachable(uses, "$f$3");
+  c->g_dead_root = use_query_dead_root(uses, "g");
+  c->g_reachable = use_query_reachable(uses, "g");
+  c->orphan_var_dead_root = use_query_dead_root(uses, "orphan");
+  c->export_var_reachable = use_query_reachable(uses, "exported");
+  c->comptime_ref_reachable = use_query_reachable(uses, "c");
+  c->y_dead_root = use_query_dead_root(uses, "y");
+}
+
+/* 代表性源码一炉：手写调用边（main→helper）+ 形参读（v）+ 死函数
+   （dead_fn 引用 g——级联抑制面）+ 未引用 var（orphan 死根）+
+   export 豁免（exported）+ var init 引用（y 的 init 消费 comptime
+   常量 c——init 扫描登记 c 活根；y 自身死根）。$f$N 按源码序：
+   helper=$f$1 main=$f$2 dead_fn=$f$3。 */
+TEST(UsePipelineWiringTest, RepresentativeSourceRegistersAllFaces) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "func helper(v: i32): i32 { return v; }\n"
+                    "func main(): i32 { return helper(2); }\n"
+                    "func dead_fn(): i32 { return g; }\n"
+                    "var g: i32 = 1;\n"
+                    "var orphan: i32 = 5;\n"
+                    "export var exported: i32 = 7;\n"
+                    "comptime var c = 3;\n"
+                    "var y = c;\n";
+  parser_t *p = create_parser(env.a, "wiring.clux", src);
+  node_t *ast = parser_read_program(env.a, p);
+  ASSERT_NE(ast, nullptr);
+  ProbeCapture capture;
+  g_capture = &capture;
+  pass_unused_set_probe(capture_probe, &capture);
+  EXPECT_NE(pipeline_onion_run(env.sema, ast, "unused"), nullptr);
+  pass_unused_set_probe(nullptr, nullptr);
+  g_capture = nullptr;
+  /* 手写调用边：main(ENTRY) → helper 可达；形参 v 已读 */
+  EXPECT_TRUE(capture.main_reachable);
+  EXPECT_TRUE(capture.helper_reachable);
+  EXPECT_TRUE(capture.helper_param_read);
+  /* 死函数报根；其引用的 g 级联抑制不报 */
+  EXPECT_TRUE(capture.dead_fn_dead_root);
+  EXPECT_FALSE(capture.dead_fn_reachable);
+  EXPECT_FALSE(capture.g_dead_root);
+  EXPECT_FALSE(capture.g_reachable);
+  /* 未引用 var 死根 */
+  EXPECT_TRUE(capture.orphan_var_dead_root);
+  /* export 豁免面可达 */
+  EXPECT_TRUE(capture.export_var_reachable);
+  /* comptime init 引用的 var 活根可达 */
+  EXPECT_TRUE(capture.comptime_ref_reachable);
+  /* y 自身无引用无豁免——声明建项后报死根（init 引用 c 只救 c 不救 y） */
+  EXPECT_TRUE(capture.y_dead_root);
+  delete_parser(&p); /* ast 已被管线消耗（截断产物归 final arena） */
+  golden_env_destroy(&env);
+}
+
+} // namespace
