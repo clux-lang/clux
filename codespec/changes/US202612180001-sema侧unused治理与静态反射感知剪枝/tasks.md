@@ -35,7 +35,7 @@
 
 ## 2. T2 批——登记点接线 + unused 检查层（proposal M2）
 
-- [ ] **T2.1 unused 层骨架接入层表**
+- [x] **T2.1 unused 层骨架接入层表**
   - 新建 `src/sema/unused.c`（pass_unused + shell_unused）；
     `src/sema/pipeline.c` g_pipeline 插 `{17,"unused",PASS_IN_PLACE}`，
     classdown 顺移 18 并追加 `{19,"prune",…}` 占位（prune 实装在
