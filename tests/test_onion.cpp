@@ -78,7 +78,7 @@ static pkg_t make_pkg(allocator_t *alloc, int serial) {
   pass_arena_t *arena = pass_arena_create(alloc, serial);
   allocator_t *facade = pass_arena_facade(arena);
   node_t *node = create_node(facade, CLUX_NODE_PROGRAM);
-  return pkg_t{node, arena};
+  return pkg_t{node, arena, false};
 }
 
 /* ---- 桩层 / 钩刀 / 谓词 ---- */
@@ -250,7 +250,7 @@ TEST(OnionEngineTest, EmptyOnionPassthrough) {
 
 TEST(OnionEngineTest, DirectExhaustedCursorPassthrough) {
   pipe_ctx_t ctx = make_ctx();
-  pkg_t in = pkg_t{nullptr, nullptr};
+  pkg_t in = pkg_t{nullptr, nullptr, false};
   in.ast = (node_t *)0x1; /* 游标耗尽原语不解引用 pkg，哨兵指针即可 */
   layer_next_t exhausted = {nullptr, 0, 0, &ctx};
   pkg_t out = onion_call_next(&exhausted, in);

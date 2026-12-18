@@ -3,6 +3,7 @@
 #include "parser/node.h"
 #include "sema/onion.h"
 #include "sema/sema_internal.h"
+#include "sema/use_registry.h"
 #include "sema/verify.h"
 #include <stdio.h>
 #include <string.h>
@@ -529,6 +530,16 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
     onion_destroy(&onion);
     return NULL;
   }
+  /* US202612180001 T1.2：引用登记表挂 pipe_ctx——入口建、收尾销毁
+     （成功/失败路径统一；空表透传行为无变化，T2.2 起七层登记接线）。
+     pass_semantic_abort 无涉（uses 不属 fixpoint 段跨轮三态）。 */
+  ctx.uses = use_registry_create(channel);
+  if (!ctx.uses) {
+    clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    pass_arena_destroy(&in.arena);
+    onion_destroy(&onion);
+    return NULL;
+  }
   /* T1.6→T3.2：截断从安装期裁表移到运行期点名——层表恒全量安装，
      last_layer 已对层表校验必命中（onion_run_upto 点名含该层）；
      NULL = 全量（onion_run）。 */
@@ -539,6 +550,7 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
     /* T2.1：fixpoint 段跨轮状态（genv/comptime 名表/exec-1）失败单点
        回收——残段与段内层的成功/失败路径已自行摘空，abort 幂等。 */
     pass_semantic_abort(&ctx);
+    use_registry_destroy(&ctx.uses);
     return NULL;
   }
   /* T2.2：成功截断分支同样回收段跨轮三态（genv/names/exec-1）——截断
@@ -547,6 +559,7 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
   if (last_layer) {
     pass_semantic_abort(&ctx);
   }
+  use_registry_destroy(&ctx.uses);
   if (sema->final_arena) {
     pass_arena_destroy(&sema->final_arena);
   }

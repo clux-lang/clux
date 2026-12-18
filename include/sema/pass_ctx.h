@@ -4,6 +4,7 @@
 #include "core/vec.h"
 #include "engine/context.h"
 #include "parser/node.h"
+#include "sema/use_registry.h"
 #include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
@@ -84,6 +85,12 @@ typedef struct pipe_ctx_t {
   void *fixpoint;        /* generic_env_t* 泛型物化环境（类型归
                             旧语义期残段；T2.2 拆层随层文件升型）：install
                             首轮建，残段头部消费销毁（同上摘空）。 */
+  /* —— US202612180001（delta-design §3.2）：引用登记表——sema 侧
+     per-entity 引用状态唯一载体。pipeline 入口 use_registry_create
+     （engine channel 统一分配）、成功/失败收尾 destroy（pass_semantic_
+     abort 无涉——uses 直接 destroy）；T2.2 起七层登记接线写入，
+     unused/prune 层只读。 */
+  use_registry_t *uses;
 } pipe_ctx_t;
 
 /* 合成名渲染：prefix$N（'$' 中缀连接，名字合成三分法 §1.3）。N 走
