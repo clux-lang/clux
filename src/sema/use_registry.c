@@ -479,6 +479,14 @@ bool use_query_dead_root(const use_registry_t *reg, const char *entity_id) {
   return entry ? entry->dead_root : false;
 }
 
+bool use_query_exempt(const use_registry_t *reg, const char *entity_id) {
+  if (!reg || !entity_id) {
+    return false;
+  }
+  use_entry_t *entry = use_entry_find((use_registry_t *)reg, entity_id);
+  return entry ? entry->exempt != 0 : false;
+}
+
 bool use_query_param_read(const use_registry_t *reg,
                           const char *func_id,
                           const char *param) {

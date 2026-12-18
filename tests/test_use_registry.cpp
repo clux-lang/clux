@@ -1,13 +1,18 @@
 #include <gtest/gtest.h>
 #include "core/allocator.h"
+#include "core/location.h"
 #include "core/string.h"
 #include "engine/context.h"
 #include "engine/diag.h"
+#include "parser/node_assign.h"
+#include "parser/node_stmt_expr.h"
 #include "sema/pipeline.h"
 #include "sema/use_registry.h"
 #include "sema_golden.h"
 #include <stdlib.h>
 #include <string.h>
+#include <string>
+#include <vector>
 
 /* US202612180001 T1.1 白盒：引用登记表——登记幂等（spec §5.30 规则 1）、
    可达闭包传递性（D6）、死互递归环收敛、豁免叠加、形参读登记、
@@ -323,6 +328,192 @@ TEST(UsePipelineWiringTest, RepresentativeSourceRegistersAllFaces) {
   /* y 自身无引用无豁免——声明建项后报死根（init 引用 c 只救 c 不救 y） */
   EXPECT_TRUE(capture.y_dead_root);
   delete_parser(&p); /* ast 已被管线消耗（截断产物归 final arena） */
+  golden_env_destroy(&env);
+}
+
+/* ---- T2.3 unused 层实装白盒（tasks T2.3）：warning + discard + 级联
+   四面 + 带错免检断言。诊断断言经 clux_context_get_diag 遍历计数
+   （has_error 只数 ERROR：WARNING 不阻断编译）。 ---- */
+
+namespace {
+
+size_t count_diag_level(clux_context_t *ctx, clux_diag_level_t level) {
+  size_t n = 0;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); ++i) {
+    if (clux_diag_get_level(clux_context_get_diag(ctx, i)) == level) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+bool any_diag_contains(clux_context_t *ctx,
+                       allocator_t *a,
+                       clux_diag_level_t level,
+                       const char *needle) {
+  for (size_t i = 0; i < clux_context_diag_count(ctx); ++i) {
+    const clux_diag_t *diag = clux_context_get_diag(ctx, i);
+    if (clux_diag_get_level(diag) != level) {
+      continue;
+    }
+    string_t *text = clux_diag_to_string((clux_diag_t *)diag, a);
+    if (!text) {
+      continue;
+    }
+    bool hit = strstr(string_get_data(text), needle) != nullptr;
+    delete_string(&text);
+    if (hit) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* 全树扫描 discard 形态语句（STMT_EXPR(EXPR_ASSIGN(left '_' '=' value))）
+   ——output.c po_is_discard_assign 同一判据。 */
+void scan_discards(node_t *node,
+                   allocator_t *a,
+                   size_t *count,
+                   std::vector<std::string> *values) {
+  if (!node) {
+    return;
+  }
+  if (node_get_kind(node) == CLUX_NODE_STMT_EXPR) {
+    node_t *expr = stmt_expr_node_get_expr(node);
+    if (expr && node_get_kind(expr) == CLUX_NODE_EXPR_ASSIGN) {
+      node_t *left = assign_node_get_left(expr);
+      node_t *symbol = assign_node_get_symbol(expr);
+      node_t *value = assign_node_get_value(expr);
+      if (left && symbol && value &&
+          location_is(node_get_location(left), "_") &&
+          location_is(node_get_location(symbol), "=")) {
+        ++*count;
+        char *text = location_get(node_get_location(value), a);
+        values->emplace_back(text ? text : "");
+      }
+    }
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t i = 0; i < vec_get_size(children); ++i) {
+    scan_discards((node_t *)vec_get(children, i), a, count, values);
+  }
+}
+
+} // namespace
+
+/* 警告面：死函数 + 未引用 var 各恰一条 warning（g 级联吸收不报），
+   has_error 不计 WARNING。 */
+TEST(UnusedPassTest, DeadRootsReportExactlyOnce) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "func main(): i32 { return 0; }\n"
+                    "func dead_fn(): i32 { return g; }\n"
+                    "var g: i32 = 1;\n"
+                    "var orphan: i32 = 5;\n";
+  parser_t *p = create_parser(env.a, "warn.clux", src);
+  node_t *ast = parser_read_program(env.a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_NE(pipeline_onion_run(env.sema, ast, "unused"), nullptr);
+  EXPECT_EQ(count_diag_level(env.ctx, CLUX_DIAG_WARNING), 2u);
+  EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
+  EXPECT_TRUE(any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "dead_fn"));
+  EXPECT_TRUE(any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "orphan"));
+  /* g 仅被死函数引用——级联吸收不报 */
+  EXPECT_FALSE(any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "'g'"));
+  EXPECT_FALSE(any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "'var g'"));
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 级联面：dead_b→leaf_x 只报根 dead_b；死互递归环 ping/pong 只报源码序
+   首根 ping（rule 5 级联 + 环首根）。 */
+TEST(UnusedPassTest, CascadeAndCycleSuppressNonRoots) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "func main(): i32 { return 0; }\n"
+                    "func dead_b(): i32 { return leaf_x(); }\n"
+                    "func leaf_x(): i32 { return 1; }\n"
+                    "func ping(): void { pong(); }\n"
+                    "func pong(): void { ping(); }\n";
+  parser_t *p = create_parser(env.a, "casc.clux", src);
+  node_t *ast = parser_read_program(env.a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_NE(pipeline_onion_run(env.sema, ast, "unused"), nullptr);
+  EXPECT_EQ(count_diag_level(env.ctx, CLUX_DIAG_WARNING), 2u);
+  EXPECT_TRUE(any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "'dead_b'"));
+  EXPECT_FALSE(any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "leaf_x"));
+  EXPECT_TRUE(any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "'ping'"));
+  EXPECT_FALSE(any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "'pong'"));
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 豁免面：export 函数/var + main 入口全活——零 warning 零剪枝
+   （rule 6）。 */
+TEST(UnusedPassTest, ExemptFacesEmitNoWarning) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "export func exp_fn(): i32 { return 1; }\n"
+                    "export var exp_var: i32 = 2;\n"
+                    "func main(): i32 { return exp_var; }\n";
+  parser_t *p = create_parser(env.a, "exempt.clux", src);
+  node_t *ast = parser_read_program(env.a, p);
+  ASSERT_NE(ast, nullptr);
+  EXPECT_NE(pipeline_onion_run(env.sema, ast, "unused"), nullptr);
+  EXPECT_EQ(count_diag_level(env.ctx, CLUX_DIAG_WARNING), 0u);
+  EXPECT_EQ(clux_context_diag_count(env.ctx), 0u);
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* discard 面：可达函数未读形参 warning + `_ = flags;` 首插（rule 4
+   手写 warning + 插）；死函数形参不报不插（dead_fn 的 p 零 discard）。 */
+TEST(UnusedPassTest, UnreadParamGetsDiscardAndWarning) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "func helper(flags: i32): void { }\n"
+                    "func main(): i32 { helper(1); return 0; }\n"
+                    "func dead_fn(p: i32): void { }\n";
+  parser_t *p = create_parser(env.a, "disc.clux", src);
+  node_t *ast = parser_read_program(env.a, p);
+  ASSERT_NE(ast, nullptr);
+  node_t *out = pipeline_onion_run(env.sema, ast, "unused");
+  ASSERT_NE(out, nullptr);
+  /* warning 面：形参 flags（手写 helper）+ 死函数 dead_fn 各一条 */
+  EXPECT_EQ(count_diag_level(env.ctx, CLUX_DIAG_WARNING), 2u);
+  EXPECT_TRUE(
+      any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "'flags'"));
+  EXPECT_TRUE(
+      any_diag_contains(env.ctx, env.a, CLUX_DIAG_NOTE, "discard inserted"));
+  EXPECT_TRUE(
+      any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "'dead_fn'"));
+  /* 死函数形参 p 不报：param p 无 warning 主体 */
+  EXPECT_FALSE(any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "'p'"));
+  /* 树形态：恰一个 discard（flags），死函数 p 未插（首插=体内首语句） */
+  size_t discards = 0;
+  std::vector<std::string> values;
+  scan_discards(out, env.a, &discards, &values);
+  ASSERT_EQ(discards, 1u);
+  ASSERT_EQ(values.size(), 1u);
+  EXPECT_EQ(values[0], "flags");
+  delete_parser(&p);
+  golden_env_destroy(&env);
+}
+
+/* 带错免检（D7）：类型错误的编译单元 unused 层 identity 直通——
+   WARNING 数为 0（否则本源码 dead_fn 会报死根 warning）。 */
+TEST(UnusedPassTest, ErrorUnitSuppressesWarnings) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "func main(): i32 { var x: i32 = \"s\"; return 0; }\n"
+                    "func dead_fn(): i32 { return 1; }\n";
+  parser_t *p = create_parser(env.a, "err.clux", src);
+  node_t *ast = parser_read_program(env.a, p);
+  ASSERT_NE(ast, nullptr);
+  pipeline_onion_run(env.sema, ast, "unused"); /* 带错树不做产物断言 */
+  EXPECT_TRUE(clux_context_diag_has_error(env.ctx));
+  EXPECT_EQ(count_diag_level(env.ctx, CLUX_DIAG_WARNING), 0u);
+  delete_parser(&p);
   golden_env_destroy(&env);
 }
 

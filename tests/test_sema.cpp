@@ -922,7 +922,7 @@ TEST(SemaTest, RaiiFfiWrapperBodyAllowsNonTrivialOps) {
       "  func __dispose__(self: *Res): void { return; }\n"
       "}\n"
       "extern cfunc m::register_c(g: *Res): void;\n"
-      "func wrap(n: i32): void {\n"
+      "export func wrap(n: i32): void {\n"
       "  var r: Res = .Res{ n };\n"
       "  register_c(r.&);\n"
       "  return;\n"

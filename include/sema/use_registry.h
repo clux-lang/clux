@@ -89,6 +89,12 @@ bool use_query_reachable(const use_registry_t *reg, const char *entity_id);
    的唯一报点；闭包内其余实体及活实体均返回 false）。 */
 bool use_query_dead_root(const use_registry_t *reg, const char *entity_id);
 
+/* 实体是否属豁免面（spec §5.30 规则 6 位图非零）——豁免 = 活根 +
+   警告双豁免：unused 层死根面天然不触发（豁免即 reachable），形参
+   warning/discard 面按本查询豁免（豁免实体产物逐字节不变——规则 7
+   验收口径，插 discard 改写豁免体产物即违约）。 */
+bool use_query_exempt(const use_registry_t *reg, const char *entity_id);
+
 /* func_id 函数体内是否读取过形参 param。未登记函数/未读形参返回
    false（未读 = warning + discard 候选）。 */
 bool use_query_param_read(const use_registry_t *reg,

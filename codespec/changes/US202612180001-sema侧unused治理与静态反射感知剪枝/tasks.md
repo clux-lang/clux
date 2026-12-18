@@ -69,7 +69,7 @@
     前注入查询 seam）
   - 验收：登记表状态幂等（复跑一致）；全量零回归（unused 层此时
     只建表不动作）
-- [ ] **T2.3 unused 层实装（warning + discard + 级联）**
+- [x] **T2.3 unused 层实装（warning + discard + 级联）**
   - `src/sema/unused.c` 实装：finalize 可达闭包 → 死闭包按源码序
     报根（英文 warning：实体名 + 引导动作，样本见 delta-design
     §4.1）→ reachable 函数未读形参 warning + 体内首插

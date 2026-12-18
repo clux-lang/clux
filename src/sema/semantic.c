@@ -5134,6 +5134,15 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
       }
       int is_comptime = comptime_is_var(stmt);
       if (!is_comptime && !is_decl_stmt(kind)) {
+        /* T2.2 登记点补充（D4 风险 1 同构）：模块级普通语句（表达式
+           语句等）经 exec-1/CTFE 求值通道消费，检查期不可见——语句内
+           全部名字叶登记模块级活根引用，防 var/func 被误报死根/误剪
+           （保守方向安全：多登记=多活根）。STMT_VAR 除外：var 自身
+           名字叶不可自引用（否则全部模块级 var 豁免 unused 面），
+           init 引用由上方 STMT_VAR 精确扫描覆盖。 */
+        if (kind != CLUX_NODE_STMT_VAR) {
+          use_scan_idents(ctx, channel, stmt, USE_SCAN_ROOT);
+        }
         ctx->install_cursor++; /* 普通 var/import/extern：不安装（引用
                                     即报错语义保持） */
         continue;

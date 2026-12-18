@@ -727,11 +727,11 @@ static const pass_verify_fn g_pass_verify[] = {
                             US202612080001 delta-design §2.6，M1-2 收窄
                             删 #out 段）——out 修饰仅检查期存活，产物与
                             无标注版本同构（运行期零变化的编译期延伸） */
-    verify_root_form, /* unused 检查层: 零树形态变化、零新增 ERROR
-                            （warning 不计）——死闭包报根 + 未读形参
-                            warning/discard 走 diag 通道（T2.3 实装；
-                            US202612180001 delta-design §2.3 D3，树
-                            契约同擦除趟出口=根形态不变式） */
+    verify_root_form, /* unused 检查层: 零新增 ERROR（warning 不计）
+                            ——死闭包报根 + 未读形参 warning 走 diag 通
+                            道；可达函数未读形参 discard 首插仅改函数
+                            体内形态（T2.3 实装；US202612180001
+                            delta-design §2.3 D3——根形态不变式） */
     verify_classdown_exit, /* 退化趟: class 形态零残留（#547）——
                             STMT_CLASS/EXPR_CLASS_DECL/CLASS_MEMBERS/
                             CLASS_MEMBER 四 kind 均不得存活，class

@@ -690,14 +690,12 @@ TEST_F(ModuleOrchestrateTest, ReexportCircularRejected) {
 TEST_F(ModuleOrchestrateTest, ComptimeConsumesCrossModuleExport) {
   enter_case_dir("orch_t31_ctfe");
   orch_mkdir("lib");
-  ASSERT_TRUE(write_file(
-      "lib/shapes.cx",
-      "export func scale(n: i32): i32 { return n * 2; }\n"));
-  ASSERT_TRUE(write_file(
-      "main.cx",
-      "import shapes from \"./lib/shapes.cx\";\n"
-      "comptime var x = shapes::scale(2);\n"
-      "var y = x;\n"));
+  ASSERT_TRUE(write_file("lib/shapes.cx",
+                         "export func scale(n: i32): i32 { return n * 2; }\n"));
+  ASSERT_TRUE(write_file("main.cx",
+                         "import shapes from \"./lib/shapes.cx\";\n"
+                         "comptime var x = shapes::scale(2);\n"
+                         "export var y = x;\n"));
   vec_t *programs = nullptr;
   int rc = module_orchestrate(a, ctx, "main.cx", &programs);
   for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
@@ -713,8 +711,9 @@ TEST_F(ModuleOrchestrateTest, ComptimeConsumesCrossModuleExport) {
      期望按固化树全量两行。 */
   string_t *text = node_unparse(program_get_decls(main), a, nullptr);
   ASSERT_NE(text, nullptr);
-  EXPECT_STREQ(string_get_data(text),
-               "import shapes from \"./lib/shapes.cx\";\nvar y: i32 = 4i32;\n");
+  EXPECT_STREQ(
+      string_get_data(text),
+      "import shapes from \"./lib/shapes.cx\";\nexport var y: i32 = 4i32;\n");
   delete_string(&text);
   delete_programs(&programs);
 }
