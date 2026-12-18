@@ -112,7 +112,7 @@
     合成实体未被消费静默剪除；带 ERROR 编译单元产物不剪
   - pass_output 零改动断言（剪前剪后 output 层代码 diff 为零）
   - 验收：白盒 golden + e2e；层表 verify 行生效
-- [ ] **T3.3 全量归因收口**
+- [x] **T3.3 全量归因收口**
   - conformance 语料逐例归因（诊断 golden 与产物断言的扰动面：
     未使用实体 warning 新增、产物剔除）
   - e2e 黑盒全量 + WSL ASAN 全量（剪枝摘指针路径零泄漏）+ 构建零

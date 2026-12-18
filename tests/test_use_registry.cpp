@@ -390,6 +390,7 @@ void scan_discards(node_t *node,
         ++*count;
         char *text = location_get(node_get_location(value), a);
         values->emplace_back(text ? text : "");
+        allocator_free(a, (void **)&text);
       }
     }
   }
@@ -481,8 +482,7 @@ TEST(UnusedPassTest, UnreadParamGetsDiscardAndWarning) {
   ASSERT_NE(out, nullptr);
   /* warning 面：形参 flags（手写 helper）+ 死函数 dead_fn 各一条 */
   EXPECT_EQ(count_diag_level(env.ctx, CLUX_DIAG_WARNING), 2u);
-  EXPECT_TRUE(
-      any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "'flags'"));
+  EXPECT_TRUE(any_diag_contains(env.ctx, env.a, CLUX_DIAG_WARNING, "'flags'"));
   EXPECT_TRUE(
       any_diag_contains(env.ctx, env.a, CLUX_DIAG_NOTE, "discard inserted"));
   EXPECT_TRUE(
