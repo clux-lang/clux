@@ -39,9 +39,9 @@
 
 ## T3 全量验证批
 
-- [ ] T3.1 全量回归：clux_test 全量 + conformance 探针全量 + build_smoke
-- [ ] T3.2 WSL ASAN：全量零失败零泄漏
-- [ ] T3.3 白名单不变式终验：validate.c `va_kind_allowed` 零 diff 确认
+- [x] T3.1 全量回归：clux_test 全量 + conformance 探针全量 + build_smoke
+- [x] T3.2 WSL ASAN：全量零失败零泄漏
+- [x] T3.3 白名单不变式终验：validate.c `va_kind_allowed` 零 diff 确认
 
 ## T4 文档链批（F-04）
 
