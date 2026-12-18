@@ -1,0 +1,22 @@
+// 06-pack — 参数包 `...Args` rest 形参实例化通道端到端门禁。
+// US202612170004 F-03：物化期 rest 形参铺平为 args$<i> 具体形参
+// （pack_count[i32,i32] → (tag, args$0, args$1)）；体内消费降级
+// ——`#len(args)` 折叠为 N 字面量，`args[0]` 常量下标改写为 `args$0`
+// 名叶；printf 经 extern 通道输出可断言 stdout（05-ffi-printf 同款）。
+extern lib libc from "*";
+extern cfunc libc::printf(fmt: str, ...): i32;
+
+func pack_count[...Args](tag: str, args: ...Args): u64 {
+    return #len(args);
+}
+
+func pack_first[...Args](args: ...Args): i32 {
+    return args[0];
+}
+
+export func main(args: []str): i32 {
+    var n: u64 = pack_count[i32, i32]("t", 1, 2);
+    var f: i32 = pack_first[i32, i32](7, 8);
+    _ = printf("pack count=%d first=%d\n", n as i32, f);
+    return 0;
+}

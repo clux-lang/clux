@@ -38,9 +38,8 @@ struct DeferredFace {
 };
 
 static const DeferredFace kDeferredFaces[] = {
-    {"06-generics.cx",
-     "rest expression",
-     "templates: rest param / value pack C channel"},
+    /* 06-generics.cx 曾登记 rest 形参/参数包缓议面，US202612170004
+       T1 批铺平通道落地后 CBE OK，已移除（转无条件门禁）。 */
     {"09-metadata.cx",
      /* #529 起装饰器在入口常驻趟被冻结白名单拦截（早于 transform
         的常量初始化器拒绝），错误文本随拦截点前移同步。 */

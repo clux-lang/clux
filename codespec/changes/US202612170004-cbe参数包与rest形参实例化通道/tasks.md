@@ -28,14 +28,14 @@
 
 ## T2 探针门禁收口批（F-03）
 
-- [ ] T2.1 kDeferredFaces 移除 06-generics 登记（预期 CBE OK 达成后
+- [x] T2.1 kDeferredFaces 移除 06-generics 登记（预期 CBE OK 达成后
   同批收口）。落点：tests/test_cbe_conformance.cpp L40-49
-- [ ] T2.2 `CbeConformanceGate*` 探针全绿验证：06-generics.cx
+- [x] T2.2 `CbeConformanceGate*` 探针全绿验证：06-generics.cx
   parse+pipeline 硬门禁 + cbe 段零 unexpected face
-- [ ] T2.3 e2e 黑盒用例：参数包泛型（`...Args` rest 形参 + `#len` 消费）
+- [x] T2.3 e2e 黑盒用例：参数包泛型（`...Args` rest 形参 + `#len` 消费）
   build→cc→run，`run_stdout` 输出断言 + golden main.c/main.h。
   落点：e2e/cbe/（新用例目录）+ scripts/cbe_e2e.sh 既有协议复用
-- [ ] T2.4 批收口：build_smoke 双端验证 + 全量绿 + 提交
+- [x] T2.4 批收口：build_smoke 双端验证 + 全量绿 + 提交
 
 ## T3 全量验证批
 
