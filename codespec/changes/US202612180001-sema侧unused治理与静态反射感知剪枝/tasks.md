@@ -101,7 +101,7 @@
     变成不可达防御）
   - 验收：`git grep` prune/unused 实现无 STMT_TEST 特判；conformance
     零回归
-- [ ] **T3.2 prune 层实装（输出期剪枝）**
+- [x] **T3.2 prune 层实装（输出期剪枝）**
   - `src/sema/prune.c` 实装：读 use_query_reachable → 死实体从
     PROGRAM children 摘指针（**不调 delete_node**——随包 arena 批
     回收，delta-design §2.5 D5 硬规则）；类型声明（STMT_TYPE/ENUM/

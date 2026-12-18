@@ -237,14 +237,16 @@ static node_t *decls_nth_of_kind(node_t *decls, node_kind_t kind, size_t nth) {
 /* comptime var 求值后定义语句摘除、引用点折叠为字面量；
    未经类型注解的 var 同时完成推断显式化（TYPE 槽回填）。 */
 /* 推断显式化（§2.8）：var a = 1 → var a: i32 = 1i32；
-   布尔推导为 bool 且文本不补后缀。 */
+   布尔推导为 bool 且文本不补后缀。fixture 带 export（USE_EXEMPT_EXPORT
+   豁免面）：模块级 var 无消费方会被 prune 层（19）按死根剪除，export
+   保活断言对象（US202612180001 T3.2 归因）。 */
 TEST(SemaTest, InferenceExplicitizesUnsuffixedLiterals) {
   allocator_t *a = create_allocator(malloc, free);
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast =
-      parse_clux(a, &p, "var a = 1;\nvar b = true;\nvar f = 1.5f64;\n");
+  node_t *ast = parse_clux(
+      a, &p, "export var a = 1;\nexport var b = true;\nexport var f = 1.5f64;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
@@ -289,7 +291,9 @@ TEST(SemaTest, InferenceDoesNotTouchExplicitTypes) {
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast = parse_clux(a, &p, "var x: i32 = 1;\nvar y: i64 = 2i64;\n");
+  /* export 保活死根（prune 层剪除归因，同 InferenceExplicitizes 注记）。 */
+  node_t *ast =
+      parse_clux(a, &p, "export var x: i32 = 1;\nexport var y: i64 = 2i64;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
@@ -323,10 +327,11 @@ TEST(SemaTest, ComptimeIfPrunesToSelectedArm) {
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
+  /* export 保活死根（prune 层剪除归因，同 InferenceExplicitizes 注记）。 */
   node_t *ast =
       parse_clux(a,
                  &p,
-                 "func f(): void {\n"
+                 "export func f(): void {\n"
                  "  comptime if (true) { var a = 1; }\n"
                  "  comptime if (false) { var b = 2; }\n"
                  "  comptime if (false) { var c = 3; } else { var d = 4; }\n"
@@ -375,7 +380,7 @@ TEST(SemaTest, ComptimeIfElseIfChainSelectsInnerArm) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "func f(): void {\n"
+                           "export func f(): void {\n"
                            "  comptime if (false) { var a = 1; }"
                            " else comptime if (true) { var b = 2; }"
                            " else { var c = 3; }\n"
@@ -416,7 +421,8 @@ TEST(SemaTest, TopLevelComptimeIfSplicesArmToProgram) {
                            &p,
                            "comptime if (true) { struct S { a: i32; } }\n"
                            "comptime if (false) { var dead = 1; }\n"
-                           "var live = 2i32;\n");
+                           /* export 保活 live（prune 层剪除归因）。 */
+                           "export var live = 2i32;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
@@ -480,7 +486,7 @@ TEST(SemaTest, ComptimeForeachExpandsTupleWithSubstitution) {
   node_t *ast =
       parse_clux(a,
                  &p,
-                 "func f(): void {\n"
+                 "export func f(): void {\n" /* export 保活（prune 剪除归因） */
                  "  comptime foreach (var x of <1, 2>) { var y = x; }\n"
                  "}\n");
   ASSERT_NE(ast, nullptr);
@@ -587,8 +593,11 @@ TEST(SemaTest, MultipleAnonConstructsIncrementCounter) {
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
+  /* export 保活 x/y（prune 层 19 剪除归因）。 */
   node_t *ast = parse_clux(
-      a, &p, "var x = .{ .a = 1 };\nvar y = .{ .b = true, .c = 2u32 };\n");
+      a, &p,
+      "export var x = .{ .a = 1 };\n"
+      "export var y = .{ .b = true, .c = 2u32 };\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
@@ -645,7 +654,8 @@ TEST(SemaTest, PositionalAnonConstructSynthesizesZeroFieldStruct) {
   clux_context_t *ctx = create_clux_context(a);
   clux_sema_t *sema = sema_create(ctx, a);
   parser_t *p;
-  node_t *ast = parse_clux(a, &p, "var q = .{ 1, 2 };\n");
+  /* export 保活（prune 层 19 剪除归因）。 */
+  node_t *ast = parse_clux(a, &p, "export var q = .{ 1, 2 };\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
@@ -731,10 +741,12 @@ expect_sema_text(const char *src, const char *expect, bool roundtrip = true) {
 }
 
 TEST(SemaTest, InferenceExplicitizesUnsuffixedLiteralsAsNormalizedText) {
-  expect_sema_text("var a = 1;\nvar b = true;\nvar f = 1.5f64;\n",
-                   "var a: i32 = 1i32;\n"
-                   "var b: bool = true;\n"
-                   "var f: f64 = 1.5f64;\n");
+  /* export 保活 a/b/f（prune 层 19 剪除归因）。 */
+  expect_sema_text(
+      "export var a = 1;\nexport var b = true;\nexport var f = 1.5f64;\n",
+      "export var a: i32 = 1i32;\n"
+      "export var b: bool = true;\n"
+      "export var f: f64 = 1.5f64;\n");
 }
 
 /* §4.17 禁令（#424 统一 trivial，2026-12-05 裁决）：全局/模块级 var 禁

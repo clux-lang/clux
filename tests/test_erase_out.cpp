@@ -169,8 +169,8 @@ TEST(EraseOutTest, ErasedOutputResidueAndPlainRoundTrips) {
     golden_env_create(&env);
     parser_t *p = create_parser(env.a,
                                 "rt.clux",
-                                "var s: i32 = 1;\n"
-                                "func g(p: *out i32): void {\n"
+                                "export var s: i32 = 1;\n"
+                                "export func g(p: *out i32): void {\n"
                                 "  p.* = s;\n"
                                 "  return;\n"
                                 "}\n");

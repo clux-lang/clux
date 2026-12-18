@@ -58,6 +58,7 @@
 #include "parser/program.h"
 #include "sema/pipeline.h"
 #include "sema/sema.h"
+#include "sema/sema_internal.h" /* pipeline_onion_run：cbe 探针 classdown 截断 */
 #include <gtest/gtest.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -4013,11 +4014,14 @@ TEST(CbeEmitTest, TakeRejectedForms) {
 
 /* ---- #546 批 1：mount magic 运算符固化（管线驱动 golden） ---- */
 
-/* 与本文件其余部分的手工 AST 模式不同，本节走完整管线：clux 源文本
-   → parse（零错误门禁）→ pipeline_run（19 层全量，mount 的 magic
-   固化段在 typecheck 层内执行）→ pipeline_output → cbe_emit_program，
-   对 src/main.c 做精确文本断言——逐字节 golden 防 cbe printer 的
-   unparse 类 fallback 掩盖漏分派。资源协议镜像
+/* 与本文件其余部分的手工 AST 模式不同，本节走管线截断运行（golden
+   seam，sema_internal.h pipeline_onion_run）：clux 源文本 → parse
+   （零错误门禁）→ pipeline_onion_run(..., "classdown")（含 classdown
+   截断，不含 prune——本节 fixture 的断言对象函数刻意无人调用（白盒
+   不带 main），走全量会被 prune 按死根合法剪除；本节验证面是 mount
+   的 magic 固化渲染（typecheck 层内执行）→ pipeline_output →
+   cbe_emit_program，对 src/main.c 做精确文本断言——逐字节 golden 防
+   cbe printer 的 unparse 类 fallback 掩盖漏分派。资源协议镜像
    test_cbe_conformance.cpp probe_file：ast 被管线消耗、final 归
    sema final arena、program 归 delete_program。 */
 
@@ -4045,7 +4049,7 @@ static std::string mount_magic_main_c(const char *case_name, const char *src) {
       ADD_FAILURE() << msg;
       break;
     }
-    node_t *final = pipeline_run(sema, ast);
+    node_t *final = pipeline_onion_run(sema, ast, "classdown");
     if (!final || clux_context_diag_has_error(ctx)) {
       std::string msg = std::string(case_name) + ": pipeline failed; diags:";
       size_t n = clux_context_diag_count(ctx);
@@ -4592,7 +4596,10 @@ func eqp(p: *const Calc, q: *const Calc): bool { return p == q; }
 /* 管线通过而 cbe 显式拒绝的负面探针：跑 parse+pipeline（任一段失败
    ADD_FAILURE 并返回空串），随后 cbe_emit_program 须失败——返回首条
    cbe 错误全文。意外成功 ADD_FAILURE 返回空串（调用方断言自然失败）。
-   资源协议镜像 mount_magic_main_c。 */
+   资源协议镜像 mount_magic_main_c。与该节同理走 classdown 截断
+   （golden seam pipeline_onion_run）：本探针 fixture 的断言对象函数
+   刻意无人调用（白盒不带 main），走全量会被 prune 按死根合法剪除、
+   cbe 门禁失去拒绝输入——截断保树残留供 cbe 显式拒绝。 */
 static std::string mount_magic_cbe_error(const char *case_name,
                                          const char *src) {
   allocator_t *a = create_allocator(malloc, free);
@@ -4606,7 +4613,7 @@ static std::string mount_magic_cbe_error(const char *case_name,
       ADD_FAILURE() << case_name << ": parse failed";
       break;
     }
-    node_t *final = pipeline_run(sema, ast);
+    node_t *final = pipeline_onion_run(sema, ast, "classdown");
     if (!final || clux_context_diag_has_error(ctx)) {
       ADD_FAILURE() << case_name << ": pipeline failed";
       break;
@@ -5131,10 +5138,12 @@ static void mount_tree_scan_residuals(node_t *final, void *ud) {
   mount_tree_walk(final, mount_tree_count_residuals, ud);
 }
 
-/* 管线探针（树扫版）：mount_magic_main_c 资源协议镜像，在
-   pipeline_run 成功后、pipeline_output 之前把 final 树（输出期边界）
-   交给 scan 回调（树生命周期仅覆盖本次调用），随后继续 output+cbe
-   并返回 main.c 全文——树上断言与文本断言共用同一次管线运行互证。 */
+/* 管线探针（树扫版）：mount_magic_main_c 资源协议镜像（含 classdown
+   截断——零残留断言对象是 mount 合成固化物，fixture 刻意无消费方，
+   走全量会被 prune 按死根剪除断言落空），在管线成功后、
+   pipeline_output 之前把 final 树（输出期边界）交给 scan 回调（树
+   生命周期仅覆盖本次调用），随后继续 output+cbe 并返回 main.c 全文
+   ——树上断言与文本断言共用同一次管线运行互证。 */
 static std::string mount_magic_main_c_scan(const char *case_name,
                                            const char *src,
                                            void (*scan)(node_t *final,
@@ -5151,7 +5160,7 @@ static std::string mount_magic_main_c_scan(const char *case_name,
       ADD_FAILURE() << case_name << ": parse failed";
       break;
     }
-    node_t *final = pipeline_run(sema, ast);
+    node_t *final = pipeline_onion_run(sema, ast, "classdown");
     if (!final || clux_context_diag_has_error(ctx)) {
       ADD_FAILURE() << case_name << ": pipeline failed";
       break;

@@ -1913,6 +1913,21 @@ static void hoist_use_scan(raii_env_t *env, node_t *node, const char *fn) {
         (void)use_mark_use(env->ctx->uses, fn, text);
         allocator_free(env->channel, (void **)&text);
       }
+    } else if (callee && node_get_kind(callee) == CLUX_NODE_EXPR_BINARY) {
+      /* T3.2 缺口修复：退化合成调用形态 base.$callee(...)/
+         base.$assign$(...)——callee 非直叶而经 binary "." 成员访问
+         （closure 退化后 $defer$N 调用即此形态，check 层 DFA 命中同名
+         闭包 var 短路不登记）。消费实体按 base 名叶登记：$ 前缀限定
+         合成面（用户名解析边归 check_lookup_value），base 与被调
+         $defer$N 函数实体同名同键，var/func 一并保活。 */
+      node_t *base = node_get_child(callee, CLUX_EXPR_BINARY_LEFT);
+      if (base && raii_leaf_prefix(base, "$")) {
+        char *text = raii_leaf_text(env, base);
+        if (text) {
+          (void)use_mark_use(env->ctx->uses, fn, text);
+          allocator_free(env->channel, (void **)&text);
+        }
+      }
     }
   } else if (kind == CLUX_NODE_STMT_FUNC) {
     node_t *decl = stmt_func_node_get_func_decl(node);
