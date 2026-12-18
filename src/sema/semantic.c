@@ -1755,7 +1755,12 @@ generic_infer_call(generic_env_t *env, node_t *call, generic_def_t *def) {
       clux_value_t *value =
           exec_operand(env->exec1, (node_t *)vec_get(call_children, f + 1));
       clux_context_clear_diags(env->exec1);
-      clux_type_t *vtype = value ? clux_value_get_type(value) : NULL;
+      /* 求值失败产出 error 值（非 NULL）：error 类型的名字是 "error"，
+         绑定它会把坏实例名物化出来（调用点局部名字在 exec-1 顶层
+         scope 不可见即走此路径），按推导失败跳过交运行期兜底。 */
+      clux_type_t *vtype = value && !clux_value_is_error(value)
+                               ? clux_value_get_type(value)
+                               : NULL;
       const char *tname = vtype ? clux_type_get_name(vtype) : NULL;
       if (!tname) {
         continue; /* 求值失败/无名类型：静默跳过（运行期兜底） */
@@ -1931,7 +1936,17 @@ typedef struct inst_env_s {
   generic_env_t *genv;
   generic_instance_t *inst; /* 当前物化实例（param_names/args 只读借用） */
   const char *base_name;    /* 被物化泛型名（= inst->def->name） */
+  vec_t *flattened; /* rest 形参铺平登记表（flat_param_t*，物化期专用） */
 } inst_env_t;
+
+/* 铺平登记项（#518 参数包实例化通道）：rest 值形参名 → 展开实参数。
+   名文本与结构体投 mount_arena（树上合成叶 loc 跨 pass 借用，同实例名
+   协议）；pack 只读借用实例 owned_pack TUPLE。 */
+typedef struct flat_param_s {
+  const char *name; /* rest 值形参名文本（mount_arena 固化） */
+  node_t *pack;     /* owned_pack TUPLE（实例 args 借用，只读） */
+  size_t count;     /* 铺平实参数（TUPLE 元素数） */
+} flat_param_t;
 
 static node_t *inst_clone(inst_env_t *menv, node_t *src);
 
@@ -2023,6 +2038,284 @@ static node_t *inst_self_instant(inst_env_t *menv, node_t *node) {
   return leaf;
 }
 
+/* ---- 参数包实例化通道（#518）：物化期 rest 形参铺平 ----
+   白皮书 §6.4：rest 形参 `args: ...Args` 在实例物化克隆时展开为 N 个
+   `args$<i>: <TUPLE[i]>` 具体形参；体内 `#len(args)` 折叠为 N 字面量、
+   常量下标 `args[i]` 折叠为 `args$<i>` 名叶；动态下标物化期拒绝。
+   cbe 白名单零改动（铺平后树内不再出现 owned_pack TUPLE）。 */
+
+/* rest 类型槽操作数名叶 → 命中实例的包实参 TUPLE。未命中（cfunc 变参/
+   非泛型 rest/操作数非名叶）返回 NULL：调用方交通用克隆。 */
+static node_t *inst_pack_tuple(inst_env_t *menv, node_t *rest) {
+  node_t *operand = rest_node_get_expr(rest);
+  if (!operand || node_get_kind(operand) != CLUX_NODE_LITERAL_IDENTIFIER ||
+      vec_get_size(node_get_children(operand)) != 0) {
+    return NULL;
+  }
+  generic_env_t *env = menv->genv;
+  char *text = location_get(node_get_location(operand), env->channel);
+  if (!text) {
+    return NULL;
+  }
+  node_t *pack = NULL;
+  size_t count = vec_get_size(menv->inst->param_names);
+  for (size_t idx = 0; idx < count; idx++) {
+    const char *param = (const char *)vec_get(menv->inst->param_names, idx);
+    if (param && strcmp(param, text) == 0) {
+      node_t *arg = (node_t *)vec_get(menv->inst->args, idx);
+      if (arg && node_get_kind(arg) == CLUX_NODE_EXPR_TUPLE) {
+        pack = arg;
+      }
+      break;
+    }
+  }
+  allocator_free(env->channel, (void **)&text);
+  return pack;
+}
+
+/* 名叶 → 铺平登记项（按名文本匹配，首个命中；未命中返回 NULL）。 */
+static flat_param_t *inst_flatten_lookup(inst_env_t *menv, node_t *leaf) {
+  if (!leaf || node_get_kind(leaf) != CLUX_NODE_LITERAL_IDENTIFIER ||
+      vec_get_size(node_get_children(leaf)) != 0) {
+    return NULL;
+  }
+  generic_env_t *env = menv->genv;
+  char *text = location_get(node_get_location(leaf), env->channel);
+  if (!text) {
+    return NULL;
+  }
+  flat_param_t *hit = NULL;
+  for (size_t idx = 0; idx < vec_get_size(menv->flattened); idx++) {
+    flat_param_t *flat = (flat_param_t *)vec_get(menv->flattened, idx);
+    if (flat->name && strcmp(flat->name, text) == 0) {
+      hit = flat;
+      break;
+    }
+  }
+  allocator_free(env->channel, (void **)&text);
+  return hit;
+}
+
+/* N 字面量合成叶：文本 "<N>usize"（#len 影子返回 usize，typecheck 按
+   后缀定型），投 mount_arena + synthetic（对齐 sema_ident_leaf 协议，
+   豁免 check '$' 检查）。 */
+static node_t *
+inst_synth_numeric(inst_env_t *menv, size_t value, const location_t *ref) {
+  generic_env_t *env = menv->genv;
+  char buf[32];
+  int len = snprintf(buf, sizeof(buf), "%zuusize", value);
+  if (len <= 0 || (size_t)len >= sizeof(buf)) {
+    return NULL;
+  }
+  char *owned = pass_arena_alloc(text_arena(env->ctx), (size_t)len + 1);
+  node_t *node =
+      owned ? create_node(env->channel, CLUX_NODE_LITERAL_NUMERIC) : NULL;
+  if (!owned || !node) {
+    if (node) {
+      delete_node(&node);
+    }
+    return NULL;
+  }
+  memcpy(owned, buf, (size_t)len + 1);
+  location_t loc = *ref;
+  loc.begin.offset = owned;
+  loc.end.offset = owned + len;
+  location_mark_synthetic(&loc);
+  node_set_location(node, &loc);
+  return node;
+}
+
+/* #len(args) 折叠：内建名 len + 单实参名叶命中铺平表 → N 字面量叶。
+   未命中返回 NULL：调用方交通用克隆。 */
+static node_t *inst_rest_len_fold(inst_env_t *menv, node_t *node) {
+  node_t *name = builtin_node_get_name(node);
+  if (!name || !location_is(node_get_location(name), "len")) {
+    return NULL;
+  }
+  if (builtin_node_get_arg_count(node) != 1) {
+    return NULL;
+  }
+  flat_param_t *flat = inst_flatten_lookup(menv, builtin_node_get_arg(node, 0));
+  if (!flat) {
+    return NULL;
+  }
+  return inst_synth_numeric(menv, flat->count, node_get_location(node));
+}
+
+/* args[i] 折叠：base 名叶命中铺平表 + 常量下标 → args$<i> 合成名叶。
+   非字面量/解析失败下标 → 物化期英文诊断（英文文案裁决）后交通用克隆；
+   越界 → 不折叠不诊断（既有语义兜底，check 层报 undefined name）。 */
+static node_t *inst_rest_index_fold(inst_env_t *menv, node_t *node) {
+  generic_env_t *env = menv->genv;
+  flat_param_t *flat = inst_flatten_lookup(menv, subscript_node_get_base(node));
+  if (!flat) {
+    return NULL;
+  }
+  if (subscript_node_get_arg_count(node) != 1) {
+    return NULL;
+  }
+  node_t *index = subscript_node_get_arg(node, 0);
+  char *text = index && node_get_kind(index) == CLUX_NODE_LITERAL_NUMERIC &&
+                       vec_get_size(node_get_children(index)) == 0
+                   ? location_get(node_get_location(index), env->channel)
+                   : NULL;
+  if (!text) {
+    clux_context_diag(env->ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(node),
+                      "rest parameter '%s' requires a compile-time constant "
+                      "index in an instantiated generic",
+                      flat->name);
+    return NULL;
+  }
+  char *end = NULL;
+  unsigned long long value = strtoull(text, &end, 0);
+  int ok = end && *end == '\0' && end != text;
+  allocator_free(env->channel, (void **)&text);
+  if (!ok) {
+    clux_context_diag(env->ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(node),
+                      "rest parameter '%s' requires a compile-time constant "
+                      "index in an instantiated generic",
+                      flat->name);
+    return NULL;
+  }
+  if ((size_t)value >= flat->count) {
+    return NULL; /* 越界：不折叠，既有语义兜底 */
+  }
+  string_t *joined = create_string(env->channel);
+  char idxbuf[24];
+  int len = snprintf(idxbuf, sizeof(idxbuf), "%llu", value);
+  if (!joined || len <= 0 || (size_t)len >= sizeof(idxbuf)) {
+    delete_string(&joined);
+    return NULL;
+  }
+  string_append_cstr(joined, flat->name);
+  string_append_cstr(joined, "$");
+  string_append_cstr(joined, idxbuf);
+  node_t *leaf =
+      sema_ident_leaf(env->ctx,
+                      env->channel,
+                      string_get_data(joined),
+                      node_get_location(subscript_node_get_base(node)));
+  delete_string(&joined);
+  return leaf;
+}
+
+/* 包 TUPLE → N 个具体形参尾插 out（具名 args$<i> / 匿名 $rest$<i>，
+   合成名经 sema_ident_leaf 进树）；具名时登记铺平表供体内折叠。
+   返回 0 成功 / -1 OOM。 */
+static int inst_expand_pack(inst_env_t *menv,
+                            node_t *out,
+                            node_t *pack,
+                            const char *value_name,
+                            const location_t *name_ref) {
+  generic_env_t *env = menv->genv;
+  size_t count = tuple_node_get_elem_count(pack);
+  if (value_name) {
+    flat_param_t *flat = pass_arena_alloc(text_arena(env->ctx), sizeof(*flat));
+    if (!flat) {
+      return -1;
+    }
+    flat->name = value_name;
+    flat->pack = pack;
+    flat->count = count;
+    vec_push(menv->flattened, flat);
+  }
+  const char *base = value_name ? value_name : "$rest";
+  for (size_t idx = 0; idx < count; idx++) {
+    string_t *joined = create_string(env->channel);
+    char idxbuf[24];
+    int len = snprintf(idxbuf, sizeof(idxbuf), "$%zu", idx);
+    if (!joined || len <= 0 || (size_t)len >= sizeof(idxbuf)) {
+      delete_string(&joined);
+      return -1;
+    }
+    string_append_cstr(joined, base);
+    string_append_cstr(joined, idxbuf);
+    node_t *name = sema_ident_leaf(
+        env->ctx, env->channel, string_get_data(joined), name_ref);
+    delete_string(&joined);
+    node_t *fresh = name ? create_func_param_node(env->channel) : NULL;
+    if (!fresh) {
+      return -1;
+    }
+    func_param_node_set_name(fresh, name);
+    func_param_node_set_type(fresh,
+                             inst_clone(menv, tuple_node_get_elem(pack, idx)));
+    if (!func_param_node_get_type(fresh)) {
+      delete_node(&fresh);
+      return -1;
+    }
+    node_add_child(out, fresh);
+  }
+  return 0;
+}
+
+/* 形参表专用克隆（FUNC_PARAMS 分流）：rest 形参（FUNC_PARAM type 槽
+   EXPR_REST / 裸 EXPR_REST 直插）命中包 TUPLE → 铺平为 N 个具体形参；
+   未命中逐 child 交通用克隆（NULL 槽保留下标）。 */
+static node_t *inst_clone_params(inst_env_t *menv, node_t *src) {
+  generic_env_t *env = menv->genv;
+  node_t *out = create_node(env->channel, CLUX_NODE_FUNC_PARAMS);
+  if (!out) {
+    return NULL;
+  }
+  node_set_location(out, node_get_location(src));
+  vec_t *children = node_get_children(src);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    node_t *child = (node_t *)vec_get(children, idx);
+    node_t *rest = NULL;
+    node_t *name_leaf = NULL;
+    if (child && node_get_kind(child) == CLUX_NODE_FUNC_PARAM) {
+      rest = func_param_node_get_type(child);
+      name_leaf = func_param_node_get_name(child);
+    } else if (child) {
+      rest = child; /* 形参表直插的匿名 `...Args`（parser 裸名路径） */
+    }
+    if (rest && node_get_kind(rest) == CLUX_NODE_EXPR_REST) {
+      node_t *pack = inst_pack_tuple(menv, rest);
+      if (pack) {
+        /* 具名取原树叶名文本（mount_arena 固化，体内折叠按名命中）；
+           无名走 $rest 合成前缀且不登记（体内无可引用名）。 */
+        const char *value_name = NULL;
+        const location_t *name_ref = node_get_location(child);
+        if (name_leaf &&
+            node_get_kind(name_leaf) == CLUX_NODE_LITERAL_IDENTIFIER &&
+            vec_get_size(node_get_children(name_leaf)) == 0) {
+          char *text = location_get(node_get_location(name_leaf), env->channel);
+          if (!text) {
+            return NULL;
+          }
+          size_t len = strlen(text) + 1;
+          char *owned = pass_arena_alloc(text_arena(env->ctx), len);
+          if (owned) {
+            memcpy(owned, text, len);
+            name_ref = node_get_location(name_leaf);
+          }
+          allocator_free(env->channel, (void **)&text);
+          if (!owned) {
+            return NULL;
+          }
+          value_name = owned;
+        }
+        if (inst_expand_pack(menv, out, pack, value_name, name_ref) != 0) {
+          return NULL;
+        }
+        continue;
+      }
+    }
+    node_t *copy = child ? inst_clone(menv, child) : NULL;
+    if (!copy) {
+      node_add_child(out, NULL); /* 通用克隆失败：槽 NULL（同 inst_clone） */
+      continue;
+    }
+    node_add_child(out, copy);
+  }
+  return out;
+}
+
 /* 物化克隆（instantiate 态四钩子）：GENERIC_PARAMS → NULL 槽（实例
    非泛型）；LITERAL_IDENTIFIER 形参代换；EXPR_SUBSCRIPT 自引用折叠；
    base 名叶子（SYMBOL/LITERAL_IDENTIFIER 无孩子）通用改名
@@ -2044,10 +2337,26 @@ static node_t *inst_clone(inst_env_t *menv, node_t *src) {
     }
   }
   if (kind == CLUX_NODE_EXPR_SUBSCRIPT) {
-    node_t *folded = inst_self_instant(menv, src);
+    /* 参数包下标折叠优先（args[i] → args$<i>），再自引用折叠。 */
+    node_t *folded = inst_rest_index_fold(menv, src);
     if (folded) {
       return folded;
     }
+    folded = inst_self_instant(menv, src);
+    if (folded) {
+      return folded;
+    }
+  }
+  if (kind == CLUX_NODE_EXPR_BUILTIN) {
+    /* 参数包 #len 折叠：#len(args) → N 字面量叶。 */
+    node_t *folded = inst_rest_len_fold(menv, src);
+    if (folded) {
+      return folded;
+    }
+  }
+  if (kind == CLUX_NODE_FUNC_PARAMS) {
+    /* 形参表分流：rest 形参命中包 → 铺平为 N 个具体形参。 */
+    return inst_clone_params(menv, src);
   }
   node_t *out = create_node(menv->genv->channel, kind);
   if (!out) {
@@ -2115,13 +2424,16 @@ static int inst_materialize(generic_env_t *env, node_t *tree_in, int *again) {
     menv.genv = env;
     menv.inst = inst;
     menv.base_name = inst->def->name;
-    node_t *body = inst_clone(&menv, inst->def->stmt);
+    menv.flattened = create_vec(env->channel); /* 参数包铺平登记表 */
+    node_t *body = menv.flattened ? inst_clone(&menv, inst->def->stmt) : NULL;
     if (!body) {
+      delete_vec(&menv.flattened);
       clux_context_diag(
           env->ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
       return -1;
     }
     node_add_child(tree_in, body);
+    delete_vec(&menv.flattened); /* 登记项文本/结构在 arena，随 pass 释放 */
     inst->materialized = 1;
     *again = 1;
     if (sema) {
