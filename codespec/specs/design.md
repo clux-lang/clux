@@ -220,7 +220,7 @@ install/wrap/fixpoint 组合 API，**层安装序即四段序**（语义期→�
 | pipeline.c | 装配点：层安装（安装序=四段序的可读证明）+ 管线级 pipe_ctx 构造 |
 | verify.c | 按层名的边界形态契约（分派键=层名字符串）+ id 残留扫描 |
 
-#### 2.5.2 二十层映射表（层名=文件名=变换语义，纯语义短名）
+#### 2.5.2 二十二层映射表（层名=文件名=变换语义，纯语义短名；US202612180001 并入 unused/prune 后扩为 22 层）
 
 | # | 层名 | 组 | 变换语义 |
 |---|------|----|----------|
@@ -242,8 +242,10 @@ install/wrap/fixpoint 组合 API，**层安装序即四段序**（语义期→�
 | 16 | hoist | normalization | $tmp 临时提升 + unwind 展开 + 循环降维 |
 | 17 | flowcheck | verification | check-2 控制流/DFA/TDZ/遮蔽（单遍，拆文件不拆层） |
 | 18 | erase_out | verification | out qualifier 编译期标注擦除（检查期后/输出前，US202612150001） |
-| 19 | classdown | classdown | class→struct 固化后机械转写（整树重建，纯 AST 变换零语义计算；sema 结束时 class 退化为 struct + function，下游 cbe 零 class 可见；engine 的 CLUX_TYPE_CLASS/vtable/三表永续保留供 exec-1） |
-| 20 | output | output | id 消解 + 纯克隆 → program_t |
+| 19 | unused | verification | check-3：读引用登记表算活根可达闭包 → 死闭包报根 warning + 活函数未读形参 warning/discard 插入；级联抑制；带错 identity 直通（US202612180001 §4.13） |
+| 20 | classdown | classdown | class→struct 固化后机械转写（整树重建，纯 AST 变换零语义计算；sema 结束时 class 退化为 struct + function，下游 cbe 零 class 可见；engine 的 CLUX_TYPE_CLASS/vtable/三表永续保留供 exec-1） |
+| 21 | prune | output | 读引用登记表剔除死实体（只摘 children 指针不逐节点销毁）；类型不剪；带错 identity 直通（US202612180001 §4.13） |
+| 22 | output | output | id 消解 + 纯克隆 → program_t（剪枝前置于纯克隆，见 §5.30 规则 7） |
 
 #### 2.5.3 拆层终态与组织纪律
 
@@ -264,6 +266,11 @@ scope 活性依赖遍历序，多遍破坏 scope 生命周期假设）：
   raii_service.c（类型求值/render/mangle/登记与合成器，非层）。
   flowcheck 组拆四文件：flowcheck.c + flowcheck_dfa.c + flowcheck_out.c
   + flowcheck_walk.c。
+- **verification 组收尾 + output 组首层（US202612180001）**：unused 层
+  （erase_out 之后、classdown 之前，表位 19）承载 check-3——读引用登记表
+  算活根可达闭包（warning + 形参 discard 微变换），实施按「检查单元拆文件」
+  拆 unused.c；prune 层（classdown 之后、output 之前，表位 21）为 output
+  组首层，读登记表剪除死实体（§4.13）。
 - **归档（REMOVED）**：`g_pipeline[8]` 静态表与 runner 循环删除（onion_t
   安装期动态构造取代）；runner 侧 absorb 三分支特判删除（原位修改层的
   分配归属内化为层责任——before 段新分配登记进本层 arena 随包传出）；
@@ -310,6 +317,7 @@ struct pipe_ctx_t {
     synth_seq_t  seq;                /* 单点取号（按单元独立） */
     dfa 三件组    dfa_entries/dfa_frames/dfa_marks;  /* flowcheck 帧表 */
     size_t       pipeline_run_seq;   /* 轮次序号 */
+    use_registry_t use_registry;     /* 引用登记表（unused 检查读 / prune 剪除，§4.13） */
 };
 ```
 
@@ -1134,6 +1142,171 @@ sequenceDiagram
 
 规格全文见 SPEC.md §5.29；增量设计全文见 codespec/changes/
 US202612170004-cbe参数包与rest形参实例化通道/delta-design.md。
+
+### 4.13 sema 侧 unused 治理与输出期剪枝（US202612180001）
+
+#### 4.13.1 设计目标与约束
+
+落地 sema 侧 unused 治理与输出期剪枝（SPEC §5.30）：引用登记表
+基建（per-entity 引用状态表 + 登记谓词 API，为 #519 静态反射预留
+登记通道——反射可达 = 登记引用 = 免剪枝）、unused 检查趟（死实体
+英文 warning 不阻断；活函数未读形参 warning + 体内自动插
+`_ = <param>;`；死闭包级联抑制只报根；豁免面五类零误报）、输出期
+剪枝趟（登记表零引用且无豁免的实体剔除；类型不剪；带错免剪；test
+孤儿经通道语义自然消解——剪枝零 test 特判）。
+
+硬约束：剪枝判定单点化（unused 检查与剪枝只读登记表，禁止按名/
+形态/通道的散落可达性特判含 test 特判）；登记谓词 API 签名稳定
+（反射实现未来只调登记 API 即可改变剪枝行为，剪枝实现不感知反射）；
+带错免检免剪（任一层产出 ERROR 后 unused 与 prune 跳过）；pkg 内存
+纪律不破坏（产物树永不逐节点销毁）。
+
+#### 4.13.2 设计决策（D1-D10）
+
+| # | 决策 | 要点 |
+|---|------|------|
+| D1 | 登记表挂 pipe_ctx | `pipe_ctx_t.uses`（per-run 单份），`pipeline_onion_run` 入口构造、收尾销毁——挂 sema 会重蹈 type_results 跨 run 残留覆辙 |
+| D2 | 实体键 = 不动点 id | check-1 后 id 叶跨 REBUILD 层稳定（提升层只改展示名、classdown 不改 id）；形参键 = 函数 id + 形参名组合；node 指针/展示名均不可用 |
+| D3 | 层表扩展 | unused 层（表位 17，erase_out 后 classdown 前，IN_PLACE——discard 插入避开 erase_out 擦除扫描且被 classdown 转写携带）；prune 层（表位 19，classdown 后 output 前，IN_PLACE——转写后最终实体形态才是剪枝判定对象）；文档层表 20→22 层（§2.5.2） |
+| D4 | 登记点清单 | 登记谓词 API 是唯一写入通道；来源分散各层（下表） |
+| D5 | prune 剔除形态 | 只摘 PROGRAM children 挂载指针，不调 delete_node——子树内存随包 arena 批量释放（逐节点 delete 构成双重释放） |
+| D6 | 级联抑制 | 活根可达闭包：登记即建出边，worklist BFS 自活根（exempt 位 ∪ referrer=NULL 边目标）传播 reachable（O(V+E)，死互递归环天然安全）；死集合按源码序报根 + 沿死内部边传播抑制标记（含环闭包只报首个）；计算收在 unused 层，prune 只读 used 位零语义计算 |
+| D7 | test 入口忽略 | `pipeline_onion_run` 入口（pkg 构造前，树为 parser 外树）扫描丢弃顶层 STMT_TEST——引用不进登记表 → 仅被 test 引用的实体自然 unused → 随 prune 剪除（孤儿清扫）；cbe validate.c 擦除分支保留为防御；`clux test` 契约：入口前把 test 块翻译为 `export func`（导出即 used），实现另立项 |
+| D8 | 带错门 | unused 与 prune 层入口各查 `clux_context_diag_has_error`——命中即 identity 直通；两道门而非一道（段间可能产生新 ERROR） |
+| D9 | WARNING 通道 | 复用既有 diag 三级枚举与渲染通道零新建：`CLUX_DIAG_WARNING` 登记、`clux_diag_to_string` level_name 产 `warning` 前缀、has_error 只数 ERROR 天然不阻断；文案英文含实体名 + 引导动作 |
+| D10 | 反射留口契约 | 登记谓词 API 签名即 #519 契约接口：反射消费实体元信息时经 `use_mark_use`（或 `use_mark_exempt` 带 USE_EXEMPT_REFLECT）登记即免剪枝；反射不触碰 unused/prune 层，剪枝不感知反射 |
+
+D4 登记点清单（登记谓词 API 的全部写入来源）：
+
+| 登记点 | 层 | 动作 |
+|--------|----|------|
+| pub/export 声明 | install | `use_mark_exempt`（EXPORT）——声明入 exec-1 时见导出修饰即标 |
+| main 入口 | install | `use_mark_exempt`（ENTRY）——按名代理协议（US202612170003）安装扫描按名标记 |
+| comptime var/init 求值引用 | install | init AST 求值前标识扫描登记引用边（防 exec-1 求值通道引用漏登记导致误剪）；模块级 var（普通+comptime）init 内全部名字叶登记为模块级活根引用（`use_mark_use` referrer=NULL） |
+| 装饰器函数体 | decorate | `use_mark_exempt`（DECORATOR）——装饰器函数与被装饰原函数双双登记 |
+| 合成钩子 | classhook | `use_mark_exempt`（MAGIC）——四钩子默认合成 + 用户手写钩子（钩子名成员按名豁免，派发运行期按形态寻址） |
+| magic 固化点 | solidify（mount） | mnt_fix_* 固化钩子调用点时 `use_mark_use` |
+| 调用点/名字解析 | typecheck | `use_mark_use`（referrer=当前函数 id，callee=被解析实体 id）——check_call_value/名字解析逐引用登记，主消费面 |
+| 形参读 | typecheck | `use_mark_param`——体内名字解析到形参即登记 |
+| $eq 判等折叠消费 | typecheck | `use_mark_use`——按需合成体消费点登记 |
+| 合成函数入表 | anon/lifecycle | 合成函数创建时建实体项；被消费（dispose/assign 调用退化点）时 `use_mark_use` |
+| hoist $-callee 消费 | hoist | `use_mark_use`——hoist_use_scan 扫描 $-callee 调用形态登记消费边；binary callee（EXPR_CALL 叶为二元 `.` 派发，如 `$defer$N.$callee($defer$N.&)` 退化形态）深挖 base 叶登记，防漏登记误剪 |
+| 反射消费（未来） | #519 | `use_mark_use`/`use_mark_exempt`(REFLECT)——本 story 仅固化 API |
+
+#### 4.13.3 use_registry 数据结构与 API（include/sema/use_registry.h）
+
+```c
+typedef enum {
+    USE_EXEMPT_EXPORT    = 1 << 0, /* pub/export——install 标记 */
+    USE_EXEMPT_ENTRY     = 1 << 1, /* main 入口——install 标记 */
+    USE_EXEMPT_MAGIC     = 1 << 2, /* 魔法派发链钩子——classhook/mount */
+    USE_EXEMPT_DECORATOR = 1 << 3, /* 装饰器求值体——decorate */
+    USE_EXEMPT_REFLECT   = 1 << 4, /* 反射登记——#519 消费点 */
+} use_exempt_kind_t;
+
+use_registry_t *use_registry_create(allocator_t *channel);
+void use_registry_destroy(use_registry_t **reg);
+
+/* 登记谓词 API：编译期感知实体引用的单一通道（#519 契约，签名稳定） */
+int  use_mark_use(use_registry_t *reg, const char *referrer_id,
+                  const char *entity_id);   /* 登记即建引用边；referrer
+                                              NULL=模块级/init 引用（活根
+                                              候选）；O(1) 幂等（set 语义） */
+int  use_mark_exempt(use_registry_t *reg, const char *entity_id,
+                     use_exempt_kind_t kind);
+int  use_mark_param(use_registry_t *reg, const char *func_id,
+                    const char *param);
+
+/* 剪枝判定唯一输入（unused/prune 层只读） */
+bool use_query_reachable(const use_registry_t *reg, const char *entity_id);
+bool use_query_param_read(const use_registry_t *reg, const char *func_id,
+                          const char *param);
+```
+
+内部结构（接口不变式）：entity 表 id → 条目（exempt 位图、出边集合、
+形参读集合、源码序、reachable 位）；闭包计算在 unused 层首次调
+`use_registry_finalize`（worklist BFS），此后 reachable 位只读——
+prune 层直接查。块内存经构造传入的 allocator 统一通道分配。
+
+层入口（pipeline.h）：`pass_unused`（表位 17——finalize 可达闭包 +
+死闭包按源码序报根 warning + reachable 函数未读形参 warning/插入
+discard；带错 identity 直通）、`pass_prune`（表位 19——剔除
+unreachable 实体，摘指针随 arena 回收；类型不剪；id 叶零改写；带错
+identity 直通）。verify 契约（verify.c 表扩两行）：
+
+- unused 后：函数体首可含 `_ = <param>;` discard 语句（#368 通道）；
+  无新增 ERROR 级诊断；带错入口 identity 直通不留残留。
+- prune 后：used=false 实体从 PROGRAM children 消失；类型声明
+  （STMT_TYPE/ENUM/UNION/STRUCT/INTERFACE）计数与剪前一致；树上
+  id 叶零变化。
+
+诊断样例（英文，实体名 + 引导动作）：
+
+```
+warning: function 'foo' is never used
+  note: remove it, or reference it explicitly to keep it
+warning: parameter 'flags' of function 'bar' is never read
+  note: discard inserted: `_ = flags;` at the top of the body
+```
+
+#### 4.13.4 登记与剪枝全链路时序
+
+```mermaid
+sequenceDiagram
+    participant CLI as cmd（build/run）
+    participant P as pipeline_onion_run
+    participant S as 洋葱层群（语义期/归一期）
+    participant R as 引用登记表（pipe_ctx.uses）
+    participant U as unused 层（表位 17）
+    participant C as classdown 层（表位 18）
+    participant PR as prune 层（表位 19）
+    participant O as pass_output（独立入口）
+
+    CLI->>P: walk(program)
+    Note over P: 入口扫描丢弃顶层 STMT_TEST
+    P->>R: use_registry_create（per-run 单份）
+    P->>S: onion_run（pkg 逐层）
+    Note over S,R: install：export/main/comptime-init 登记<br/>decorate：装饰器豁免 + 原函数登记<br/>classhook：钩子豁免<br/>typecheck：调用点/名字/形参逐引用登记<br/>solidify：magic 固化点登记<br/>anon/lifecycle：合成体登记 + 退化调用点登记<br/>hoist：$-callee 消费登记
+    S->>U: 树 + 登记表（检查期收尾）
+    alt has_error
+        U-->>U: 带错 identity 直通（免检）
+    else
+        U->>R: finalize（活根可达闭包，worklist BFS）
+        U-->>U: 死闭包按源码序报根（warning）<br/>活函数未读形参 warning + 首插 `_ = param;`
+    end
+    U->>C: class→struct 机械转写（语义不变）
+    C->>PR: 转写后树
+    alt has_error
+        PR-->>PR: 带错 identity 直通（免剪）
+    else
+        PR->>R: query reachable（只读）
+        PR-->>PR: 剔除 unreachable 实体（摘指针随 arena 回收）<br/>类型不剪；id 叶零改写
+    end
+    PR->>O: 纯克隆 → program_t（id 消解，零感知剪枝）
+    P-->>R: destroy（随 run 收尾）
+    CLI->>CLI: build_print_diags——warning 级全量渲染（不阻断）
+```
+
+级联抑制步骤（unused 层 finalize 内）：活根集合 = exempt 位图非零
+实体 ∪ 模块级引用边目标 → BFS 传播 reachable → 死集合按源码序排序 →
+逐死实体未抑制者报根并沿死内部出边传播抑制标记 → reachable 函数 ×
+未读形参 warning + discard 插入（合成函数 $ 前缀静默不报；死函数形参
+与函数闭包同殁不报不插）。幂等不变式：登记点集合固定 + set 语义 +
+BFS 确定性——同源码复跑登记表状态与结果完全一致（§5.30 规则 1 验收）。
+
+#### 4.13.5 风险与缓解
+
+| 风险 | 可能性 | 影响 | 缓解措施 |
+|------|--------|------|----------|
+| exec-1/comptime 求值通道引用漏登记 → 活函数误剪 | 中 | 高 | install 层 init AST 求值前标识扫描登记；e2e 黑盒全量回归 + conformance「已使用实体产物逐字节不变」断言 |
+| 归一期改写点漏登记 → 合成体误剪 | 中 | 高 | 合成/改写层登记纪律（D4）+ 白盒 golden 合成保留面断言 |
+| prune 逐节点销毁违反 pkg 内存纪律 → double-free | 低 | 高 | D5 硬规则：只摘 children 指针；WSL ASAN 全量验证 |
+| 死误报噪音（豁免面遗漏——新形态运行期派发） | 中 | 中 | 豁免面五类白盒回归固化；出现真实需求再立项豁免注解 |
+| WARNING 渲染首现（level_name 通道从未走量） | 低 | 低 | 冒烟构造 unused 源码断言 `warning:` 前缀 + 退出码 0 + 产物落盘 |
+| 与 orchestrator 跨模块路由交互 | 低 | 中 | 多模块 e2e 回归（依赖模块 test 块同样忽略——build 语义统一） |
+
+规格全文见 SPEC.md §5.30；增量设计全文见 codespec/changes/
+US202612180001-sema侧unused治理与静态反射感知剪枝/delta-design.md。
 
 ## 5. 部署架构
 

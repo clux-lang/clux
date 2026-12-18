@@ -121,19 +121,19 @@
 
 ## 4. T4 批——文档链与收口（proposal M4）
 
-- [ ] **T4.1 白皮书章节**：warning 诊断面（unused 警告语义 + 豁免面
+- [x] **T4.1 白皮书章节**：warning 诊断面（unused 警告语义 + 豁免面
   引导）+ 剪枝语义（unused 治理 + test 孤儿清扫 + 反射可达契约）
-- [ ] **T4.2 合并 delta-spec.md 到全量 SPEC.md**（§5.30 新增 +
+- [x] **T4.2 合并 delta-spec.md 到全量 SPEC.md**（§5.30 新增 +
   §5.10.1 规则 6 修订 + 6.10/6.7 + 术语四条 + 层表名同步）
-- [ ] **T4.3 合并 delta-design.md 到全量 DESIGN.md**（§4.13 新增 +
+- [x] **T4.3 合并 delta-design.md 到全量 DESIGN.md**（§4.13 新增 +
   §2.5.2 层表 22 层 + §2.5.5 pipe_ctx 字段行 + API 域）
-- [ ] **T4.4 收口提交推送**（逐个 sha push）+ 关闭 #536/#611
+- [x] **T4.4 收口提交推送**（逐个 sha push）+ 关闭 #536/#611
 
 ## 5. 验证
 
-- [ ] 每批收口：Windows 全量 ctest 绿 + 构建零警告 + clang-format
-- [ ] T3.3：conformance + e2e 黑盒 + WSL ASAN 零泄漏
-- [ ] 验收条件核对：delta-spec §5.30 每条规则的验收条件至少一个
+- [x] 每批收口：Windows 全量 ctest 绿 + 构建零警告 + clang-format
+- [x] T3.3：conformance + e2e 黑盒 + WSL ASAN 零泄漏
+- [x] 验收条件核对：delta-spec §5.30 每条规则的验收条件至少一个
   测试断言承载（规则 1 幂等 / 规则 2 零特判 grep / 规则 3 warning
   +不阻断 / 规则 4 discard 三态 / 规则 5 级联+环 / 规则 6 豁免五类
   / 规则 7 剪枝+逐字节不变+带错免剪 / 规则 8 孤儿清扫+零特判 /

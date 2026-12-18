@@ -150,7 +150,7 @@ classdown 在剪枝前的必要性：class 钩子经 classdown 转写为 struct 
 |--------|----|------|
 | pub/export 声明 | install | `use_mark_exempt`（USE_EXEMPT_EXPORT）——声明入 exec-1 时见导出修饰即标 |
 | main 入口 | install | `use_mark_exempt`（USE_EXEMPT_ENTRY）——按名代理协议（US202612170003），安装扫描时按名标记 |
-| comptime var/init 求值引用 | install | init AST 求值前标识扫描登记引用边（防 exec-1 求值通道引用漏登记导致误剪——见风险 1） |
+| comptime var/init 求值引用 | install | init AST 求值前标识扫描登记引用边（防 exec-1 求值通道引用漏登记导致误剪——见风险 1）；模块级 var（普通+comptime）init 内全部名字叶登记为模块级活根引用（`use_mark_use` referrer=NULL） |
 | 装饰器函数体 | decorate | `use_mark_exempt`（USE_EXEMPT_DECORATOR）——装饰器应用时装饰器函数与被装饰原函数双双登记 |
 | 合成钩子 | classhook | `use_mark_exempt`（USE_EXEMPT_MAGIC）——四钩子默认合成 + 用户手写钩子（钩子名成员按名豁免，派发是运行期按形态寻址） |
 | magic 固化点 | solidify（mount） | mnt_fix_* 固化钩子调用点时 `use_mark_use`（被固化实体登记引用） |
@@ -158,6 +158,7 @@ classdown 在剪枝前的必要性：class 钩子经 classdown 转写为 struct 
 | 形参读 | typecheck | `use_mark_param`——函数体内名字解析到形参即登记 |
 | $eq 判等折叠消费 | typecheck | `use_mark_use`——按需合成体消费点登记 |
 | 合成函数入表 | anon/lifecycle | 合成函数创建时登记表建实体项；合成体被消费（dispose/assign 调用退化点）时 `use_mark_use` |
+| hoist $-callee 消费 | hoist | `use_mark_use`——hoist_use_scan 扫描 $-callee 调用形态登记消费边；binary callee（EXPR_CALL 叶为二元 `.` 派发，如 `$defer$N.$callee($defer$N.&)` 退化形态）深挖 base 叶登记，防漏登记误剪 |
 | 反射消费（未来） | #519 | `use_mark_use`/`use_mark_exempt`（USE_EXEMPT_REFLECT）——本 story 仅固化 API，反射实现另立项 |
 
 **理由**：单点化的本质是「检查与剪枝不写表只读表」——表的内容由各
@@ -489,15 +490,15 @@ prune 实现无 STMT_TEST 分支（`git grep` 可验证的验收条件）。
 
 ## 合并检查清单
 
-- [ ] §2 设计决策（D1-D10）合并至全量 DESIGN.md 新增 §4.13
+- [x] §2 设计决策（D1-D10）合并至全量 DESIGN.md 新增 §4.13
       「unused 治理与静态反射感知剪枝（US202612180001）」
-- [ ] §2.5.2 层表 20 层 → 22 层（unused 19 / classdown 20 / prune 21 /
+- [x] §2.5.2 层表 20 层 → 22 层（unused 19 / classdown 20 / prune 21 /
       output 22）
-- [ ] §2.5.5 pipe_ctx_t 字段表追加 uses 行
-- [ ] use_registry API（§3.1/4.1）合并至 §2.5.6 API 域
-- [ ] 反射留口契约（D10 + API 签名）固化——#519 对接面唯一描述
-- [ ] mermaid 图表可正常渲染
-- [ ] 白皮书同步章节（M4 文档批：诊断 warning 面 + 剪枝语义）
+- [x] §2.5.5 pipe_ctx_t 字段表追加 uses 行
+- [x] use_registry API（§3.1/4.1）合并至 §2.5.6 API 域
+- [x] 反射留口契约（D10 + API 签名）固化——#519 对接面唯一描述
+- [x] mermaid 图表可正常渲染
+- [x] 白皮书同步章节（M4 文档批：诊断 warning 面 + 剪枝语义）
 
 ## 约束
 
