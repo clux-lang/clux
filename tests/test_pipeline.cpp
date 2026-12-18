@@ -106,6 +106,41 @@ TEST(PipelineRunTest, RejectsNonProgramRoot) {
   delete_allocator(&a);
 }
 
+/* US202612180001 T3.1：test 块入口忽略前移——pipeline_onion_run 在
+   last_layer 校验后、洋葱装配前整体丢弃顶层 STMT_TEST（其引用不进
+   引用登记表，仅被 test 引用的函数自然 unused 交 prune 层输出期剪除，
+   孤儿清扫的完整断言随 T3.2 实装兑现）。产物顶层零 STMT_TEST、其余
+   声明保留、零错误诊断。test→export func 翻译契约归 clux test 另立项
+   （proposal §2.2 裁决 5）。 */
+TEST(PipelineRunTest, DropsTopLevelTestBlocksAtEntry) {
+  allocator_t *a = create_allocator(malloc, free);
+  clux_context_t *ctx = create_clux_context(a);
+  clux_sema_t *sema = sema_create(ctx, a);
+  parser_t *p;
+  /* fixture 不带 func：模块级具名 func 经闭包退化展开为 var/struct/func
+     三件套，顶层计数不稳定；入口丢弃断言与计数断言分离到无 func 语料。 */
+  node_t *ast = parse_clux(
+      a, &p, "var x: i32 = 1i32;\ntest \"t\" { var y: i32 = 2i32; }\n");
+  ASSERT_NE(ast, nullptr);
+  node_t *out = pipeline_run(sema, ast);
+  ASSERT_NE(out, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  vec_t *children = node_get_children(out);
+  ASSERT_NE(children, nullptr);
+  EXPECT_EQ(vec_get_size(children), 1u);
+  for (size_t i = 0; i < vec_get_size(children); i++) {
+    node_t *stmt = (node_t *)vec_get(children, i);
+    ASSERT_NE(stmt, nullptr);
+    EXPECT_EQ(node_get_kind(stmt), CLUX_NODE_STMT_VAR);
+    EXPECT_NE(node_get_kind(stmt), CLUX_NODE_STMT_TEST);
+  }
+  /* out 归 sema final arena（不逐释）；ast 已被链消耗。 */
+  delete_parser(&p);
+  sema_destroy(&sema);
+  delete_clux_context(&ctx);
+  delete_allocator(&a);
+}
+
 /* ---- pipeline_output（T11 实装：纯克隆 → program_t） ---- */
 
 TEST(PipelineOutputTest, ClonesPlainTree) {

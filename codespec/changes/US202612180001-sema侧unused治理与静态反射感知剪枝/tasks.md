@@ -88,7 +88,7 @@
 
 ## 3. T3 批——prune 层 + test 入口忽略 + 孤儿清扫（proposal M3）
 
-- [ ] **T3.1 test 块入口忽略前移**
+- [x] **T3.1 test 块入口忽略前移**
   - `src/sema/pipeline.c` pipeline_onion_run 入口（program 校验后、
     pkg 构造前）：扫描顶层 STMT_TEST 丢弃（parser 外树期
     delete_node 安全；orchestrator 跨模块路由统一生效）；入口注释

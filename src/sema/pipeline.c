@@ -490,6 +490,26 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
       return NULL;
     }
   }
+  /* US202612180001 T3.1：test 块入口忽略前移——build/run 路径下顶层
+     STMT_TEST 在管线入口整体丢弃，其引用不进引用登记表（仅被 test
+     引用的函数自然 unused，prune 层输出期剪除=孤儿清扫）。此刻尚在
+     parser 外树期（in.ast 未进 onion），delete_node 安全；位置在
+     last_layer 校验后保证"未知名拒绝不消耗树"契约零变更（拒绝路径
+     对调用方树零触碰）。orchestrator 跨模块路由经同一入口统一生效。
+     test→export func 翻译契约（proposal §2.2 裁决 5）：test 路径由
+     clux test 子命令在早期把 test 块改写翻译为 export func——导出即
+     used，其引用的函数自然登记为 used 并保留可执行（另立项）。 */
+  {
+    vec_t *top = node_get_children(program);
+    for (size_t i = 0; i < vec_get_size(top); i++) {
+      node_t *stmt = (node_t *)vec_get(top, i);
+      if (stmt && node_get_kind(stmt) == CLUX_NODE_STMT_TEST) {
+        node_t *victim = (node_t *)vec_erase(top, i);
+        delete_node(&victim);
+        i--;
+      }
+    }
+  }
   onion_t *onion = onion_create(channel);
   if (!onion) {
     clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
