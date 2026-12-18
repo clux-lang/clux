@@ -1055,6 +1055,86 @@ sequenceDiagram
 | 全函数 env 首参 ABI 变更渲染点遗漏 | 中 | 高（漏点=编译失败或 env 断链） | ABI 变更收敛单批一次切换；白盒 golden 全量对照抓漏点；e2e 门禁（真编译+运行）终验；cfunc 边界显式豁免测试 |
 | POSIX 裸名候选 PATH 查找失效 | 已发生→已修 | 高（全部候选不可用） | posix_spawnp 替代 posix_spawn（4.11.2 实现教训）；WSL 冒烟门禁双端守门 |
 
+### 4.12 参数包与 rest 形参物化铺平（US202612170004）
+
+#### 4.12.1 设计目标与约束
+
+打通 `...Args` 值参数包泛型函数的 cbe 通道：实例物化体中 rest 形参铺平
+为 N 个 `$` 前缀具体形参、体内消费（`#len`/常量下标）编译期折叠、
+动态下标显式拒绝——使 06-generics.cx 探针 CBE OK、kDeferredFaces
+漂移收口、e2e 黑盒补用例。落点：`src/sema/semantic.c`（泛型物化协议）
+与测试基建，**cbe 白名单零改动**（#529 冻结不变式）。
+
+核心约束：① 靠物化体无 TUPLE/REST 节点自然通过白名单，而非放行
+tuple；② 后端零感知（与 §4.8 magic 消减同构——cbe 只看普通形参/
+标识符/字面量，铺平与折叠全部在 sema 物化期完成）；③ exec 正交——
+exec 运行期 pack 绑定（#227）通道不动，exec 与 cbe 共享同一物化体
+与折叠调用点；④ 合成名三分法——`args$0` 走既有 `$` 前缀合成通道，
+不进用户命名空间；⑤ 幂等性——inst_materialize 靠 `materialized`
+标记 + `sema->materialized_names` 跨 run 防重，铺平在克隆时一次性
+完成，天然幂等。
+
+#### 4.12.2 设计决策（三项）
+
+1. **铺平位置——sema 物化期（inst 克隆链）**：`inst_clone` 克隆形参表
+   时，rest 形参（EXPR_REST）命中 owned_pack 收口的 TUPLE 实参
+   （`generic_instance_t.owned_pack`，L1282 收口，铺平唯一数据源，
+   destroy 既有释放不动）→ 不再克隆 REST 节点，改按 TUPLE 元素逐个
+   经 `inst_flatten_rest_param` 合成具体形参 `args$<i>: <第 i 元素类型>`
+   （类型节点 = 元素类型 clone，与既有类型实参代换同构）。备选方案
+   对比：cbe transform 侧展开违反后端零感知（§4.8 先例全是 sema 侧
+   固化）；元组值通道（C struct 表示）需 tuple C 表示并动白名单，
+   面最大。exec 与 cbe 消费同一物化体 + 同一折叠调用点——`args$0/
+   args$1` 顺位形参与调用点 N 实参直传对 exec 也成立，铺平统一双
+   后端视图。未识别的 rest 消费形态保持原样克隆（交通用克隆协议），
+   由 check 层既有报错或白名单拒绝兜底，不静默改写。
+2. **动态下标拒绝落点——check 层**：物化期只做确定性改写，**拒绝是
+   检查行为**（与「lexer 层不报语义错误」纪律一致）：物化期在
+   `inst_env_t` 记录本实例铺平形参表（`flattened` 瞬时表，克隆期构建、
+   随 menv 栈生命周期），检查遇 `args[expr]`（expr 非整型常量、base
+   命中铺平表）报英文诊断 `rest parameter '%s' requires a
+   compile-time constant index`。诊断锚点在检查通道才能带使用点位置；
+   若检查漏拦，cbe 白名单对残留 TUPLE/REST 的既有拒绝仍兜底。
+3. **调用点——维持既有折叠，零协议变更**：`generic_fold_sites`
+   折叠协议不动——调用点已折叠为实例名普通调用（N 实参），与铺平后
+   N 形参顺位一一对应；调用点签名交验按展开后的 N 形参表逐位检查，
+   超额/缺失走既有 arity 诊断。
+
+#### 4.12.3 流程：参数包物化铺平时序
+
+```mermaid
+sequenceDiagram
+    participant Site as 调用点 pack_count[i32,str](...)
+    participant Reg as 实例登记（owned_pack 收口）
+    participant Mat as inst_materialize
+    participant Clone as inst_clone（铺平钩子）
+    participant Chk as check 通道
+    participant Cbe as cbe 白名单/渲染
+
+    Site->>Reg: 类型实参超出 positional → owned_pack TUPLE
+    Reg->>Mat: 收敛循环取未物化实例
+    Mat->>Clone: 克隆定义（形参表 + 体）
+    Clone->>Clone: rest 形参 → args$0/args$1（类型=TUPLE 元素克隆）
+    Clone->>Clone: #len(args)→2 / args[0]→args$0
+    Clone-->>Chk: 物化体（无 TUPLE/REST）+ 铺平表
+    Chk->>Chk: 动态下标拒绝（非常量 → 诊断）
+    Chk-->>Cbe: 检查通过的物化体
+    Cbe-->>Cbe: 白名单自然通过 → N 形参/N 实参渲染
+```
+
+#### 4.12.4 风险与缓解
+
+| 风险 | 可能性 | 影响 | 缓解措施 |
+|------|--------|------|----------|
+| inst_clone 形参表结构改写破坏既有非参数包物化 | 中 | 高 | 分流仅对 rest 形参 + TUPLE 实参组合生效；既有物化 golden 全量回归；非参数包路径走原克隆分支零变动 |
+| exec 侧对物化体形参数的隐式依赖（arity 变更） | 中 | 高 | exec 按名绑定 + 顺位实参——N 形参对 N 实参等价；06-generics.cx exec 探针 + 全量 exec 测试守门 |
+| rest 形态长尾（整体传参/嵌套包/解构）克隆出非法树 | 中 | 中 | 未识别形态保持原样克隆 + check/白名单双兜底；不静默改写 |
+| 跨 run 幂等（编排器复跑） | 低 | 高 | materialized 标记既有机制覆盖；跨模块参数包显式拒绝维持 |
+| kDeferredFaces 移除时序（探针未绿先移登记） | 低 | 低 | 实现批内同批收口：探针 CBE OK 与登记移除同一提交 |
+
+规格全文见 SPEC.md §5.29；增量设计全文见 codespec/changes/
+US202612170004-cbe参数包与rest形参实例化通道/delta-design.md。
+
 ## 5. 部署架构
 
 单仓自举构建：CMake 3.14+，C11 + C++20（测试）；第三方仅 ICU（源码子目录）
