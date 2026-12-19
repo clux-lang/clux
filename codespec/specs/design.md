@@ -2,7 +2,8 @@
 
 > 对照基准快照（2026-12-10 更新，US202612090001 洋葱管线已合并：
 > §2.5 sema 按洋葱模型重述，层映射/拆层终态/onion.h API/pkg 数据模型落地。
-> 2026-12-14 #547 classdown 转写层并入：十九层扩为二十层）。
+> 2026-12-14 #547 classdown 转写层并入：十九层扩为二十层；
+> 2026-12-19 US202612180001 reach 层并入：二十层扩为二十一层）。
 > US202611280001 四段模型语义不变，层安装序即四段序。
 > 本文件是后续增量设计的全量设计基线。
 > 权威规范：docs/whitepaper/（语言规范）+ docs/sema-design.md（sema 阶段权威设计）。
@@ -220,7 +221,7 @@ install/wrap/fixpoint 组合 API，**层安装序即四段序**（语义期→�
 | pipeline.c | 装配点：层安装（安装序=四段序的可读证明）+ 管线级 pipe_ctx 构造 |
 | verify.c | 按层名的边界形态契约（分派键=层名字符串）+ id 残留扫描 |
 
-#### 2.5.2 二十层映射表（层名=文件名=变换语义，纯语义短名）
+#### 2.5.2 二十一层映射表（层名=文件名=变换语义，纯语义短名）
 
 | # | 层名 | 组 | 变换语义 |
 |---|------|----|----------|
@@ -243,7 +244,8 @@ install/wrap/fixpoint 组合 API，**层安装序即四段序**（语义期→�
 | 17 | flowcheck | verification | check-2 控制流/DFA/TDZ/遮蔽（单遍，拆文件不拆层） |
 | 18 | erase_out | verification | out qualifier 编译期标注擦除（检查期后/输出前，US202612150001） |
 | 19 | classdown | classdown | class→struct 固化后机械转写（整树重建，纯 AST 变换零语义计算；sema 结束时 class 退化为 struct + function，下游 cbe 零 class 可见；engine 的 CLUX_TYPE_CLASS/vtable/三表永续保留供 exec-1） |
-| 20 | output | output | id 消解 + 纯克隆 → program_t |
+| 20 | reach | verification | 终态树上只读可达性分析：roots=keep 标记集合，函数名表 + 单遍 BFS；不可达产出 warning（orig 名，级联抑制）+ unused 标注；不改树结构（US202612180001 D5） |
+| 21 | output | output | id 消解 + 纯克隆 → program_t |
 
 #### 2.5.3 拆层终态与组织纪律
 
@@ -1134,6 +1136,54 @@ sequenceDiagram
 
 规格全文见 SPEC.md §5.29；增量设计全文见 codespec/changes/
 US202612170004-cbe参数包与rest形参实例化通道/delta-design.md。
+
+### 4.13 unused 治理——AST 标记与终态可达性分析（US202612180001 v2）
+
+v1（use_registry 侧表）已整体回退（8a251f6）。v2 裁决：`[[#keep()]]`/
+`[[#name("x")]]` 标记落 AST、classdown 后终态可达性分析、**不剪仅 cbe
+attribute 标注**、仅函数面。权威语言规范见 whitepaper §9.12。
+
+#### 4.13.1 设计决策（十项）
+
+| # | 决策 | 内容 |
+|---|------|------|
+| D1 | 两内建语义与消费拦截 | `#keep`/`#name` 走既有内建文法 + `[[...]]` 装饰器通道（零 parser 改动）；decorate 段求值前拦截 EXPR_BUILTIN：keep→落标记删节点、name→实参必字符串字面量（否则英文 error）；两内建不进 exec-1 求值通道 |
+| D2 | 标记存储形态（候选 B 定夺） | FUNC_DECL 两具名槽：`CLUX_EXPR_FUNC_DECL_ANNOTATION_KEEP 7`（原 EXPR_BUILTIN 节点，presence 即豁免位）/ `CLUX_EXPR_FUNC_DECL_ORIG_NAME 8`（LITERAL_STRING 节点）；T0.1 审计（2026-12-19）：全引擎零裸下标消费点，三克隆器逐槽 verbatim——标记随 children 克隆免费传播；零新增 node kind |
+| D3 | orig 名自动附着 | 三优先级：用户 `#name` 显式覆盖 > 合成点语义名（defer/钩子/closure）> install 段自动附源码名；lift（mangling）后树上每个 FUNC_DECL 都有 orig 名 |
+| D4 | keep 打标清单 | 七行核对表：pub/export、main+cluxrt_entry 链、classhook 四钩子、defer func、$copy/$assign、闭包退化物（不恒补 keep——KEEP 经 D10 克隆协议继承，退化 var 同名抑制）、用户 `#keep`；keep=豁免+root 双语义 |
+| D5 | 终态可达性分析层 reach | g_pipeline 表位 18（classdown 后 output 前），IN_PLACE 只读：函数名表+引用邻接表→roots（keep 集合）BFS→不可达报 warning（orig 名，级联只报根）+ unused 标注；文档层表 20→21 层 |
+| D6 | 不剪枝 | reach 只读+标注零剔除；cbe 对 unused 函数渲染 `__attribute__((unused))` 前缀（cc 零 -Wunused-function），orig 名 ≠ 渲染名时附 `/* orig: xxx */` 行注释 |
+| D7 | WARNING 通道零接线启用 | 复用 diag 三级枚举：context 通用级别入口登记；build 全量渲染（level_name 通道产出 `warning` 前缀）；`diag_has_error` 只数 ERROR——warning 不阻断产物；文案英文 |
+| D8 | 带错免检门 | reach 层入口查 `clux_context_diag_has_error`——命中即 identity 直通；错树不可判可达，免检避免噪音 |
+| D9 | 反射留口契约 | `[[#keep()]]` 节点标记即 #519 反射对接面——反射实现在编译期消费实体时对相应节点打 keep 即豁免；反射不触碰 reach、reach 不感知反射（#519 对接面唯一描述） |
+| D10 | 标记克隆传播审计 | per-pass 传播断言：每个 REBUILD 层构造带标记入树断言出树不丢；D4 打标清单固化为测试（合成产物零 unused 警告六面断言） |
+
+#### 4.13.2 算法（reach 层内）
+
+1. 扫描终态树建函数名表（mangled 名→FUNC_DECL）与引用邻接表。
+2. roots = keep 标记节点集合。
+3. worklist BFS 自 roots 沿边传播 reachable（O(V+E)，死互递归环天然
+   安全）。
+4. 不可达集合按源码序：未抑制者报 warning（orig 名）——自根沿不可达
+   内部边传播抑制标记（级联只报根，含环按源码序取首）。
+5. 不可达根节点落 unused 标注（供 cbe 渲染；不占树槽——层内节点指针键
+   hash 表承载，cbe 消费后随层释放）。
+
+落点理由：classdown 前引用边不可靠（class 形态/magic 未固化）；classdown
+后类 C 终态——函数引用边就是树上的名字事实；output 前分析产出随纯克隆进
+program_t 供 cbe 消费。
+
+#### 4.13.3 已知边界（三类 AST 可达性分析固有消费盲区，裁决待定）
+
+泛型魔法模板物化（Pair.__add__[U]）、类型判等编译期折叠
+（AlwaysEq.__eq__）、帧外 __call__ 渲染期固化（Ticker.__call__）——三类
+消费不落终态树引用边，reach 报正确性存疑的 warning；均不阻断
+CbeConformanceGate（has_error 判据）。裁决待定：豁免面扩展（T1.4 模式
+推广）vs 接受噪音。
+
+规格全文见 SPEC.md §5.30；白皮书见 docs/whitepaper/09-metadata.md §9.12；
+增量设计全文见 codespec/changes/
+US202612180001-sema侧unused治理与静态反射感知剪枝/delta-design.md。
 
 ## 5. 部署架构
 

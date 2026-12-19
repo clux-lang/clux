@@ -110,6 +110,11 @@ exec（CTFE）、CLI、语言规范文档（docs/）、一致性用例集（conf
 | 编译模式 | build 命令的产物形态——现仅 bin（可执行，默认且唯一）；cdylib/staticlib 及 `--mode` 选项随 C API 导出系统缺口暂缓另立项（§5.28 规则 4） | build mode | - |
 | 致命项 | build 编译调用中强制追加、不可被 CFLAGS 覆盖的编译选项——`-std=c11` 与 cluxrt include 路径（§5.28 规则 2） | non-overridable flags | - |
 | 铺平 | 参数包实例化时在语义期物化中将 rest 形参展开为 N 个具体形参的编译期变换；实例化展开（白皮书 §6.4）在 C 后端的承载形态（§5.29，US202612170004） | flattening | - |
+| keep 标记 | FUNC_DECL 节点上的保活标记；三来源——用户 `[[#keep()]]`、合成/协议产生点显式打标、pub 自动打标；随 REBUILD 克隆免费传播；终态可达性分析的 root；反射消费实体打 keep 即豁免（#519 契约）（§5.30，US202612180001） | keep marker | - |
+| orig 名 | FUNC_DECL 节点上穿透 mangling 的「原名」；自动附着（源码名/合成语义名）或用户 `[[#name("x")]]` 显式覆盖；unused 警告与 cbe `/* orig */` 注释的取名来源（§5.30，US202612180001） | orig name | - |
+| unused（未使用） | 终态树上不可达（不在任何 keep 标记节点的引用闭包内）的函数状态；产出 warning（报 orig 名）+ cbe `__attribute__((unused))` 标注；产物保留（不剪枝）（§5.30，US202612180001） | unused | - |
+| 级联抑制 | 死实体传递闭包只报根的警告纪律——A 仅被已死 B 引用时不对 A 二次警告（§5.30，US202612180001） | cascade suppression | - |
+| 终态可达性分析层 | classdown 后终态树上的只读分析层：roots = keep 标记集合，函数名表 + 单遍 BFS 判 unreachable；不改树结构，仅产 warning 与 unused 标注（§5.30，US202612180001） | final-tree reachability analysis layer | - |
 
 > 历史术语退役（US202611280001 切换批删除）：风格克隆（fusion clone）、通道
 > （channel，emit 融合克隆的正交变换维度）、per-site 表（按引用出现点解析
@@ -387,6 +392,14 @@ scripts/coverage.sh（llvm-cov）；死亡测试豁免列。
      有分配 → pass_arena_absorb 并入 prev" 三分支）——pkg 协议（§5.18.1
      规则 3）将原位修改的分配归属内化为层责任，特判随洋葱引擎落地删除。
    - **验收条件**：`git grep` absorb/表位族标识于产品头文件 → 零残留
+
+9. **终态可达性分析层（US202612180001 v2）**：classdown 之后、output
+   之前挂单遍可达性分析层（层表新行）；层性质为只读分析 + 诊断产出 +
+   unused/orig 标注，不改树结构。其余四段模型语义不变（输出期保持纯
+   克隆零变换——v1 曾修订的「输出期剪枝」已随整体回退废除）；分析层
+   规则面见 §5.30。
+   - **验收条件**：分析层前后树结构不变（仅新增 unused/orig 标注）→
+     下游产物不受影响
 
 ### 5.10.2 交互流程
 
@@ -2204,6 +2217,137 @@ sequenceDiagram
 > 将 rest 形参展开为 N 个具体形参的编译期变换；实例化展开（白皮书 §6.4）
 > 在 C 后端的承载形态。
 
+## 5.30 sema unused 治理（终态可达性分析，US202612180001 v2）
+
+### 5.30.1 业务规则
+
+1. **keep 标记（`[[#keep()]]`）**：编译期内建 `#keep` 作函数装饰器使用
+   （`[[#keep()]]`，`#name(arg,...)` 文法必带实参括号，空参合法），在
+   装饰器消费点被拦截并转译为被装饰 FUNC_DECL 节点上的 **keep 标记**；
+   求值为空，不进入 exec-1 求值通道。
+   - **语义**：keep 标记 = 豁免 unused 警告 + 作为可达性分析的 root
+     （其引用闭包全部保活——闭包内函数零 unused 警告）
+   - **验收条件**：`[[#keep()]]` 装饰的函数 → 零 unused 警告；其引用的
+     传递闭包函数 → 零 unused 警告
+   - **验收条件**：keep 标记在产物树（classdown 后终态树）上仍存在
+     （随所有 REBUILD 层克隆传播，零逐层登记接线）
+
+2. **orig 标记（`[[#name("xxx")]]`）**：编译期内建 `#name` 作函数装饰器
+   使用（实参必须是字符串字面量），在装饰器消费点被拦截并转译为被装饰
+   FUNC_DECL 节点上的 **orig 名**——穿透 mangling 的「原名」，用户显式
+   标注优先于一切自动附着。
+   - **语义**：unused 警告报 orig 名；cbe 为非原名函数渲染
+     `/* orig: xxx */` 注释
+   - **验收条件**：`[[#name("foo")]]` + 函数 unused → warning 报 `foo`
+   - **验收条件**：实参非字符串字面量 → 英文 error
+
+3. **orig 名自动附着**：未经用户 `[[#name()]]` 标注的函数按以下优先级
+   附 orig 名：
+   - 源码函数：parse/install 后自动附**源码名**（post-mount 名叶已
+     mangled 为 `$f$N` 形态，此时不附则分析期只能报 mangled 名）
+   - 合成函数：合成点附**语义名**（如 defer 语义名、钩子语义名）
+   - **验收条件**：未显式标注的 mangled 函数 unused → warning 报
+     orig 名（非 mangled 名）
+   - **验收条件**：orig 名随节点克隆与 keep 标记同通道传播
+
+4. **标记落 AST（信息承载不变式）**：keep 标记与 orig 名落 AST 节点，
+   随管线所有 REBUILD 层的节点克隆**免费传播**——禁止外部侧表登记、
+   禁止 `$` 前缀/synthetic loc 启发式判别可达性豁免。
+   - **验收条件**：`git grep` 分析趟实现 → roots 只认节点 keep 标记，
+     无实体名/形态/loc 启发式特判分支
+
+5. **合成点/pub 打标清单**：以下产生点**必须**在其产物 FUNC_DECL 节点
+   上显式打 keep 标记（打标清单核对表，遗漏即分析层误报）：
+   - `pub`/`export` 函数（公开 API 面）
+   - main 入口协议函数与 cluxrt_entry 链
+   - class 生命周期四钩子合成体（`__init__`/`__init_copy__`/`__dispose__`/
+     `__eq__` 等 classhook 产物）
+   - defer func 合成体、`$copy`/`$assign` 合成体
+   - 闭包退化物（n2 产物）
+   - **验收条件**：上述五类实体即使字面无调用点 → 零 unused 警告
+     （豁免完备性回归测试固化）
+
+6. **终态可达性分析层**：classdown 之后、output 之前的**终态树**上
+   挂单遍可达性分析层：
+   - 树形态：类 C 形态——comptime 已展开、class 已转写、魔法派发已固化
+     直调、闭包已退化，无早期形态歧义
+   - roots = 终态树上全部 keep 标记节点集合（用户标记 + 合成点/pub/
+     入口链打标；编译态消费不保活——exec-1/comptime 求值是安装期消费，
+     终态树按产物真实引用判定）
+   - 可达性算法：函数名表 + 单遍 BFS；**不剪枝**——不可达 FUNC_DECL
+     产出英文 warning（报 orig 名，级联抑制：死闭包只报根）+ 在节点上
+     产 unused 标注供 cbe 渲染
+   - **验收条件**：不可达且无 keep 标记的手写函数 → 恰好一条 warning
+     （英文，报 orig 名），编译退出码与产物结构不受影响
+   - **验收条件**：A 仅被已死 B 引用 → 只报根 B 一条 warning（级联抑制）；
+     死互递归对按源码序取根，不死循环
+   - **验收条件**：带 error 的编译单元 → 分析层跳过（带错免检，错树上
+     不产噪音警告）
+
+7. **不剪枝（产物保留）**：unused 函数**保留**在 exec/cbe 产物中；
+   分析层不修改树结构（只读分析 + warning + unused 标注）；exec 路径
+   行为与故事前完全一致；死代码物理剔除由链接器
+   （-ffunction-sections/--gc-sections）或后续 story 接手。
+   - **验收条件**：unused 函数编译前后产物树结构不变（仅多 unused 标注）
+   - **验收条件**：test 孤儿（#536）保持挂起——本 story 不含孤儿清扫，
+     分析层零 test 特判
+
+8. **cbe 标注渲染**：cbe 消费分析层产出：
+   - unused 函数渲染 `__attribute__((unused))`（下游 cc 编译零警告）
+   - 非原名函数（orig 名 ≠ 渲染名）渲染 `/* orig: xxx */` 原名注释
+   - **验收条件**：含 unused 函数的 C 产物经 cc 编译 → 零 unused 警告
+   - **验收条件**：mangled 函数的 C 产物含 `/* orig */` 注释
+
+9. **warning 诊断通道**：启用 diag 引擎既有 WARNING 级枚举——unused
+   警告不阻断编译、不计入 has_error、不拦截产物；渲染前缀 `warning`
+   （level_name 通道）；文案一律英文（含 orig 名 + 引导动作：清理或
+   `[[#keep()]]` 保留）。
+   - **验收条件**：has_error 只数 ERROR 级；管线既有 has_error 门语义
+     不变
+
+10. **反射留口契约（#519 前置）**：静态反射消费函数实体时对相应节点打
+    keep 标记即豁免 unused 警告——keep 标记 = 唯一豁免通道；反射实现
+    不触碰分析层，分析层不感知反射。
+    - **验收条件**：设计文档（DESIGN.md 对应章节）固化本契约
+
+### 5.30.2 交互流程
+
+```mermaid
+sequenceDiagram
+    participant U as 用户源码
+    participant S as sema（洋葱管线）
+    participant M as 标记（keep/orig 落节点）
+    participant A as 终态可达性分析层（classdown 后）
+    participant C as cbe
+
+    U->>S: [[#keep()]] / [[#name("x")]] 装饰函数
+    S->>M: 装饰器消费点拦截 → 节点标记落位
+    Note over S,M: 合成点/pub/入口链在产生点显式打 keep<br/>orig 名 parse/install 后自动附着<br/>标记随 REBUILD 层克隆免费传播
+    S->>A: 终态树（类 C 形态：无 comptime/class/魔法派发/闭包）
+    A->>M: roots = keep 标记集合
+    A-->>A: 函数名表 + 单遍 BFS<br/>不可达 → warning（orig 名，级联抑制）+ unused 标注<br/>带错免检；不剪枝
+    S->>C: 产物树（结构不变，含标注）
+    C-->>C: __attribute__((unused)) + /* orig: xxx */ 渲染<br/>cc 零警告
+```
+
+### 5.30.3 异常场景
+
+1. **场景：带错二次诊断防护**
+   - **触发条件**：编译单元已产出 error
+   - **系统行为**：终态可达性分析层跳过（带错免检，错树不可判可达）
+   - **用户感知**：诊断流中只见原始 error，无错树上派生的 unused 噪音
+
+2. **场景：死实体闭包含环**
+   - **触发条件**：互相引用且整体无外部引用的函数对/组（死互递归）
+   - **系统行为**：BFS 天然收敛；传递闭包整体识别为死，按源码序取根报
+     一条 warning
+   - **用户感知**：一条 warning（根的 orig 名）；产物保留（不剪枝）
+
+3. **场景：合成点漏打标（防线）**
+   - **触发条件**：新增合成实体产生点未按清单 5 打 keep 标记
+   - **系统行为**：分析层对该合成体报 unused 警告（误报可观测）
+   - **用户感知**：豁免面回归测试在合入前抓漏（打标清单核对表验收）
+
 # 第6章：数据约束
 
 ## 6.1 命名约束（三分法规范）
@@ -2308,3 +2452,14 @@ sequenceDiagram
 4. **exports 产出时机（修订）**：依赖模块完整编译（含导出面产出）先于
    使用方 sema（原为：exports 为 run 阶段产出，使用方编译期不可查——
    M5 遗留时序矛盾由拓扑编译顺序消除，§5.6 规则 2）。
+
+## 6.10 诊断分级约束（US202612180001）
+
+1. **级别枚举**：diag 分 ERROR/WARNING/NOTE 三级（引擎既有枚举，
+   US202612180001 启用 WARNING 级的首个生产消费面）。
+2. **阻断语义**：`has_error` 只数 ERROR 级——WARNING/NOTE 不阻断
+   编译、不计入 has_error、不拦截产物；管线各级 has_error 门
+   （检查期入口门/输出门）语义不变。
+3. **渲染前缀**：WARNING 渲染首行前缀 `warning`（level_name 通道，
+   Rust 风格诊断块复用 core/error 渲染）。
+4. **警告语言**：新增警告文案一律英文（存量中文治理另有专项）。

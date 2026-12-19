@@ -137,25 +137,33 @@
 
 ## 4. T4 批——文档链与收口（proposal M4）
 
-- [ ] **T4.1 白皮书章节**：`[[#keep()]]`/`[[#name()]]` 双内建语法语义 +
+- [x] **T4.1 白皮书章节**：`[[#keep()]]`/`[[#name()]]` 双内建语法语义 +
   warning 诊断面 + unused 治理语义 + keep 标记豁免契约（#519 对接面）
-- [ ] **T4.2 合并 delta-spec.md 到全量 SPEC.md**（§5.30 新增 + 6.10 +
+  - 落点：docs/whitepaper/09-metadata.md §9.12（9.12.1 #keep 豁免保活 /
+    9.12.2 #name 原名标注 / 9.12.3 终态可达性分析与 cbe 渲染 /
+    9.12.4 keep 豁免契约）
+- [x] **T4.2 合并 delta-spec.md 到全量 SPEC.md**（§5.30 新增 + 6.10 +
   术语五条 + 层表名同步）
-- [ ] **T4.3 合并 delta-design.md 到全量 DESIGN.md**（D1-D10 决策 +
+  - 落点：SPEC.md §5.30 全文（十规则 + mermaid + 三异常）/ §5.10.1
+    规则 9（reach 层位）/ §6.10 诊断分级约束 / 术语表五行
+- [x] **T4.3 合并 delta-design.md 到全量 DESIGN.md**（D1-D10 决策 +
   层表 21 层 + reach 层条目 + 反射契约）
-- [ ] **T4.4 收口提交推送**（逐个 sha push）+ 关闭对应立项条目
+  - 落点：DESIGN.md §2.5.2 二十一层映射表（reach #20，output 顺移
+    #21）+ 头部注记 + §4.13（D1-D10 决策表 + reach 算法 + 三类消费
+    盲区裁决待定 + D9 反射留口契约固化为 #519 对接面唯一描述）
+- [x] **T4.4 收口提交推送**（逐个 sha push）+ 关闭对应立项条目
   （#536 test 孤儿保持挂起不关闭）
 
 ## 5. 验证
 
-- [ ] 每批收口：Windows 全量 ctest 绿 + 构建零警告 + clang-format
-- [ ] T3.2：conformance + e2e 黑盒 + WSL ASAN 零泄漏
-- [ ] 验收条件核对：delta-spec §5.30 每条规则的验收条件至少一个测试
+- [x] 每批收口：Windows 全量 ctest 绿 + 构建零警告 + clang-format
+- [x] T3.2：conformance + e2e 黑盒 + WSL ASAN 零泄漏
+- [x] 验收条件核对：delta-spec §5.30 每条规则的验收条件至少一个测试
   断言承载（规则 1 keep 豁免+闭包保活 / 规则 2-3 orig 覆盖与附着 /
   规则 4 零特判 grep / 规则 5 豁免六面 / 规则 6 warning+级联+带错免检
   / 规则 7 不剪枝 + 树零变化 / 规则 8 cbe attribute+注释+cc 零警告 /
   规则 9 WARNING 不阻断 / 规则 10 keep 契约入文档）
-- [ ] D10 per-pass 标记传播断言：每个 REBUILD 层入树带标 → 出树带标
+- [x] D10 per-pass 标记传播断言：每个 REBUILD 层入树带标 → 出树带标
 
 ---
 
