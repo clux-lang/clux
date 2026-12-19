@@ -98,7 +98,7 @@ struct _clux_sema_t {
                            节点指针键控的轮内状态，pipeline 每轮入口与
                            type_results/out_gate_nodes 同步清空；条目纯
                            借用（node 归固化树/arena），destroy 只销壳。 */
-  vec_t *unused_funcs; /* node_t*，reach 层产出的不可达报根 FUNC_DECL
+  vec_t *unused_funcs;  /* node_t*，reach 层产出的不可达报根 FUNC_DECL
                           （US202612180001 v2 D5）：源码序、仅报根（非根
                           死函数被产物内死函数引用，cbe attribute 无需
                           覆盖）；终态树节点借用（final_tree 有效期内
@@ -329,6 +329,11 @@ int decorate_var(pipe_ctx_t *ctx,
    -1 OOM。 */
 int sema_marker_attach_orig_name(allocator_t *channel, node_t *decl);
 int sema_marker_mark_keep(allocator_t *channel, node_t *decl);
+/* reach 层报根打 unused 标注（US202612180001 v2 D5 第 5 步，T3.1 cbe
+   消费）：UNUSED 槽 presence 即位，合成 EXPR_BUILTIN 叶（不带实参），
+   location 借 decl 首址标 synthetic。幂等（槽 presence 短路）。
+   返回 0 成功 / -1 OOM。 */
+int sema_marker_mark_unused(allocator_t *channel, node_t *decl);
 
 /* classext 通道（②c extends 成员迁移展开） */
 int classext_expand(pipe_ctx_t *ctx, allocator_t *channel, node_t *tree_in);

@@ -2,6 +2,7 @@
 #include "runtime/cluxrt.h"
 #include "src/helper.h"
 extern int32_t printf(const char *fmt, ...);
+/* orig: main */
 int32_t fc0ecd69_main(cluxrt_env_t *clux_env, clux_slice_str args) {
   (void)clux_env;
   (void)args;

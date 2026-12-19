@@ -1679,6 +1679,49 @@ const char *m3f9a2c1d_conv(cluxrt_env_t *clux_env, int64_t x, double y, bool z);
   delete_allocator(&a);
 }
 
+/* US202612180001 v2 T3.1：UNUSED 槽 presence 渲
+   __attribute__((unused)) 前缀（仅定义处）；ORIG_NAME 槽（用户
+   [[#name("x")]] 带引号形态）渲 orig 行注释。attribute 位置=orig
+   注释之后、static 之前；static 前置声明（FWD_LOCAL）零标注。 */
+TEST(CbeEmitTest, UnusedAttrAndOrigCommentGolden) {
+  allocator_t *a = create_allocator(malloc, free);
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *helper = make_stmt_func(
+      a, "unused_helper", nullptr, nullptr, make_block(a, nullptr), false);
+  node_t *decl = stmt_func_node_get_func_decl(helper);
+  ASSERT_NE(decl, nullptr);
+  /* ORIG_NAME：用户标记带引号原文（printer 剥首尾引号后与渲染名比对，
+     mangled 名恒带模块前缀 → orig 注释必渲）。 */
+  func_decl_node_set_orig_name(
+      decl, make_text_node(a, CLUX_NODE_LITERAL_STRING, "\"unused_helper\""));
+  func_decl_node_set_unused(decl, create_builtin_node(a));
+  node_add_child(program_get_decls(program), helper);
+
+  cbe_result_t result;
+  ASSERT_TRUE(cbe_emit_program(
+      program, CLUX_TEST_TMP_DIR "/cbe_unused_attr", a, &result));
+  std::string c_text =
+      read_file(CLUX_TEST_TMP_DIR "/cbe_unused_attr/src/main.c");
+  /* attribute 恰一处：orig 注释行后、static 前（定义签名头部逐字节）。 */
+  EXPECT_EQ(c_text.find("/* orig: unused_helper */\n"
+                        "__attribute__((unused)) static void "
+                        "m3f9a2c1d_unused_helper(cluxrt_env_t *clux_env) {"),
+            c_text.find("/* orig: unused_helper */"));
+  EXPECT_EQ(c_text.find("__attribute__((unused))"),
+            c_text.rfind("__attribute__((unused))"));
+  /* static 前置声明（FWD_LOCAL）零标注：裸声明行前无 orig 注释与
+     attribute（声明行恰一处，且不邻接注释）。 */
+  size_t fwd = c_text.find("static void m3f9a2c1d_unused_helper"
+                           "(cluxrt_env_t *clux_env);");
+  EXPECT_NE(fwd, std::string::npos);
+  EXPECT_NE(fwd,
+            c_text.find("/* orig: unused_helper */\n"
+                        "__attribute__((unused))"));
+  cbe_result_destroy(&result);
+  delete_program(&program);
+  delete_allocator(&a);
+}
+
 /* ---- M2-1：[]T 切片胖指针（D4） ---- */
 
 /* []T 形参/返回/局部 var：clux_slice_<elem> typedef 渲染期收集、.h

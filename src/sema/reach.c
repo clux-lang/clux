@@ -6,7 +6,9 @@
    引用边）→ roots = keep 标记 + 模块级种子 → worklist BFS 传播
    reachable → 不可达集合级联抑制（死子图入度 0 报根 + 纯环源码序取
    首）→ 报根发英文 WARNING（orig 名）+ NOTE（keep 引导）并登记
-   sema->unused_funcs；不剪枝（树结构零变化，D6 裁决）。
+   sema->unused_funcs；报根同步落 UNUSED 槽标注（D5 第 5 步——节点
+   承载随 pass_output 克隆，cbe 渲染 attribute 用）；不剪枝（树结构
+   零变化，D6 裁决）。
 
    级联抑制两阶段：state（0 none/1 reported/2 suppressed）+ indeg（死
    子图入度，自环不计——死自递归仍算根）。Phase A：indeg==0 的死节点
@@ -143,11 +145,13 @@ static int reach_scan_impl(reach_env_t *env,
     owner = reach_index_of(env, node); /* 找不到（防御）维持 -1 语义。 */
     vec_t *children = node_get_children(node);
     for (size_t i = 0; i < vec_get_size(children); i++) {
-      /* 跳过 NAME（防自环/假种子）、ANNOTATION_KEEP、ORIG_NAME 三槽：
-         前者为名形叶会命中自身，后两者为标记承载不参与引用体系。 */
+      /* 跳过 NAME（防自环/假种子）、ANNOTATION_KEEP、ORIG_NAME、UNUSED
+       四槽：前者为名形叶会命中自身，后三者为标记承载不参与引用体系
+       （UNUSED 轮重入防御——上一轮落的标记不建边不产种子）。 */
       if (i == (size_t)CLUX_EXPR_FUNC_DECL_NAME ||
           i == (size_t)CLUX_EXPR_FUNC_DECL_ANNOTATION_KEEP ||
-          i == (size_t)CLUX_EXPR_FUNC_DECL_ORIG_NAME) {
+          i == (size_t)CLUX_EXPR_FUNC_DECL_ORIG_NAME ||
+          i == (size_t)CLUX_EXPR_FUNC_DECL_UNUSED) {
         continue;
       }
       if (reach_scan_impl(
@@ -303,6 +307,15 @@ static int reach_report(pipe_ctx_t *ctx, reach_env_t *env) {
     return 0;
   }
   allocator_t *channel = env->channel;
+  /* D5 标注分配通道：marker 挂终态树，生命周期须随树承载 arena（本层
+     IN_PLACE：ctx->arena 即 final 树的块表 arena，sema_destroy 批释放）。
+     经 arena 门面分配登记进块表——直走 engine channel 会绕过登记，挂
+     在树上的 marker 成无主块（LSan 泄漏；门面协议与 lift/method 等
+     IN_PLACE 同款，pipeline.c pass_arena_facade）。 */
+  allocator_t *marker_channel = pass_arena_facade(ctx->arena);
+  if (!marker_channel) {
+    return -1;
+  }
   int *state = (int *)allocator_alloc(channel, count * sizeof(int));
   int *indeg = (int *)allocator_alloc(channel, count * sizeof(int));
   vec_t *work = create_vec(channel);
@@ -368,6 +381,14 @@ static int reach_report(pipe_ctx_t *ctx, reach_env_t *env) {
                       loc,
                       "remove it, or keep it explicitly with [[#keep()]]");
     allocator_free(channel, (void **)&orig);
+    /* D5 第 5 步：报根落 unused 标注（节点承载，随 pass_output 克隆进
+       program_t 供 cbe 渲染 __attribute__((unused))）。分配走 marker_
+       channel（承载 arena 门面）——marker 与树同批释放。 */
+    if (sema_marker_mark_unused(marker_channel, f->decl) != 0) {
+      allocator_free(channel, (void **)&state);
+      allocator_free(channel, (void **)&indeg);
+      return -1;
+    }
     vec_push(ctx->sema->unused_funcs, f->decl);
   }
   allocator_free(channel, (void **)&state);

@@ -11,11 +11,13 @@ struct fc0ecd69__closure_1 {
 /* Forward declarations for non-export functions (synthesized on the output side, not fed back into the parser). */
 static int32_t fc0ecd69_helper(cluxrt_env_t *clux_env, fc0ecd69__closure_1 *$env);
 static fc0ecd69__closure_1 fc0ecd69_helper_m = {.$callee = fc0ecd69_helper};
+/* orig: main */
 int32_t fc0ecd69_main(cluxrt_env_t *clux_env, clux_slice_str args) {
   (void)args;
   return fc0ecd69_helper_m.$callee(clux_env, &(fc0ecd69_helper_m));
 }
 
+/* orig: helper */
 static int32_t fc0ecd69_helper(cluxrt_env_t *clux_env, fc0ecd69__closure_1 *$env) {
   (void)clux_env;
   (void)$env;

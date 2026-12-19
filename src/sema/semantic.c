@@ -767,6 +767,26 @@ int sema_marker_mark_keep(allocator_t *channel, node_t *decl) {
   return 0;
 }
 
+/* FUNC_DECL 打 reach 层 unused 标注（US202612180001 v2 D5 第 5 步，
+   T3.1 cbe 消费）：UNUSED 槽 presence 即位，合成 EXPR_BUILTIN 叶
+   （不带实参——cbe 渲染 attribute 只认 presence），location 借 decl
+   首址标 synthetic。幂等（槽 presence 短路）。
+   返回 0 成功 / -1 OOM。 */
+int sema_marker_mark_unused(allocator_t *channel, node_t *decl) {
+  if (!decl || func_decl_node_get_unused(decl)) {
+    return 0;
+  }
+  node_t *marker = create_builtin_node(channel);
+  if (!marker) {
+    return -1;
+  }
+  location_t loc = *node_get_location(decl);
+  location_mark_synthetic(&loc);
+  node_set_location(marker, &loc);
+  func_decl_node_set_unused(decl, marker);
+  return 0;
+}
+
 /* main 入口协议函数判据（D4 表 #2，US202612170003 按名代理）：名叶源
    码名为 main。 */
 static bool is_main_entry_func(node_t *decl) {

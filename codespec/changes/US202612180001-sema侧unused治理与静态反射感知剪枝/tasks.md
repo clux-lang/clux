@@ -111,7 +111,7 @@
 
 ## 3. T3 批——cbe 标注渲染（proposal M3）
 
-- [ ] **T3.1 cbe attribute + orig 注释渲染**
+- [x] **T3.1 cbe attribute + orig 注释渲染**
   - `src/cbe/`（transform/printer）：unused 标注函数渲染
     `__attribute__((unused))` 前缀；非原名函数（orig ≠ 渲染名）渲染
     `/* orig: xxx */` 行注释

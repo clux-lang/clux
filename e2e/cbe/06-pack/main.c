@@ -21,6 +21,7 @@ static uint64_t fc0ecd69_pack_count_i32_i32(cluxrt_env_t *clux_env, fc0ecd69__cl
 static int32_t fc0ecd69_pack_first_i32_i32(cluxrt_env_t *clux_env, fc0ecd69__closure_2 *$env, int32_t args$0, int32_t args$1);
 static fc0ecd69__closure_1 fc0ecd69_pack_count_i32_i32_m = {.$callee = fc0ecd69_pack_count_i32_i32};
 static fc0ecd69__closure_2 fc0ecd69_pack_first_i32_i32_m = {.$callee = fc0ecd69_pack_first_i32_i32};
+/* orig: main */
 int32_t fc0ecd69_main(cluxrt_env_t *clux_env, clux_slice_str args) {
   (void)args;
   uint64_t n = fc0ecd69_pack_count_i32_i32_m.$callee(clux_env, &(fc0ecd69_pack_count_i32_i32_m), "t", 1, 2);
@@ -29,6 +30,7 @@ int32_t fc0ecd69_main(cluxrt_env_t *clux_env, clux_slice_str args) {
   return 0;
 }
 
+/* orig: pack_count */
 static uint64_t fc0ecd69_pack_count_i32_i32(cluxrt_env_t *clux_env, fc0ecd69__closure_1 *$env, const char *tag, int32_t args$0, int32_t args$1) {
   (void)clux_env;
   (void)$env;
@@ -38,6 +40,7 @@ static uint64_t fc0ecd69_pack_count_i32_i32(cluxrt_env_t *clux_env, fc0ecd69__cl
   return 2;
 }
 
+/* orig: pack_first */
 static int32_t fc0ecd69_pack_first_i32_i32(cluxrt_env_t *clux_env, fc0ecd69__closure_2 *$env, int32_t args$0, int32_t args$1) {
   (void)clux_env;
   (void)$env;

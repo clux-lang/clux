@@ -29,7 +29,12 @@ extern "C" {
    节点或 NULL——用户 [[#name("x")]] 实参与合成点/install 自动附着
    同构，消费方（reach/cbe）只见字符串。 */
 #define CLUX_EXPR_FUNC_DECL_ORIG_NAME 8
-#define CLUX_EXPR_FUNC_DECL_CHILDREN_SIZE 9
+/* UNUSED 为 reach 层不可达标注（US202612180001 v2 D5 第 5 步落点，
+   T3.1 cbe 消费）：EXPR_BUILTIN 标记节点或 NULL——presence 即 unused
+   位。报根时合成落槽，随 pass_output 纯克隆进 program_t（信息放回
+   产生点，指针表跨克隆不可用）；unparse/JSON 具名渲染不感知。 */
+#define CLUX_EXPR_FUNC_DECL_UNUSED 9
+#define CLUX_EXPR_FUNC_DECL_CHILDREN_SIZE 10
 
 node_t *create_func_decl_node(allocator_t *allocator);
 void func_decl_node_set_keyword(node_t *self, node_t *keyword);
@@ -55,6 +60,9 @@ void func_decl_node_set_annotation_keep(node_t *self, node_t *keep_marker);
 node_t *func_decl_node_get_annotation_keep(node_t *self);
 void func_decl_node_set_orig_name(node_t *self, node_t *str_literal);
 node_t *func_decl_node_get_orig_name(node_t *self);
+/* UNUSED 允许为 NULL（可达 / 未分析）。 */
+void func_decl_node_set_unused(node_t *self, node_t *unused_marker);
+node_t *func_decl_node_get_unused(node_t *self);
 #ifdef __cplusplus
 }
 #endif

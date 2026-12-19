@@ -15,6 +15,7 @@
 #include "parser/node_stmt_return.h"
 #include "parser/node_stmt_var.h"
 #include "parser/node_stmt_while.h"
+#include <string.h>
 
 /* ---- 语句渲染（缩进布局；EMPTY 跳过不留空行） ---- */
 
@@ -207,12 +208,49 @@ static bool pr_stmt_entry(pr_t *pr, node_t *node) {
    ';'/'{'。sym 经消解表换模块前缀名（transform 注册，printer 共用
    表）。US202612170003 T2.2b env 首参 ABI：全函数 C 签名首参统一
    cluxrt_env_t *clux_env（调用点逐层透传，见 printer_expr.c）；合成
-   名带 clux 前缀防用户 env 形参名撞车（#300 放行用户名 env）。 */
-bool pr_signature(pr_t *pr, node_t *stmt, bool is_static) {
+   名带 clux 前缀防用户 env 形参名撞车（#300 放行用户名 env）。
+   US202612180001 v2 D6/T3.1 标注渲染色：site=PROTO_H/DEFINITION 且
+   orig 名（ORIG_NAME 槽，用户标记剥引号）≠ 渲染名（c_symbol）时签
+   名行上方渲 orig 行注释（形态 "orig: xxx"）——mangled 名旁标人类
+   可读名；site=DEFINITION 且 UNUSED 槽 presence 时签名渲
+   __attribute__((unused)) 前缀（cc 零 -Wunused-function）。 */
+bool pr_signature(pr_t *pr, node_t *stmt, bool is_static, pr_sig_site_t site) {
   node_t *decl = stmt_func_node_get_func_decl(stmt);
   node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
   if (!decl || !name) {
     return cbe_fail_unsupported(pr->ctx, stmt, cbe_kind_desc(stmt));
+  }
+  cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, name);
+  if (!entry) {
+    return cbe_fail_unsupported(
+        pr->ctx,
+        stmt,
+        "unregistered function name (missing from resolution table)");
+  }
+  if (site != PR_SIG_FWD_LOCAL) {
+    node_t *orig = func_decl_node_get_orig_name(decl);
+    const location_t *orig_loc = orig ? node_get_location(orig) : NULL;
+    if (orig_loc && loc_valid(orig_loc)) {
+      char *text = location_get(orig_loc, pr->ctx->a);
+      if (text) {
+        size_t len = strlen(text);
+        if (len >= 2 && text[0] == '"' && text[len - 1] == '"') {
+          memmove(text, text + 1, len - 2);
+          text[len - 2] = '\0';
+        }
+        if (strcmp(text, string_get_data(entry->c_symbol)) != 0 &&
+            (!pr_out_str(pr, "/* orig: ") || !pr_out_str(pr, text) ||
+             !pr_out_str(pr, " */\n"))) {
+          allocator_free(pr->ctx->a, (void **)&text);
+          return false;
+        }
+        allocator_free(pr->ctx->a, (void **)&text);
+      }
+    }
+  }
+  if (site == PR_SIG_DEFINITION && func_decl_node_get_unused(decl) &&
+      !pr_out_str(pr, "__attribute__((unused)) ")) {
+    return false;
   }
   if (is_static) {
     pr_out_str(pr, "static ");
@@ -229,13 +267,6 @@ bool pr_signature(pr_t *pr, node_t *stmt, bool is_static) {
     }
   } else {
     pr_out_str(pr, "void ");
-  }
-  cbe_name_entry_t *entry = pr_lookup_loc(pr->ctx, name);
-  if (!entry) {
-    return cbe_fail_unsupported(
-        pr->ctx,
-        stmt,
-        "unregistered function name (missing from resolution table)");
   }
   pr_out_str(pr, string_get_data(entry->c_symbol));
   string_push(pr->out, '(');

@@ -1,0 +1,7 @@
+func helper(v: i32): i32 {
+  return v * 2;
+}
+
+export func main(args: []str): i32 {
+  return 0;
+}

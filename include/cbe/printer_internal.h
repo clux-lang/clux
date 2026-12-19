@@ -122,7 +122,20 @@ bool pr_expr_min(pr_t *pr, node_t *node, int min);
 /* ---- printer_stmt.c：语句/函数签名渲染 ---- */
 
 bool pr_block(pr_t *pr, node_t *block);
-bool pr_signature(pr_t *pr, node_t *stmt, bool is_static);
+
+/* 签名渲染色（US202612180001 v2 D6/T3.1）：
+   PROTO_H——.h export 原型：orig 注释（orig ≠ 渲染名时）；
+   FWD_LOCAL——.c static 前置声明：零标注（与定义同文件紧邻，注释
+   不重复）；
+   DEFINITION——.c/.h 函数定义：orig 注释 + UNUSED 槽 presence 渲
+   __attribute__((unused)) 前缀（下游 cc 零 -Wunused-function）。 */
+typedef enum {
+  PR_SIG_PROTO_H,
+  PR_SIG_FWD_LOCAL,
+  PR_SIG_DEFINITION,
+} pr_sig_site_t;
+
+bool pr_signature(pr_t *pr, node_t *stmt, bool is_static, pr_sig_site_t site);
 
 /* ---- extern 声明渲染（US202612170002 T1.3）----
    原型/声明渲进声明方 .c 声明区（';' 由调用方拼）：名渲裸名原文

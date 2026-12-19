@@ -116,6 +116,7 @@ static void fc0ecd69__dispose_Buf(cluxrt_env_t *clux_env, fc0ecd69_Buf *self);
 static void fc0ecd69__dispose_Wrap(cluxrt_env_t *clux_env, fc0ecd69_Wrap *self);
 static fc0ecd69__closure_1 fc0ecd69_Pt__eq_m = {.$callee = fc0ecd69_Pt__eq};
 static fc0ecd69__closure_2 fc0ecd69_Holder__eq_m = {.$callee = fc0ecd69_Holder__eq};
+/* orig: main */
 int32_t fc0ecd69_main(cluxrt_env_t *clux_env, clux_slice_str args) {
   (void)args;
   fc0ecd69_Num a = {0};
@@ -259,227 +260,269 @@ int32_t fc0ecd69_main(cluxrt_env_t *clux_env, clux_slice_str args) {
   return total % 251;
 }
 
+/* orig: $f$46 */
 static bool fc0ecd69_Pt__eq(cluxrt_env_t *clux_env, fc0ecd69__closure_1 *$env, fc0ecd69_Pt *self, fc0ecd69_Pt *o) {
   (void)clux_env;
   (void)$env;
   return self->x == o->x && self->y == o->y;
 }
 
+/* orig: $f$47 */
 static bool fc0ecd69_Holder__eq(cluxrt_env_t *clux_env, fc0ecd69__closure_2 *$env, fc0ecd69_Holder *self, fc0ecd69_Holder *o) {
   (void)$env;
   return fc0ecd69_AlwaysEq___eq__(clux_env, &(self->e), &(o->e)) && self->k == o->k;
 }
 
+/* orig: __add__ */
 static fc0ecd69_Num fc0ecd69_Num___add__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   fc0ecd69_Num $tmp$init$2 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$2), self->v + o->v);
   return $tmp$init$2;
 }
 
+/* orig: __sub__ */
 static fc0ecd69_Num fc0ecd69_Num___sub__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   fc0ecd69_Num $tmp$init$3 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$3), self->v - o->v);
   return $tmp$init$3;
 }
 
+/* orig: __mul__ */
 static fc0ecd69_Num fc0ecd69_Num___mul__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   fc0ecd69_Num $tmp$init$4 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$4), self->v * o->v);
   return $tmp$init$4;
 }
 
+/* orig: __div__ */
 static fc0ecd69_Num fc0ecd69_Num___div__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   fc0ecd69_Num $tmp$init$5 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$5), self->v / o->v);
   return $tmp$init$5;
 }
 
+/* orig: __mod__ */
 static fc0ecd69_Num fc0ecd69_Num___mod__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   fc0ecd69_Num $tmp$init$6 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$6), self->v % o->v);
   return $tmp$init$6;
 }
 
+/* orig: __and__ */
 static fc0ecd69_Num fc0ecd69_Num___and__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   fc0ecd69_Num $tmp$init$7 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$7), self->v & o->v);
   return $tmp$init$7;
 }
 
+/* orig: __or__ */
 static fc0ecd69_Num fc0ecd69_Num___or__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   fc0ecd69_Num $tmp$init$8 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$8), self->v | o->v);
   return $tmp$init$8;
 }
 
+/* orig: __xor__ */
 static fc0ecd69_Num fc0ecd69_Num___xor__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   fc0ecd69_Num $tmp$init$9 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$9), self->v ^ o->v);
   return $tmp$init$9;
 }
 
+/* orig: __shl__ */
 static fc0ecd69_Num fc0ecd69_Num___shl__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   fc0ecd69_Num $tmp$init$10 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$10), self->v << o->v);
   return $tmp$init$10;
 }
 
+/* orig: __shr__ */
 static fc0ecd69_Num fc0ecd69_Num___shr__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   fc0ecd69_Num $tmp$init$11 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$11), self->v >> o->v);
   return $tmp$init$11;
 }
 
+/* orig: __neg__ */
 static fc0ecd69_Num fc0ecd69_Num___neg__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self) {
   fc0ecd69_Num $tmp$init$12 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$12), -self->v);
   return $tmp$init$12;
 }
 
+/* orig: __bnot__ */
 static fc0ecd69_Num fc0ecd69_Num___bnot__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self) {
   fc0ecd69_Num $tmp$init$13 = {0};
   fc0ecd69_Num___init__(clux_env, &($tmp$init$13), ~self->v);
   return $tmp$init$13;
 }
 
+/* orig: __not__ */
 static bool fc0ecd69_Num___not__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self) {
   (void)clux_env;
   return self->v == 0;
 }
 
+/* orig: __eq__ */
 static bool fc0ecd69_Num___eq__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   (void)clux_env;
   return self->v == o->v;
 }
 
+/* orig: __lt__ */
 static bool fc0ecd69_Num___lt__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   (void)clux_env;
   return self->v < o->v;
 }
 
+/* orig: __le__ */
 static bool fc0ecd69_Num___le__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   (void)clux_env;
   return self->v <= o->v;
 }
 
+/* orig: __gt__ */
 static bool fc0ecd69_Num___gt__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   (void)clux_env;
   return self->v > o->v;
 }
 
+/* orig: __ge__ */
 static bool fc0ecd69_Num___ge__(cluxrt_env_t *clux_env, const fc0ecd69_Num *self, const fc0ecd69_Num *o) {
   (void)clux_env;
   return self->v >= o->v;
 }
 
+/* orig: twice */
 static int32_t fc0ecd69_Num_twice(cluxrt_env_t *clux_env, int32_t x) {
   (void)clux_env;
   return x * 2;
 }
 
+/* orig: __init__ */
 static void fc0ecd69_Num___init__(cluxrt_env_t *clux_env, fc0ecd69_Num *self, int32_t v) {
   (void)clux_env;
   self->v = v;
 }
 
+/* orig: __init_copy__ */
 static void fc0ecd69_Num___init_copy__(cluxrt_env_t *clux_env, fc0ecd69_Num *self, fc0ecd69_Num *o) {
   (void)clux_env;
   self->v = o->v;
 }
 
+/* orig: __assign__ */
 static void fc0ecd69_Num___assign__(cluxrt_env_t *clux_env, fc0ecd69_Num *self, fc0ecd69_Num *o) {
   (void)clux_env;
   self->v = o->v;
 }
 
+/* orig: __dispose__ */
 static void fc0ecd69_Num___dispose__(cluxrt_env_t *clux_env, fc0ecd69_Num *self) {
   (void)clux_env;
   (void)self;
 }
 
+/* orig: __len__ */
 static size_t fc0ecd69_Buf___len__(cluxrt_env_t *clux_env, const fc0ecd69_Buf *self) {
   (void)clux_env;
   return (self->items).len;
 }
 
+/* orig: __index__ */
 static int32_t *fc0ecd69_Buf___index__(cluxrt_env_t *clux_env, fc0ecd69_Buf *self, int32_t i) {
   (void)clux_env;
   return &((self->items).ptr[cluxrt_check_index((self->items).len, (size_t)(i))]);
 }
 
+/* orig: __slice__ */
 static clux_slice_i32 fc0ecd69_Buf___slice__(cluxrt_env_t *clux_env, fc0ecd69_Buf *self, size_t lo, size_t hi) {
   (void)clux_env;
   return (clux_slice_i32){ (self->items).ptr + lo, (size_t)(hi - lo) };
 }
 
+/* orig: __init__ */
 static void fc0ecd69_Buf___init__(cluxrt_env_t *clux_env, fc0ecd69_Buf *self, clux_slice_i32 items) {
   (void)clux_env;
   self->items = items;
 }
 
+/* orig: __init_copy__ */
 static void fc0ecd69_Buf___init_copy__(cluxrt_env_t *clux_env, fc0ecd69_Buf *self, fc0ecd69_Buf *o) {
   (void)clux_env;
   self->items = o->items;
 }
 
+/* orig: __assign__ */
 static void fc0ecd69_Buf___assign__(cluxrt_env_t *clux_env, fc0ecd69_Buf *self, fc0ecd69_Buf *o) {
   (void)clux_env;
   self->items = o->items;
 }
 
+/* orig: __dispose__ */
 static void fc0ecd69_Buf___dispose__(cluxrt_env_t *clux_env, fc0ecd69_Buf *self) {
   (void)clux_env;
   (void)self;
 }
 
+/* orig: __deref__ */
 static fc0ecd69_Inner *fc0ecd69_Wrap___deref__(cluxrt_env_t *clux_env, const fc0ecd69_Wrap *self) {
   (void)clux_env;
   return self->inner;
 }
 
+/* orig: __init__ */
 static void fc0ecd69_Wrap___init__(cluxrt_env_t *clux_env, fc0ecd69_Wrap *self, fc0ecd69_Inner *inner) {
   (void)clux_env;
   self->inner = inner;
 }
 
+/* orig: __init_copy__ */
 static void fc0ecd69_Wrap___init_copy__(cluxrt_env_t *clux_env, fc0ecd69_Wrap *self, fc0ecd69_Wrap *o) {
   (void)clux_env;
   self->inner = o->inner;
 }
 
+/* orig: __assign__ */
 static void fc0ecd69_Wrap___assign__(cluxrt_env_t *clux_env, fc0ecd69_Wrap *self, fc0ecd69_Wrap *o) {
   (void)clux_env;
   self->inner = o->inner;
 }
 
+/* orig: __dispose__ */
 static void fc0ecd69_Wrap___dispose__(cluxrt_env_t *clux_env, fc0ecd69_Wrap *self) {
   (void)clux_env;
   (void)self;
 }
 
+/* orig: __init__ */
 static void fc0ecd69_Pt___init__(cluxrt_env_t *clux_env, fc0ecd69_Pt *self, int32_t x, int32_t y) {
   (void)clux_env;
   self->x = x;
   self->y = y;
 }
 
+/* orig: __init_copy__ */
 static void fc0ecd69_Pt___init_copy__(cluxrt_env_t *clux_env, fc0ecd69_Pt *self, fc0ecd69_Pt *o) {
   (void)clux_env;
   self->x = o->x;
   self->y = o->y;
 }
 
+/* orig: __assign__ */
 static void fc0ecd69_Pt___assign__(cluxrt_env_t *clux_env, fc0ecd69_Pt *self, fc0ecd69_Pt *o) {
   (void)clux_env;
   self->x = o->x;
   self->y = o->y;
 }
 
+/* orig: __dispose__ */
 static void fc0ecd69_Pt___dispose__(cluxrt_env_t *clux_env, fc0ecd69_Pt *self) {
   (void)clux_env;
   (void)self;
 }
 
+/* orig: __eq__ */
 static bool fc0ecd69_AlwaysEq___eq__(cluxrt_env_t *clux_env, const fc0ecd69_AlwaysEq *self, const fc0ecd69_AlwaysEq *o) {
   (void)clux_env;
   (void)self;
@@ -487,46 +530,56 @@ static bool fc0ecd69_AlwaysEq___eq__(cluxrt_env_t *clux_env, const fc0ecd69_Alwa
   return true;
 }
 
+/* orig: __init__ */
 static void fc0ecd69_AlwaysEq___init__(cluxrt_env_t *clux_env, fc0ecd69_AlwaysEq *self, int32_t v) {
   (void)clux_env;
   self->v = v;
 }
 
+/* orig: __init_copy__ */
 static void fc0ecd69_AlwaysEq___init_copy__(cluxrt_env_t *clux_env, fc0ecd69_AlwaysEq *self, fc0ecd69_AlwaysEq *o) {
   (void)clux_env;
   self->v = o->v;
 }
 
+/* orig: __assign__ */
 static void fc0ecd69_AlwaysEq___assign__(cluxrt_env_t *clux_env, fc0ecd69_AlwaysEq *self, fc0ecd69_AlwaysEq *o) {
   (void)clux_env;
   self->v = o->v;
 }
 
+/* orig: __dispose__ */
 static void fc0ecd69_AlwaysEq___dispose__(cluxrt_env_t *clux_env, fc0ecd69_AlwaysEq *self) {
   (void)clux_env;
   (void)self;
 }
 
+/* orig: $dispose$Num */
 static void fc0ecd69__dispose_Num(cluxrt_env_t *clux_env, fc0ecd69_Num *self) {
   fc0ecd69_Num___dispose__(clux_env, self);
 }
 
+/* orig: $dispose$Pt */
 static void fc0ecd69__dispose_Pt(cluxrt_env_t *clux_env, fc0ecd69_Pt *self) {
   fc0ecd69_Pt___dispose__(clux_env, self);
 }
 
+/* orig: $dispose$AlwaysEq */
 static void fc0ecd69__dispose_AlwaysEq(cluxrt_env_t *clux_env, fc0ecd69_AlwaysEq *self) {
   fc0ecd69_AlwaysEq___dispose__(clux_env, self);
 }
 
+/* orig: $dispose$Holder */
 static void fc0ecd69__dispose_Holder(cluxrt_env_t *clux_env, fc0ecd69_Holder *self) {
   fc0ecd69__dispose_AlwaysEq(clux_env, &(self->e));
 }
 
+/* orig: $dispose$Buf */
 static void fc0ecd69__dispose_Buf(cluxrt_env_t *clux_env, fc0ecd69_Buf *self) {
   fc0ecd69_Buf___dispose__(clux_env, self);
 }
 
+/* orig: $dispose$Wrap */
 static void fc0ecd69__dispose_Wrap(cluxrt_env_t *clux_env, fc0ecd69_Wrap *self) {
   fc0ecd69_Wrap___dispose__(clux_env, self);
 }

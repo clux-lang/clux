@@ -17,6 +17,8 @@
 #include "parser/node_binary.h"
 #include "parser/node_builtin.h"
 #include "parser/node_call.h"
+#include "parser/node_construct.h"
+#include "parser/node_construct_field.h"
 #include "parser/node_func_decl.h"
 #include "parser/node_func_param.h"
 #include "parser/node_group.h"
@@ -711,6 +713,49 @@ static bool pr_module_vars(pr_t *pr, vec_t *decls, size_t count) {
    transform 挂载验证批注册）；$callee 字段值由 R3 特判渲函数符号。
    渲到 pr->out（主流程切 fns_buf：前置声明后、函数定义前——C 文件
    作用域声明先于使用，初始化器引用的函数符号已由前置声明覆盖）。 */
+/* T3.1 联动：挂载 var 归属函数查 UNUSED 槽——初始化器 $callee 字段
+   标识符与函数名源码区间文本比对（挂载 var 名=<函数名>_m，批 26 双
+   符号消歧）。归属函数不可达（UNUSED 槽 presence）时挂载 var 同为
+   死变量（cc -Wunused-variable 同门禁），挂载渲与函数定义同一
+   __attribute__((unused)) 标注通道——挂载是 printer 产物侧合成
+   结构，不加 AST 槽，归属函数槽经文本比对转查。 */
+static bool
+pr_mount_func_unused(vec_t *decls, size_t count, node_t *mount_stmt) {
+  node_t *value = stmt_var_node_get_value(mount_stmt);
+  vec_t *fields = value ? node_get_children(value) : NULL;
+  size_t fcount = fields ? vec_get_size(fields) : 0;
+  for (size_t i = 0; i < fcount; i++) {
+    node_t *field = (node_t *)vec_get(fields, i);
+    if (node_get_kind(field) != CLUX_NODE_EXPR_CONSTRUCT_FIELD) {
+      continue;
+    }
+    if (!pr_loc_is(construct_field_node_get_name(field), "$callee")) {
+      continue;
+    }
+    node_t *callee = construct_field_node_get_value(field);
+    const location_t *cloc = callee ? node_get_location(callee) : NULL;
+    if (!cloc || !loc_valid(cloc)) {
+      return false;
+    }
+    size_t clen = (size_t)(cloc->end.offset - cloc->begin.offset);
+    for (size_t j = 0; j < count; j++) {
+      node_t *stmt = (node_t *)vec_get(decls, j);
+      if (node_get_kind(stmt) != CLUX_NODE_STMT_FUNC) {
+        continue;
+      }
+      node_t *decl = stmt_func_node_get_func_decl(stmt);
+      node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
+      const location_t *nloc = name ? node_get_location(name) : NULL;
+      if (name && nloc && loc_valid(nloc) &&
+          (size_t)(nloc->end.offset - nloc->begin.offset) == clen &&
+          memcmp(nloc->begin.offset, cloc->begin.offset, clen) == 0) {
+        return func_decl_node_get_unused(decl) != NULL;
+      }
+    }
+  }
+  return false;
+}
+
 static bool pr_func_mounts(pr_t *pr, vec_t *decls, size_t count) {
   size_t mount_count = 0;
   for (size_t i = 0; i < count; i++) {
@@ -734,6 +779,10 @@ static bool pr_func_mounts(pr_t *pr, vec_t *decls, size_t count) {
     if (!entry || !entry->c_symbol_var) {
       return cbe_fail_unsupported(
           pr->ctx, stmt, "unregistered func-value mount name");
+    }
+    if (pr_mount_func_unused(decls, count, stmt) &&
+        !pr_out_str(pr, "__attribute__((unused)) ")) {
+      return false;
     }
     if (!pr_out_str(pr, "static ") ||
         !pr_type(pr, stmt_var_node_get_type(stmt))) {
@@ -989,7 +1038,7 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
           continue;
         }
         pr.in_header = true;
-        ok = pr_signature(&pr, stmt, false) &&
+        ok = pr_signature(&pr, stmt, false, PR_SIG_PROTO_H) &&
              string_append_cstr(proto, ";\n") != (size_t)-1;
         pr.in_header = false;
         continue;
@@ -1070,7 +1119,7 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
                        "(synthesized on the output side, not fed back into "
                        "the parser). */\n");
           }
-          ok = pr_signature(&pr, stmt, true) &&
+          ok = pr_signature(&pr, stmt, true, PR_SIG_FWD_LOCAL) &&
                string_append_cstr(fns_buf, ";\n") != (size_t)-1;
         }
         /* 模块级函数值挂载（批 26 机械渲染）：static <type> <挂载
@@ -1099,7 +1148,10 @@ bool cbe_printer(cbe_ctx_t *ctx, vec_t *decls, cbe_result_t *result) {
              形参集合，pr_block 开括号后发射 (void)x;。 */
           pr_locals_reset(&pr, stmt);
           pr_unused_params_reset(&pr, stmt);
-          ok = pr_signature(&pr, stmt, !stmt_func_node_get_export(stmt)) &&
+          ok = pr_signature(&pr,
+                            stmt,
+                            !stmt_func_node_get_export(stmt),
+                            PR_SIG_DEFINITION) &&
                pr_out_str(&pr, " ") && body &&
                node_get_kind(body) == CLUX_NODE_STMT_BLOCK &&
                pr_block(&pr, body) && string_push(fns_buf, '\n') != (size_t)-1;

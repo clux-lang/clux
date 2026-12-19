@@ -79,6 +79,14 @@ node_t *func_decl_node_get_orig_name(node_t *self) {
   return node_get_child(self, CLUX_EXPR_FUNC_DECL_ORIG_NAME);
 }
 
+void func_decl_node_set_unused(node_t *self, node_t *unused_marker) {
+  node_set_child(self, CLUX_EXPR_FUNC_DECL_UNUSED, unused_marker);
+}
+
+node_t *func_decl_node_get_unused(node_t *self) {
+  return node_get_child(self, CLUX_EXPR_FUNC_DECL_UNUSED);
+}
+
 void func_decl_node_to_json(json_writer_t *writer, node_t *self) {
   node_json_begin(writer, self, "ExprFuncDecl");
   node_json_field(
