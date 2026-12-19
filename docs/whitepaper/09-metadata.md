@@ -264,11 +264,17 @@ keep 标记是 unused 豁免的**唯一通道**：静态反射消费函数实体
   常量（`[[twice]] var x: i32 = 21;` → `static int32_t ... = 42;`）。
   非可折叠初始化器报语义化英文错误；局部 var 装饰器不受影响。
   出树零 DECORATOR 残留（decorate 层全消费）。
-- **func / 方法面（D2 语义化拒绝）**：被饰 func 的装饰器包装结果是
-  编译期函数值（闭包），无静态 C 对应物——cbe 在 transform func
-  防御位产出专用诊断拒绝（方法经 sema 全局化同走该落点）：
+- **func / 方法面（D2 语义化拒绝——过渡态）**：被饰 func 的装饰器
+  包装结果是编译期函数值（闭包）——cbe 在 transform func 防御位
+  产出专用诊断拒绝（方法经 sema 全局化同走该落点）：
   `func/method decorator is not supported by the C backend`。
   白名单放行 DECORATOR kind，拦截在语义层而非冻结白名单。
+  注记（2026-12-19 论据修正）：该拒绝系「物化趟未立项」的过渡态
+  而非语义终态——func 值本身携带声明 AST（AST 载体，编译期全程
+  可静态回溯），装饰器应用本质为纯编译期**局部 AST 重塑**，后续
+  decorate_func 物化趟立项后可升级为编译期应用（态 a），届时
+  包装语义落 C 产物；捕获静态化边界与 var 面同一编译期可知性
+  约束。
 - **类型/字段面**：维持既有拒绝（transform 既有防御位），随语料
   覆盖需求另立项。
 

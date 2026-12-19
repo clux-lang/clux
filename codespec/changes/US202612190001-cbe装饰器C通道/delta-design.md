@@ -56,10 +56,11 @@ raw` 落地为 `raw = add100(raw)`，**包装结果是闭包值**（add100 返�
 
 | 候选 | 路径 | 可行性实证 |
 |------|------|-----------|
-| a | 编译期应用收编（包装结果物化回树） | **不可行**：包装结果是闭包值（exec_apply_decorator invoke 语义，§1 实证）——闭包无静态可逆 AST 对应物；一般装饰器可为条件/动态值（按参数选不同包装），「闭包值→AST 逆合成」无通道且无终止保证。仅「trivial 闭包字面量」特例可逆，按特例收编会把语义边界划在不可维护处 |
+| a | 编译期应用收编（包装结果物化回树） | **确定性可行（2026-12-19 论据修正，原「不可行」裁决被证伪）**：func 值本身是 AST 载体——`clux_function_t.ast` 槽借用原声明节点（function.c，三指针全借用原树），闭包字面量同通道（exec_expr_func_decl = exec_func_decl_impl），挂接完整 FUNC_DECL（expr.c:1337）；包装闭包捕获链存值引用，被饰函数 AST 可静态回溯。装饰器应用本质为纯编译期**局部 AST 重塑**（wrapper 体 AST + 被饰声明 AST + 捕获静态替换 → 新 FUNC_DECL 重绑原名）。唯一边界同 var 面「编译期可知性」约束：包装闭包捕获须为编译期可知量方可静态替换。成本 = decorate_func 物化趟（树重组 + 捕获静态化门禁），未立项 |
 | b | cbe 语义化拒绝 + kDeferredFaces 终态登记 | 零架构越层；诊断明确引导（func/method 装饰器=编译期函数值包装，C 后端不支持）；09-metadata func/方法行持续 known face |
 
-**定夺：态 b**。但**拦截点前移对齐**：func/方法装饰器在 cbe 的拒绝
+**定夺：态 b（过渡态——系 decorate_func 物化趟未立项，非「不可行」
+语义裁决，见候选 a 修正注记）**。但**拦截点前移对齐**：func/方法装饰器在 cbe 的拒绝
 诊断从白名单通用文本升级为**专用通道**——validate.c 冻结白名单结构
 不动（#529 不变式），白名单 `decorator` 放行进 transform 后由
 transform 既有防御位（transform.c:83 func / class 成员 func 路径）
