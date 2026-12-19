@@ -72,6 +72,24 @@ bool loc_text_is(node_t *node, const char *text) {
 
 /* ---- 函数定义（M1：func，具名，非泛型/非闭包/非 cfunc/无装饰器） ---- */
 
+/* func/方法装饰器专用拒绝（US202612190001 D2，delta-spec 5.31 规则 3
+   态 b）：装饰器包装结果是编译期函数值（闭包，与 exec 同源），
+   无静态 C 对应物——白名单已放行 DECORATOR（validate.c），本防御位
+   为语义化终判落点。方法面经 sema 方法全局化后同走 tr_func，单一
+   落点覆盖 func/方法两形态；位置锚定首个装饰器（精确归因）。 */
+static bool tr_fail_decorated_func(cbe_ctx_t *ctx, node_t *stmt) {
+  node_t *dec = stmt_func_node_get_decorator(stmt, 0);
+  clux_error_t *error = create_error(
+      ctx->a,
+      node_get_location(dec ? dec : stmt),
+      "func/method decorator is not supported by the C backend "
+      "(decorator wraps the function as a compile-time function value)");
+  if (error) {
+    vec_push(ctx->errors, error);
+  }
+  return false;
+}
+
 static bool tr_func(cbe_ctx_t *ctx, node_t *stmt) {
   node_t *decl = stmt_func_node_get_func_decl(stmt);
   if (!decl) {
@@ -81,7 +99,7 @@ static bool tr_func(cbe_ctx_t *ctx, node_t *stmt) {
     return cbe_fail_unsupported(ctx, stmt, "comptime function");
   }
   if (stmt_func_node_get_decorator_count(stmt) > 0) {
-    return cbe_fail_unsupported(ctx, stmt, "decorated function");
+    return tr_fail_decorated_func(ctx, stmt);
   }
   node_t *keyword = func_decl_node_get_keyword(decl);
   if (!keyword || !loc_text_is(keyword, "func")) {

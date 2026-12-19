@@ -33,6 +33,7 @@
 #include "parser/node_class_decl.h"
 #include "parser/node_class_member.h"
 #include "parser/node_construct.h"
+#include "parser/node_decorator.h"
 #include "parser/node_construct_field.h"
 #include "parser/node_field.h"
 #include "parser/node_func_decl.h"
@@ -3319,6 +3320,42 @@ TEST(CbeEmitTest, TypeDeclRejectedForms) {
     expect_single_unsupported_error(&result, "decorated type declaration");
     delete_program(&program);
   }
+  delete_allocator(&a);
+}
+
+/* US202612190001 D2（态 b）：白名单放行 DECORATOR 后，被饰 func 由
+   transform func 防御位产出专用诊断（func/方法装饰器=编译期函数值
+   包装，C 通道无静态对应物）；kDeferredFaces 以该文案命中
+   09-metadata.cx 的 known deferred face。方法面经 sema 全局化后同走
+   tr_func，单一落点覆盖两形态。 */
+TEST(CbeEmitTest, DecoratedFuncRejectedWithDedicatedDiag) {
+  allocator_t *a = create_allocator(malloc, free);
+  const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";
+  program_t *program = make_program(a, "m3f9a2c1d");
+  node_t *fn = make_stmt_func(
+      a, "raw", nullptr, make_ident(a, "i32"), make_block(a, nullptr), false);
+  node_t *dec = create_decorator_node(a);
+  decorator_node_set_expr(dec, make_symbol(a, "add100"));
+  stmt_func_node_add_decorator(fn, dec);
+  node_add_child(program_get_decls(program), fn);
+  cbe_result_t result;
+  EXPECT_FALSE(cbe_emit_program(program, dir, a, &result));
+  /* 恰 1 条错误 + 专用文案 + 产物路径不落。 */
+  ASSERT_TRUE(result.errors != nullptr);
+  EXPECT_EQ(vec_get_size(result.errors), 1u);
+  clux_error_t *e = (clux_error_t *)vec_get(result.errors, 0);
+  ASSERT_TRUE(e != nullptr);
+  const char *msg = error_get_message(e);
+  ASSERT_TRUE(msg != nullptr);
+  EXPECT_TRUE(
+      strstr(msg,
+             "func/method decorator is not supported by the C backend "
+             "(decorator wraps the function as a compile-time function value)"))
+      << "actual: " << msg;
+  EXPECT_EQ(result.c_path, nullptr);
+  EXPECT_EQ(result.h_path, nullptr);
+  cbe_result_destroy(&result);
+  delete_program(&program);
   delete_allocator(&a);
 }
 

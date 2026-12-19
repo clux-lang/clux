@@ -53,6 +53,13 @@ static bool va_kind_allowed(node_kind_t kind) {
   /* implements 列表：transform 跳过该槽（约束检查归 sema），
      非泛型 struct/class 携带 implements 时 C 输出零足迹。 */
   case CLUX_NODE_IMPLEMENTS:
+  /* US202612190001 D2（delta-spec 5.31 规则 3 态 b）：decorator 放行
+     进 transform——func/方法面由 transform func 防御位产出专用诊断
+     （语义化拒绝）；var 面出树零 DECORATOR（decorate 层全消费），
+     白名单自然通过零触发；类型/字段面装饰器由 transform 既有防御位
+     拒绝，拦截语义不变。白名单本身仍是冻结 kind 集合（#529 不变式，
+     零条件逻辑）。 */
+  case CLUX_NODE_DECORATOR:
   /* 函数机器 */
   case CLUX_NODE_FUNC_CAPTURES:
   case CLUX_NODE_FUNC_CAPTURE:
