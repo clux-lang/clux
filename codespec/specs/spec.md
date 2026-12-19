@@ -2373,16 +2373,21 @@ sequenceDiagram
    - **验收条件**：非可折叠形态（如初始化器引用运行期函数返回值）
      → cbe 报错且错误文本含变量名；产物落盘不发生
 
-3. **func/方法装饰器终态（态 b：语义化拒绝）**：函数级/方法级声明
+3. **func/方法装饰器当前态（态 b：语义化拒绝——过渡态）**：函数级/方法级声明
    装饰器在 cbe 通道**必须**落入语义化拒绝态——cbe 诊断明示
    「func/method decorator is not supported by the C backend
    (decorator wraps the function as a compile-time function value)」
    （英文，位置锚定首装饰器），kDeferredFaces 登记与最终诊断文本
    精确一致；方法面经 sema 全局化后同走 tr_func 单一落点。
-   - **终态定夺**：态选在 delta-design 批实证后收口为态 b——exec
-     包装形态物化回树成本高（编译期函数值无静态 C 对应物），
-     白名单放行 DECORATOR（#529 冻结 kind 集合追加条目）、拦截
-     前移至 transform func 防御位
+   - **定夺注记**：态选在 delta-design 批收口为态 b——白名单放行
+     DECORATOR（#529 冻结 kind 集合追加条目）、拦截前移至 transform
+     func 防御位。**非终态语义裁决**（2026-12-19 论据修正）：态 b 系
+     「decorate_func 物化趟未立项」的过渡态——func 值本身携带声明
+     AST（借据链：`clux_function_t.ast` 槽，semantic 期全程可静态
+     回溯），装饰器应用本质为纯编译期「局部 AST 重塑」，态（a）
+     编译期应用收编**确定性可行**，唯一边界同 var 面「编译期可知性」
+     约束（包装闭包捕获须为编译期可知量方可静态替换）。后续按语料
+     需求立项 decorate_func 物化趟，届时本规则升级。
    - **验收条件**（探针）：09-metadata.cx 探针为 known deferred
      face 且 expect_diag 命中实际诊断（unexpected face = 回归信号
      不变）
