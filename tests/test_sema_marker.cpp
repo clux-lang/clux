@@ -137,6 +137,9 @@ TEST(MarkerBuiltinTest, KeepMarkerLandsInFuncDecl) {
   /* 装饰器壳已消费：children 截断回固定槽位。 */
   EXPECT_EQ(vec_get_size(node_get_children(stmt)),
             (size_t)CLUX_STMT_FUNC_FIRST_DECORATOR);
+  /* decorate 截断产物仍是 parser 树（未过 solidify，不归块表）：
+     归调用方 delete_node 消耗（pipeline.c 入口承载 arena 注记）。 */
+  delete_node(&out);
   golden_env_destroy(&env);
 }
 
@@ -157,6 +160,8 @@ TEST(MarkerBuiltinTest, NameMarkerLandsInFuncDecl) {
   EXPECT_EQ(func_decl_node_get_annotation_keep(decl), nullptr);
   EXPECT_EQ(vec_get_size(node_get_children(stmt)),
             (size_t)CLUX_STMT_FUNC_FIRST_DECORATOR);
+  /* decorate 截断产物归调用方消耗（同 KeepMarkerLandsInFuncDecl 注）。 */
+  delete_node(&out);
   golden_env_destroy(&env);
 }
 
@@ -174,6 +179,7 @@ TEST(MarkerBuiltinTest, BothMarkersCoexist) {
   EXPECT_NE(func_decl_node_get_orig_name(decl), nullptr);
   EXPECT_EQ(vec_get_size(node_get_children(stmt)),
             (size_t)CLUX_STMT_FUNC_FIRST_DECORATOR);
+  delete_node(&out); /* decorate 截断产物归调用方消耗 */
   golden_env_destroy(&env);
 }
 
@@ -203,6 +209,7 @@ TEST(MarkerBuiltinTest, KeepsNonMarkerDecoratorUntouched) {
      截断回固定槽位形成对照。 */
   EXPECT_EQ(vec_get_size(node_get_children(stmt)),
             (size_t)CLUX_STMT_FUNC_FIRST_DECORATOR + 1);
+  delete_node(&out); /* decorate 截断产物归调用方消耗 */
   golden_env_destroy(&env);
 }
 
@@ -302,6 +309,7 @@ TEST(MarkerBuiltinTest, AutoAttachesOrigSourceName) {
   EXPECT_EQ(node_get_kind(orig), CLUX_NODE_LITERAL_STRING);
   EXPECT_TRUE(location_is_synthetic(node_get_location(orig)));
   EXPECT_EQ(func_decl_node_get_annotation_keep(decl), nullptr);
+  delete_node(&out); /* decorate 截断产物归调用方消耗 */
   golden_env_destroy(&env);
 }
 
@@ -317,6 +325,7 @@ TEST(MarkerBuiltinTest, MainEntryFuncGetsKeep) {
   ASSERT_NE(keep, nullptr);
   EXPECT_EQ(node_get_kind(keep), CLUX_NODE_EXPR_BUILTIN);
   EXPECT_TRUE(location_is_synthetic(node_get_location(keep)));
+  delete_node(&out); /* decorate 截断产物归调用方消耗 */
   golden_env_destroy(&env);
 }
 
@@ -329,6 +338,7 @@ TEST(MarkerBuiltinTest, ExportFuncGetsKeep) {
   node_t *decl = find_func_decl_by_orig(out, "f");
   ASSERT_NE(decl, nullptr);
   EXPECT_NE(func_decl_node_get_annotation_keep(decl), nullptr);
+  delete_node(&out); /* decorate 截断产物归调用方消耗 */
   golden_env_destroy(&env);
 }
 
@@ -348,6 +358,7 @@ TEST(MarkerBuiltinTest, PubClassMemberFuncGetsKeep) {
   node_t *priv = find_func_decl_by_orig(out, "n");
   ASSERT_NE(priv, nullptr);
   EXPECT_EQ(func_decl_node_get_annotation_keep(priv), nullptr);
+  delete_node(&out); /* decorate 截断产物归调用方消耗 */
   golden_env_destroy(&env);
 }
 

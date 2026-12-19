@@ -98,6 +98,13 @@ struct _clux_sema_t {
                            节点指针键控的轮内状态，pipeline 每轮入口与
                            type_results/out_gate_nodes 同步清空；条目纯
                            借用（node 归固化树/arena），destroy 只销壳。 */
+  vec_t *unused_funcs; /* node_t*，reach 层产出的不可达报根 FUNC_DECL
+                          （US202612180001 v2 D5）：源码序、仅报根（非根
+                          死函数被产物内死函数引用，cbe attribute 无需
+                          覆盖）；终态树节点借用（final_tree 有效期内
+                          消费，cbe join 归 T3.1）；reach 入口重建 +
+                          sema_clear_type_results 管线入口清空双保险；
+                          destroy 只销壳。 */
   /* T2.2（US202612160001）跨模块泛型实例化路由三表（编排器中转协议）：
      cross_requests 由 instantiate 层收集使用方请求（module/instance 名
      与定位均 independent 持有，sema_destroy 释放）；seed_instances 由

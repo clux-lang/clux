@@ -33,6 +33,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* reach 层 unused WARNING（US202612180001 v2 D5）与错误面无关：
+   clean 断言只数 ERROR 级诊断。 */
+static size_t count_error_diags(clux_context_t *ctx) {
+  size_t count = 0;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    if (clux_diag_get_level((clux_diag_t *)clux_context_get_diag(ctx, i)) ==
+        CLUX_DIAG_ERROR) {
+      count++;
+    }
+  }
+  return count;
+}
+
 static node_t *parse_clux(allocator_t *a, parser_t **p, const char *src) {
   *p = create_parser(a, "test.clux", src);
   return parser_read_program(a, *p);
@@ -935,7 +948,9 @@ TEST(SemaTest, RaiiFfiWrapperBodyAllowsNonTrivialOps) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  /* wrap 无调用者：reach 报 unused WARNING（建议级）；clean 断言只数
+     ERROR 级诊断。 */
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);

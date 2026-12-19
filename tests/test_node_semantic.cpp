@@ -412,6 +412,9 @@ TEST_F(NodeSemanticTest, FuncDeclMarkerSlots) {
   func_decl_node_set_orig_name(n, nullptr);
   EXPECT_EQ(func_decl_node_get_annotation_keep(n), nullptr);
   EXPECT_EQ(func_decl_node_get_orig_name(n), nullptr);
+  /* 具名标记槽在 children 之外（set 不入 vec）：摘槽后叶归此处释放。 */
+  delete_node(&keep);
+  delete_node(&orig);
   delete_node(&n);
 }
 

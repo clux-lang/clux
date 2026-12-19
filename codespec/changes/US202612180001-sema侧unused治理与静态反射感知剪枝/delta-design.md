@@ -187,7 +187,7 @@ golden 断言 `[[#name("foo")]]` > 合成语义名 > 源码名优先级序。
 | 3 | classhook 四钩子合成体（`__init__`/`__init_copy__`/`__dispose__`/`__eq__` 等） | classhook | 合成钩子 + 用户手写钩子成员一并打标（classdown 转写后标记随克隆传播） |
 | 4 | defer func 合成体 | desugar（N1） | defer→func 对象产物 |
 | 5 | `$copy`/`$assign` 合成体 | lifecycle | 非平凡递归通道产物 |
-| 6 | 闭包退化物 | closure（N2） | 退化合成函数 |
+| 6 | 闭包退化物 | closure（N2） | 退化合成函数。**不恒补 keep**（T2.3 收紧）：KEEP 标记经 D10 克隆协议从原 FUNC_DECL 继承，仅用户 keep 的闭包退化物豁免——被引用的普通退化闭包天然经挂载点引用边保活。退化 var 自挂载名（var 名与 `$callee` 值共用同一 id 叶）在 reach 层做同名抑制（suppress），不产生伪种子 |
 | 7 | 用户 `[[#keep()]]` | decorate | D1 拦截落标 |
 
 **注意**：keep 标记是「豁免 + root」双语义——打标清单上的实体即使

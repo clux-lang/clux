@@ -95,7 +95,7 @@
   - 验收：全量绿（3544/3544）；onion_run_upto 层名校验域覆盖新层名
     （test_pipeline RunUptoLayerName 增 "reach" 点名断言；契约表行
     18→19，循环上界 17→18）
-- [ ] **T2.3 reach 层实装（roots BFS + warning + 级联 + 标注）**
+- [x] **T2.3 reach 层实装（roots BFS + warning + 级联 + 标注）**
   - `src/sema/reach.c` 实装：函数名表 + 引用邻接表（单遍扫树）→
     roots = keep 标记集合 → worklist BFS 传播 reachable → 不可达
     集合按源码序报根（英文 warning：orig 名 + 引导动作「remove it,

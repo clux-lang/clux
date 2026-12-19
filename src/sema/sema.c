@@ -62,6 +62,9 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->instance_bodies = create_vec(allocator);
   sema->out_gate_nodes = create_vec(allocator);
   sema->dead_disposes = create_vec(allocator);
+  /* reach 层不可达报根表（US202612180001 v2 D5）：node_t* 纯借用、
+     源码序、仅报根；reach 入口重建，destroy 只销壳。 */
+  sema->unused_funcs = create_vec(allocator);
   /* T2.2（US202612160001）跨模块泛型实例化路由三表（收集请求/种子/
      已物化名登记），语义与所有权见 sema_internal.h 注记。 */
   sema->cross_requests = create_vec(allocator);
@@ -134,6 +137,8 @@ void sema_destroy(clux_sema_t **sema) {
   delete_vec(&self->out_gate_nodes);
   /* M3-1 死析构表同款：条目纯借用，直接销壳 */
   delete_vec(&self->dead_disposes);
+  /* reach 层不可达报根表同款（纯借用）：直接销壳 */
+  delete_vec(&self->unused_funcs);
   /* T2.2 跨模块路由三表：请求条目双字符串独立持有；种子与已物化名
      条目为字符串本体，逐条释放后销壳（种子经 instantiate 消费清空，
      此处只兜底未消费残量）。 */
@@ -260,6 +265,13 @@ void sema_clear_type_results(clux_sema_t *sema) {
   size = vec_get_size(sema->dead_disposes);
   while (size > 0) {
     (void)vec_erase(sema->dead_disposes, size - 1);
+    size--;
+  }
+  /* reach 层不可达报根表同理（final_tree 节点借用，旧树随轮销毁前
+     悬空防读；reach 入口亦有重建，此处双保险）。 */
+  size = vec_get_size(sema->unused_funcs);
+  while (size > 0) {
+    (void)vec_erase(sema->unused_funcs, size - 1);
     size--;
   }
 }

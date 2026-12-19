@@ -28,6 +28,19 @@ static node_t *parse_clux(allocator_t *a, parser_t **p, const char *src) {
   return parser_read_program(a, *p);
 }
 
+/* reach 层 unused WARNING（US202612180001 v2 D5）与错误面无关：
+   clean 断言只数 ERROR 级诊断。 */
+static size_t count_error_diags(clux_context_t *ctx) {
+  size_t count = 0;
+  for (size_t i = 0; i < clux_context_diag_count(ctx); i++) {
+    if (clux_diag_get_level((clux_diag_t *)clux_context_get_diag(ctx, i)) ==
+        CLUX_DIAG_ERROR) {
+      count++;
+    }
+  }
+  return count;
+}
+
 /* 走一遍 walk 并断言 ERROR 级诊断恰为 count 条；返回 ctx 供消息断言。
    idx 号诊断的渲染文本包含 expected 子串（idx<0 跳过消息断言）。 */
 static void expect_diag_count(clux_context_t *ctx,
@@ -43,7 +56,7 @@ static void expect_diag_count(clux_context_t *ctx,
       delete_string(&dbg_text);
     }
   }
-  ASSERT_EQ(clux_context_diag_count(ctx), count);
+  ASSERT_EQ(count_error_diags(ctx), count);
   if (idx >= 0 && (size_t)idx < count) {
     const clux_diag_t *diag = clux_context_get_diag(ctx, (size_t)idx);
     ASSERT_NE(diag, nullptr);
@@ -203,7 +216,7 @@ TEST(SemaCheckTest, CleanRichProgramHasNoDiag) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -226,7 +239,7 @@ TEST(SemaCheckTest, LocalTypeAliasResolves) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -280,7 +293,7 @@ TEST(SemaCheckTest, CleanInferenceProgramHasNoDiag) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -355,7 +368,7 @@ TEST(SemaCheckTest, VarTypesAreRecorded) {
   /* T12 新形态：类型结果表按语义期固化树节点指针记录（delta-design
      2.2/2.11——closure/lift 消费同一棵树），desugar 起归一期整树克隆后指针不再
      命中；断言驱动改跑语义期（run_upto 1），在固化树上收集锚点。 */
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[3];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
@@ -556,7 +569,7 @@ TEST(SemaCheckTest, P9CompatibleProgramHasNoDiag) {
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_FALSE(sema_has_error(sema));
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -603,7 +616,7 @@ TEST(SemaCheckTest, AssignmentBeforeUseHasNoDiag) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -647,7 +660,7 @@ TEST(SemaCheckTest, IfBothArmsAssignPromotes) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -713,7 +726,7 @@ TEST(SemaCheckTest, ModuleVarTypeIsRecorded) {
   /* T12 新形态：类型结果表按语义期固化树节点指针记录（delta-design
      2.2/2.11——closure/lift 消费同一棵树），desugar 起归一期整树克隆后指针不再
      命中；断言驱动改跑语义期（run_upto 1），在固化树上收集锚点。 */
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[2];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
@@ -746,7 +759,7 @@ TEST(SemaCheckTest, MemberCallTypeIsInferred) {
   ASSERT_NE(ast, nullptr);
   /* T12 新形态：类型结果表按语义期固化树节点指针记录，desugar 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[1];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
@@ -798,7 +811,7 @@ TEST(SemaCheckTest, ArrayParamForeachElemTypeIsRecorded) {
   ASSERT_NE(ast, nullptr);
   /* T12 新形态：类型结果表按语义期固化树节点指针记录，desugar 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[2];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
@@ -834,7 +847,7 @@ TEST(SemaCheckTest, CallAndConstructRootTypesAreRecorded) {
   ASSERT_NE(ast, nullptr);
   /* T12 新形态：类型结果表按语义期固化树节点指针记录，desugar 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   /* CALL 根：make() 与方法调用糖 v.get() 各登记返回类型。 */
   node_t *calls[2];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
@@ -874,7 +887,7 @@ TEST(SemaCheckTest, ModuleVarComptimeReferenceTypeIsInferred) {
   ASSERT_NE(ast, nullptr);
   /* T12 新形态：类型结果表按语义期固化树节点指针记录，desugar 起整树克隆
      后指针不再命中；断言驱动改跑语义期（run_upto 1）。 */
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[1];
   /* T12 新形态：语义期 摘除 comptime var 定义（T2 迁移），base 已折成
      字面量——固化树上仅剩 var c 一个 STMT_VAR 锚点。 */
@@ -1160,7 +1173,7 @@ TEST(SemaCheckTest, ModuleVarAddrOfAnnotatedSelfReferenceIsAccepted) {
   node_t *vars[1];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *sa_type = sema_get_node_type(sema, vars[0]);
   ASSERT_NE(sa_type, nullptr);
@@ -1194,7 +1207,7 @@ TEST(SemaCheckTest, ModuleVarConstInitializerFormsAreAccepted) {
                            "var fp = g;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -1312,7 +1325,7 @@ TEST(SemaCheckTest, StructMethodBodyCleanHasNoDiag) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -1334,7 +1347,7 @@ TEST(SemaCheckTest, GenericDefWithoutUseIsNotInstantiated) {
                            "var v: i32 = 0;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -1409,7 +1422,7 @@ TEST(SemaCheckTest, PostfixAddressOfDerefRoundTripChecksClean) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -1453,7 +1466,7 @@ TEST(SemaCheckTest, PostfixTakeOptionalPayloadInfersBase) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -1545,7 +1558,7 @@ TEST(SemaCheckTest, GenericInstancesCleanHaveNoDiag) {
                            "var b: Box[i32] = .Box[i32]{ .v = 0 };\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   program_t *program = sema_emit(sema);
   ASSERT_NE(program, nullptr);
   delete_program(&program);
@@ -1580,7 +1593,7 @@ TEST(SemaCheckTest, GenericInterfaceConstraintSatisfiedHasNoDiag) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -1644,7 +1657,7 @@ TEST(SemaCheckTest, FBoundConstraintSatisfiedHasNoDiag) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -1762,7 +1775,7 @@ TEST(SemaCheckTest, GenericDefaultOmittedIsFilledAndSubstituted) {
                            "func main(): void { var u = f[str](s); }\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   program_t *program = sema_emit(sema);
   ASSERT_NE(program, nullptr);
   delete_program(&program);
@@ -1829,7 +1842,7 @@ TEST(SemaCheckTest, GenericPackEmptyHasNoDiag) {
                            "h[i32](a);\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   program_t *program = sema_emit(sema);
   ASSERT_NE(program, nullptr);
   delete_program(&program);
@@ -1855,7 +1868,7 @@ TEST(SemaCheckTest, GenericPackExpandedHasNoDiag) {
                            "h[i32, str](a, \"s\");\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   program_t *program = sema_emit(sema);
   ASSERT_NE(program, nullptr);
   delete_program(&program);
@@ -3139,11 +3152,11 @@ TEST(SemaCheckTest, MagicDerefFallbackInfersPointeeTypes) {
                            "  var g = o.get();\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[2];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "fallback through '__deref__' must produce no diagnostics";
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
   clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
@@ -3178,11 +3191,11 @@ TEST(SemaCheckTest, MagicIndexFallbackInfersElementType) {
                            "  var r = w[1];\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[1];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "subscript fallback through '__index__' must produce no diagnostics";
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
@@ -3215,11 +3228,11 @@ TEST(SemaCheckTest, MagicIndexConstOnlyHookDegradesInShadow) {
                            "  var r = w[0];\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[1];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "degrading to '__const_index__' must produce no diagnostics";
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
@@ -3338,11 +3351,11 @@ TEST(SemaCheckTest, MagicSliceFallbackInfersSliceType) {
                            "  var q = w[:];\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[2];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "slice fallback through '__slice__' must produce no diagnostics";
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
   clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
@@ -3379,11 +3392,11 @@ TEST(SemaCheckTest, MagicSliceConstOnlyHookDegradesInShadow) {
                            "  var r = w[0usize:1usize];\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[1];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "degrading to '__const_slice__' must produce no diagnostics";
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
@@ -3526,11 +3539,11 @@ TEST(SemaCheckTest, MagicBinaryFallbackInfersResultType) {
                            "  var r = x + y;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[1];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "'__add__' fallback in shadow layer must produce no diagnostics";
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
@@ -3567,11 +3580,11 @@ TEST(SemaCheckTest, MagicBinaryLtGeInferBool) {
                            "  var q = x >= y;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[2];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "compare hooks returning bool must produce no diagnostics";
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
   clux_type_t *p_type = sema_get_node_type(sema, vars[0]);
@@ -3606,11 +3619,11 @@ TEST(SemaCheckTest, MagicBinaryRhsPointerShadowIsAccepted) {
                            "  var r = x + 5;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[1];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "value-form rhs must be refed and absorbed by safe_cast";
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
@@ -3700,11 +3713,11 @@ TEST(SemaCheckTest, MagicHookExplicitCallOnPointerReceiver) {
                            "  var c = p.__add__(y.&);\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[2];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "explicit __add__ member_call on a pointer receiver must stay"
          " silent at check";
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 2), 2u);
@@ -3772,11 +3785,11 @@ TEST(SemaCheckTest, MagicPrefixFallbackInfersReturnType) {
                            "  var r = -x;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *vars[1];
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "'__neg__' fallback in shadow layer must produce no diagnostics";
   ASSERT_EQ(collect_of_kind(final_tree, CLUX_NODE_STMT_VAR, vars, 1), 1u);
   clux_type_t *r_type = sema_get_node_type(sema, vars[0]);
@@ -3838,10 +3851,10 @@ TEST(SemaCheckTest, MagicAssignFallbackSignatureChecksPass) {
                            "  x = y.&;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "'__assign__' shadow verification must produce no diagnostics for "
          "both value-form and pointer-form rhs";
   sema_destroy(&sema);
@@ -4114,7 +4127,7 @@ TEST(SemaCheckTest, MagicAssignNotUsedForInitialization) {
   ASSERT_NE(ast, nullptr);
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "var initialization must not dispatch '__assign__'";
   sema_destroy(&sema);
   delete_parser(&p);
@@ -4148,7 +4161,7 @@ TEST(SemaCheckTest, MagicAssignNotUsedForCompoundAssign) {
   ASSERT_NE(ast, nullptr);
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "'+=' must dispatch '__add__', not '__assign__'";
   sema_destroy(&sema);
   delete_parser(&p);
@@ -4175,7 +4188,7 @@ TEST(SemaCheckTest, MagicAssignNoHookClassPureAssignFallsBack) {
   ASSERT_NE(ast, nullptr);
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   ASSERT_NE(final_tree, nullptr);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "a hookless class assign must chain-break to safe_cast, which "
          "accepts the same type";
   sema_destroy(&sema);
@@ -4209,7 +4222,7 @@ TEST(SemaCheckTest, MagicAssignOpaqueRhsValueShortCircuitsHook) {
   ASSERT_NE(ast, nullptr);
   node_t *final_tree = pipeline_onion_run(sema, ast, "typecheck");
   (void)final_tree;
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u)
+  EXPECT_EQ(count_error_diags(ctx), 0u)
       << "the opaque/NULL-value guard must chain-break silently: no hook "
          "diagnostic and no cast diagnostic for a type-alias rhs";
   sema_destroy(&sema);
@@ -4238,7 +4251,7 @@ TEST(SemaCheckTest, AliasParamAcceptsFactTypeValue) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -4315,7 +4328,7 @@ TEST(SemaCheckTest, AliasVarAssignCompatible) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -4455,7 +4468,7 @@ TEST(SemaCheckTest, MagicCallSignatureChecksPass) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -4486,7 +4499,7 @@ TEST(SemaCheckTest, MagicCallPointerCalleeStaysSilentAtCheck) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -4618,7 +4631,7 @@ TEST(SemaCheckTest, MagicCallNoHookClassCalleeStaysSilent) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -4646,7 +4659,7 @@ TEST(SemaCheckTest, MagicCallVoidReturnResultIsNotUsable) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -4709,7 +4722,7 @@ TEST(SemaCheckTest, MagicLenSignatureChecksPass) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
@@ -6515,7 +6528,7 @@ TEST(SemaCheckTest, VariadicExternCfuncCallExtraArgsPass) {
                            "}\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
-  EXPECT_EQ(clux_context_diag_count(ctx), 0u);
+  EXPECT_EQ(count_error_diags(ctx), 0u);
   sema_destroy(&sema);
   delete_parser(&p);
   delete_clux_context(&ctx);
