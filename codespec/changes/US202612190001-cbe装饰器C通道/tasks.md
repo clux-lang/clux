@@ -53,24 +53,29 @@
 
 ### T4 文档链批
 
-- [ ] T4.1 白皮书 §9 装饰器章节增补「C 后端形态」注记：var 面
+- [x] T4.1 白皮书 §9 装饰器章节增补「C 后端形态」注记（§9.13）：var 面
   D1 折叠收窄 + func/方法面 D2 拒绝终态
-- [ ] T4.2 delta-spec 合并回全量 SPEC.md（§5.31 新增 + §5.30 修订）
-- [ ] T4.3 delta-design 合并回全量 DESIGN.md（D1-D5 决策与 cbe
-  相关节）
-- [ ] T4.4 收口提交推送 + #519 关闭
+- [x] T4.2 delta-spec 合并回全量 SPEC.md（§5.31 新增 + §5.29 规则 6
+  终态注记）
+- [x] T4.3 delta-design 合并回全量 DESIGN.md（§4.14 D1-D5 决策）
+- [x] T4.4 收口提交推送 + #519 关闭
 
 ## 5. 验证清单
 
 - [x] 09-metadata.cx 探针：var 面零白名单/transform 拦截；func 面
   known deferred face 精确命中（unexpected face 零）
-- [ ] 模块级被饰 var C 产物 cc -std=c11 -Wall -Wextra 零警告
-- [ ] 模块级非可折叠被饰初始化器报英文语义化错误
-- [ ] 局部 var 装饰器行为零变动（exec 语义 + cbe 局部渲染）
+- [x] 模块级被饰 var C 产物 cc -std=c11 -Wall -Wextra 零警告
+  （e2e 08-metadata：comptime func twice 折叠消费后从产物剥离，
+  cc -Werror 严格编译零警告）
+- [x] 模块级非可折叠被饰初始化器报英文语义化错误
+  （T1.2 decorate_var 收窄失败路径 + 白盒固化）
+- [x] 局部 var 装饰器行为零变动（exec 语义 + cbe 局部渲染）
+  （T1 白盒：按父链含 STMT_FUNC 分流，局部保持材质化形态）
 - [x] e2e 黑盒 build→cc→run 输出断言通过
 - [x] 全量回归绿 + WSL ASAN 零泄漏
 - [x] kDeferredFaces 登记与实际诊断零漂移
-- [ ] 白名单结构零改动（#529 不变式终验）
+- [x] 白名单结构零改动（#529 不变式终验：kind 集合追加 DECORATOR
+  条目，冻结结构 + 零条件逻辑维持）
 
 ## 6. 开放项
 

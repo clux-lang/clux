@@ -1185,6 +1185,74 @@ CbeConformanceGate（has_error 判据）。裁决待定：豁免面扩展（T1.4
 增量设计全文见 codespec/changes/
 US202612180001-sema侧unused治理与静态反射感知剪枝/delta-design.md。
 
+### 4.14 装饰器 C 通道（US202612190001）
+
+09-metadata.cx 是 cbe conformance 最后一个缓议面（#519）。两路失败面：
+var 装饰器面（VALUE 槽 synthetic CALL 非地址常量，C 静态初始化器必拒）
+与 func/方法装饰器面（出树装饰器列表残留，白名单拦截）。exec 侧关键
+实证（exec_apply_decorator）：装饰器求值为 func 值时以被饰值为唯一
+实参 invoke——包装结果是**闭包值**（`[[add100]] func raw` 落地为
+`raw = add100(raw)`，add100 返回捕获 f=raw 的闭包）。
+
+#### 4.14.1 D1：var 面 CTFE 折叠落点——sema decorate 层收窄（裁决）
+
+候选对照：A sema decorate 层折叠收窄（exec-1 求值同源单点、出树形态
+收敛、cbe 纯机械渲染零 CTFE）vs B cbe 侧 CTFE（cbe 引入求值环境，
+架构越层 + 同源保证被打破）。**定夺：候选 A**。
+
+- decorate_var func 值分支扩展：材质化 CALL 构造后，对**模块级**
+  var（父链直达模块语句列表，无函数体包裹）以 exec-1 invoke 链求值
+  最终值 → `solidify_render_literal` 渲染器替换 VALUE 槽为字面量——
+  出树终态 `STMT_VAR(VALUE=LITERAL)`，cbe printer 零适配直接渲。
+- 收窄失败（值无字面量渲染器/求值 error）→ ERROR diag 中止（模块级
+  被饰初始化器必须折叠为编译期常量，与 #292 同一规格意图）。
+- **局部 var 装饰器不收窄**：函数体内 CALL 合法（运行期表达式渲染），
+  按父链是否含 STMT_FUNC 分流；comptime var 跳过（既有恒顶层摘除）。
+
+#### 4.14.2 D2：func/方法装饰器终态——态 b 语义化拒绝（裁决）
+
+态 a 编译期应用收编**不可行**：包装结果是闭包值，无静态可逆 AST
+对应物；一般装饰器可为条件/动态值，「闭包值→AST 逆合成」无通道且
+无终止保证。**定夺：态 b**，拦截点前移对齐：
+
+- validate.c 冻结白名单**结构**不动（#529 不变式），kind 集合追加
+  DECORATOR 条目放行进 transform；
+- transform func 防御位（tr_func）产出专用诊断（英文，位置锚定首
+  装饰器）：`func/method decorator is not supported by the C backend
+  (decorator wraps the function as a compile-time function value)`；
+- 方法面经 sema 全局化后同走 tr_func 单一落点。
+
+#### 4.14.3 D3：cbe 十拦截点处置矩阵
+
+| 拦截点 | 处置 |
+|--------|------|
+| transform.c tr_func（decorated function） | D2 专用诊断落点（func 面） |
+| transform.c/transform_stmt.c var 防御位 | **实证不触发**（出树 var 装饰器零残留）——保防御位，白盒固化「不触达」 |
+| transform_type.c 七处（field/struct/alias/union/enum/bitfield） | 维持现状；类型级装饰器 cbe 通道后续按需立项（本 story 零改动） |
+| validate.c 白名单 decorator | 按 D2 放行进 transform；白名单结构不动 |
+
+#### 4.14.4 D4：comptime func C 产物形态与 unused 协同
+
+D1 收窄后装饰依赖的 comptime func 无 C 侧消费（值已折叠进初始化器
+字面量）——**实证形态为从 C 产物剥离**（不渲染对应 C 函数，零足迹），
+cc 零警告。clux 自身 reach 层（§4.13/§5.30）对其发 `never used`
+WARNING 属编译器警告通道，不阻塞 build。
+
+#### 4.14.5 D5：kDeferredFaces 终态登记
+
+D1 收口后 09-metadata.cx 仅剩 func/方法装饰器行失败（态 b）。终态
+登记：`{"09-metadata.cx", "func/method decorator", "cbe: func/method
+decorator C channel (follow-up)"}`，expect_diag 命中 D2 专用诊断文本
+（精确同步）；探针判据（strstr）与 unexpected face 通道不变。
+
+反射面（Meta.\*/Kind.variant_\*）维持 test 块内不可见，反射实现独立
+立项（SPEC §5.31 规则 7）；设计侧零改动，本 story 未新增数据结构，
+decorate_var 签名不变（行为扩展），其余 API 零变更。
+
+规格全文见 SPEC.md §5.31；白皮书见 docs/whitepaper/09-metadata.md
+§9.13；增量设计全文见 codespec/changes/
+US202612190001-cbe装饰器C通道/delta-design.md。
+
 ## 5. 部署架构
 
 单仓自举构建：CMake 3.14+，C11 + C++20（测试）；第三方仅 ICU（源码子目录）

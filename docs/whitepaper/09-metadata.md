@@ -253,3 +253,24 @@ keep 标记是 unused 豁免的**唯一通道**：静态反射消费函数实体
 
 
 
+
+### 9.13 C 后端形态（cbe 通道）
+
+装饰器在 C 后端按装饰位置分三面（US202612190001）：
+
+- **var 面（D1 折叠收窄）**：模块级被饰 var 的装饰器是编译期函数
+  调用——decorate 层材质化 CALL 后经 exec-1（与解释器同源）求值，
+  值可渲染为字面量时折叠收窄 VALUE 槽，落 C 静态初始化器直接是
+  常量（`[[twice]] var x: i32 = 21;` → `static int32_t ... = 42;`）。
+  非可折叠初始化器报语义化英文错误；局部 var 装饰器不受影响。
+  出树零 DECORATOR 残留（decorate 层全消费）。
+- **func / 方法面（D2 语义化拒绝）**：被饰 func 的装饰器包装结果是
+  编译期函数值（闭包），无静态 C 对应物——cbe 在 transform func
+  防御位产出专用诊断拒绝（方法经 sema 全局化同走该落点）：
+  `func/method decorator is not supported by the C backend`。
+  白名单放行 DECORATOR kind，拦截在语义层而非冻结白名单。
+- **类型/字段面**：维持既有拒绝（transform 既有防御位），随语料
+  覆盖需求另立项。
+
+comptime func 被折叠通道消费后从 C 产物剥离（无运行期引用即不渲
+染），cc 严格零警告。

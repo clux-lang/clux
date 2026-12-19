@@ -2172,6 +2172,10 @@ sequenceDiagram
    并维持 cbe 段报告语义（白名单拒绝即 FAIL）。
    - **验收条件**：`CbeConformanceGate*` 全绿，06-generics CBE OK，
      kDeferredFaces 仅余 09-metadata 条目
+   - **终态注记（US202612190001）**：09-metadata 条目按 §5.31 规则 6
+     收口——func/方法装饰器面为 known deferred face 终态登记（态 b），
+     expect_diag 与实际诊断文本精确同步；探针判定通道（strstr 失配→
+     FAIL 即 unexpected face）语义不变
 
 7. **e2e 黑盒**：build_smoke/e2e **必须**含参数包泛型用例，覆盖
    build → cc → run 的运行输出断言（`run_stdout` 协议）。
@@ -2347,6 +2351,114 @@ sequenceDiagram
    - **触发条件**：新增合成实体产生点未按清单 5 打 keep 标记
    - **系统行为**：分析层对该合成体报 unused 警告（误报可观测）
    - **用户感知**：豁免面回归测试在合入前抓漏（打标清单核对表验收）
+
+## 5.31 装饰器 C 通道（US202612190001）
+
+### 5.31.1 业务规则
+
+1. **被饰模块级 var 的 CTFE 折叠**：普通 var 装饰器经语义期材质化
+   （US202612090001 表位 2 decorate 层）产出 synthetic CALL 初始化器
+   后，cbe 通道**必须**在编译期对该初始化器求值折叠——求值语义与
+   exec-1 同源（同一求值环境），折叠结果为字面量时落 C 静态初始化器。
+   - **验收条件**：`[[twice]] var decorated_var: i32 = 21;` → C 产物
+     `static int32_t <sym> = 42;`（`twice` 为 comptime func，装饰即
+     编译期函数调用语义）
+   - **验收条件**：折叠值与 exec 运行期取值一致（同源求值保证，
+     e2e 黑盒断言）
+
+2. **非可折叠初始化器拒绝**：synthetic CALL 初始化器依赖运行期值
+   或求值失败时，cbe **必须**显式拒绝——语义化英文诊断（含被饰
+   变量名与「编译期常量初始化器」引导），**禁止**静默产出不可编译
+   或语义错误的 C。
+   - **验收条件**：非可折叠形态（如初始化器引用运行期函数返回值）
+     → cbe 报错且错误文本含变量名；产物落盘不发生
+
+3. **func/方法装饰器终态（态 b：语义化拒绝）**：函数级/方法级声明
+   装饰器在 cbe 通道**必须**落入语义化拒绝态——cbe 诊断明示
+   「func/method decorator is not supported by the C backend
+   (decorator wraps the function as a compile-time function value)」
+   （英文，位置锚定首装饰器），kDeferredFaces 登记与最终诊断文本
+   精确一致；方法面经 sema 全局化后同走 tr_func 单一落点。
+   - **终态定夺**：态选在 delta-design 批实证后收口为态 b——exec
+     包装形态物化回树成本高（编译期函数值无静态 C 对应物），
+     白名单放行 DECORATOR（#529 冻结 kind 集合追加条目）、拦截
+     前移至 transform func 防御位
+   - **验收条件**（探针）：09-metadata.cx 探针为 known deferred
+     face 且 expect_diag 命中实际诊断（unexpected face = 回归信号
+     不变）
+
+4. **var 面出树零残留不变式**：decorate 层既有契约（var 装饰器节点
+   全消费、材质化进 VALUE 槽）维持——cbe validate/transform 对 var
+   装饰器面零额外放行需求（出树零 DECORATOR 节点即白名单自然通过，
+   #529 白名单不变式维持）。
+   - **验收条件**：`[[twice]] var` 行经白名单校验零 decorator 拦截
+   - **验收条件**：若 transform 防御位对材质化后形态误拦，摘除防御位
+     并保白名单不动
+
+5. **comptime func 渲染形态**：模块级 comptime func 的 C 产物形态
+   与被饰 var 折叠通道自洽——折叠通道消费的 comptime func 无运行期
+   引用时从 C 产物剥离（不渲染对应 C 函数），**禁止**产出
+   cc -Wunused-function 警告。
+   - **验收条件**：09-metadata.cx C 产物 cc -std=c11 -Wall -Wextra
+     零警告（含装饰器依赖的 comptime func 消亡路径）
+   - **注记**：clux 自身 reach 层（§5.30）对编译期消费的 comptime
+     func 发 `never used` WARNING 属编译器警告通道，不阻塞 build
+     （`[[#keep()]]` 可消警），与 cc 警告无关
+
+6. **探针门禁终态**：kDeferredFaces 对 09-metadata.cx 的登记为
+   态 b 终态——唯一条目 `{"09-metadata.cx", "func/method decorator",
+   "cbe: func/method decorator C channel (follow-up)"}`，expect_diag
+   以专用诊断文本（规则 3）命中；缓议面清单保留该终态登记条目。
+   - **验收条件**：`CbeConformanceGate*` 全绿；unexpected face
+     判定通道（strstr 失配→FAIL）回归语义不变
+
+7. **反射面归属注记**：语言级反射（Meta.\*/Kind.variant_\* 全家，
+   09-metadata.cx test 块内全部断言）**不在本 story 范围**——
+   check 跳过 test 块体 + cbe 擦除 test 块（#T3.1）维持不变，
+   反射实现独立立项。
+   - **验收条件**：09-metadata.cx 反射断言的管线行为零变动
+     （pipeline 零错误 + cbe 零可见）
+
+### 5.31.2 交互流程
+
+```mermaid
+sequenceDiagram
+    participant U as clux 用户
+    participant S as sema decorate 层
+    participant CE as cbe 折叠通道
+    participant CC as cc 编译器
+
+    U->>S: [[twice]] var decorated_var: i32 = 21;
+    S->>S: decorate_var 材质化（既有）
+    S-->>CE: STMT_VAR(VALUE=synthetic CALL(twice, 21))
+    CE->>CE: CTFE 折叠（exec-1 同源求值）
+    alt 折叠成功
+        CE->>CC: static int32_t sym = 42;
+        CC-->>U: 产物可编译运行（decorated_var ≡ 42）
+    else 非可折叠
+        CE-->>U: 语义化英文报错（含变量名）
+    end
+```
+
+### 5.31.3 异常场景
+
+1. **场景：被饰 var 初始化器非编译期可知**
+   - **触发条件**：装饰器材质化后的 synthetic CALL 依赖运行期值
+   - **系统行为**：cbe 显式拒绝（规则 2）
+   - **用户感知**：英文错误，含变量名与「编译期常量初始化器」引导
+
+2. **场景：func 装饰器遇 cbe**
+   - **触发条件**：`[[add100]] func raw` 经 cbe 通道
+   - **系统行为**：cbe 诊断「func/method decorator is not supported
+     by the C backend (decorator wraps the function as a compile-time
+     function value)」（规则 3 态 b）
+   - **用户感知**：明确不支持引导；kDeferredFaces 登记同步
+
+3. **场景：装饰器求值本身报错**
+   - **触发条件**：装饰器表达式 exec-1 求值产出 error
+   - **系统行为**：sema 层既有拒绝（decorate_var 求值 error → ERROR
+     diag 中止，US202612090001 既有），cbe 不触达
+   - **用户感知**：既有 sema 诊断（零新诊断）
 
 # 第6章：数据约束
 
