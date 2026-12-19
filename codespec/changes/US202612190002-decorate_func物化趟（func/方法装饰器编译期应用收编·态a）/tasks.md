@@ -102,20 +102,20 @@
 
 ## T3 cbe 收口批（D8）
 
-- [ ] **T3.1 tr_func 诊断降级不可达防御位**：`src/cbe/transform.c`
+- [x] **T3.1 tr_func 诊断降级不可达防御位**：`src/cbe/transform.c`
   tr_func 专用诊断语义从「态 b 不支持声明」降级为「不变式破坏信号」
   ——文案/位置锚定不变，注释注记升位；白盒注入残留节点断言防御位
   可触发
   - 验收：防御位白盒用例绿；正常编译流不可达
-- [ ] **T3.2 kDeferredFaces 摘项**：kDeferredFaces 登记表移除
+- [x] **T3.2 kDeferredFaces 摘项**：kDeferredFaces 登记表移除
   09-metadata.cx 条目（func/method decorator 项）；CbeConformanceGate
   全绿复核；unexpected face 判定通道回归零扰动
   - 验收：`CbeConformanceGate*` 全绿；其余 deferred face 条目零扰动
-- [ ] **T3.3 09-metadata.cx 黑盒断言**：func 装饰器用例从 expect_diag
+- [x] **T3.3 09-metadata.cx 黑盒断言**：func 装饰器用例从 expect_diag
   拒绝态改为 cbe 黑盒编译运行输出断言（包装后调用语义）；e2e 门禁
   接入
   - 验收：09-metadata.cx cbe 黑盒通过，输出断言命中
-- [ ] **T3.4 批收口**：全量回归 + 双端冒烟
+- [x] **T3.4 批收口**：全量回归 + 双端冒烟
   - 验收：Windows/WSL 双端全量绿
 
 ## T4 收口批（验收 + 文档链终态化）

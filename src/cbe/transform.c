@@ -72,11 +72,13 @@ bool loc_text_is(node_t *node, const char *text) {
 
 /* ---- 函数定义（M1：func，具名，非泛型/非闭包/非 cfunc/无装饰器） ---- */
 
-/* func/方法装饰器专用拒绝（US202612190001 D2，delta-spec 5.31 规则 3
-   态 b）：装饰器包装结果是编译期函数值（闭包，与 exec 同源），
-   无静态 C 对应物——白名单已放行 DECORATOR（validate.c），本防御位
-   为语义化终判落点。方法面经 sema 方法全局化后同走 tr_func，单一
-   落点覆盖 func/方法两形态；位置锚定首个装饰器（精确归因）。 */
+/* func/方法装饰器防御位（US202612190002 D8，态 a 后降级为不可达）：
+   decorate_func 物化趟在 sema 层消费全部 func/方法装饰器（出树零
+   DECORATOR 挂接），本位正常编译流不可达——命中即上游物化不变式
+   破坏信号。白名单已放行 DECORATOR（validate.c），防御深度由本位
+   兜底；方法面经 sema 方法全局化后同走 tr_func，单一落点覆盖
+   func/方法两形态；位置锚定首个装饰器（精确归因）。
+   白盒注入残留节点断言可触发（DecoratedFuncRejectedWithDedicatedDiag）。 */
 static bool tr_fail_decorated_func(cbe_ctx_t *ctx, node_t *stmt) {
   node_t *dec = stmt_func_node_get_decorator(stmt, 0);
   clux_error_t *error = create_error(

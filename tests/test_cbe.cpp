@@ -3323,11 +3323,11 @@ TEST(CbeEmitTest, TypeDeclRejectedForms) {
   delete_allocator(&a);
 }
 
-/* US202612190001 D2（态 b）：白名单放行 DECORATOR 后，被饰 func 由
-   transform func 防御位产出专用诊断（func/方法装饰器=编译期函数值
-   包装，C 通道无静态对应物）；kDeferredFaces 以该文案命中
-   09-metadata.cx 的 known deferred face。方法面经 sema 全局化后同走
-   tr_func，单一落点覆盖两形态。 */
+/* US202612190002 D8（态 a 降级）：decorate_func 物化趟在 sema 层消费
+   全部 func/方法装饰器（出树零 DECORATOR 挂接）后，本防御位正常
+   编译流不可达——白盒注入残留节点断言其可触发（不变式破坏信号，
+   文案/锚定维持态 b 原样）。方法面经 sema 全局化后同走 tr_func，
+   单一落点覆盖两形态。 */
 TEST(CbeEmitTest, DecoratedFuncRejectedWithDedicatedDiag) {
   allocator_t *a = create_allocator(malloc, free);
   const char *dir = CLUX_TEST_TMP_DIR "/cbe_m1_errors";

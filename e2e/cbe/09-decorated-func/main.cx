@@ -1,0 +1,22 @@
+// 09-decorated-func — func 装饰器态 a 物化端到端门禁。
+// US202612190002 T3.3：[[add100]] func raw 经 sema decorate_func 物化趟
+// 声明期消费——出树两实体（$decorated$raw 原体 + raw 壳绑新体，闭包
+// 捕获静态替换为零捕获普通函数体），下游 cbe/classflat 零特判渲染；
+// 链接运行断言包装后调用语义 raw(5) == 105。
+extern lib libc from "*";
+extern cfunc libc::printf(fmt: str, ...): i32;
+
+comptime func add100(f: func(i32) -> i32): func |f: func(i32) -> i32| (i32) -> i32 {
+    return func |f| w(x: i32): i32 {
+        return f(x) + 100;
+    };
+}
+
+[[add100]] func raw(x: i32): i32 {
+    return x;
+}
+
+export func main(args: []str): i32 {
+    _ = printf("raw=%d\n", raw(5));
+    return 0;
+}

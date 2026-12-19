@@ -39,17 +39,18 @@ struct DeferredFace {
 
 static const DeferredFace kDeferredFaces[] = {
     /* 06-generics.cx 曾登记 rest 形参/参数包缓议面，US202612170004
-       T1 批铺平通道落地后 CBE OK，已移除（转无条件门禁）。 */
-    {"09-metadata.cx",
-     /* US202612190001 D2 态 b：白名单放行 decorator 后由 transform
-        func 防御位专用诊断拒绝（func/方法装饰器=编译期函数值包装，
-        C 通道无静态对应物）；var 面已 D1 折叠收窄零触达。 */
-     "func/method decorator",
-     "cbe: func/method decorator C channel (follow-up)"},
+       T1 批铺平通道落地后 CBE OK，已移除（转无条件门禁）。
+       09-metadata.cx 曾登记 func/method decorator 缓议面（态 b：
+       transform func 防御位专用诊断拒绝），US202612190002 态 a
+       decorate_func 物化趟落地后 CBE OK，已移除（转无条件门禁）。 */
+    {nullptr, nullptr, nullptr} /* 空表哨兵（零长数组非标准 C++） */
 };
 
 static const DeferredFace *find_deferred(const std::string &rel) {
   for (const DeferredFace &f : kDeferredFaces) {
+    if (f.rel == nullptr) {
+      break; /* 空表哨兵 */
+    }
     if (rel == f.rel) {
       return &f;
     }

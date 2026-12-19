@@ -48,3 +48,4 @@ scripts/cbe_e2e.sh           # 全部用例；产物落 build/tmp/cbe_e2e/<case>
 - [03-bitfields](03-bitfields/) — 位域布局：`i1..iN` 位成员渲染与 ABI 布局钉死
 - [04-magic](04-magic/) — magic 消费点固化：class + magic 经 mount 固化后全部以普通调用形态进入 C 产物（输出树零 magic 派发形态）
 - [05-ffi-printf](05-ffi-printf/) — FFI extern 三声明（printf variadic）+ 多模块门禁：import include 镜像、隔离不变式（零标准库 IO 头）、双翻译单元链接运行 stdout 断言
+- [09-decorated-func](09-decorated-func/) — func 装饰器态 a 物化（US202612190002 T3.3）：[[add100]] func raw 声明期双实体物化，cbe 零装饰器残渲染 + 链接运行包装语义断言（raw=105）
