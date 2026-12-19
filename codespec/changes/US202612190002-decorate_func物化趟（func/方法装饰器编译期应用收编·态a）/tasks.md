@@ -5,35 +5,46 @@
 
 ---
 
-## T0 调研批（实证四项待解决问题 + golden 影响面摸底）
+## T0 调研批（实证四项待解决问题 + golden 影响面摸底）——已收口
 
-- [ ] **T0.1 方法面 invoke 实证**：exec-1 环境中 class 方法值获取形态
-  摸底（class 加载后方法引用/member 访问通道），确定 delta-design
-  §2.6 D6 候选 A 可行性；不可行则定夺候选 B（classflat 后物化）并回写
-  delta-design 增补裁决
-  - 验收：实证结论 + 候选定夺回写 delta-design.md §7 待解决问题 1
-- [ ] **T0.2 非单 return 闭包形态实证**：wrapper 体内非单 return 闭包
-  形态（组合工厂/条件 return/闭包经变量周转）下真 invoke 通道的
-  `w.function->ast` 是否恒为被饰包装闭包体——exec/expr.c:1337 挂接
-  通道全形态摸底
-  - 验收：实证结论回写 delta-design.md §7 待解决问题 2
-- [ ] **T0.3 递归自引用改写定位**：原体改名后其内部递归引用（体内
-  `f(...)` 按名）的改写定位协议细化（递归点扫描通道 = check-1 名字
-  解析前置/树内按名匹配？定夺实现载体）
-  - 验收：协议细化回写 delta-design.md §7 待解决问题 3
-- [ ] **T0.4 reach 层级联交互实证**：`$decorated$` 实体在 reach 层
-  （§5.30）的级联覆盖（keep/orig 语义与新名交互——新体 body 引用即
-  使用点，原体可达性）
-  - 验收：实证结论回写 delta-design.md §7 待解决问题 4
-- [ ] **T0.5 golden 影响面摸底**：grep 白盒 golden 用例中 STMT_FUNC
-  装饰器树形态断言面（tests/test_pass_* / test_sema* / unparse
-  roundtrip），列受影响用例清单（T1 重写面）
-  - 验收：受影响用例清单落 tasks.md 附录或独立注记
-- [ ] **T0.6 泛型函数模板装饰器实证**（validation.md §7.2）：泛型
-  函数（func_template）声明位装饰器处理时机——decorate 层对泛型
-  模板体扫描行为 + P14 先例「泛型按实例计算」对照；按需在
-  delta-spec §5.32 规则 1 适用域补注
-  - 验收：实证结论落档；适用域补注与否的裁决记录
+- [x] **T0.1 方法面 invoke 实证**：exec-1 环境 class 方法不在值层
+  （exec_stmt_class 只处理 FIELD/EMBED，方法随三表通道；
+  check_class_install_methods 注记同口径）——原候选 A「class 加载后
+  member 取方法值」不可行。**定夺候选 A′（修正版）**：被饰方法值由
+  decorate 层对方法声明 FUNC_DECL 直接 exec_operand 求值创建（签名
+  求值 + 挂 ast，体不求值；方法无捕获表零负担），不经 class 值
+  member 通道；候选 B 不启用。回写 delta-design §2.6/§7。
+- [x] **T0.2 非单 return 闭包形态实证**：w 的 ast **不恒为** wrapper
+  体内闭包体——协议锚定弱化为「w 有 ast 且 ast 为有体 FUNC_DECL，
+  否则 ERROR（D3 失败自毁）」：单 return 闭包/变量周转/组合工厂返回
+  闭包均为被返回闭包 FUNC_DECL（统一经 exec/expr.c:1337 挂接，物化
+  均成立）；返回非树内闭包（extern/cfunc/无体）→ ast NULL → ERROR。
+  回写 delta-design §7。
+- [x] **T0.3 递归自引用改写定位**：check-1 名字解析前置不可用
+  （decorate 位 2 先于 typecheck 位 7）。**协议零改写点**：改名只改
+  原 FUNC_DECL NAME 叶，原 body 递归引用叶不动——新体重绑原名后
+  递归调用经 check-1 解析走新体=包装后版本（Python 递归装饰同
+  语义），逐层新体→原体交替可终止。回写 delta-design §7 +
+  delta-spec 规则 2 验收细化。
+- [x] **T0.4 reach 层级联交互实证**：reach 引用键=NAME 文本；新体体
+  内静态化后含 `$decorated$…` 引用叶 → 新体→原体边；新体可达 ⇒
+  BFS 传播原体 reachable，原体恒被引用**永不进报根集**，reach
+  **零特判**。orig 由物化点自动附着（裸文本）；keep 槽归属新体，
+  T1 白盒用例固化。回写 delta-design §7。
+- [x] **T0.5 golden 影响面摸底**（受影响用例清单）：① test_cbe.cpp
+  :3328-3353 tr_func 诊断断言（T3.1 降级后改白盒注入防御位形态）；
+  ② test_cbe_conformance.cpp CbeConformanceGate 09-metadata 登记命中
+  断言（T3.2 摘项后改全绿态）；③ e2e 09-metadata.cx expect_diag 拒绝
+  态（T3.3 改 cbe 黑盒输出断言）；④ test_decorator.cpp（纯 parser
+  面）/ test_node_semantic.cpp:750-768（node 访问器面）零影响；
+  ⑤ decorate 段白盒 golden（run_upto 面）按物化新形态新增用例 +
+  开工逐例归因。
+- [x] **T0.6 泛型函数模板装饰器实证**（validation.md §7.2）：**裁决
+  暂排除**——① invoke wrapper(f) 的 f 是 func_template 值非 func
+  值，捕获静态化无保证；② 态 a 声明期一次性物化对类型依赖形态语义
+  漂移（P14「泛型按实例计算」先例）；③ 语料零命中。实现：decorate
+  sweep 对带 generics 的 STMT_FUNC 装饰器显式拒绝（英文诊断）；
+  delta-spec 规则 1 适用域已补注。
 
 ## T1 decorate_func 物化趟核心批（模块级 func 面）
 

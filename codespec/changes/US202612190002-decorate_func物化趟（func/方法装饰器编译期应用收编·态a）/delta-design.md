@@ -166,9 +166,11 @@ DECL 全量（含原 body），**前插**于被饰声明位；**新体**（壳�
 | A decorate 层原位物化（采纳） | 装饰器求值应用职责单一层收口；classflat 零改动；方法面与顶层 func 面同物化协议 | 方法值的 exec-1 invoke 通道需实证（T0 调研批实证：class 加载后方法值获取形态） |
 | B 方法装饰器延迟至 classflat 后物化 | 全局化后方法即顶层函数，与 func 面协议合一 | 物化散布两层破坏职责分层；层表新增执行序例外 |
 
-**定夺**：A 为主通道；T0 调研批实证方法面 invoke 可行性（exec-1
-环境中 class 方法值获取），若不可行降级 B 兜底（届时层序注记更新，
-设计增补裁决）。
+**定夺**：A 为主通道；T0.1 实证落档（§7）：class 方法不在 exec-1
+值层（exec_stmt_class 只处理 FIELD/EMBED），被饰方法值改由 decorate
+层对方法声明 FUNC_DECL 直接 `exec_operand` 求值创建（候选 A 修正版
+A′，无需 class 值 member 通道）；候选 B 不启用。层序与 classflat
+零特判结论维持。
 
 **与 classflat 执行序重叠复核**（沿袭 var 面先例注记）：decorate
 只对 STMT_FUNC 做前插声明 + BODY 槽替换（树结构变更限于声明位插入，
@@ -296,15 +298,59 @@ sequenceDiagram
 | exec 运行期应用点残留死代码路径与新树形态不一致 | 低 | 低 | 不可达防御评估推迟切换批；本批只加注释注记 |
 | capture 替换遗漏引用点（非显式捕获名形态） | 低 | 中 | N2 同构基建复用（引用点定位器已覆盖闭包体全部引用形态）；白盒 golden 全覆盖断言 |
 
-## 7. 待解决问题
+## 7. T0 调研批实证结论（2026-12-19 落档）
 
-- [ ] T0 实证：exec-1 环境 class 方法值获取形态（D6 候选定夺依据）
-- [ ] T0 实证：wrapper 内非单 return 闭包形态（真 invoke 通道下
-      w.function->ast 是否恒为「被饰包装闭包」体——组合工厂/条件
-      return 用例摸底）
-- [ ] 递归函数体内自引用的改写定位协议（D5 递归条款实现细化）
-- [ ] `$decorated$` 实体在 reach 层的级联覆盖实证（keep/orig 语义
-      与新名交互）
+- [x] **T0.1 exec-1 环境 class 方法值获取形态**（D6 候选定夺）：
+      「class 加载后按 member 访问从 exec-1 取方法值」的原候选 A
+      形态**不可行**——`exec_stmt_class`（exec/stmt.c:376）只处理
+      FIELD/EMBED，方法随三表通道不进 exec 值层（`check_class_install_
+      methods` 注记同口径）。**定夺：候选 A 修正版（A'）**——被饰
+      方法值由 decorate 层对方法声明 FUNC_DECL 直接 `exec_operand`
+      求值创建（exec_expr_func_decl 只求值签名类型 + 挂 ast + 捕获
+      快照，体不求值；方法签名引用的类型名经 install 期登记在 exec-1
+      全局可解析；方法无捕获表，快照零负担），**无需经 class 值
+      member 通道**。物化后 class 体内双实体形态不变，classflat
+      平铺零特判结论维持；候选 B 不启用。
+- [x] **T0.2 非单 return 闭包形态**：invoke 通道 = exec_call_install_
+      executor + `clux_context_invoke`（call.c:306，decorate_var D1
+      已实证同通道）。w（invoke 返回值）的 ast **不恒为 wrapper 体内
+      定义的闭包体**——它是「最终返回 func 值」的 ast 载体：单 return
+      闭包字面量 / 变量周转 / 组合工厂返回闭包 → 均为被返回闭包的
+      FUNC_DECL（闭包字面量统一经 exec/expr.c:1337 func_set_ast 挂
+      接，物化在这些形态下均成立、语义等价）；返回值非树内闭包
+      （extern/cfunc/无体前向声明等）→ ast NULL 或无 body → D3
+      失败自毁通道覆盖。**协议锚定弱化为「w 有 ast 且 ast 为有体
+      FUNC_DECL，否则 ERROR」**——比「恒为包装闭包体」更弱且正确。
+- [x] **T0.3 递归自引用改写定位**：check-1 名字解析前置不可用
+      （decorate 位 2 先于 typecheck 位 7，无解析结果表）。实际
+      **协议零改写点**：改名只改原 FUNC_DECL 的 NAME 叶，原 body
+      体内递归引用叶（名形叶 `f`，reach/raii 同构形态）保持不动——
+      新体重绑原名后，递归调用经 check-1 解析到新体 = **递归调用天然
+      走包装后版本**（与 Python 递归装饰语义一致）。树内按名扫描
+      改写不引入；递归 e2e（fact）验收「每轮递归经包装」语义。
+- [x] **T0.4 `$decorated$` 与 reach 层级联**：reach（表位 18）引用
+      体系键 = NAME 叶文本（$f$N id）。新体体内捕获静态化后含
+      `$decorated$…` 名形叶引用 → 建新体→原体边；新体可达则 BFS
+      传播原体 reachable——**原体恒被新体引用，永不进报根集，
+      reach 零特判**。orig 名按 install_marker_sweep 惯例由物化点
+      自动附着（裸文本），防御场景报 orig；keep 槽归属新体（用户
+      可见面），T1 白盒用例固化。
+- [x] **T0.5 golden 影响面摸底**（受影响用例清单，T1/T3 重写面）：
+      ① `tests/test_cbe.cpp:3328-3353`（tr_func 诊断断言 → T3.1
+      降级后改白盒注入形态）；② `tests/test_cbe_conformance.cpp`
+      （CbeConformanceGate 09-metadata 登记命中断言 → T3.2 摘项后
+      改全绿态）；③ e2e 09-metadata.cx expect_diag 拒绝态
+      （→ T3.3 黑盒输出断言）；④ `tests/test_decorator.cpp`（纯
+      parser 面）与 `tests/test_node_semantic.cpp:750-768`（node
+      访问器面）零影响；⑤ decorate 段白盒 golden（test_pipeline/
+      test_phase_a 系 run_upto 面）须按物化新形态新增用例，开工时
+      逐例归因。
+- [x] **T0.6 泛型函数模板装饰器**：裁决**暂排除**——①invoke
+      wrapper(f) 的 f 是 func_template 值非 func 值，捕获静态化
+      无保证；②P14 语义为「按实例计算」，态 a 声明期一次性物化
+      对类型依赖形态语义漂移；③e2e/conformance 语料零命中。
+      实现：decorate sweep 对带 generics 的 STMT_FUNC 装饰器显式
+      拒绝（英文诊断），delta-spec §5.32 规则 1 适用域已补注。
 
 ---
 
