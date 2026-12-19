@@ -536,6 +536,14 @@ static node_t *closure_plain_func(closure_env_t *env, node_t *src) {
       decl, closure_deep(env, func_decl_node_get_params(src_decl)));
   func_decl_node_set_return(
       decl, closure_deep(env, func_decl_node_get_return(src_decl)));
+  /* US202612180001 标记槽传播（delta-design §1.3 约束 2）：
+     KEEP/ORIG_NAME 与头部槽一并 deep 复制，禁止克隆丢标。 */
+  node_t *src_keep = func_decl_node_get_annotation_keep(src_decl);
+  func_decl_node_set_annotation_keep(
+      decl, src_keep ? closure_deep(env, src_keep) : NULL);
+  node_t *src_orig = func_decl_node_get_orig_name(src_decl);
+  func_decl_node_set_orig_name(decl,
+                               src_orig ? closure_deep(env, src_orig) : NULL);
   node_t *saved_fn = env->cur_fn;
   env->cur_fn = src;
   node_t *body = closure_value(env, func_decl_node_get_body(src_decl));
@@ -1154,6 +1162,15 @@ static node_t *closure_callee_synth(closure_env_t *env,
   func_decl_node_set_params(fn, params);
   func_decl_node_set_return(
       fn, closure_deep(env, func_decl_node_get_return(entry->decl)));
+  /* US202612180001 标记槽传播（delta-design §1.3 约束 2）：条目退化
+     产物承接源声明的 KEEP/ORIG_NAME（orig 已在 install 段自动附着，
+     退化不丢名——lift 后名叶换 $f$N 内部 id 而 orig 留源码名）。 */
+  node_t *entry_keep = func_decl_node_get_annotation_keep(entry->decl);
+  func_decl_node_set_annotation_keep(
+      fn, entry_keep ? closure_deep(env, entry_keep) : NULL);
+  node_t *entry_orig = func_decl_node_get_orig_name(entry->decl);
+  func_decl_node_set_orig_name(
+      fn, entry_orig ? closure_deep(env, entry_orig) : NULL);
   closure_entry_t *saved_entry = env->cur_entry;
   node_t *saved_fn = env->cur_fn;
   env->cur_entry = entry;

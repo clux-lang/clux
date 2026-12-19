@@ -29,6 +29,7 @@
 #include "parser/node_generic_param.h"
 #include "parser/node_group.h"
 #include "parser/node_interface_decl.h"
+#include "parser/node_literal.h"
 #include "parser/node_program.h"
 #include "parser/node_rest.h"
 #include "parser/node_slice.h"
@@ -713,6 +714,91 @@ static int decorators_consume_markers(pipe_ctx_t *ctx, node_t *node) {
     }
     vec_erase(children, idx); /* 壳消费：erase 后该位为下一装饰器，idx 不动 */
     delete_node(&dec);
+  }
+  return 0;
+}
+
+/* ---- orig 名自动附着 + pub/main keep 打标（US202612180001 v2 D3/D4，T1.3） ---- */
+
+/* FUNC_DECL 附源码名 orig（D3 优先级 3）：用户显式 [[#name("x")]] 已落
+   ORIG_NAME 槽时短路（优先级 1 不覆盖）；无名叶（匿名函数表达式）无源
+   码名可附跳过。合成 LITERAL_STRING 叶，location 借名叶源码区间（文本
+   即源码名），标 synthetic（filename/位置仍面向用户，S4 '$' 名检查豁
+   免协议同源）。返回 0 成功 / -1 OOM。 */
+static int func_decl_attach_orig(pipe_ctx_t *ctx, node_t *decl) {
+  if (!decl || func_decl_node_get_orig_name(decl)) {
+    return 0;
+  }
+  node_t *name = func_decl_node_get_name(decl);
+  if (!name) {
+    return 0;
+  }
+  node_t *orig =
+      create_literal_string_node(clux_context_get_allocator(ctx->engine));
+  if (!orig) {
+    return -1;
+  }
+  location_t loc = *node_get_location(name);
+  location_mark_synthetic(&loc);
+  node_set_location(orig, &loc);
+  func_decl_node_set_orig_name(decl, orig);
+  return 0;
+}
+
+/* FUNC_DECL 打合成 keep 标记（D4 方案 A：keep = 豁免 = root，KEEP 槽
+   presence 即位）：用户 [[#keep()]] 已落槽不动（同一语义不重复）。合成
+   EXPR_BUILTIN 叶（不带实参——分析层只认 presence），location 借 decl
+   首址标 synthetic。返回 0 成功 / -1 OOM。 */
+static int func_decl_mark_keep(pipe_ctx_t *ctx, node_t *decl) {
+  if (!decl || func_decl_node_get_annotation_keep(decl)) {
+    return 0;
+  }
+  node_t *keep = create_builtin_node(clux_context_get_allocator(ctx->engine));
+  if (!keep) {
+    return -1;
+  }
+  location_t loc = *node_get_location(decl);
+  location_mark_synthetic(&loc);
+  node_set_location(keep, &loc);
+  func_decl_node_set_annotation_keep(decl, keep);
+  return 0;
+}
+
+/* main 入口协议函数判据（D4 表 #2，US202612170003 按名代理）：名叶源
+   码名为 main。 */
+static bool is_main_entry_func(node_t *decl) {
+  node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
+  return name && location_is(node_get_location(name), "main");
+}
+
+/* 全树标记 sweep（install 收尾一趟）：① 每个 FUNC_DECL 附源码名 orig
+   （D3 优先级 3——install 时机名叶仍是源码名，lift mangle 前附着），
+   含顶层声明/嵌套函数表达式/class 成员方法；② pub class 成员函数打
+   keep（D4 表 #1 面上的成员形态——pub = API 面）；合成点产物
+   （classhook/defer/$copy$assign/closure）产生于 install 之后的层，
+   其语义名与 keep 归 T1.4 各创建路径。幂等：两槽 presence 短路。
+   返回 0 成功 / -1 OOM（diag 由调用方报）。 */
+static int install_marker_sweep(pipe_ctx_t *ctx, node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  node_kind_t kind = node_get_kind(node);
+  if (kind == CLUX_NODE_EXPR_FUNC_DECL &&
+      func_decl_attach_orig(ctx, node) != 0) {
+    return -1;
+  }
+  if (kind == CLUX_NODE_CLASS_MEMBER && class_member_node_get_pub(node)) {
+    node_t *member = class_member_node_get_member(node);
+    if (member && node_get_kind(member) == CLUX_NODE_STMT_FUNC &&
+        func_decl_mark_keep(ctx, stmt_func_node_get_func_decl(member)) != 0) {
+      return -1;
+    }
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    if (install_marker_sweep(ctx, (node_t *)vec_get(children, idx)) != 0) {
+      return -1;
+    }
   }
   return 0;
 }
@@ -5071,6 +5157,19 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
       if (decorators_consume_markers(ctx, stmt) != 0) {
         goto fail;
       }
+      /* US202612180001 v2 D4 表 #1/#2（T1.3）：export 函数与 main 入口
+         协议函数自动打 keep（导出即公开可达 / 入口协议豁免）；pub class
+         成员与 orig 名统一循环后 sweep 收尾。 */
+      if (kind == CLUX_NODE_STMT_FUNC) {
+        node_t *kdecl = stmt_func_node_get_func_decl(stmt);
+        if (kdecl &&
+            (stmt_func_node_get_export(stmt) || is_main_entry_func(kdecl)) &&
+            func_decl_mark_keep(ctx, kdecl) != 0) {
+          clux_context_diag(
+              engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+          goto fail;
+        }
+      }
       /* comptime var 声明形态（comptime var a: T;，5.14 规则 5）：放行
          经 exec_node 走 exec 声明通道（TDZ 注册进 exec-1），不报错；
          编译期 TDZ 检查由 exec 求值通道的消费检查报错后经下方转发。
@@ -5275,6 +5374,15 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
         }
         allocator_free(channel, (void **)&mname);
       }
+    }
+    /* US202612180001 v2 D3（T1.3）：全树标记 sweep 收尾——install 时机
+       名叶仍是源码名（lift mangle 前），每个 FUNC_DECL 一趟附源码名
+       orig；pub class 成员函数补 keep。合成点产物产生于后续层，归
+       T1.4。两槽 presence 短路保证幂等。 */
+    if (install_marker_sweep(ctx, tree_in) != 0) {
+      clux_context_diag(
+          engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+      goto fail;
     }
   }
   allocator_free(channel, (void **)&mirror_name);

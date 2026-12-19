@@ -49,7 +49,7 @@
     目标/未知内建名沿用既有诊断）
   - 验收：`[[#keep()]]`/`[[#name("x")]]` 经 run_upto("decorate") 出树
     标记断言绿
-- [ ] **T1.3 orig 名自动附着 + pub/入口打标**
+- [x] **T1.3 orig 名自动附着 + pub/入口打标**
   - install 段：FUNC_DECL 入树自动附源码名 orig（用户显式标注短路）；
     pub/export 函数 + main 入口协议函数打 keep 标记
   - 白盒单测：mangling 前后 orig 名保留断言（lift 后名叶 `$f$N` 而
