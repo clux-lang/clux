@@ -1182,6 +1182,17 @@ static node_t *closure_callee_synth(closure_env_t *env,
     return NULL;
   }
   func_decl_node_set_body(fn, body);
+  /* D4 #6（US202612180001）：闭包退化物恒豁免——继承传播后 KEEP 仍空
+     （源声明裸函数无用户标记）则补打；orig 同理兜底（install 段已附，
+     正常继承即命中，此处仅防御缺名形态）。 */
+  if (!func_decl_node_get_orig_name(fn) &&
+      sema_marker_attach_orig_name(env->facade, fn) != 0) {
+    return NULL;
+  }
+  if (!func_decl_node_get_annotation_keep(fn) &&
+      sema_marker_mark_keep(env->facade, fn) != 0) {
+    return NULL;
+  }
   node_t *stmt = create_stmt_func_node(env->facade);
   if (!stmt) {
     return NULL;

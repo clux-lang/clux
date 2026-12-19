@@ -720,12 +720,15 @@ static int decorators_consume_markers(pipe_ctx_t *ctx, node_t *node) {
 
 /* ---- orig 名自动附着 + pub/main keep 打标（US202612180001 v2 D3/D4，T1.3） ---- */
 
-/* FUNC_DECL 附源码名 orig（D3 优先级 3）：用户显式 [[#name("x")]] 已落
-   ORIG_NAME 槽时短路（优先级 1 不覆盖）；无名叶（匿名函数表达式）无源
-   码名可附跳过。合成 LITERAL_STRING 叶，location 借名叶源码区间（文本
-   即源码名），标 synthetic（filename/位置仍面向用户，S4 '$' 名检查豁
-   免协议同源）。返回 0 成功 / -1 OOM。 */
-static int func_decl_attach_orig(pipe_ctx_t *ctx, node_t *decl) {
+/* FUNC_DECL 附名 orig（D3 优先级 3——源码名；优先级 2 合成语义名沿
+   同一通道：名叶文本即语义名，合成点与 install sweep 共用本服务）：
+   ORIG_NAME 槽已占（用户 [[#name("x")]] 显式覆盖）时短路；无名叶（匿
+   名函数表达式）无名可附跳过。合成 LITERAL_STRING 叶，location 借名叶
+   区间（文本即名），标 synthetic（filename/位置仍面向用户，S4 '$' 名
+   检查豁免协议同源）。T1.4 起跨文件共享（classhook/desugar/lifecycle/
+   closure 合成点）——channel 由调用方提供（engine channel 或 pass
+   arena facade 均可）。返回 0 成功 / -1 OOM。 */
+int sema_marker_attach_orig_name(allocator_t *channel, node_t *decl) {
   if (!decl || func_decl_node_get_orig_name(decl)) {
     return 0;
   }
@@ -733,8 +736,7 @@ static int func_decl_attach_orig(pipe_ctx_t *ctx, node_t *decl) {
   if (!name) {
     return 0;
   }
-  node_t *orig =
-      create_literal_string_node(clux_context_get_allocator(ctx->engine));
+  node_t *orig = create_literal_string_node(channel);
   if (!orig) {
     return -1;
   }
@@ -748,12 +750,13 @@ static int func_decl_attach_orig(pipe_ctx_t *ctx, node_t *decl) {
 /* FUNC_DECL 打合成 keep 标记（D4 方案 A：keep = 豁免 = root，KEEP 槽
    presence 即位）：用户 [[#keep()]] 已落槽不动（同一语义不重复）。合成
    EXPR_BUILTIN 叶（不带实参——分析层只认 presence），location 借 decl
-   首址标 synthetic。返回 0 成功 / -1 OOM。 */
-static int func_decl_mark_keep(pipe_ctx_t *ctx, node_t *decl) {
+   首址标 synthetic。T1.4 起跨文件共享（合成点打标清单 D4 核对表）。
+   返回 0 成功 / -1 OOM。 */
+int sema_marker_mark_keep(allocator_t *channel, node_t *decl) {
   if (!decl || func_decl_node_get_annotation_keep(decl)) {
     return 0;
   }
-  node_t *keep = create_builtin_node(clux_context_get_allocator(ctx->engine));
+  node_t *keep = create_builtin_node(channel);
   if (!keep) {
     return -1;
   }
@@ -782,15 +785,17 @@ static int install_marker_sweep(pipe_ctx_t *ctx, node_t *node) {
   if (!node) {
     return 0;
   }
+  allocator_t *channel = clux_context_get_allocator(ctx->engine);
   node_kind_t kind = node_get_kind(node);
   if (kind == CLUX_NODE_EXPR_FUNC_DECL &&
-      func_decl_attach_orig(ctx, node) != 0) {
+      sema_marker_attach_orig_name(channel, node) != 0) {
     return -1;
   }
   if (kind == CLUX_NODE_CLASS_MEMBER && class_member_node_get_pub(node)) {
     node_t *member = class_member_node_get_member(node);
     if (member && node_get_kind(member) == CLUX_NODE_STMT_FUNC &&
-        func_decl_mark_keep(ctx, stmt_func_node_get_func_decl(member)) != 0) {
+        sema_marker_mark_keep(channel, stmt_func_node_get_func_decl(member)) !=
+            0) {
       return -1;
     }
   }
@@ -3598,6 +3603,34 @@ classhook_is_explicit(allocator_t *channel, node_t *members, const char *hook) {
   return 0;
 }
 
+/* D4 #3（US202612180001）：显式钩子（用户手写/②c 继承迁入）保活打标
+   ——install 段 sweep 已附 orig，此处仅补 keep；返回 0 成功 / -1 打标
+   OOM（decl 组装完整但标记缺失，视作合成失败）。 */
+static int classhook_mark_explicit_hook(allocator_t *channel,
+                                        node_t *members,
+                                        const char *hook) {
+  size_t count = class_members_node_get_member_count(members);
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *wrapper = class_members_node_get_member(members, idx);
+    node_t *member = wrapper ? class_member_node_get_member(wrapper) : NULL;
+    if (!member || node_get_kind(member) != CLUX_NODE_STMT_FUNC) {
+      continue;
+    }
+    node_t *decl = stmt_func_node_get_func_decl(member);
+    node_t *name_node = decl ? func_decl_node_get_name(decl) : NULL;
+    char *text = classext_name_text(channel, name_node);
+    if (!text) {
+      continue;
+    }
+    int hit = strcmp(text, hook) == 0;
+    allocator_free(channel, (void **)&text);
+    if (hit) {
+      return sema_marker_mark_keep(channel, decl);
+    }
+  }
+  return 0;
+}
+
 /* 义务通道类型形态判定（批D 门禁；US202612150001 M1-2/R1 改判）：
    TYPE 槽中缀限定符链 *→out（* 外层包 out 前缀内层，右无操作数形态，
    symbol 叶 loc 全等匹配，与 parser 产 *out T 同构）。 */
@@ -3754,6 +3787,12 @@ static node_t *classhook_synth_method(pipe_ctx_t *ctx,
   func_decl_node_set_params(decl, params);
   func_decl_node_set_return(decl, ret);
   func_decl_node_set_body(decl, body);
+  /* D4 #3（US202612180001）：classhook 合成体在 install 段 sweep 之后
+     产树（表位 4 晚于段层），orig/keep 均须本点显式打标。 */
+  if (sema_marker_attach_orig_name(channel, decl) != 0 ||
+      sema_marker_mark_keep(channel, decl) != 0) {
+    return NULL;
+  }
   synth_loc(stmt, ref);
   stmt_func_node_set_func_decl(stmt, decl);
   stmt_func_node_set_export(stmt, NULL);
@@ -3897,6 +3936,11 @@ int classhook_synth(pipe_ctx_t *ctx, allocator_t *channel, node_t *tree_in) {
     }
     for (int mode = 0; mode < PA_HOOK_COUNT && result == 0; mode++) {
       if (classhook_is_explicit(channel, members, k_hook_names[mode])) {
+        if (classhook_mark_explicit_hook(
+                channel, members, k_hook_names[mode]) != 0) {
+          result = -1;
+          break;
+        }
         continue;
       }
       node_t *method = classhook_synth_method(
@@ -5164,7 +5208,7 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
         node_t *kdecl = stmt_func_node_get_func_decl(stmt);
         if (kdecl &&
             (stmt_func_node_get_export(stmt) || is_main_entry_func(kdecl)) &&
-            func_decl_mark_keep(ctx, kdecl) != 0) {
+            sema_marker_mark_keep(channel, kdecl) != 0) {
           clux_context_diag(
               engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
           goto fail;

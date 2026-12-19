@@ -12,6 +12,7 @@
 #include "parser/node.h"
 #include "parser/node_builtin.h"
 #include "parser/node_func_decl.h"
+#include "parser/node_func_param.h"
 #include "parser/node_stmt_func.h"
 #include <gtest/gtest.h>
 #include <string.h>
@@ -371,5 +372,202 @@ TEST(MarkerBuiltinTest, OrigSurvivesLiftMangling) {
   ASSERT_NE(mangled, nullptr);
   EXPECT_EQ(strncmp(mangled, "$f$", 3), 0) << "名叶已换内部 id: " << mangled;
   allocator_free(env.a, (void **)&mangled);
+  golden_env_destroy(&env);
+}
+
+/* ---- T1.4：合成点打标清单接线（D4 核对表，六面验收）----
+   run 到 classdown（表位 17，全合成层之后）：六面标记在终态树不丢。 */
+
+/* 递归找 orig 名文本以指定前缀开头的 FUNC_DECL（$defer$N / $copy$T 等
+   合成名尾缀免依赖，前缀即语义锚）。 */
+node_t *find_func_decl_by_orig_prefix(golden_env_t *env,
+                                      node_t *node,
+                                      const char *prefix) {
+  if (!node) {
+    return nullptr;
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_FUNC_DECL) {
+    node_t *orig = func_decl_node_get_orig_name(node);
+    if (orig) {
+      char *text = location_get(node_get_location(orig), env->a);
+      if (text) {
+        size_t len = strlen(prefix);
+        int hit = strncmp(text, prefix, len) == 0;
+        allocator_free(env->a, (void **)&text);
+        if (hit) {
+          return node;
+        }
+      }
+    }
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t i = 0; i < vec_get_size(children); i++) {
+    node_t *hit = find_func_decl_by_orig_prefix(
+        env, (node_t *)vec_get(children, i), prefix);
+    if (hit) {
+      return hit;
+    }
+  }
+  return nullptr;
+}
+
+/* 递归找闭包退化物（首参 $env 的 FUNC_DECL——closure 协议键）。 */
+node_t *find_closure_callee_func_decl(node_t *node) {
+  if (!node) {
+    return nullptr;
+  }
+  if (node_get_kind(node) == CLUX_NODE_EXPR_FUNC_DECL) {
+    node_t *params = func_decl_node_get_params(node);
+    node_t *param0 = params && func_params_node_get_param_count(params) > 0
+                         ? func_params_node_get_param(params, 0)
+                         : nullptr;
+    node_t *pname = param0 ? func_param_node_get_name(param0) : nullptr;
+    if (pname && location_is(node_get_location(pname), "$env")) {
+      return node;
+    }
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t i = 0; i < vec_get_size(children); i++) {
+    node_t *hit = find_closure_callee_func_decl((node_t *)vec_get(children, i));
+    if (hit) {
+      return hit;
+    }
+  }
+  return nullptr;
+}
+
+/* 面 1（D4 #1）：export 函数 keep 到 classdown 不丢。 */
+TEST(MarkerBuiltinTest, ExportFuncKeepSurvivesToClassdown) {
+  golden_env_t env;
+  golden_env_create(&env);
+  node_t *out =
+      run_to_layer(&env, "export func f(): i32 { return 1; }\n", "classdown");
+  ASSERT_NE(out, nullptr);
+  node_t *hit = find_func_decl_by_orig_prefix(&env, out, "f");
+  ASSERT_NE(hit, nullptr);
+  EXPECT_NE(func_decl_node_get_annotation_keep(hit), nullptr);
+  golden_env_destroy(&env);
+}
+
+/* 面 2（D4 #2）：main 入口函数 keep 到 classdown 不丢。 */
+TEST(MarkerBuiltinTest, MainEntryKeepSurvivesToClassdown) {
+  golden_env_t env;
+  golden_env_create(&env);
+  node_t *out =
+      run_to_layer(&env, "func main(): i32 { return 0; }\n", "classdown");
+  ASSERT_NE(out, nullptr);
+  node_t *hit = find_func_decl_by_orig_prefix(&env, out, "main");
+  ASSERT_NE(hit, nullptr);
+  EXPECT_NE(func_decl_node_get_annotation_keep(hit), nullptr);
+  golden_env_destroy(&env);
+}
+
+/* 面 3（D4 #3）：classhook 合成钩子 + 显式用户钩子 keep 到 classdown。
+   零显式钩子 class 触发四钩子合成（合成面）；仅显式 __dispose__ 触发
+   显式分支打标（显式面——私有成员 sweep 不打，由 classhook 层补）。 */
+TEST(MarkerBuiltinTest, ClasshookSynthAndExplicitKeepSurviveToClassdown) {
+  golden_env_t env;
+  golden_env_create(&env);
+  node_t *out = run_to_layer(&env, "class C {\n  v: i32;\n}\n", "classdown");
+  ASSERT_NE(out, nullptr);
+  node_t *init = find_func_decl_by_orig_prefix(&env, out, "__init__");
+  ASSERT_NE(init, nullptr) << "合成 __init__ 缺失";
+  EXPECT_NE(func_decl_node_get_annotation_keep(init), nullptr);
+  node_t *dispose = find_func_decl_by_orig_prefix(&env, out, "__dispose__");
+  ASSERT_NE(dispose, nullptr) << "合成 __dispose__ 缺失";
+  EXPECT_NE(func_decl_node_get_annotation_keep(dispose), nullptr);
+  golden_env_destroy(&env);
+
+  golden_env_create(&env);
+  out = run_to_layer(&env,
+                     "class C {\n"
+                     "  func __dispose__(self: *C): void { return; }\n"
+                     "}\n",
+                     "classdown");
+  ASSERT_NE(out, nullptr);
+  node_t *explicit_hook =
+      find_func_decl_by_orig_prefix(&env, out, "__dispose__");
+  ASSERT_NE(explicit_hook, nullptr) << "显式 __dispose__ 缺失";
+  EXPECT_NE(func_decl_node_get_annotation_keep(explicit_hook), nullptr);
+  golden_env_destroy(&env);
+}
+
+/* 面 4（D4 #4）：defer 合成体 keep+orig 到 classdown（orig = 语义合成名
+   $defer$N，lift 换内部 id 后仍保留）。 */
+TEST(MarkerBuiltinTest, DeferSynthKeepSurvivesToClassdown) {
+  golden_env_t env;
+  golden_env_create(&env);
+  node_t *out = run_to_layer(&env,
+                             "func f(): void {\n"
+                             "  defer { var a = 1; }\n"
+                             "  return;\n"
+                             "}\n",
+                             "classdown");
+  ASSERT_NE(out, nullptr);
+  node_t *defer_fn = find_func_decl_by_orig_prefix(&env, out, "$defer");
+  ASSERT_NE(defer_fn, nullptr) << "defer 合成体缺失或 orig 未附";
+  EXPECT_NE(func_decl_node_get_annotation_keep(defer_fn), nullptr);
+  golden_env_destroy(&env);
+}
+
+/* 面 5（D4 #5）：$copy$S/$assign$S/$dispose$S 生命周期合成体 keep+orig
+   经 lifecycle 合成 + hoist 克隆产出（触发源同 test_raii #438 非平凡
+   struct 场景）。注：不跑到 classdown——flowcheck 对 N5 合成体
+   `self.c.&` 转传 *out 履约形态的 DFA 判定有独立缺口（与本批标记无
+   关），归 T2 引用形态调研一并归因；标记经 hoist 层克隆传播仍在。 */
+TEST(MarkerBuiltinTest, LifecycleSynthKeepSurvivesLiftAndHoist) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src = "class C {\n"
+                    "  v: i32;\n"
+                    "  func __init_copy__(self: *out C, o: *C): void {\n"
+                    "    self.v = o.v;\n"
+                    "    return;\n"
+                    "  }\n"
+                    "  func __assign__(self: *C, o: *C): void {\n"
+                    "    self.v = o.v;\n"
+                    "    return;\n"
+                    "  }\n"
+                    "  func __dispose__(self: *C): void { return; }\n"
+                    "}\n"
+                    "struct S {\n"
+                    "  c: C;\n"
+                    "  n: i32;\n"
+                    "}\n"
+                    "func f(a: S, b: S): void {\n"
+                    "  var x: S = a;\n"
+                    "  x = b;\n"
+                    "  return;\n"
+                    "}\n";
+  node_t *out = run_to_layer(&env, src, "hoist");
+  ASSERT_NE(out, nullptr);
+  node_t *copy_fn = find_func_decl_by_orig_prefix(&env, out, "$copy$");
+  ASSERT_NE(copy_fn, nullptr) << "$copy 合成体缺失或 orig 未附";
+  EXPECT_NE(func_decl_node_get_annotation_keep(copy_fn), nullptr);
+  node_t *assign_fn = find_func_decl_by_orig_prefix(&env, out, "$assign$");
+  ASSERT_NE(assign_fn, nullptr) << "$assign 合成体缺失或 orig 未附";
+  EXPECT_NE(func_decl_node_get_annotation_keep(assign_fn), nullptr);
+  node_t *dispose_fn = find_func_decl_by_orig_prefix(&env, out, "$dispose$");
+  ASSERT_NE(dispose_fn, nullptr) << "$dispose 合成体缺失或 orig 未附";
+  EXPECT_NE(func_decl_node_get_annotation_keep(dispose_fn), nullptr);
+  golden_env_destroy(&env);
+}
+
+/* 面 6（D4 #6）：闭包退化物恒打 keep 到 classdown（带捕获必退化；源匿名
+   函数无源码名可继承 orig，keep 由 closure 层兜底补打）。 */
+TEST(MarkerBuiltinTest, ClosureDeferKeepSurvivesToClassdown) {
+  golden_env_t env;
+  golden_env_create(&env);
+  node_t *out = run_to_layer(&env,
+                             "func main(): i32 {\n"
+                             "  var x = 1;\n"
+                             "  var g = func|x|(): i32 { return x; };\n"
+                             "  return g();\n"
+                             "}\n",
+                             "classdown");
+  ASSERT_NE(out, nullptr);
+  node_t *callee = find_closure_callee_func_decl(out);
+  ASSERT_NE(callee, nullptr) << "闭包退化物缺失";
+  EXPECT_NE(func_decl_node_get_annotation_keep(callee), nullptr);
   golden_env_destroy(&env);
 }

@@ -404,8 +404,7 @@ clux_type_t *raii_type_eval(raii_env_t *env, node_t *node) {
           base ? clux_type_get_qualified_type(base, CLUX_TYPE_VOLATILE) : NULL;
     } else if (op && strcmp(op, "as") == 0) {
       result = raii_type_eval(env, right);
-    } else if (op && strcmp(op, "::") == 0 && left &&
-               raii_is_name_form(left)) {
+    } else if (op && strcmp(op, "::") == 0 && left && raii_is_name_form(left)) {
       /* T1.7 跨模块类型引用（lib::P）静态解析：left 名（当前 scope 未
          遮蔽）查模块表，模块 scope 直取名值解引用。无 exports 门禁——
          typecheck 层（层位 2）先于 raii 层（12-14），未导出已诊断，本层
@@ -422,8 +421,7 @@ clux_type_t *raii_type_eval(raii_env_t *env, node_t *node) {
       if (module && raii_is_name_form(right)) {
         char *mtext = raii_leaf_text(env, right);
         clux_value_t *found =
-            mtext ? clux_scope_get(clux_module_get_scope(module), mtext)
-                  : NULL;
+            mtext ? clux_scope_get(clux_module_get_scope(module), mtext) : NULL;
         if (mtext) {
           allocator_free(env->channel, (void **)&mtext);
         }
@@ -1684,6 +1682,13 @@ node_t *raii_synth_dispose(raii_env_t *env, const raii_dispose_entry_t *entry) {
   }
   func_decl_node_set_return(fn, ret);
   func_decl_node_set_body(fn, block);
+  /* D4 #5（US202612180001）：lifecycle 合成体（$dispose$T / $copy$T /
+     $assign$T）在 install 段 sweep 之后产树（表位 13 晚于段层），
+     orig/keep 均须本点显式打标。 */
+  if (sema_marker_attach_orig_name(env->facade, fn) != 0 ||
+      sema_marker_mark_keep(env->facade, fn) != 0) {
+    return NULL;
+  }
   node_t *stmt = create_stmt_func_node(env->facade);
   if (!stmt) {
     return NULL;
@@ -1914,6 +1919,13 @@ node_t *raii_synth_copy_assign(raii_env_t *env,
   }
   func_decl_node_set_return(fn, ret);
   func_decl_node_set_body(fn, block);
+  /* D4 #5（US202612180001）：lifecycle 合成体（$dispose$T / $copy$T /
+     $assign$T）在 install 段 sweep 之后产树（表位 13 晚于段层），
+     orig/keep 均须本点显式打标。 */
+  if (sema_marker_attach_orig_name(env->facade, fn) != 0 ||
+      sema_marker_mark_keep(env->facade, fn) != 0) {
+    return NULL;
+  }
   node_t *stmt = create_stmt_func_node(env->facade);
   if (!stmt) {
     return NULL;

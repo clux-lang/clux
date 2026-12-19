@@ -316,6 +316,13 @@ int decorate_var(pipe_ctx_t *ctx,
                  allocator_t *channel,
                  node_t *var);
 
+/* 标记打标服务（US202612180001 v2 D3/D4，实现宿主 semantic.c，T1.4 起
+   classhook/desugar/lifecycle/closure 合成点共享）：合成点产物 FUNC_DECL
+   附语义名 orig + 打 keep；幂等（槽 presence 短路）。返回 0 成功 /
+   -1 OOM。 */
+int sema_marker_attach_orig_name(allocator_t *channel, node_t *decl);
+int sema_marker_mark_keep(allocator_t *channel, node_t *decl);
+
 /* classext 通道（②c extends 成员迁移展开） */
 int classext_expand(pipe_ctx_t *ctx, allocator_t *channel, node_t *tree_in);
 

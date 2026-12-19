@@ -211,6 +211,12 @@ static node_t *desugar_synth_defer(desugar_env_t *env,
     return NULL;
   }
   func_decl_node_set_body(decl, body);
+  /* D4 #4（US202612180001）：defer 合成体在 install 段 sweep 之后产树
+    （表位 8 晚于段层），orig/keep 均须本点显式打标。 */
+  if (sema_marker_attach_orig_name(env->facade, decl) != 0 ||
+      sema_marker_mark_keep(env->facade, decl) != 0) {
+    return NULL;
+  }
   node_t *stmt = create_stmt_func_node(env->facade);
   if (!stmt) {
     return NULL;

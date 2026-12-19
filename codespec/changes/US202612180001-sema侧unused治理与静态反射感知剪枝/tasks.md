@@ -55,7 +55,7 @@
   - 白盒单测：mangling 前后 orig 名保留断言（lift 后名叶 `$f$N` 而
     orig 为源码名）；pub/main 豁免断言
   - 验收：lift 后树上每个 FUNC_DECL 有 orig 名
-- [ ] **T1.4 合成点打标清单接线（delta-design D4 核对表）**
+- [x] **T1.4 合成点打标清单接线（delta-design D4 核对表）**
   - classhook（四钩子合成体+用户钩子）、desugar/N1（defer func）、
     lifecycle（$copy/$assign）、closure/N2（闭包退化物）四层合成点：
     产物 FUNC_DECL 打 keep 标记 + 附语义名 orig
