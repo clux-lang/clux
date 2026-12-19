@@ -394,12 +394,12 @@ sequenceDiagram
 
 ## 合并检查清单
 
-- [ ] D1-D8 决策合并到 DESIGN.md §4.14（§4.14.2 升位态 a 终态 +
+- [x] D1-D8 决策合并到 DESIGN.md §4.14（§4.14.2 升位态 a 终态 +
       新增 §4.14.6 decorate_func 物化趟设计）
-- [ ] §4.14.3 D3 处置矩阵 tr_func 行改「不可达防御位」
-- [ ] §4.14.5 D5 kDeferredFaces 登记（09-metadata 条目摘除终态）
-- [ ] 层表 decorate 行职责注释更新（位 4：装饰器求值应用 + func/方法面物化）
-- [ ] mermaid 图表可正常渲染
+- [x] §4.14.3 D3 处置矩阵 tr_func 行改「不可达防御位」
+- [x] §4.14.5 D5 kDeferredFaces 登记（09-metadata 条目摘除终态）
+- [x] 层表 decorate 行职责注释更新（位 4：装饰器求值应用 + func/方法面物化）
+- [x] mermaid 图表可正常渲染
 
 ## 约束
 - 设计要与 DESIGN.md 的架构风格保持一致

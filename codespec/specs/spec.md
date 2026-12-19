@@ -115,6 +115,9 @@ exec（CTFE）、CLI、语言规范文档（docs/）、一致性用例集（conf
 | unused（未使用） | 终态树上不可达（不在任何 keep 标记节点的引用闭包内）的函数状态；产出 warning（报 orig 名）+ cbe `__attribute__((unused))` 标注；产物保留（不剪枝）（§5.30，US202612180001） | unused | - |
 | 级联抑制 | 死实体传递闭包只报根的警告纪律——A 仅被已死 B 引用时不对 A 二次警告（§5.30，US202612180001） | cascade suppression | - |
 | 终态可达性分析层 | classdown 后终态树上的只读分析层：roots = keep 标记集合，函数名表 + 单遍 BFS 判 unreachable；不改树结构，仅产 warning 与 unused 标注（§5.30，US202612180001） | final-tree reachability analysis layer | - |
+| decorate_func 物化趟 | sema decorate 层对声明位 func/方法装饰器的编译期应用通道——exec-1 求值 wrapper → invoke 得包装闭包值 → 自 func 值 ast 载体回溯闭包体 AST → 与被饰声明 AST 重塑为新 FUNC_DECL 重绑原名（态 a 终态）（§5.32，US202612190002） | decorate_func materialization pass | - |
+| 双实体协议 | func 装饰器重塑产物两实体形态——原体改名（`$decorated$` 前缀）保体 + 新体重绑原名引用原体，防自引用死循环（§5.32，US202612190002） | dual-entity protocol | - |
+| 捕获静态化门禁 | 包装闭包捕获值的编译期可知性约束（与 var 面 D1 solidify 同一约束族）——func 值→静态替换、字面量→inline、运行期值→ERROR（§5.32，US202612190002） | capture solidification gate | - |
 
 > 历史术语退役（US202611280001 切换批删除）：风格克隆（fusion clone）、通道
 > （channel，emit 融合克隆的正交变换维度）、per-site 表（按引用出现点解析
@@ -2373,30 +2376,24 @@ sequenceDiagram
    - **验收条件**：非可折叠形态（如初始化器引用运行期函数返回值）
      → cbe 报错且错误文本含变量名；产物落盘不发生
 
-3. **func/方法装饰器当前态（态 b：语义化拒绝——过渡态）**：函数级/方法级声明
-   装饰器在 cbe 通道**必须**落入语义化拒绝态——cbe 诊断明示
-   「func/method decorator is not supported by the C backend
-   (decorator wraps the function as a compile-time function value)」
-   （英文，位置锚定首装饰器），kDeferredFaces 登记与最终诊断文本
-   精确一致；方法面经 sema 全局化后同走 tr_func 单一落点。
-   - **定夺注记**：态选在 delta-design 批收口为态 b——白名单放行
-     DECORATOR（#529 冻结 kind 集合追加条目）、拦截前移至 transform
-     func 防御位。**非终态语义裁决**（2026-12-19 论据修正）：态 b 系
-     「decorate_func 物化趟未立项」的过渡态——func 值本身携带声明
-     AST（借据链：`clux_function_t.ast` 槽，semantic 期全程可静态
-     回溯），装饰器应用本质为纯编译期「局部 AST 重塑」，态（a）
-     编译期应用收编**确定性可行**，唯一边界同 var 面「编译期可知性」
-     约束（包装闭包捕获须为编译期可知量方可静态替换）。后续按语料
-     需求立项 decorate_func 物化趟，届时本规则升级。
-   - **验收条件**（探针）：09-metadata.cx 探针为 known deferred
-     face 且 expect_diag 命中实际诊断（unexpected face = 回归信号
-     不变）
+3. **func/方法装饰器终态（态 a：编译期应用收编）**：函数级/方法级
+   声明装饰器经 decorate_func 物化趟（§5.32）在 sema 出树前编译期
+   应用完毕——cbe 通道消费的是重塑后 FUNC_DECL 产物，**不再遭遇**
+   func 装饰器；transform tr_func 的专用诊断降级为**不可达防御位**
+   （保留诊断代码，语义为不变式破坏信号而非「不支持」声明；
+   US202612190002 态 a 升位）。
+   - **验收条件**：09-metadata.cx / e2e 用例 func 装饰器经 cbe 黑盒
+     编译运行通过，输出断言内容（非 expect_diag 拒绝态）
+   - **验收条件**：防御位保留且仅在不变式破坏时可达（白盒注入残留
+     节点断言诊断触发）
 
-4. **var 面出树零残留不变式**：decorate 层既有契约（var 装饰器节点
-   全消费、材质化进 VALUE 槽）维持——cbe validate/transform 对 var
-   装饰器面零额外放行需求（出树零 DECORATOR 节点即白名单自然通过，
-   #529 白名单不变式维持）。
-   - **验收条件**：`[[twice]] var` 行经白名单校验零 decorator 拦截
+4. **出树零装饰器残留不变式（var 面 + func/方法面）**：decorate 层
+   既有契约（var 装饰器节点全消费、材质化进 VALUE 槽）维持，**扩面**
+   覆盖 func/方法装饰器（§5.32 规则 4）——cbe validate/transform 对
+   两面零额外放行需求，出树零 DECORATOR 节点挂接于 var/func/方法
+   声明即白名单自然通过（#529 白名单不变式维持）。
+   - **验收条件**：`[[twice]] var` 与 `[[add100]] func` 两面经白名单
+     校验零 decorator 拦截
    - **验收条件**：若 transform 防御位对材质化后形态误拦，摘除防御位
      并保白名单不动
 
@@ -2410,12 +2407,13 @@ sequenceDiagram
      func 发 `never used` WARNING 属编译器警告通道，不阻塞 build
      （`[[#keep()]]` 可消警），与 cc 警告无关
 
-6. **探针门禁终态**：kDeferredFaces 对 09-metadata.cx 的登记为
-   态 b 终态——唯一条目 `{"09-metadata.cx", "func/method decorator",
-   "cbe: func/method decorator C channel (follow-up)"}`，expect_diag
-   以专用诊断文本（规则 3）命中；缓议面清单保留该终态登记条目。
-   - **验收条件**：`CbeConformanceGate*` 全绿；unexpected face
-     判定通道（strstr 失配→FAIL）回归语义不变
+6. **探针门禁终态**：kDeferredFaces **移除** 09-metadata.cx 登记
+   条目（func/method decorator 项随态 a 落地消解，US202612190002
+   规则 3 升位）——`CbeConformanceGate` 回全绿；缓议面清单保留
+   其余条目，unexpected face 判定通道（strstr 失配→FAIL）回归
+   语义不变。
+   - **验收条件**：`CbeConformanceGate*` 全绿（09-metadata.cx 不再
+     出现在 kDeferredFaces）；其余 deferred face 条目回归零扰动
 
 7. **反射面归属注记**：语言级反射（Meta.\*/Kind.variant_\* 全家，
    09-metadata.cx test 块内全部断言）**不在本 story 范围**——
@@ -2452,18 +2450,127 @@ sequenceDiagram
    - **系统行为**：cbe 显式拒绝（规则 2）
    - **用户感知**：英文错误，含变量名与「编译期常量初始化器」引导
 
-2. **场景：func 装饰器遇 cbe**
-   - **触发条件**：`[[add100]] func raw` 经 cbe 通道
-   - **系统行为**：cbe 诊断「func/method decorator is not supported
-     by the C backend (decorator wraps the function as a compile-time
-     function value)」（规则 3 态 b）
-   - **用户感知**：明确不支持引导；kDeferredFaces 登记同步
+2. **场景：func 装饰器遇 cbe（不可达防御）**
+   - **触发条件**：transform tr_func 防御位遭遇 func 装饰器（仅不变
+     式破坏时可触发，态 a 后正常编译流不可达）
+   - **系统行为**：防御位诊断拒绝（降级为不变式回归信号，规则 3）
+   - **用户感知**：防御位英文诊断（CI 可见）
 
 3. **场景：装饰器求值本身报错**
    - **触发条件**：装饰器表达式 exec-1 求值产出 error
    - **系统行为**：sema 层既有拒绝（decorate_var 求值 error → ERROR
      diag 中止，US202612090001 既有），cbe 不触达
    - **用户感知**：既有 sema 诊断（零新诊断）
+
+## 5.32 decorate_func 物化趟（func/方法装饰器编译期应用收编·态 a）
+
+### 5.32.1 业务规则
+
+1. **声明位 func/方法装饰器编译期应用**：函数级/方法级声明位装饰器
+   **必须**在语义期 decorate 层编译期应用收编（态 a 终态）——装饰器
+   表达式在 exec-1（同源求值环境）单次求值得 wrapper，以被饰函数值
+   为实参应用（invoke）wrapper 得包装闭包值 w，自 w 静态回溯闭包体
+   AST 片段，与被饰声明 AST 重塑为新 FUNC_DECL 并重绑原名。
+   - **验收条件**：`[[add100]] func raw(x: i32) -> i32 { ... }` →
+     出树后树中含重塑产物（原体改名实体 + 新体重绑原名），调用点
+     `raw(5)` 语义 ≡ 包装后调用（e2e 黑盒断言输出）
+   - **验收条件**：class 成员方法装饰器经 sema 全局化后同通道收编
+     （方法面与顶层 func 面同一物化协议）
+   - **验收条件**：同一函数/方法多装饰器按源序正确叠放
+     （`[[a]][[b]] fn f` ≡ `a(b(f))` 应用序，e2e 断言）
+
+   - **适用域**：模块级 func、函数体内局部 func 与 class 成员方法
+     （声明位）——局部面与模块级同一物化协议（T0.7 裁决 2026-12-19：
+     被饰函数值经 declare_named=false 求值创建，只做签名求值+挂 ast，
+     不依赖运行期局部帧；与局部泛型实例化「依赖局部环境的 comptime」
+     同构）。装饰器表达式/包装捕获依赖运行期局部值时经捕获静态化
+     门禁拒绝（规则 3 同一约束族，异常场景 4）。泛型函数
+     （func_template，STMT_FUNC 带泛型形参）声明位装饰器同不在物化
+     域（T0.6 裁决：func_template 值非 func 值、捕获静态化无保证，
+     沿 P14「泛型按实例计算」语义另行裁决）——显式拒绝（英文诊断）
+
+2. **双实体协议（防自引用死循环）**：重塑产物**必须**为双实体形态——
+   被饰函数原体改名保留（合成空间名），新体重绑原名且对原体的引用
+   显式指向改名后实体。**禁止**产出新体对自身（原名引用）的循环
+   定义形态。
+   - **验收条件**：新体重塑体内部引用被饰原函数处指向改名实体，
+     不指向新体自身（白盒 golden 断言树形态）
+   - **验收条件**：`[[log]] func f` 内部递归调用 `f(...)` 时递归
+     语义正确（T0.3 实证协议：递归引用叶零改写，递归调用经 check-1
+     名字解析天然走新体=包装后版本，逐层新体→原体交替，e2e 断言
+     可终止且与态 b 基线输出零 diff）
+
+3. **捕获静态化门禁**：包装闭包值 w 的捕获值**必须**编译期可知，
+   分流处置——func 值捕获→静态替换为对应声明的引用形态；字面量
+   捕获→inline 进重塑产物；运行期值捕获→**ERROR**（英文诊断，含
+   被饰函数名与「compile-time known」引导），**禁止**静默产出半
+   重塑树（PASS_IN_PLACE 失败自毁契约）。
+   - **验收条件**：捕获含运行期值（如模块级运行期 var 引用）→
+     sema 报错且编译中止，错误文本含被饰函数名（英文）
+   - **验收条件**：捕获为 func 值/字面量时重塑正确落地
+     （e2e 黑盒输出断言）
+
+4. **出树零 func 装饰器残留不变式**：decorate 层出树后全树**必须**
+   零 STMT_FUNC 装饰器残留（对齐 §5.31 规则 4 var 面）——func/方法
+   装饰器节点全消费，下游层（classflat 及之后）与 cbe 不得再遭遇
+   func 装饰器。
+   - **验收条件**：含 func/方法装饰器的源经管线后，出树节点扫描
+     零 DECORATOR 挂接于 STMT_FUNC/方法声明（白盒断言）
+   - **验收条件**：e2e 全量零回归（var 面零扰动，黑盒零 diff）
+
+### 5.32.2 交互流程
+
+```mermaid
+sequenceDiagram
+    participant U as clux 用户
+    participant S as sema decorate 层
+    participant E as exec-1 求值环境
+    participant T as 出树（下游层/cbe）
+
+    U->>S: [[add100]] func raw(x: i32) -> i32 {...}
+    S->>E: 求值装饰器表达式 add100
+    E-->>S: wrapper（func 值）
+    S->>E: invoke wrapper(源函数值 raw)
+    E-->>S: 包装闭包值 w
+    S->>S: 回溯 w 的闭包体 AST（func 值 ast 载体）
+    alt 捕获全部编译期可知
+        S->>S: 双实体重塑：原体改名保体 + 新体重绑原名（捕获静态替换）
+        S-->>T: 出树（零 func 装饰器残留）
+        T-->>U: 调用点语义 ≡ 包装后调用（exec/cbe 双端一致）
+    else 捕获含运行期值
+        S-->>U: ERROR（英文，含函数名与 compile-time known 引导）
+    end
+```
+
+### 5.32.3 异常场景
+
+1. **场景：包装闭包捕获含运行期值**
+   - **触发条件**：decorator 返回的包装闭包捕获了运行期才可知的量
+   - **系统行为**：sema decorate 层 ERROR 并销毁输入树（门禁规则 3）
+   - **用户感知**：英文错误，含被饰函数名与「compile-time known」引导
+
+2. **场景：装饰器表达式求值失败**
+   - **触发条件**：装饰器表达式 exec-1 求值产出 error
+   - **系统行为**：sema 层既有拒绝通道（与 var 面同构），零新诊断
+   - **用户感知**：既有 sema 诊断
+
+3. **场景：下游遭遇 func 装饰器残留（不变式破坏）**
+   - **触发条件**：cbe transform tr_func 防御位遭遇 func 装饰器
+     （理论上不可达）
+   - **系统行为**：防御性诊断拒绝（降级为不可达防御位，遭遇即暴露
+     不变式破坏，不静默吞过）
+   - **用户感知**：防御位英文诊断（不变式回归信号，CI 可见）
+
+4. **场景：局部面 func 装饰器捕获依赖运行期局部值**
+   - **触发条件**：函数体内声明位使用 func 装饰器，且装饰器表达式
+     求值或包装闭包捕获依赖该函数运行期才可知的局部值
+     （`fn f() { var n = ...; [[wrap(n)]] func helper() {...} }`）
+   - **系统行为**：sema decorate 层对局部面与模块级走同一物化通道
+     （T0.7 裁决：被饰函数值求值=签名求值+挂 ast，不依赖运行期局部
+     帧）；装饰器表达式/包装捕获命中运行期局部值时经捕获静态化门禁
+     ERROR（规则 3 同一约束族），失败自毁树
+   - **用户感知**：英文错误，含被饰函数名与「compile-time known」
+     引导（与规则 3 门禁同族，非局部面一刀切拒绝）
 
 # 第6章：数据约束
 
@@ -2475,6 +2582,11 @@ sequenceDiagram
 | 合成空间 | `$` 前缀，用户禁入（check 报错） | `$closure$f$1`、`$defer$1`、`$iter` |
 | 连接消歧 | `$` 中缀 + 统一自增 id（synth_seq，**每取号单元单点取号**） | `main$aaa$1` |
 | 协议键 | `protocol` 键落合成空间，同名用户标识符放行并存 | `$callee`/`$env` vs 用户 `callee`/`env` |
+| 装饰器原体改名 | `$decorated$` 前缀合成空间名（用户禁入语义同 `$` 前缀），双实体协议原体保体标识 | `$decorated$raw` |
+
+**约束**：改名后实体名落合成空间，check 层沿用 `$` 报错语义（用户
+不可显式引用）；`[[#keep()]]`/`[[#name()]]` 标记协议（§5.30）对改名
+实体的适用性沿用既有 keep/orig 面语义。
 
 ## 6.2 类型系统约束
 

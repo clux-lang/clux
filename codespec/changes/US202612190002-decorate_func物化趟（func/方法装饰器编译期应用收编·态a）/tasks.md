@@ -120,14 +120,14 @@
 
 ## T4 收口批（验收 + 文档链终态化）
 
-- [ ] **T4.1 e2e 黑盒终验**：出树零 func 装饰器残留不变式断言（下游
+- [x] **T4.1 e2e 黑盒终验**：出树零 func 装饰器残留不变式断言（下游
   层零 DECORATOR 挂接扫描）；e2e 全量黑盒零回归；conformance 全绿
   - 验收：不变式断言进白盒/e2e 门禁；全量黑盒零 diff
-- [ ] **T4.2 WSL ASAN 零泄漏终验**：WSL 全量 ASAN（external_symbolizer
+- [x] **T4.2 WSL ASAN 零泄漏终验**：WSL 全量 ASAN（external_symbolizer
   =addr2line），PASSED 最后一行即零泄漏；clone 借用浅拷贝路径重点
   复核
   - 验收：WSL ASAN 零泄漏
-- [ ] **T4.3 文档链终态化五处回写**：
+- [x] **T4.3 文档链终态化五处回写**：
   - 全量 SPEC §5.31（规则 3/4/6 + 异常场景 2 修改，§5.32 合并）
   - 全量 DESIGN §4.14（§4.14.2 升位态 a 终态 + 物化趟设计合并 +
     D3 处置矩阵 tr_func 行 + D5 登记终态）
@@ -136,7 +136,7 @@
   - delta-spec/delta-design 合并检查清单勾稽
   - proposal 影响分析核对（§3.1/§3.2 章节编号）
   - 验收：五处文档链口径一致（态 a 终态零「过渡态」残留）
-- [ ] **T4.4 收口提交推送**：文档链 + tasks 勾选收口提交，逐 sha push；
+- [x] **T4.4 收口提交推送**：文档链 + tasks 勾选收口提交，逐 sha push；
   #519 相关开放项终验
   - 验收：提交推送完成；工作区净
 

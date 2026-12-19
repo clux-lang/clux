@@ -507,6 +507,93 @@ TEST(DecorateFuncTest, MethodFacePassesThroughClassflatAndMethodLayers) {
   golden_env_destroy(&env);
 }
 
+/* ---- T4.1 终态零残留不变式：全链出树零 DECORATOR 挂接扫描 ---- */
+
+/* 递归统计子树内指定 kind 节点数。 */
+static size_t count_node_kind(node_t *node, node_kind_t kind) {
+  if (!node) {
+    return 0;
+  }
+  size_t count = node_get_kind(node) == kind ? 1 : 0;
+  vec_t *children = node_get_children(node);
+  for (size_t i = 0; i < vec_get_size(children); i++) {
+    count += count_node_kind((node_t *)vec_get(children, i), kind);
+  }
+  return count;
+}
+
+/* 递归统计 STMT_FUNC 壳上仍挂装饰器的节点数（children 越过首装饰器位）。 */
+static size_t count_stmt_func_with_decorators(node_t *node) {
+  if (!node) {
+    return 0;
+  }
+  size_t count = 0;
+  if (node_get_kind(node) == CLUX_NODE_STMT_FUNC &&
+      vec_get_size(node_get_children(node)) >
+          (size_t)CLUX_STMT_FUNC_FIRST_DECORATOR) {
+    count = 1;
+  }
+  vec_t *children = node_get_children(node);
+  for (size_t i = 0; i < vec_get_size(children); i++) {
+    count += count_stmt_func_with_decorators((node_t *)vec_get(children, i));
+  }
+  return count;
+}
+
+/* src → parse（零错误门禁）→ run 到指定层。失败返回 nullptr。 */
+static node_t *run_to_layer(golden_env_t *env, const char *src,
+                            const char *layer) {
+  parser_t *p = create_parser(env->a, "decorate_func.clux", src);
+  node_t *ast = parser_read_program(env->a, p);
+  if (!ast || vec_get_size(parser_get_error(p)) != 0u) {
+    delete_node(&ast);
+    delete_parser(&p);
+    return nullptr;
+  }
+  node_t *out = pipeline_onion_run(env->sema, ast, layer);
+  delete_parser(&p); /* ast 已被链消耗 */
+  return out;
+}
+
+TEST(DecorateFuncTest, FinalTreeZeroDecoratorResidualInvariant) {
+  golden_env_t env;
+  golden_env_create(&env);
+  /* func 面 + 方法面双形态组合语料（装饰器不同名避免重定义）。 */
+  const char *src =
+      "comptime func add100(f: func(i32) -> i32): "
+      "func |f: func(i32) -> i32| (i32) -> i32 {\n"
+      "    return func |f| w(x: i32): i32 {\n"
+      "        return f(x) + 100;\n"
+      "    };\n"
+      "}\n"
+      "[[add100]] func raw(x: i32): i32 {\n"
+      "    return x;\n"
+      "}\n"
+      "class Calc {\n"
+      "    pub [[mul10]]\n"
+      "    func m(self: *Calc, x: i32): i32 {\n"
+      "        return x + 1;\n"
+      "    }\n"
+      "}\n"
+      "comptime func mul10(f: func(*Calc, i32) -> i32): "
+      "func |f: func(*Calc, i32) -> i32| (*Calc, i32) -> i32 {\n"
+      "    return func |f| v(self: *Calc, x: i32): i32 {\n"
+      "        return f(self, x) * 10;\n"
+      "    };\n"
+      "}\n";
+  node_t *out = run_to_layer(&env, src, "reach");
+  ASSERT_NE(out, nullptr);
+
+  /* D8 前置不变式：全链（至 reach 终态）出树零 DECORATOR 节点挂接；
+     STMT_FUNC 壳零装饰器槽残留——下游 cbe tr_func 防御位正常编译流
+     不可达的出树保证。 */
+  EXPECT_EQ(count_node_kind(out, CLUX_NODE_DECORATOR), 0u);
+  EXPECT_EQ(count_stmt_func_with_decorators(out), 0u);
+  EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
+  delete_node(&out);
+  golden_env_destroy(&env);
+}
+
 /* ---- 拒绝路径：泛型函数装饰器（T0.6 裁决） ---- */
 
 TEST(DecorateFuncTest, GenericDecoratedFuncRejects) {

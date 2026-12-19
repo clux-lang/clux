@@ -98,7 +98,7 @@
 | 设计章节 | 变更类型 | 说明 |
 |----------|----------|------|
 | 4.14 装饰器（D2） | 修改 | §4.14.2 从「态 b 过渡态定夺」升级为态 a 终态设计：重塑协议、双实体协议、捕获静态化门禁 |
-| decorate 层设计（层表位 2） | 修改 | `decorate_sweep` 扩展 decorate_func 分支：STMT_FUNC/EXPR_FUNC_DECL 拦截条件、模块级/局部面判定、与 classflat 的执行序注记更新 |
+| decorate 层设计（层表位 2） | 修改 | `decorate_sweep` 扩展 decorate_func 分支：STMT_FUNC/EXPR_FUNC_DECL 拦截条件、模块级/局部面判定、与 classflat 的执行序注记更新。勘误（T4.3 核对）：「层表位 2」为旧层表编号，19 层洋葱层表现位为 4（§4.14.6 已按位 4 合并） |
 | cbe transform（tr_func） | 修改 | 专用诊断降级为不可达防御位（理论上不可达，留防御性 panic/diag） |
 
 受影响代码面（对照既有实现核实）：
