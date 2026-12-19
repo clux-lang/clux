@@ -392,6 +392,57 @@ TEST_F(NodeSemanticTest, FuncDeclAnonymous) {
   delete_node(&n);
 }
 
+/* ANNOTATION_KEEP / ORIG_NAME 具名槽（US202612180001 v2 D2 定夺：
+   候选 B）。默认 NULL；set/get 往返；不与具名槽语义串扰。 */
+TEST_F(NodeSemanticTest, FuncDeclMarkerSlots) {
+  node_t *n = create_func_decl_node(a);
+  EXPECT_EQ(func_decl_node_get_annotation_keep(n), nullptr);
+  EXPECT_EQ(func_decl_node_get_orig_name(n), nullptr);
+  node_t *keep = make_leaf(a);
+  node_t *orig = make_leaf(a);
+  func_decl_node_set_annotation_keep(n, keep);
+  func_decl_node_set_orig_name(n, orig);
+  EXPECT_EQ(func_decl_node_get_annotation_keep(n), keep);
+  EXPECT_EQ(func_decl_node_get_orig_name(n), orig);
+  /* 具名槽不挤占既有 0..6 槽语义。 */
+  EXPECT_EQ(vec_get_size(node_get_children(n)),
+            (size_t)CLUX_EXPR_FUNC_DECL_CHILDREN_SIZE);
+  EXPECT_EQ(func_decl_node_get_body(n), nullptr);
+  func_decl_node_set_annotation_keep(n, nullptr);
+  func_decl_node_set_orig_name(n, nullptr);
+  EXPECT_EQ(func_decl_node_get_annotation_keep(n), nullptr);
+  EXPECT_EQ(func_decl_node_get_orig_name(n), nullptr);
+  delete_node(&n);
+}
+
+/* 标记随 children-verbatim 克隆传播（三树克隆器同机制：create_node
+   同 kind + 逐槽 copy + add_child——v2 命门，机制级单节点断言）。 */
+TEST_F(NodeSemanticTest, FuncDeclMarkerSlotsSurviveClone) {
+  node_t *src = create_func_decl_node(a);
+  node_t *keep = make_leaf(a);
+  node_t *orig = make_leaf(a);
+  func_decl_node_set_annotation_keep(src, keep);
+  func_decl_node_set_orig_name(src, orig);
+  node_t *dst = create_node(a, node_get_kind(src));
+  vec_t *children = node_get_children(src);
+  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
+    node_t *child = (node_t *)vec_get(children, idx);
+    if (!child) {
+      node_add_child(dst, nullptr); /* NULL 槽保留下标（克隆器共协议） */
+      continue;
+    }
+    node_add_child(dst, child); /* 单节点级：借用直接搬运，验证槽位承载 */
+  }
+  EXPECT_EQ(func_decl_node_get_annotation_keep(dst), keep);
+  EXPECT_EQ(func_decl_node_get_orig_name(dst), orig);
+  /* 借用搬运下两树共享叶：先摘 src 槽（children 手工维护纪律——
+     set 不删除旧节点）再删 dst（独占叶），最后删 src，防二次释放。 */
+  func_decl_node_set_annotation_keep(src, nullptr);
+  func_decl_node_set_orig_name(src, nullptr);
+  delete_node(&dst);
+  delete_node(&src);
+}
+
 /* ---- union / field / fields ---- */
 
 TEST_F(NodeSemanticTest, Union) {

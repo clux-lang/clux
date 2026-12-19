@@ -63,6 +63,22 @@ node_t *func_decl_node_get_body(node_t *self) {
   return node_get_child(self, CLUX_EXPR_FUNC_DECL_BODY);
 }
 
+void func_decl_node_set_annotation_keep(node_t *self, node_t *keep_marker) {
+  node_set_child(self, CLUX_EXPR_FUNC_DECL_ANNOTATION_KEEP, keep_marker);
+}
+
+node_t *func_decl_node_get_annotation_keep(node_t *self) {
+  return node_get_child(self, CLUX_EXPR_FUNC_DECL_ANNOTATION_KEEP);
+}
+
+void func_decl_node_set_orig_name(node_t *self, node_t *str_literal) {
+  node_set_child(self, CLUX_EXPR_FUNC_DECL_ORIG_NAME, str_literal);
+}
+
+node_t *func_decl_node_get_orig_name(node_t *self) {
+  return node_get_child(self, CLUX_EXPR_FUNC_DECL_ORIG_NAME);
+}
+
 void func_decl_node_to_json(json_writer_t *writer, node_t *self) {
   node_json_begin(writer, self, "ExprFuncDecl");
   node_json_field(
