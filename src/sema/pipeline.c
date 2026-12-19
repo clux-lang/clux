@@ -136,9 +136,12 @@ char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
    零 out 前缀残留（运行期零变化的编译期延伸；#out 内建已删除，残余
    '#out' 在 typecheck 走 unknown-builtin 报错）。表位 17 退化趟（#547 class 纯化）：
    固化后 STMT_CLASS→STMT_STRUCT 机械性语法糖转写——产出树零 class
-   形态，cbe 消费面零 class 可见。golden 截断位 1..17 经 onion_run_upto
-   点名截断落地（T1.6：层表恒全量安装，表位→层名映射后运行期截断，
-   语义与旧安装期裁表逐字等价） ---- */
+   形态，cbe 消费面零 class 可见。表位 18 reach（US202612180001
+   D5：classdown 后终态可达性分析层，liveness 组 IN_PLACE 只读——
+   roots = keep 标记集合 BFS，不可达 FUNC_DECL 报 WARNING（orig 名）
+   + unused 标注，不剪枝；带错 identity 直通）。golden 截断位 1..18 经
+   onion_run_upto 点名截断落地（T1.6：层表恒全量安装，表位→层名映射
+   后运行期截断，语义与旧安装期裁表逐字等价） ---- */
 
 typedef enum {
   PASS_REBUILD, /* 重建层：自建新 work arena 产新树，输入包随层销毁 */
@@ -171,6 +174,7 @@ static pkg_t shell_hoist(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_flowcheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_classdown(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
+static pkg_t shell_reach(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 
 static const pass_slot_t g_pipeline[] = {
     {1, "comptime", PASS_IN_PLACE, pass_comptime, shell_comptime},
@@ -190,6 +194,7 @@ static const pass_slot_t g_pipeline[] = {
     {15, "flowcheck", PASS_IN_PLACE, pass_flowcheck, shell_flowcheck},
     {16, "erase_out", PASS_REBUILD, pass_erase_out, shell_erase_out},
     {17, "classdown", PASS_REBUILD, pass_classdown, shell_classdown},
+    {18, "reach", PASS_IN_PLACE, pass_reach, shell_reach},
 };
 
 /* ---- 洋葱装配（T1.3，delta-design §2.9） ----
@@ -384,6 +389,10 @@ static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
 
 static pkg_t shell_classdown(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[16]);
+}
+
+static pkg_t shell_reach(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
+  return pass_shell(ctx, next, in, &g_pipeline[17]);
 }
 
 /* 引擎边界恒真适配器（Option 2 配套）：旧 pass_verify 契约已内化进

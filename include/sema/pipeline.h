@@ -116,6 +116,12 @@ node_t *pass_erase_out(pipe_ctx_t *ctx, node_t *tree_in);
    （cbe 消费面零 class 可见；engine CLUX_TYPE_CLASS 永续保留供
    exec-1 CTFE，批 D 撤销裁决）。 */
 node_t *pass_classdown(pipe_ctx_t *ctx, node_t *tree_in);
+/* reach（US202612180001 delta-design D5，表位 18 liveness 组）：
+   classdown 后终态树（类 C 形态）函数可达性分析——roots = keep 标记
+   集合，worklist BFS 传播 reachable；不可达 FUNC_DECL 报英文 WARNING
+   （orig 名，级联只报根）+ unused 标注；不剪枝（树结构零变化，D6）；
+   带错门 identity 直通（D8）。IN_PLACE 只读分析（实现 src/sema/reach.c）。 */
+node_t *pass_reach(pipe_ctx_t *ctx, node_t *tree_in);
 program_t *pass_output(clux_sema_t *sema, node_t *final);
 #ifdef __cplusplus
 }

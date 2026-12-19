@@ -72,6 +72,16 @@ TEST(PipelineRunTest, RunUptoLayerName) {
   ASSERT_NE(out, nullptr);
   /* ast 已被链消耗释放，out != ast 指针比较无语义（同上注释）。 */
   EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  /* US202612180001 T2.2：新层名 "reach" 在 onion_run_upto 层名校验域
+     内（g_pipeline 表位 18，classdown 后 liveness 组）——全量跑到末层
+     零错误即层名+装配双验证。 */
+  parser_t *p_r;
+  node_t *ast_r = parse_clux(a, &p_r, "var x: i32 = 1i32;\n");
+  ASSERT_NE(ast_r, nullptr);
+  node_t *out_r = pipeline_onion_run(sema, ast_r, "reach");
+  ASSERT_NE(out_r, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(ctx));
+  delete_parser(&p_r);
   /* ast 所有权已转移进管线；未知名用例用新树（被拒不消耗）。 */
   parser_t *p2;
   node_t *ast2 = parse_clux(a, &p2, "var x = 1;\n");
@@ -140,23 +150,25 @@ TEST(PassVerifyTest, RootFormContract) {
   parser_t *p;
   /* T2.2 起字面量初值 var 全显式化契约随 typecheck 出列到 typecheck
      出口——fixture 取已显式形态，全部 pass 边界均为 OK。循环上界
-     17 = 洋葱编排层数（§2.6 g_pipeline 表位 1..17，#547 增 classdown；
-     T3.2 起 pipeline_pass_count 表位计数已退役，与契约表行数 18 分立）。 */
+     18 = 洋葱编排层数（§2.6 g_pipeline 表位 1..18，US202612180001
+     T2.2 增 reach 表位 18；T3.2 起 pipeline_pass_count 表位计数已
+     退役，与契约表行数分立）。 */
   node_t *ast = parse_clux(a, &p, "var x: i32 = 1i32;\n");
   ASSERT_NE(ast, nullptr);
   node_t *child = (node_t *)vec_get(node_get_children(ast), 0);
   ASSERT_NE(child, nullptr);
-  for (int pass_id = 1; pass_id <= 17; pass_id++) {
+  for (int pass_id = 1; pass_id <= 18; pass_id++) {
     EXPECT_EQ(pass_verify(pass_id, ast), PASS_VERIFY_OK);
     EXPECT_EQ(pass_verify(pass_id, NULL), PASS_VERIFY_NULL_TREE);
     EXPECT_EQ(pass_verify(pass_id, child), PASS_VERIFY_BAD_ROOT);
   }
   EXPECT_EQ(pass_verify(0, ast), PASS_VERIFY_BAD_ID);
   /* 输出期在契约表有表位（产物形态在 pipeline_output 内校验），合法
-     id 上限是表行数 18（含语义期六层细分、typecheck、raii 三趟细分、
-     E-0 擦除趟与 #547 class 退化趟），非洋葱编排层数 17。 */
-  EXPECT_EQ(pass_verify(18, ast), PASS_VERIFY_OK);
-  EXPECT_EQ(pass_verify(19, ast), PASS_VERIFY_BAD_ID);
+     id 上限是表行数 19（含语义期六层细分、typecheck、raii 三趟细分、
+     E-0 擦除趟、#547 class 退化趟与 US202612180001 reach 层），非
+     洋葱编排层数 18。 */
+  EXPECT_EQ(pass_verify(19, ast), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(20, ast), PASS_VERIFY_BAD_ID);
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_OK), "ok");
   EXPECT_STREQ(pass_verify_message(PASS_VERIFY_NULL_TREE),
                "pipeline produced an empty tree");

@@ -85,14 +85,16 @@
     层域）同录 §5.2.1
   - 验收：每形态一个白盒断言用例设计（对照表末列，T2.3 golden
     四面承接）
-- [ ] **T2.2 reach 层骨架 + 层表接入**
+- [x] **T2.2 reach 层骨架 + 层表接入**（2026-12-19 完成）
   - 新建 `src/sema/reach.c`（pass_reach + shell_reach）；
     `src/sema/pipeline.c` g_pipeline 插 `{18,"reach",PASS_IN_PLACE}`，
     后续层顺移；`include/sema/pipeline.h` 追加声明；`src/sema/verify.c`
     契约表扩一行（只读不变式：树结构零变化）
   - 带错门：入口 `clux_context_diag_has_error` → identity 直通
   - 白盒层表数字迁移：test_pipeline 表位断言归因（先开发后归因纪律）
-  - 验收：全量绿；onion_run_upto 层名校验域覆盖新层名
+  - 验收：全量绿（3544/3544）；onion_run_upto 层名校验域覆盖新层名
+    （test_pipeline RunUptoLayerName 增 "reach" 点名断言；契约表行
+    18→19，循环上界 17→18）
 - [ ] **T2.3 reach 层实装（roots BFS + warning + 级联 + 标注）**
   - `src/sema/reach.c` 实装：函数名表 + 引用邻接表（单遍扫树）→
     roots = keep 标记集合 → worklist BFS 传播 reachable → 不可达

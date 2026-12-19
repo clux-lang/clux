@@ -680,14 +680,22 @@ static int verify_classdown_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* 契约表（delta-spec 6.7，#547 起四段模型 18 行）：行 = pipeline 表位
+/* reach 出口细则（US202612180001 D5，表位 18）：只读不变式——树结构
+   零变化（不剪枝裁决 D6）。结构同一由 pass_shell 的 IN_PLACE 形态
+   检查承载（reach 产物必须即输入树，重建即快速失败）；出口谓词只查
+   通用根形态，warning/标注经 diag 与 unused 标注通道（T2.3）不进
+   本谓词。 */
+static int verify_reach_exit(node_t *tree) { return verify_root_form(tree); }
+
+/* 契约表（delta-spec 6.7，US202612180001 起四段模型 19 行）：行 = pipeline 表位
    （1..5=语义期五原位层 comptime/decorate/classext/classhook/
    classflat（轻契约：根形态——原位变换的中间态无逐层出口谓词，语义
    期出口细则统一挂 solidify 出口）、6=solidify（⑥ 固化树出口）、
    7=typecheck（typecheck 演算 + T7a 挂载，出口=旧 语义期 完整出口）、
    8..11=归一期 desugar..method、12..14=raii anon/lifecycle/hoist（T2.3-c 拆
    三趟，旧 raii 单趟出口按趟位拆分）、15=检查期、16=标注擦除趟、
-   17=class 退化趟（#547））+
+   17=class 退化趟（#547）、18=reach 可达性分析（US202612180001
+   D5，只读不变式：树结构零变化））+
    输出期（作用于 pipeline_output 前的 final 树）。T1.4
    （US202612090001 §2.9）拆出 verify_solidify_exit：显式化子谓词随
    typecheck 出列后移 typecheck 行；批3 命名迁移时谓词名对齐层名。 */
@@ -729,7 +737,11 @@ static const pass_verify_fn g_pass_verify[] = {
                             STMT_CLASS/EXPR_CLASS_DECL/CLASS_MEMBERS/
                             CLASS_MEMBER 四 kind 均不得存活，class
                             至此纯 sema 侧（cbe 零 class 可见） */
-    verify_root_form, /* 输出期: 6.5 产物契约在 pass_output 内校验
+    verify_reach_exit, /* reach: 只读不变式（US202612180001 D5）——
+                          树结构零变化（不剪枝 D6）；结构同一由
+                          IN_PLACE 形态检查承载，warning/标注不进
+                          出口谓词（T2.3 实装） */
+    verify_root_form,  /* 输出期: 6.5 产物契约在 pass_output 内校验
                             （T11 实装）——$f$ id 叶全消解（5.15.1.6）、
                             $t$ 逃逸/internal error 快败、synthetic 叶文本
                             re-own 产物自持；违约定 diag 不产坏树 */
