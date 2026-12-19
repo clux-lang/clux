@@ -680,16 +680,14 @@ static int verify_classdown_exit(node_t *tree) {
   return PASS_VERIFY_OK;
 }
 
-/* 契约表（delta-spec 6.7，US202612180001 起四段模型 20 行）：行 =
-   pipeline 表位（1..5=语义期五原位层 comptime/decorate/classext/
-   classhook/classflat（轻契约：根形态——原位变换的中间态无逐层出口
-   谓词，语义期出口细则统一挂 solidify 出口）、6=solidify（⑥ 固化树
-   出口）、7=typecheck（typecheck 演算 + T7a 挂载，出口=旧 语义期
-   完整出口）、8..11=归一期 desugar..method、12..14=raii
-   anon/lifecycle/hoist（T2.3-c 拆三趟，旧 raii 单趟出口按趟位拆分）、
-   15=检查期、16=标注擦除趟、17=unused 检查层
-   （US202612180001 §2.3 D3）、18=class 退化趟（#547，自 17 顺移）、
-   19=prune 输出期剪枝层（US202612180001 §2.3 D3/§2.5 D5））+
+/* 契约表（delta-spec 6.7，#547 起四段模型 18 行）：行 = pipeline 表位
+   （1..5=语义期五原位层 comptime/decorate/classext/classhook/
+   classflat（轻契约：根形态——原位变换的中间态无逐层出口谓词，语义
+   期出口细则统一挂 solidify 出口）、6=solidify（⑥ 固化树出口）、
+   7=typecheck（typecheck 演算 + T7a 挂载，出口=旧 语义期 完整出口）、
+   8..11=归一期 desugar..method、12..14=raii anon/lifecycle/hoist（T2.3-c 拆
+   三趟，旧 raii 单趟出口按趟位拆分）、15=检查期、16=标注擦除趟、
+   17=class 退化趟（#547））+
    输出期（作用于 pipeline_output 前的 final 树）。T1.4
    （US202612090001 §2.9）拆出 verify_solidify_exit：显式化子谓词随
    typecheck 出列后移 typecheck 行；批3 命名迁移时谓词名对齐层名。 */
@@ -727,19 +725,10 @@ static const pass_verify_fn g_pass_verify[] = {
                             US202612080001 delta-design §2.6，M1-2 收窄
                             删 #out 段）——out 修饰仅检查期存活，产物与
                             无标注版本同构（运行期零变化的编译期延伸） */
-    verify_root_form, /* unused 检查层: 零新增 ERROR（warning 不计）
-                            ——死闭包报根 + 未读形参 warning 走 diag 通
-                            道；可达函数未读形参 discard 首插仅改函数
-                            体内形态（T2.3 实装；US202612180001
-                            delta-design §2.3 D3——根形态不变式） */
     verify_classdown_exit, /* 退化趟: class 形态零残留（#547）——
                             STMT_CLASS/EXPR_CLASS_DECL/CLASS_MEMBERS/
                             CLASS_MEMBER 四 kind 均不得存活，class
                             至此纯 sema 侧（cbe 零 class 可见） */
-    verify_root_form, /* prune 剪枝层: 只摘 children 指针不逐节点销毁
-                            （随包 arena 批回收，§2.5 D5）；类型声明
-                            不剪、id 叶零改写（T3.2 实装，占位期
-                            identity 树契约=根形态不变式） */
     verify_root_form, /* 输出期: 6.5 产物契约在 pass_output 内校验
                             （T11 实装）——$f$ id 叶全消解（5.15.1.6）、
                             $t$ 逃逸/internal error 快败、synthetic 叶文本

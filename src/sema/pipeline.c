@@ -3,7 +3,6 @@
 #include "parser/node.h"
 #include "sema/onion.h"
 #include "sema/sema_internal.h"
-#include "sema/use_registry.h"
 #include "sema/verify.h"
 #include <stdio.h>
 #include <string.h>
@@ -129,19 +128,15 @@ char *pass_synth_name(pipe_ctx_t *ctx, const char *prefix) {
    见 solidify.c）、7 typecheck（typecheck 演算 + T7a 挂载，
    pass_typecheck）、8..11 desugar..method、12 raii_anon、13 raii_lifecycle、
    14 raii_hoist（T2.3-c 拆层：旧单趟 raii anon_raii 三趟线性化）、
-   15 flowcheck、16 erase_out、17 unused、18 classdown、19 prune——typecheck
+   15 flowcheck、16 erase_out、17 classdown——typecheck
    从 语义期 内部直调出列为独立层（T5 编排遗留形态解除），执行序
    与旧直调逐字同序（批3 命名迁移）。表位 16 擦除趟
    （US202612080001 E-0，US202612150001 M1-2 收窄）：out 修饰仅
    typecheck/flowcheck 检查期存活，DFA 结束后整树擦除——检查后产物
    零 out 前缀残留（运行期零变化的编译期延伸；#out 内建已删除，残余
-   '#out' 在 typecheck 走 unknown-builtin 报错）。表位 17 unused 检查层（US202612180001 delta-design §2.3 D3）：
-   读引用登记表算活根可达闭包→死闭包报根 warning + 未读形参
-   warning/discard（T2.1 骨架 identity，T2.2 登记接线/T2.3 实装）。
-   表位 18 退化趟（#547 class 纯化，自 17 顺移语义不变）：固化后
-   STMT_CLASS→STMT_STRUCT 机械性语法糖转写——产出树零 class 形态，
-   cbe 消费面零 class 可见。表位 19 prune 输出期剪枝层（US202612180001
-   §2.3 D3/§2.5 D5，T3.2 实装死实体摘除）。golden 截断位经 onion_run_upto
+   '#out' 在 typecheck 走 unknown-builtin 报错）。表位 17 退化趟（#547 class 纯化）：
+   固化后 STMT_CLASS→STMT_STRUCT 机械性语法糖转写——产出树零 class
+   形态，cbe 消费面零 class 可见。golden 截断位 1..17 经 onion_run_upto
    点名截断落地（T1.6：层表恒全量安装，表位→层名映射后运行期截断，
    语义与旧安装期裁表逐字等价） ---- */
 
@@ -175,9 +170,7 @@ static pkg_t shell_lifecycle(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_hoist(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_flowcheck(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t shell_unused(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 static pkg_t shell_classdown(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
-static pkg_t shell_prune(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next);
 
 static const pass_slot_t g_pipeline[] = {
     {1, "comptime", PASS_IN_PLACE, pass_comptime, shell_comptime},
@@ -196,9 +189,7 @@ static const pass_slot_t g_pipeline[] = {
     {14, "hoist", PASS_REBUILD, pass_hoist, shell_hoist},
     {15, "flowcheck", PASS_IN_PLACE, pass_flowcheck, shell_flowcheck},
     {16, "erase_out", PASS_REBUILD, pass_erase_out, shell_erase_out},
-    {17, "unused", PASS_IN_PLACE, pass_unused, shell_unused},
-    {18, "classdown", PASS_REBUILD, pass_classdown, shell_classdown},
-    {19, "prune", PASS_IN_PLACE, pass_prune, shell_prune},
+    {17, "classdown", PASS_REBUILD, pass_classdown, shell_classdown},
 };
 
 /* ---- 洋葱装配（T1.3，delta-design §2.9） ----
@@ -391,16 +382,8 @@ static pkg_t shell_erase_out(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
   return pass_shell(ctx, next, in, &g_pipeline[15]);
 }
 
-static pkg_t shell_unused(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
-  return pass_shell(ctx, next, in, &g_pipeline[16]);
-}
-
 static pkg_t shell_classdown(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
-  return pass_shell(ctx, next, in, &g_pipeline[17]);
-}
-
-static pkg_t shell_prune(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
-  return pass_shell(ctx, next, in, &g_pipeline[18]);
+  return pass_shell(ctx, next, in, &g_pipeline[16]);
 }
 
 /* 引擎边界恒真适配器（Option 2 配套）：旧 pass_verify 契约已内化进
@@ -490,26 +473,6 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
       return NULL;
     }
   }
-  /* US202612180001 T3.1：test 块入口忽略前移——build/run 路径下顶层
-     STMT_TEST 在管线入口整体丢弃，其引用不进引用登记表（仅被 test
-     引用的函数自然 unused，prune 层输出期剪除=孤儿清扫）。此刻尚在
-     parser 外树期（in.ast 未进 onion），delete_node 安全；位置在
-     last_layer 校验后保证"未知名拒绝不消耗树"契约零变更（拒绝路径
-     对调用方树零触碰）。orchestrator 跨模块路由经同一入口统一生效。
-     test→export func 翻译契约（proposal §2.2 裁决 5）：test 路径由
-     clux test 子命令在早期把 test 块改写翻译为 export func——导出即
-     used，其引用的函数自然登记为 used 并保留可执行（另立项）。 */
-  {
-    vec_t *top = node_get_children(program);
-    for (size_t i = 0; i < vec_get_size(top); i++) {
-      node_t *stmt = (node_t *)vec_get(top, i);
-      if (stmt && node_get_kind(stmt) == CLUX_NODE_STMT_TEST) {
-        node_t *victim = (node_t *)vec_erase(top, i);
-        delete_node(&victim);
-        i--;
-      }
-    }
-  }
   onion_t *onion = onion_create(channel);
   if (!onion) {
     clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
@@ -566,20 +529,6 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
     onion_destroy(&onion);
     return NULL;
   }
-  /* US202612180001 T1.2：引用登记表挂 pipe_ctx——入口建、收尾销毁
-     （成功/失败路径统一；空表透传行为无变化，T2.2 起七层登记接线）。
-     pass_semantic_abort 无涉（uses 不属 fixpoint 段跨轮三态）。 */
-  ctx.uses = use_registry_create(channel);
-  if (!ctx.uses) {
-    clux_context_diag(engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
-    pass_arena_destroy(&in.arena);
-    onion_destroy(&onion);
-    return NULL;
-  }
-  /* T2.2 桥接（sema_internal.h 字段注释）：typecheck_run 通道只带 sema，
-     登记表借用挂 sema 供 check 帧上下文三字段消费；收尾 destroy 前清
-     NULL（所有 return 点，sema_destroy 不碰借用指针）。 */
-  sema->uses = ctx.uses;
   /* T1.6→T3.2：截断从安装期裁表移到运行期点名——层表恒全量安装，
      last_layer 已对层表校验必命中（onion_run_upto 点名含该层）；
      NULL = 全量（onion_run）。 */
@@ -590,8 +539,6 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
     /* T2.1：fixpoint 段跨轮状态（genv/comptime 名表/exec-1）失败单点
        回收——残段与段内层的成功/失败路径已自行摘空，abort 幂等。 */
     pass_semantic_abort(&ctx);
-    sema->uses = NULL;
-    use_registry_destroy(&ctx.uses);
     return NULL;
   }
   /* T2.2：成功截断分支同样回收段跨轮三态（genv/names/exec-1）——截断
@@ -600,8 +547,6 @@ pipeline_onion_run(clux_sema_t *sema, node_t *program, const char *last_layer) {
   if (last_layer) {
     pass_semantic_abort(&ctx);
   }
-  sema->uses = NULL;
-  use_registry_destroy(&ctx.uses);
   if (sema->final_arena) {
     pass_arena_destroy(&sema->final_arena);
   }

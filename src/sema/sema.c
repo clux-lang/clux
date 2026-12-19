@@ -67,13 +67,6 @@ clux_sema_t *sema_create(clux_context_t *ctx, allocator_t *out_allocator) {
   sema->cross_requests = create_vec(allocator);
   sema->seed_instances = create_vec(allocator);
   sema->materialized_names = create_vec(allocator);
-  /* US202612180001 T2.2 登记帧上下文：uses 为 pipeline 桥接借用（pipeline.c
-     建/销，此处恒 NULL——非管线通道 typecheck_run 不登记），use_func_id/
-     use_params 为 check_func_decl 帧内保存恢复配对的运行字段，均须零初始化
-     （sema_create 逐字段赋值，漏初始化即野指针）。 */
-  sema->uses = NULL;
-  sema->use_func_id = NULL;
-  sema->use_params = NULL;
   if (!sema->mount_arena) {
     sema_destroy(&sema);
     return NULL;

@@ -19,11 +19,6 @@ test "<suite>.<name>" { <block> }
 - test 块不嵌套。
 - 普通 `build` / `run` 不执行 test 块。
 - `clux test` 执行 test 块。
-- 普通 `build` / `run` 下 test 块在 sema 入口即被忽略：test 块的引用
-  不进引用登记表，仅被 test 块引用的函数 / 全局 var 自然 unused，随
-  输出期剪枝剔除（孤儿清扫，见 [§3.16](03-declarations.md)）；
-  `clux test` 路径则把 test 块翻译为 `export func`——导出即 used，
-  其引用的实体保留可执行。
 
 ## 11.2 运行方式
 

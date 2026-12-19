@@ -21,8 +21,6 @@
 #include "parser/node_construct.h"
 #include "parser/node_construct_field.h"
 #include "parser/node_decorator.h"
-#include "parser/node_enum_decl.h"
-#include "parser/node_bitfield_decl.h"
 #include "parser/node_field.h"
 #include "parser/node_func_capture.h"
 #include "parser/node_func_decl.h"
@@ -37,8 +35,6 @@
 #include "parser/node_stmt_block.h"
 #include "parser/node_stmt_class.h"
 #include "parser/node_stmt_expr.h"
-#include "parser/node_stmt_enum.h"
-#include "parser/node_stmt_bitfield.h"
 #include "parser/node_stmt_foreach.h"
 #include "parser/node_stmt_func.h"
 #include "parser/node_stmt_if.h"
@@ -205,175 +201,6 @@ static char *install_mirror_name(allocator_t *channel, node_t *stmt) {
     return NULL;
   }
   return location_get(node_get_location(name_node), channel);
-}
-
-/* ---- T2.2（US202612180001 delta-design §2.4 D4）install 层登记点 ----
-   引用登记表接线：登记键协议（D2）原生/具名原名即 id，此处取名字叶
-   源文本（登记表自持副本，不借树上 loc）。 */
-
-/* 顶层声明实体名提取：九种声明形态 + 模块级 var。名字形态与镜像名单
-   同款（SYMBOL/LITERAL_IDENTIFIER 静态叶子），其他形态返回 NULL 不参
-   与登记。is_func 出参标记 STMT_FUNC（main 按名豁免判据）。 */
-static char *use_decl_entity_name(allocator_t *channel,
-                                  node_t *stmt,
-                                  int *is_func) {
-  node_t *name_node = NULL;
-  node_kind_t kind = node_get_kind(stmt);
-  if (is_func) {
-    *is_func = 0;
-  }
-  switch (kind) {
-  case CLUX_NODE_STMT_TYPE:
-    name_node = stmt_type_node_get_name(stmt);
-    break;
-  case CLUX_NODE_STMT_FUNC: {
-    node_t *decl = stmt_func_node_get_func_decl(stmt);
-    name_node = decl ? func_decl_node_get_name(decl) : NULL;
-    if (is_func && name_node) {
-      *is_func = 1;
-    }
-    break;
-  }
-  case CLUX_NODE_STMT_STRUCT: {
-    node_t *decl = stmt_struct_node_get_struct_decl(stmt);
-    name_node = decl ? struct_decl_node_get_name(decl) : NULL;
-    break;
-  }
-  case CLUX_NODE_STMT_UNION: {
-    node_t *decl = stmt_union_node_get_union_decl(stmt);
-    name_node = decl ? union_node_get_name(decl) : NULL;
-    break;
-  }
-  case CLUX_NODE_STMT_INTERFACE: {
-    node_t *decl = stmt_interface_node_get_interface_decl(stmt);
-    name_node = decl ? interface_decl_node_get_name(decl) : NULL;
-    break;
-  }
-  case CLUX_NODE_STMT_ENUM: {
-    node_t *decl = stmt_enum_node_get_enum_decl(stmt);
-    name_node = decl ? enum_decl_node_get_name(decl) : NULL;
-    break;
-  }
-  case CLUX_NODE_STMT_CLASS: {
-    node_t *decl = stmt_class_node_get_class_decl(stmt);
-    name_node = decl ? class_decl_node_get_name(decl) : NULL;
-    break;
-  }
-  case CLUX_NODE_STMT_BITFIELD: {
-    node_t *decl = stmt_bitfield_node_get_bitfield_decl(stmt);
-    name_node = decl ? bitfield_decl_node_get_name(decl) : NULL;
-    break;
-  }
-  case CLUX_NODE_STMT_VAR:
-    name_node = stmt_var_node_get_name(stmt);
-    break;
-  default:
-    return NULL;
-  }
-  if (!name_node) {
-    return NULL;
-  }
-  node_kind_t nk = node_get_kind(name_node);
-  if ((nk != CLUX_NODE_SYMBOL && nk != CLUX_NODE_LITERAL_IDENTIFIER) ||
-      vec_get_size(node_get_children(name_node)) != 0) {
-    return NULL;
-  }
-  return location_get(node_get_location(name_node), channel);
-}
-
-/* 声明语句的 pub/export 槽位（无该槽位的 kind 返回 NULL）。 */
-static node_t *use_decl_export_node(node_t *stmt) {
-  switch (node_get_kind(stmt)) {
-  case CLUX_NODE_STMT_TYPE:
-    return stmt_type_node_get_export(stmt);
-  case CLUX_NODE_STMT_FUNC:
-    return stmt_func_node_get_export(stmt);
-  case CLUX_NODE_STMT_STRUCT:
-    return stmt_struct_node_get_export(stmt);
-  case CLUX_NODE_STMT_UNION:
-    return stmt_union_node_get_export(stmt);
-  case CLUX_NODE_STMT_INTERFACE:
-    return stmt_interface_node_get_export(stmt);
-  case CLUX_NODE_STMT_ENUM:
-    return stmt_enum_node_get_export(stmt);
-  case CLUX_NODE_STMT_CLASS:
-    return stmt_class_node_get_export(stmt);
-  case CLUX_NODE_STMT_BITFIELD:
-    return stmt_bitfield_node_get_export(stmt);
-  case CLUX_NODE_STMT_VAR:
-    return stmt_var_node_get_export(stmt);
-  default:
-    return NULL;
-  }
-}
-
-/* install 层声明登记（D4 前两项）：pub/export 声明 → USE_EXEMPT_EXPORT；
-   main 按名 → USE_EXEMPT_ENTRY。set 语义幂等，复扫零漂移；登记失败
-   静默跳过（统一分配通道 OOM 即 panic，此为防御路径，不失败管线）。 */
-static void use_install_mark_decl(pipe_ctx_t *ctx,
-                                  allocator_t *channel,
-                                  node_t *stmt) {
-  if (!ctx->uses) {
-    return;
-  }
-  int is_func = 0;
-  char *name = use_decl_entity_name(channel, stmt, &is_func);
-  if (!name) {
-    return;
-  }
-  /* 声明建项（D4）：零引用零豁免实体也有条目可报死根（orphan var、
-     死函数）。函数原名条目由 mount 取号环节 use_alias 归并到 $f$N
-     canonical；var 不经 mount 改名，原名即 canonical 键。 */
-  (void)use_mark_declare(ctx->uses, name);
-  if (use_decl_export_node(stmt)) {
-    (void)use_mark_exempt(ctx->uses, name, USE_EXEMPT_EXPORT);
-  }
-  if (is_func && strcmp(name, "main") == 0) {
-    (void)use_mark_exempt(ctx->uses, name, USE_EXEMPT_ENTRY);
-  }
-  allocator_free(channel, (void **)&name);
-}
-
-/* comptime var init AST 标识扫描（D4 第三项，待解决问题 #2 取整树
-   标识收集粒度）：init 求值走 exec-1 通道，检查期不可见（comptime 层
-   摘除先于 typecheck）——求值前把 init 内出现的全部名字叶登记为
-   模块级活根引用（referrer=NULL），防误剪。成员名/类型名等非实体标识
-   入表无害：与可剪实体 id 不撞名零效果，撞名即保守豁免（不误剪
-   优先）。缓存短路路径（跨 run 复扫）同扫——uses 为 per-run 新表，
-   首轮标记不跨 run 存活。decorate 通道复用本扫描（mode 分流：装饰器
-   表达式内名字叶登记 USE_EXEMPT_DECORATOR——exec-1 编译期求值消费
-   检查期不可复现，同属「不误剪优先」面）。 */
-typedef enum {
-  USE_SCAN_ROOT,      /* init 求值引用：模块级活根（use_mark_use NULL） */
-  USE_SCAN_DECORATOR, /* 装饰器求值引用：USE_EXEMPT_DECORATOR 豁免 */
-} use_scan_mode_t;
-
-static void
-use_scan_idents(pipe_ctx_t *ctx,
-                allocator_t *channel,
-                node_t *root,
-                use_scan_mode_t mode) {
-  if (!ctx->uses || !root) {
-    return;
-  }
-  node_kind_t nk = node_get_kind(root);
-  if ((nk == CLUX_NODE_SYMBOL || nk == CLUX_NODE_LITERAL_IDENTIFIER) &&
-      vec_get_size(node_get_children(root)) == 0) {
-    char *name = location_get(node_get_location(root), channel);
-    if (name) {
-      if (mode == USE_SCAN_DECORATOR) {
-        (void)use_mark_exempt(ctx->uses, name, USE_EXEMPT_DECORATOR);
-      } else {
-        (void)use_mark_use(ctx->uses, NULL, name);
-      }
-      allocator_free(channel, (void **)&name);
-    }
-    return;
-  }
-  vec_t *kids = node_get_children(root);
-  for (size_t idx = 0; idx < vec_get_size(kids); idx++) {
-    use_scan_idents(ctx, channel, (node_t *)vec_get(kids, idx), mode);
-  }
 }
 
 /* engine 侧镜像白名单（数值/bool/浮点标量 POD）：数据为纯字节，跨
@@ -750,38 +577,6 @@ int comptime_sweep(pipe_ctx_t *ctx,
   return 0;
 }
 
-/* decorate 层登记（D4 装饰器行）：装饰器节点是 stmt 直接子（槽位
-   协议，任意 kind 统一按 children 扫）。被装饰实体取声明原名登记
-   USE_EXEMPT_DECORATOR（此为 mount 前登记——顶层函数原名经
-   mount_ids 预登记环节 use_alias 归并到 $f$N 条目）；装饰器表达式
-   内全部名字叶（装饰器函数引用 + 复杂表达式实参引用）同规豁免。
-   在 decorate_var 消费（即删装饰器节点）之前调用。 */
-static void
-use_decorate_mark(pipe_ctx_t *ctx, allocator_t *channel, node_t *node) {
-  if (!ctx->uses) {
-    return;
-  }
-  vec_t *kids = node_get_children(node);
-  int has_decorator = 0;
-  for (size_t idx = 0; idx < vec_get_size(kids); idx++) {
-    node_t *child = (node_t *)vec_get(kids, idx);
-    if (child && node_get_kind(child) == CLUX_NODE_DECORATOR) {
-      has_decorator = 1;
-      use_scan_idents(ctx, channel, decorator_node_get_expr(child),
-                      USE_SCAN_DECORATOR);
-    }
-  }
-  if (!has_decorator) {
-    return;
-  }
-  int is_func = 0;
-  char *name = use_decl_entity_name(channel, node, &is_func);
-  if (name) {
-    (void)use_mark_exempt(ctx->uses, name, USE_EXEMPT_DECORATOR);
-    allocator_free(channel, (void **)&name);
-  }
-}
-
 /* decorate 通道全树清扫（步骤④ 装饰器半部，T2.2 拆自单趟 sweep）：
    任意位置普通 var 装饰器材质化（func 值→value 槽改写调用链、标记
    值→透传、TDZ 无初值→静默消费；func/type 级声明装饰器本批不动树，
@@ -796,7 +591,6 @@ int decorate_sweep(pipe_ctx_t *ctx,
   if (!node) {
     return 0;
   }
-  use_decorate_mark(ctx, channel, node);
   if (node_get_kind(node) == CLUX_NODE_STMT_VAR && !comptime_is_var(node) &&
       decorate_var(ctx, exec1, channel, node) != 0) {
     return -1;
@@ -5076,23 +4870,6 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
         continue;
       }
       node_kind_t kind = node_get_kind(stmt);
-      /* T2.2 登记点（D4 前两项）：所有顶层声明/comptime var 语句
-         （含 comptime if 拼接臂补入语句）声明登记——pub/export 豁免
-         + main 按名豁免；非声明形态快速 no-op。comptime foreach 展开
-         块内声明非顶层（prune 只摘 PROGRAM children），不登记。 */
-      use_install_mark_decl(ctx, channel, stmt);
-      /* T2.2 登记点（D4 第三项）：模块级 var（普通+comptime）init 标识
-         扫描登记——init 求值走 exec-1/eager 安装通道对检查期不可见，
-         求值前把 init 内全部名字叶登记为模块级活根引用（referrer=NULL）
-         防误剪。gate 扩到全部带 value 的 STMT_VAR：`var y = c` 的 comptime
-         常量消费同样检查期不可见（保守方向安全：多登记=多活根）。非实体
-         标识入表无害（撞名即保守豁免）。 */
-      if (kind == CLUX_NODE_STMT_VAR) {
-        node_t *init = stmt_var_node_get_value(stmt);
-        if (init) {
-          use_scan_idents(ctx, channel, init, USE_SCAN_ROOT);
-        }
-      }
       if (kind == CLUX_NODE_STMT_COMPTIME_IF) {
         node_t *arm = NULL;
         if (comptime_resolve_if(ctx, exec1, stmt, &arm) != 0) {
@@ -5134,15 +4911,6 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
       }
       int is_comptime = comptime_is_var(stmt);
       if (!is_comptime && !is_decl_stmt(kind)) {
-        /* T2.2 登记点补充（D4 风险 1 同构）：模块级普通语句（表达式
-           语句等）经 exec-1/CTFE 求值通道消费，检查期不可见——语句内
-           全部名字叶登记模块级活根引用，防 var/func 被误报死根/误剪
-           （保守方向安全：多登记=多活根）。STMT_VAR 除外：var 自身
-           名字叶不可自引用（否则全部模块级 var 豁免 unused 面），
-           init 引用由上方 STMT_VAR 精确扫描覆盖。 */
-        if (kind != CLUX_NODE_STMT_VAR) {
-          use_scan_idents(ctx, channel, stmt, USE_SCAN_ROOT);
-        }
         ctx->install_cursor++; /* 普通 var/import/extern：不安装（引用
                                     即报错语义保持） */
         continue;

@@ -1889,62 +1889,6 @@ done:
 
 /* ---- 驱动器（表位 14，PASS_REBUILD：HOIST 武装克隆单趟） ---- */
 
-/* T2.2 登记收尾扫描（US202612180001 delta-design §2.4 D4 anon/lifecycle
-   行+风险表"归一期改写点漏登记"）：post-typecheck 各改写层（desugar/
-   closure/lift/method/lifecycle/hoist 本身）发射的 $ 前缀合成 callee
-   调用边不经 check_lookup_value（彼层 typecheck 已跑完）——本趟收尾
-   对输出树做一次带函数上下文的全树扫描补登记（$dispose$/$copy$/
-   $assign$/$defer$N/$callee/全局化 $f$N 全覆盖；typecheck 期已按树上
-   $f$N 名叶登记的边幂等去重）。referrer=包含函数名叶文本（post-mount
-   $f$N），模块级合成调用为 NULL（活根候选——模块级 var init 的 dispose
-   引用即活根）。anon 趟合成物是 struct 类型（prune 不剪类型）零接线。
-   登记失败静默（表通道 OOM panic，防御路径不失败管线）。 */
-static void hoist_use_scan(raii_env_t *env, node_t *node, const char *fn) {
-  if (!node || !env->ctx || !env->ctx->uses) {
-    return;
-  }
-  node_kind_t kind = node_get_kind(node);
-  const char *child_fn = fn;
-  if (kind == CLUX_NODE_EXPR_CALL) {
-    node_t *callee = node_get_child(node, CLUX_EXPR_CALL_CALLEE);
-    if (callee && raii_leaf_prefix(callee, "$")) {
-      char *text = raii_leaf_text(env, callee);
-      if (text) {
-        (void)use_mark_use(env->ctx->uses, fn, text);
-        allocator_free(env->channel, (void **)&text);
-      }
-    } else if (callee && node_get_kind(callee) == CLUX_NODE_EXPR_BINARY) {
-      /* T3.2 缺口修复：退化合成调用形态 base.$callee(...)/
-         base.$assign$(...)——callee 非直叶而经 binary "." 成员访问
-         （closure 退化后 $defer$N 调用即此形态，check 层 DFA 命中同名
-         闭包 var 短路不登记）。消费实体按 base 名叶登记：$ 前缀限定
-         合成面（用户名解析边归 check_lookup_value），base 与被调
-         $defer$N 函数实体同名同键，var/func 一并保活。 */
-      node_t *base = node_get_child(callee, CLUX_EXPR_BINARY_LEFT);
-      if (base && raii_leaf_prefix(base, "$")) {
-        char *text = raii_leaf_text(env, base);
-        if (text) {
-          (void)use_mark_use(env->ctx->uses, fn, text);
-          allocator_free(env->channel, (void **)&text);
-        }
-      }
-    }
-  } else if (kind == CLUX_NODE_STMT_FUNC) {
-    node_t *decl = stmt_func_node_get_func_decl(node);
-    node_t *name = decl ? func_decl_node_get_name(decl) : NULL;
-    if (name) {
-      child_fn = raii_leaf_text(env, name); /* NULL 失败保守降级外层 */
-    }
-  }
-  vec_t *children = node_get_children(node);
-  for (size_t idx = 0; idx < vec_get_size(children); idx++) {
-    hoist_use_scan(env, (node_t *)vec_get(children, idx), child_fn);
-  }
-  if (child_fn != fn && child_fn) {
-    allocator_free(env->channel, (void **)&child_fn);
-  }
-}
-
 /* hoist 趟（T2.3-c）：输入为 lifecycle 趟产物（#dispose 已脱糖为
    $dispose$ 调用、lc/assign 退化已发射）。驱动器先做 R2 ret_exempt
    全树预扫（return 值恰为 $ 名字叶——lifecycle 退化产物，own 所有权
@@ -2032,11 +1976,6 @@ node_t *pass_hoist(pipe_ctx_t *ctx, node_t *tree_in) {
         break;
       }
     }
-  }
-  if (out) {
-    /* T2.2 登记收尾（hoist_use_scan 注释）：输出树全量补登记
-       post-typecheck 改写层的 $ 前缀合成 callee 调用边。 */
-    hoist_use_scan(&env, out, NULL);
   }
   /* scratch 清理（结构体/文本均归 channel；mount_arena 文本不释放——
      树上 loc 引用随 sema 销毁批量释放）。 */

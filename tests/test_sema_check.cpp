@@ -219,7 +219,7 @@ TEST(SemaCheckTest, LocalTypeAliasResolves) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  type Foo = i32;\n"
                            "  var x: Foo = 1;\n"
                            "}\n");
@@ -596,7 +596,7 @@ TEST(SemaCheckTest, AssignmentBeforeUseHasNoDiag) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var x: i32 = undefined;\n"
                            "  x = 1;\n"
                            "  var y = x;\n"
@@ -640,7 +640,7 @@ TEST(SemaCheckTest, IfBothArmsAssignPromotes) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(c: bool): void {\n"
+                           "func f(c: bool): void {\n"
                            "  var x: i32 = undefined;\n"
                            "  if (c) { x = 1; } else { x = 2; }\n"
                            "  var y = x;\n"
@@ -996,9 +996,9 @@ TEST(SemaCheckTest, ModuleVarAddrOfTdzIsExempt) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export var b: i32;\n"
-                           "export var pa = b.&;\n"
-                           "export var b = 1;\n");
+                           "var b: i32;\n"
+                           "var pa = b.&;\n"
+                           "var b = 1;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
@@ -1103,10 +1103,10 @@ TEST(SemaCheckTest, ModuleVarAddrOfFormsAreAccepted) {
                            "func g(): void {}\n"
                            "comptime var K = 3;\n"
                            "var b = 1;\n"
-                           "export var pb = b.&;\n"
-                           "export var pf = g.&;\n"
-                           "export var pk = K.&;\n"
-                           "export var pair = <b.&, 2>;\n");
+                           "var pb = b.&;\n"
+                           "var pf = g.&;\n"
+                           "var pk = K.&;\n"
+                           "var pair = <b.&, 2>;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
@@ -1183,15 +1183,15 @@ TEST(SemaCheckTest, ModuleVarConstInitializerFormsAreAccepted) {
                            &p,
                            "comptime var K = 3;\n"
                            "func g(): void {}\n"
-                           "export var num = 42;\n"
-                           "export var strv = \"text\";\n"
-                           "export var ch = 'x';\n"
-                           "export var flag = true;\n"
-                           "export var neg = -1;\n"
-                           "export var sum = K + 1;\n"
-                           "export var pair = <1, 2>;\n"
-                           "export var anon = .{ .a = 1 };\n"
-                           "export var fp = g;\n");
+                           "var num = 42;\n"
+                           "var strv = \"text\";\n"
+                           "var ch = 'x';\n"
+                           "var flag = true;\n"
+                           "var neg = -1;\n"
+                           "var sum = K + 1;\n"
+                           "var pair = <1, 2>;\n"
+                           "var anon = .{ .a = 1 };\n"
+                           "var fp = g;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
@@ -1330,8 +1330,8 @@ TEST(SemaCheckTest, GenericDefWithoutUseIsNotInstantiated) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func id[T](x: T): T { return missing; }\n"
-                           "export var v: i32 = 0;\n");
+                           "func id[T](x: T): T { return missing; }\n"
+                           "var v: i32 = 0;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
@@ -1401,7 +1401,7 @@ TEST(SemaCheckTest, PostfixAddressOfDerefRoundTripChecksClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var x: i32 = 1;\n"
                            "  var p = x.&;\n"
                            "  var y = p.*;\n"
@@ -1446,7 +1446,7 @@ TEST(SemaCheckTest, PostfixTakeOptionalPayloadInfersBase) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var o = #some(i32, 5);\n"
                            "  var v = o.!;\n"
                            "  var w: i32 = v;\n"
@@ -1542,7 +1542,7 @@ TEST(SemaCheckTest, GenericInstancesCleanHaveNoDiag) {
                            "struct Box[T] { v: T; }\n"
                            "var a: i32 = 0;\n"
                            "func main(): void { var use = id[i32](a); }\n"
-                           "export var b: Box[i32] = .Box[i32]{ .v = 0 };\n");
+                           "var b: Box[i32] = .Box[i32]{ .v = 0 };\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   EXPECT_EQ(clux_context_diag_count(ctx), 0u);
@@ -1979,7 +1979,7 @@ TEST(SemaCheckTest, DecoratorTdzAndUninitializedAreSkipped) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  [[missing_dec]] var x: i32 = undefined;\n"
                            "  [[missing_dec]] var z: i32;\n"
                            "}\n");
@@ -2196,10 +2196,10 @@ TEST(SemaCheckTest, TypeAliasDecoratorMarkerHasNoDiag) {
   node_t *ast = parse_clux(a,
                            &p,
                            "[[7]] type T = i32;\n"
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  [[7]] type U = i32;\n"
                            "}\n"
-                           "export var v: T = 0;\n");
+                           "var v: T = 0;\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
@@ -2241,7 +2241,7 @@ TEST(SemaCheckTest, StructFieldDecoratorMarkerHasNoDiag) {
                            "  [[7]] a: i32;\n"
                            "  [[8]] b: str;\n"
                            "}\n"
-                           "export var v: S = .S{ .a = 0, .b = \"\" };\n");
+                           "var v: S = .S{ .a = 0, .b = \"\" };\n");
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(sema_walk(sema, ast), 0);
   expect_diag_count(ctx, 0u, -1, NULL);
@@ -2313,7 +2313,7 @@ TEST(SemaCheckTest, DiscardBindingAssignHasNoDiag) {
                            "func g(): i32 {\n"
                            "  return 1;\n"
                            "}\n"
-                           "export func f(flag: bool): void {\n"
+                           "func f(flag: bool): void {\n"
                            "  _ = 1 + 2;\n"
                            "  _ = g();\n"
                            "  _ = \"str\";\n"
@@ -2402,7 +2402,7 @@ TEST(SemaCheckTest, PlainAssignStatementHasNoDiscardDiag) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var x = 0;\n"
                            "  x = 1;\n"
                            "  x = x + 1;\n"
@@ -2555,7 +2555,7 @@ TEST(SemaCheckTest, OutParamDerefWriteThenReadClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(p: *out i32): void {\n"
+                           "func f(p: *out i32): void {\n"
                            "  p.* = 1;\n"
                            "  var a: i32 = p.*;\n"
                            "  return;\n"
@@ -2624,7 +2624,7 @@ TEST(SemaCheckTest, OutParamConstDerefFirstAssignClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(p: *out const i32): void {\n"
+                           "func f(p: *out const i32): void {\n"
                            "  p.* = 1;\n"
                            "  var a: i32 = p.*;\n"
                            "  return;\n"
@@ -2696,11 +2696,11 @@ TEST(SemaCheckTest, OutParamConstCallSiteTdzUpgrade) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func g(p: *out const i32): void {\n"
+                           "func g(p: *out const i32): void {\n"
                            "  p.* = 1;\n"
                            "  return;\n"
                            "}\n"
-                           "export func h(): void {\n"
+                           "func h(): void {\n"
                            "  var x: i32 = undefined;\n"
                            "  g(x.&);\n"
                            "  return;\n"
@@ -2746,7 +2746,7 @@ TEST(SemaCheckTest, OutParamFulfilledNoMustInit) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(p: *out i32): void {\n"
+                           "func f(p: *out i32): void {\n"
                            "  p.* = 1;\n"
                            "  return;\n"
                            "}\n");
@@ -2767,7 +2767,7 @@ TEST(SemaCheckTest, OutParamIfElseBothFulfillClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(c: bool, p: *out i32): void {\n"
+                           "func f(c: bool, p: *out i32): void {\n"
                            "  if (c) { p.* = 1; } else { p.* = 2; }\n"
                            "  return;\n"
                            "}\n");
@@ -2838,7 +2838,7 @@ TEST(SemaCheckTest, OutParamDoWhileFirstIterationFulfills) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(c: bool, p: *out i32): void {\n"
+                           "func f(c: bool, p: *out i32): void {\n"
                            "  do { p.* = 1; } while (c);\n"
                            "  return;\n"
                            "}\n");
@@ -2864,7 +2864,7 @@ TEST(SemaCheckTest, OutValueVarPositionIsClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var x: out i32 = undefined;\n"
                            "  x = 1;\n"
                            "  return;\n"
@@ -3041,7 +3041,7 @@ TEST(SemaCheckTest, OutQualifierPropagatesToMemberAddrOf) {
                            "  p.* = 1;\n"
                            "  return;\n"
                            "}\n"
-                           "export func g(): void {\n"
+                           "func g(): void {\n"
                            "  var t: out S = undefined;\n"
                            "  f(t.a.&);\n"
                            "  return;\n"
@@ -4230,7 +4230,7 @@ TEST(SemaCheckTest, AliasParamAcceptsFactTypeValue) {
   node_t *ast = parse_clux(a,
                            &p,
                            "type A = i32;\n"
-                           "export func f(x: A): void {\n"
+                           "func f(x: A): void {\n"
                            "  return;\n"
                            "}\n"
                            "func main(): void {\n"
@@ -4895,8 +4895,8 @@ TEST(SemaCheckTest, LifecycleImplicitInitProgramChecksClean) {
                            "  r: Res;\n"
                            "  w: i32;\n"
                            "}\n"
-                           "export func g(r: Res): void { return; }\n"
-                           "export func f(n: i32): Res {\n"
+                           "func g(r: Res): void { return; }\n"
+                           "func f(n: i32): Res {\n"
                            "  var a: Res = n;\n"
                            "  g(n);\n"
                            "  var o: Outer = .Outer{ .Res{ n }, n };\n"
@@ -4943,7 +4943,7 @@ TEST(SemaCheckTest, LifecycleImplicitInitConservativePassthroughChecksClean) {
                            "    return;\n"
                            "  }\n"
                            "}\n"
-                           "export func f(x: W0, y: W2, z: WV): void {\n"
+                           "func f(x: W0, y: W2, z: WV): void {\n"
                            "  var a: W0 = x;\n"
                            "  var b: W2 = y;\n"
                            "  var c: WV = z;\n"
@@ -4985,8 +4985,8 @@ TEST(SemaCheckTest, LifecycleConstructThreeSlotProgramChecksClean) {
                            "  r: Res;\n"
                            "  w: i32;\n"
                            "}\n"
-                           "export func g(r: Res): void { return; }\n"
-                           "export func f(n: i32): Res {\n"
+                           "func g(r: Res): void { return; }\n"
+                           "func f(n: i32): Res {\n"
                            "  var o: Outer = .Outer{ .Res{ n }, n };\n"
                            "  g(.Res{ n });\n"
                            "  return .Res{ n };\n"
@@ -5057,8 +5057,8 @@ TEST(SemaCheckTest, LifecycleConstructNonConstructInitNoTargetLeakIsReported) {
                            "  r: Res;\n"
                            "  w: i32;\n"
                            "}\n"
-                           "export func g(o: Outer): Outer { return o; }\n"
-                           "export func f(n: i32): void {\n"
+                           "func g(o: Outer): Outer { return o; }\n"
+                           "func f(n: i32): void {\n"
                            "  var o: Outer = g(.Outer{ .Res{ n }, n });\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -5104,7 +5104,7 @@ TEST(SemaCheckTest, LifecycleConstructForm4FieldChecksClean) {
                  "  r: Res;\n"
                  "  w: i32;\n"
                  "}\n"
-                 "export func f(n: i32): void {\n"
+                 "func f(n: i32): void {\n"
                  "  var o: Outer = .Outer{ .r = .{ .m = n }, .w = "
                  "n };\n"
                  "}\n");
@@ -5135,7 +5135,7 @@ TEST(SemaCheckTest, ClassConstructPositionalSignatureChecksClean) {
                            "  x: i32;\n"
                            "  y: str;\n"
                            "}\n"
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var p: P = .P{ 1, \"a\" };\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -5298,7 +5298,7 @@ TEST(SemaCheckTest, ClassFieldSlotInnerConstructPasses) {
                            "  p: P;\n"
                            "  w: i32;\n"
                            "}\n"
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var o: Outer = .Outer{ .p = .P{ 1 }, .w = 2 };\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -5325,7 +5325,7 @@ TEST(SemaCheckTest, ClassFieldSlotSameTypeValuePasses) {
                            "  p: P;\n"
                            "  w: i32;\n"
                            "}\n"
-                           "export func f(q: P): void {\n"
+                           "func f(q: P): void {\n"
                            "  var o: Outer = .Outer{ .p = q, .w = 2 };\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -5379,7 +5379,7 @@ TEST(SemaCheckTest, ClassPublicFieldOutsideClassPasses) {
                            "class P {\n"
                            "  pub x: i32;\n"
                            "}\n"
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var p: P = .P{ 1 };\n"
                            "  var v: i32 = p.x;\n"
                            "}\n");
@@ -5428,9 +5428,9 @@ TEST(SemaCheckTest, ClassPublicMethodOutsideClassPasses) {
                            &p,
                            "class P {\n"
                            "  x: i32;\n"
-                           "  pub func m(self: *P): i32 { return self.x; }\n"
+                           "  pub func m(self: *P): i32 { return 1; }\n"
                            "}\n"
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var p: P = .P{ 1 };\n"
                            "  var v: i32 = p.m();\n"
                            "}\n");
@@ -5580,7 +5580,7 @@ TEST(SemaCheckTest, StructToStructDuckAssignStillPasses) {
                            "struct T {\n"
                            "  x: i32;\n"
                            "}\n"
-                           "export func f(s: S): void {\n"
+                           "func f(s: S): void {\n"
                            "  var t: T = s;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -5718,7 +5718,7 @@ TEST(SemaCheckTest, TagUnionClassVariantIsAllowed) {
                            "  a: A;\n"
                            "  i: i32;\n"
                            "}\n"
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var u: U = .U{ .i = 1 };\n"
                            "  u = .U{ .a = .A{ 2 } };\n"
                            "}\n");
@@ -5938,7 +5938,7 @@ TEST(SemaCheckTest, OutImplicitTdzWholeDelegateClearsTdz) {
                            "  p.* = 1;\n"
                            "  return;\n"
                            "}\n"
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var x: i32 = undefined;\n"
                            "  g(x.&);\n"
                            "  var y: i32 = x;\n"
@@ -6027,7 +6027,7 @@ TEST(SemaCheckTest, OutTransmitFulfillmentMustInitClean) {
                            "  p.* = 1;\n"
                            "  return;\n"
                            "}\n"
-                           "export func h(q: *out i32): void {\n"
+                           "func h(q: *out i32): void {\n"
                            "  g(q);\n"
                            "  return;\n"
                            "}\n");
@@ -6053,7 +6053,7 @@ TEST(SemaCheckTest, OutTransmitFulfillmentDerefReadClean) {
                            "  p.* = 1;\n"
                            "  return;\n"
                            "}\n"
-                           "export func h(q: *out i32): void {\n"
+                           "func h(q: *out i32): void {\n"
                            "  g(q);\n"
                            "  var y: i32 = q.*;\n"
                            "  return;\n"
@@ -6079,7 +6079,7 @@ TEST(SemaCheckTest, ImplicitTdzLeavingScopeNoMustInit) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var x: i32 = undefined;\n"
                            "  return;\n"
                            "}\n");
@@ -6127,7 +6127,7 @@ TEST(SemaCheckTest, ExplicitOutVarIfElseBothAssignClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(c: bool): void {\n"
+                           "func f(c: bool): void {\n"
                            "  var x: out i32 = undefined;\n"
                            "  if (c) { x = 1; } else { x = 2; }\n"
                            "  return;\n"
@@ -6150,10 +6150,10 @@ TEST(SemaCheckTest, InitializedAddrOfToPlainPtrParamClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func g(p: *i32): void {\n"
+                           "func g(p: *i32): void {\n"
                            "  return;\n"
                            "}\n"
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var y: i32 = 5;\n"
                            "  g(y.&);\n"
                            "  return;\n"
@@ -6284,7 +6284,7 @@ TEST(SemaCheckTest, CtorSelfDowngradeAfterFulfillClean) {
                            "    return;\n"
                            "  }\n"
                            "}\n"
-                           "export func g(p: *D): void {\n"
+                           "func g(p: *D): void {\n"
                            "  return;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -6313,7 +6313,7 @@ TEST(SemaCheckTest, CtorSelfDowngradeAfterFieldInitClean) {
                            "    return;\n"
                            "  }\n"
                            "}\n"
-                           "export func g(p: *D): void {\n"
+                           "func g(p: *D): void {\n"
                            "  return;\n"
                            "}\n");
   ASSERT_NE(ast, nullptr);
@@ -6390,7 +6390,7 @@ TEST(SemaCheckTest, OutConstLocalFirstAssignClean) {
   parser_t *p;
   node_t *ast = parse_clux(a,
                            &p,
-                           "export func f(): void {\n"
+                           "func f(): void {\n"
                            "  var a: const i32 = undefined;\n"
                            "  a = 1;\n"
                            "  var y: i32 = a;\n"
@@ -6509,7 +6509,7 @@ TEST(SemaCheckTest, VariadicExternCfuncCallExtraArgsPass) {
   node_t *ast = parse_clux(a,
                            &p,
                            "extern cfunc libc::printf(fmt: str, ...): i32;\n"
-                           "export func g(): void {\n"
+                           "func g(): void {\n"
                            "  _ = printf(\"x\", 1, 2);\n"
                            "  return;\n"
                            "}\n");

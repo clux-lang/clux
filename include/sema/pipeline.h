@@ -4,7 +4,6 @@
 #include "sema/onion.h"
 #include "sema/pass_ctx.h"
 #include "sema/sema.h"
-#include "sema/use_registry.h"
 #include <stdbool.h>
 #include <stddef.h>
 #ifdef __cplusplus
@@ -111,28 +110,12 @@ node_t *pass_lifecycle(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_hoist(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_flowcheck(pipe_ctx_t *ctx, node_t *tree_in);
 node_t *pass_erase_out(pipe_ctx_t *ctx, node_t *tree_in);
-/* unused 检查层（US202612180001 delta-design §2.3 D3，表位 17，检查期
-   收尾，PASS_IN_PLACE）：读引用登记表（ctx->uses）算活根可达闭包→
-   死闭包源码序报根 warning + 可达函数未读形参 warning/discard 插入；
-   带错 identity 直通。T2.1 骨架（实装 T2.3）。 */
-node_t *pass_unused(pipe_ctx_t *ctx, node_t *tree_in);
-/* T2.2 白盒查询 seam（US202612180001 tasks T2.2）：probe 非 NULL 时
-   pass_unused 收到登记表指针即回调（ctx->uses 只读——此时仍在
-   pipeline_onion_run 内，registry 收尾才销毁；probe 内同步查询断言，
-   返回后勿持有）。测试外恒 NULL，生产路径零开销。 */
-typedef void (*unused_use_probe_t)(use_registry_t *uses, void *user);
-void pass_unused_set_probe(unused_use_probe_t probe, void *user);
-/* classdown（#547 class 纯化单批，表位 18 自 17 顺移，语义不变）：
-   固化后 class→struct 机械性语法糖转写——STMT_CLASS 逐槽重建为
-   STMT_STRUCT（EXTENDS 丢弃、BODY 解壳 CLASS_MEMBER→FIELD、KEYWORD
-   合成），产物零 class 形态（cbe 消费面零 class 可见；engine
-   CLUX_TYPE_CLASS 永续保留供 exec-1 CTFE，批 D 撤销裁决）。 */
+/* classdown（#547 class 纯化单批，表位 17）：固化后 class→struct
+   机械性语法糖转写——STMT_CLASS 逐槽重建为 STMT_STRUCT（EXTENDS 丢弃、
+   BODY 解壳 CLASS_MEMBER→FIELD、KEYWORD 合成），产物零 class 形态
+   （cbe 消费面零 class 可见；engine CLUX_TYPE_CLASS 永续保留供
+   exec-1 CTFE，批 D 撤销裁决）。 */
 node_t *pass_classdown(pipe_ctx_t *ctx, node_t *tree_in);
-/* prune 输出期剪枝层（US202612180001 delta-design §2.3 D3/§2.5 D5，
-   表位 19，output 组首层，PASS_IN_PLACE）：读引用登记表剔除死实体
-   （只摘 children 指针不逐节点销毁——随包 arena 批回收）；类型不剪；
-   带错 identity 直通。T2.1 占位（实装 T3.2）。 */
-node_t *pass_prune(pipe_ctx_t *ctx, node_t *tree_in);
 program_t *pass_output(clux_sema_t *sema, node_t *final);
 #ifdef __cplusplus
 }

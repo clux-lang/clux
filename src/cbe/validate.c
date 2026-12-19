@@ -231,10 +231,7 @@ vec_t *cbe_entry_trip(cbe_ctx_t *ctx, node_t *decls) {
       continue;
     }
     /* 擦除通道首个落地场景：test 块归 clux test 体系，C 输出整体
-       无视——program_t 只读契约下不删本体，仅从视图丢弃。
-       US202612180001 T3.1 起 test 块丢弃语义已前移至管线入口
-       （pipeline_onion_run，program_t 产物顶层零 STMT_TEST）——
-       本分支降级为防御保留（行为零变化，#529 冻结白名单零触碰）。 */
+       无视——program_t 只读契约下不删本体，仅从视图丢弃。 */
     if (node_get_kind(stmt) == CLUX_NODE_STMT_TEST) {
       continue;
     }

@@ -53,12 +53,6 @@ const char *sema_fixpoint_type_id(sema_fixpoint_t *fp, clux_type_t *type);
    文本由表持有副本。 */
 const char *sema_fixpoint_func_id(sema_fixpoint_t *fp, const char *key);
 
-/* 按结构化路径键纯查询已取号 id（不取号不登记——消费面不可用取号
-   API 以免任意名字消耗 $f$N 序列破坏 golden 稳定）；未命中返回 NULL
-   （嵌套/未取号形态，消费方回落原名）。 */
-const char *sema_fixpoint_func_id_by_key(sema_fixpoint_t *fp,
-                                         const char *key);
-
 /* 按 id 直查条目（closure/lift/输出期消费），未命中返回 NULL。 */
 sema_fixpoint_type_t *sema_fixpoint_find_type(sema_fixpoint_t *fp,
                                               const char *id);

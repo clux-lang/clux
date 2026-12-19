@@ -50,8 +50,7 @@ static program_t *po_run_output(golden_env_t *env, const char *src) {
 TEST(PassOutputTest, VarOnlyEndToEndGolden) {
   golden_env_t env;
   golden_env_create(&env);
-  /* export 保活（prune 层 19 剪除归因），期望同步 export 前缀。 */
-  program_t *program = po_run_output(&env, "export var x = 1;\n");
+  program_t *program = po_run_output(&env, "var x = 1;\n");
   ASSERT_NE(program, nullptr);
   EXPECT_STREQ(program_get_module_name(program), "main");
   node_t *decls = program_get_decls(program);
@@ -59,7 +58,7 @@ TEST(PassOutputTest, VarOnlyEndToEndGolden) {
   EXPECT_EQ(node_get_kind(decls), CLUX_NODE_PROGRAM);
   string_t *text = node_unparse(decls, env.a, nullptr);
   ASSERT_NE(text, nullptr);
-  EXPECT_STREQ(string_get_data(text), "export var x: i32 = 1i32;\n");
+  EXPECT_STREQ(string_get_data(text), "var x: i32 = 1i32;\n");
   delete_string(&text);
   delete_program(&program);
   golden_env_destroy(&env);
@@ -98,15 +97,7 @@ TEST(PassOutputTest, ModuleIdHashAnchoredAndStable) {
 TEST(PassOutputTest, FuncIdLeavesResolvedToOriginalName) {
   golden_env_t env;
   golden_env_create(&env);
-  /* 非 export 函数才走闭包退化产出 $f$ id 叶；f 须经 main 消费存活
-     （prune 层 19 剪除归因），main 入口豁免。export 函数保持声明
-     形态不退化，不产 id 叶。 */
-  program_t *program = po_run_output(&env,
-                                     "func f(): void { return; }\n"
-                                     "func main(): void {\n"
-                                     "  f();\n"
-                                     "  return;\n"
-                                     "}\n");
+  program_t *program = po_run_output(&env, "func f(): void { return; }\n");
   ASSERT_NE(program, nullptr);
   EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
   node_t *decls = program_get_decls(program);
@@ -134,17 +125,16 @@ TEST(PassOutputTest, FuncIdLeavesResolvedToOriginalName) {
 TEST(PassOutputTest, ComptimeFoldAndGenericMaterializationGolden) {
   golden_env_t env;
   golden_env_create(&env);
-  /* export 保活 p/use（prune 层 19 剪除归因），期望同步 export 前缀。 */
   node_t *ast = po_parse(&env,
                          "comptime var LIMIT = 3;\n"
                          "type Pair[T] = [2]T;\n"
-                         "export var p: Pair[i32] = .{ 1, 2 };\n"
-                         "export var use = LIMIT;\n");
+                         "var p: Pair[i32] = .{ 1, 2 };\n"
+                         "var use = LIMIT;\n");
   ASSERT_NE(ast, nullptr);
   node_t *final = pipeline_run(env.sema, ast);
   ASSERT_NE(final, nullptr);
-  static const char *kExpected = "export var p: Pair$i32 = .nonamed$1{1, 2};\n"
-                                 "export var use: i32 = 3i32;\n"
+  static const char *kExpected = "var p: Pair$i32 = .nonamed$1{1, 2};\n"
+                                 "var use: i32 = 3i32;\n"
                                  "type Pair$i32 = [2]i32;\n"
                                  "struct nonamed$1 {\n"
                                  "}\n";
@@ -219,9 +209,8 @@ static node_t *po_find_kind(node_t *node, node_kind_t kind) {
 TEST(PassOutputTest, DiscardAssignRewrittenToStmtDiscard) {
   golden_env_t env;
   golden_env_create(&env);
-  /* export 保活（prune 层 19 剪除归因）。 */
   program_t *program = po_run_output(&env,
-                                     "export func g(): void {\n"
+                                     "func g(): void {\n"
                                      "  _ = 1 + 2;\n"
                                      "  return;\n"
                                      "}\n");

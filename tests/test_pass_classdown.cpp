@@ -1,9 +1,9 @@
 /* classdown 趟端到端单测（#547 class 纯化单批）。验收形式：
-   ①壳同构——class 源码与等价 struct 源码跑同一截断位（表位 18
+   ①壳同构——class 源码与等价 struct 源码跑同一截断位（表位 17
    classdown 出口），class 声明语句转写后的 unparse 文本与 struct
    版逐字节相同（STMT_CLASS 逐槽重建为 STMT_STRUCT，class 至此退化为
    纯 sema 侧概念）；②残留断言——产物整树文本零 "class" 残留；③
-   verify 契约负例——含 class kind 的解析树过 pass_verify(18) 报
+   verify 契约负例——含 class kind 的解析树过 pass_verify(17) 报
    CONTRACT；④roundtrip——全链产物的 struct 声明子文本可再解析幂等
    （整树含 $f$N 提升钩子，$ 保留字不可再解析，故取 decl 子树）。
    防御面（cd_body 残留非 FIELD / extends 残留 / 裸 EXPR_CLASS_DECL）
@@ -17,7 +17,7 @@
 #include <string.h>
 #include <gtest/gtest.h>
 
-/* src → parse（零错误门禁）→ 截断至表位 18 classdown → unparse
+/* src → parse（零错误门禁）→ 截断至表位 17 classdown → unparse
    （失败返 NULL，调用方 delete_string）。decl_out 非空时同步产出
    产物程序首语句（类型声明本体）的 unparse 文本。 */
 static string_t *
@@ -114,7 +114,7 @@ TEST(ClassdownTest, FieldClassRewrittenToStruct) {
 
 /* ---- verify 契约谓词：classdown 出口零残留（负例） ---- */
 
-/* 含 class kind 的解析树过 pass_verify(18) 报 CONTRACT——残留扫描是
+/* 含 class kind 的解析树过 pass_verify(17) 报 CONTRACT——残留扫描是
    pass 边界契约（STMT_CLASS/EXPR_CLASS_DECL/CLASS_MEMBERS/
    CLASS_MEMBER 四 kind 均不得存活），正例由管线内逐 pass 校验覆盖。 */
 TEST(ClassdownTest, VerifyRejectsClassResidue) {
@@ -131,8 +131,8 @@ TEST(ClassdownTest, VerifyRejectsClassResidue) {
     ASSERT_NE(plain, nullptr);
     delete_parser(&p2);
   }
-  EXPECT_EQ(pass_verify(18, plain), PASS_VERIFY_OK);
-  EXPECT_EQ(pass_verify(18, ast), PASS_VERIFY_CONTRACT);
+  EXPECT_EQ(pass_verify(17, plain), PASS_VERIFY_OK);
+  EXPECT_EQ(pass_verify(17, ast), PASS_VERIFY_CONTRACT);
   delete_node(&plain);
   delete_node(&ast);
   delete_parser(&p);

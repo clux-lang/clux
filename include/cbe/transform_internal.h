@@ -8,7 +8,7 @@
    类型声明，逐节点先经 naming 按声明序注册名字（幂等，printer 前置
    声明/调用点消解共用）再验证；未覆盖 kind 显式报错"构造 X 尚不
    支持 C 后端输出"（含构造名与源位置；禁止静默跳过/兜底原文输出——
-   unparse 前车之鉴）。#547 起 class 在 sema classdown 趟（表位 18，US202612180001 起自 17 顺移）已
+   unparse 前车之鉴）。#547 起 class 在 sema classdown 趟（表位 17）已
    退化为 struct，class kind 永不到达 cbe，白名单不再含 class 形态。 */
 #ifndef _H_CBE_TRANSFORM_INTERNAL_
 #define _H_CBE_TRANSFORM_INTERNAL_

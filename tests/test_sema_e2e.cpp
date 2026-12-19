@@ -9,12 +9,11 @@
 
 /* 成功路径冒烟：var 推断显式化 + 字面量后缀全链落盘
    （与 test_pass_output VarOnlyEndToEndGolden 同锚点，但经
-   sema_walk/emit 全黑盒通道驱动）。US202612180001 T3.2：export
-   保活（prune 剪除归因），期望同步 export 前缀。 */
+   sema_walk/emit 全黑盒通道驱动）。 */
 TEST(SemaE2eTest, SrcChannelVarExplicitGolden) {
   golden_env_t env;
   golden_env_create(&env);
-  e2e_expect_src(&env, "export var x = 1;\n", "export var x: i32 = 1i32;\n");
+  e2e_expect_src(&env, "var x = 1;\n", "var x: i32 = 1i32;\n");
   golden_env_destroy(&env);
 }
 
