@@ -50,10 +50,12 @@
 
 - [ ] **T1.1 sweep 双拦扩展（D1）**：`src/sema/semantic.c`
   `decorate_sweep`（:906）扩展——STMT_FUNC 带非空装饰器列表走新
-  `decorate_func`；`in_func` 局部面分流走 D7 收窄拒绝（英文诊断
-  "local function decorators are not supported; move the decorated
-  function to module scope"）
-  - 验收：局部面用例报错且编译中止；模块级进入物化通道（白盒断言）
+  `decorate_func`；`in_func` 局部面与模块级同通道物化（T0.7 裁决
+  2026-12-19：与局部泛型实例化同构，被饰函数值经 exec_operand 求
+  值创建不依赖运行期局部帧）；带 generics 的 STMT_FUNC 装饰器走
+  T0.6 拒绝（英文诊断）
+  - 验收：模块级与局部面均进入物化通道（白盒断言）；泛型装饰器
+    用例报错且编译中止
 - [ ] **T1.2 物化主通道（D2/D3）**：`decorate_func` 实装——exec-1
   `exec_operand` 求值装饰器表达式（复用 decorate_var :480 模式）→
   invoke wrapper(被饰函数值) → `clux_func_get_ast`
@@ -81,7 +83,8 @@
   - 验收：多装饰器 e2e 输出断言；递归用例（`[[log]] func fact`）
     可终止且正确
 - [ ] **T1.6 白盒测试面**：物化 golden 三面（出树形态/诊断/零残留
-  摸底断言）+ 局部面拒绝用例 + T0.5 受影响用例重写
+  摸底断言）+ 局部面物化用例（`fn main` 内 `[[d]] func helper` 走
+  同通道）+ 泛型装饰器拒绝用例 + T0.5 受影响用例重写
   - 验收：新增用例全绿；受影响 golden 重写归因落档
 - [ ] **T1.7 批收口**：构建零警告 + 全量绿 + clang-format + 逐个推送
   - 验收：Windows 全量 ctest 绿；提交逐 sha push
@@ -165,7 +168,7 @@ T4 收口批（不变式终验 → ASAN → 文档链五处 → 提交推送）
 3. **代码规范**：遵循项目现有代码风格；新代码报错一律英文
 4. **测试覆盖**：delta-spec §5.32 每条规则至少一测试用例
    （规则 1 物化/规则 2 双实体/规则 3 门禁三分流/规则 4 零残留 +
-   异常场景 4 局部面拒绝）
+   异常场景 4 局部面运行期捕获拒绝 + 规则 1 适用域泛型拒绝）
 5. **提交粒度**：每批收口一次提交，逐个 sha push（网关拦截批量推送）
 6. **纪律**：先按设计实现，测试收口时逐例归因失败（先开发后分析）；
    测试临时文件走 CLUX_TEST_TMP_DIR
