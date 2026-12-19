@@ -315,13 +315,15 @@ int comptime_sweep(pipe_ctx_t *ctx,
 int decorate_sweep(pipe_ctx_t *ctx,
                    clux_context_t *exec1,
                    allocator_t *channel,
-                   node_t *node);
+                   node_t *node,
+                   bool in_func);
 
 /* decorate 通道 */
 int decorate_var(pipe_ctx_t *ctx,
                  clux_context_t *exec1,
                  allocator_t *channel,
-                 node_t *var);
+                 node_t *var,
+                 bool module_level);
 
 /* 标记打标服务（US202612180001 v2 D3/D4，实现宿主 semantic.c，T1.4 起
    classhook/desugar/lifecycle/closure 合成点共享）：合成点产物 FUNC_DECL

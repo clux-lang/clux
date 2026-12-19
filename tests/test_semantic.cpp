@@ -168,10 +168,10 @@ TEST(PhaseAErrorTest, RejectsComptimeUseBeforeDefinition) {
   golden_env_t env;
   golden_env_create(&env);
   allocator_t *a = env.a;
-  parser_t *p = create_parser(
-      a,
-      "e.clux",
-      "comptime var a: i32 = undefined;\ncomptime var b = a;\ncomptime var a = 1;\n");
+  parser_t *p = create_parser(a,
+                              "e.clux",
+                              "comptime var a: i32 = undefined;\ncomptime var "
+                              "b = a;\ncomptime var a = 1;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(pipeline_onion_run(env.sema, ast, "typecheck"), nullptr);
@@ -318,7 +318,8 @@ TEST(PhaseAGoldenTest, FoldsComptimeVarDeclDefPair) {
   golden_env_t env;
   golden_env_create(&env);
   golden_pass(&env,
-              "comptime var a: i32 = undefined;\ncomptime var a = 41 + 1;\nvar u = a;\n",
+              "comptime var a: i32 = undefined;\ncomptime var a = 41 + 1;\nvar "
+              "u = a;\n",
               "var u: i32 = 42i32;\n",
               "typecheck");
   golden_env_destroy(&env);
@@ -683,7 +684,8 @@ TEST(PhaseAProductTest, ContractCleanAfterSweep) {
 
 /* ---- T3：普通 var 装饰器材质化 ---- */
 
-/* func 值装饰器：value 槽改写为 CALL(装饰器表达式, 原值)。 */
+/* func 值装饰器（模块级）：D1 折叠收窄（US202612190001）——材质化
+   CALL 立即经 exec-1 求值整条链，VALUE 槽收窄为字面量。 */
 TEST(PhaseADecoratorTest, RewritesValueWithFuncDecorator) {
   golden_env_t env;
   golden_env_create(&env);
@@ -691,7 +693,7 @@ TEST(PhaseADecoratorTest, RewritesValueWithFuncDecorator) {
       &env,
       "func twice(n: i32): i32 { return n * 2; }\n[[twice]] var x = 21;\n",
       "func $f$1(n: i32): i32 {\n  return n * 2;\n}\n"
-      "var x: i32 = $f$1(21);\n",
+      "var x: i32 = 42i32;\n",
       "typecheck",
       /*roundtrip=*/false);
   golden_env_destroy(&env);
@@ -705,7 +707,8 @@ TEST(PhaseADecoratorTest, PassesThroughMarkerValue) {
   golden_env_destroy(&env);
 }
 
-/* 链式装饰器按源码序包装：[[d1]] [[d2]] v → d2(d1(v))。 */
+/* 链式装饰器按源码序包装：[[d1]] [[d2]] v → d2(d1(v))；模块级逐轮
+   折叠幂等，终值收窄为字面量（4i32 = (1+1)*2）。 */
 TEST(PhaseADecoratorTest, ChainsDecoratorsInSourceOrder) {
   golden_env_t env;
   golden_env_create(&env);
@@ -715,7 +718,7 @@ TEST(PhaseADecoratorTest, ChainsDecoratorsInSourceOrder) {
               "[[inc]] [[dbl]] var x = 1;\n",
               "func $f$1(n: i32): i32 {\n  return n + 1;\n}\n"
               "func $f$2(n: i32): i32 {\n  return n * 2;\n}\n"
-              "var x: i32 = $f$2($f$1(1));\n",
+              "var x: i32 = 4i32;\n",
               "typecheck",
               /*roundtrip=*/false);
   golden_env_destroy(&env);
@@ -775,10 +778,11 @@ TEST(PhaseADecoratorTest, RejectsUndeclaredDecorator) {
 TEST(PhaseAGenericTest, MaterializesSubscriptUse) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env,
-              "struct Box[T] { value: T; }\nvar b: Box[i32] = undefined;\n",
-              "var b: Box$i32 = undefined;\nstruct Box$i32 {\n  value: i32;\n}\n",
-              "typecheck");
+  golden_pass(
+      &env,
+      "struct Box[T] { value: T; }\nvar b: Box[i32] = undefined;\n",
+      "var b: Box$i32 = undefined;\nstruct Box$i32 {\n  value: i32;\n}\n",
+      "typecheck");
   golden_env_destroy(&env);
 }
 
@@ -787,10 +791,12 @@ TEST(PhaseAGenericTest, MaterializesSubscriptUse) {
 TEST(PhaseAGenericTest, MaterializesSelfRecursiveTemplate) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env,
-              "struct Node[T] { next: *Node[T]; }\nvar n: Node[i32] = undefined;\n",
-              "var n: Node$i32 = undefined;\nstruct Node$i32 {\n  next: *Node$i32;\n}\n",
-              "typecheck");
+  golden_pass(
+      &env,
+      "struct Node[T] { next: *Node[T]; }\nvar n: Node[i32] = undefined;\n",
+      "var n: Node$i32 = undefined;\nstruct Node$i32 {\n  next: "
+      "*Node$i32;\n}\n",
+      "typecheck");
   golden_env_destroy(&env);
 }
 
@@ -831,11 +837,12 @@ TEST(PhaseAGenericTest, FoldsDefaultArgIntoSameInstance) {
 TEST(PhaseAGenericTest, MaterializesParameterPackArgs) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env,
-              "struct P[T, ...Ts] { v: T; }\nvar p: P[i32, bool, f64] = undefined;\n",
-              "var p: P$i32$bool$f64 = undefined;\n"
-              "struct P$i32$bool$f64 {\n  v: i32;\n}\n",
-              "typecheck");
+  golden_pass(
+      &env,
+      "struct P[T, ...Ts] { v: T; }\nvar p: P[i32, bool, f64] = undefined;\n",
+      "var p: P$i32$bool$f64 = undefined;\n"
+      "struct P$i32$bool$f64 {\n  v: i32;\n}\n",
+      "typecheck");
   golden_env_destroy(&env);
 }
 
@@ -844,12 +851,13 @@ TEST(PhaseAGenericTest, MaterializesParameterPackArgs) {
 TEST(PhaseAGenericTest, ConvergesNestedGenericInSecondRound) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env,
-              "struct Pair[T] { a: T; }\nstruct Wrap[T] { p: Pair[T]; }\n"
-              "var w: Wrap[i32] = undefined;\n",
-              "var w: Wrap$i32 = undefined;\nstruct Wrap$i32 {\n  p: Pair$i32;\n}\n"
-              "struct Pair$i32 {\n  a: i32;\n}\n",
-              "typecheck");
+  golden_pass(
+      &env,
+      "struct Pair[T] { a: T; }\nstruct Wrap[T] { p: Pair[T]; }\n"
+      "var w: Wrap[i32] = undefined;\n",
+      "var w: Wrap$i32 = undefined;\nstruct Wrap$i32 {\n  p: Pair$i32;\n}\n"
+      "struct Pair$i32 {\n  a: i32;\n}\n",
+      "typecheck");
   golden_env_destroy(&env);
 }
 
@@ -869,10 +877,11 @@ TEST(PhaseAGenericTest, KeepsUnusedTemplate) {
 TEST(PhaseAGenericTest, SkipsCompositeArgUse) {
   golden_env_t env;
   golden_env_create(&env);
-  golden_pass(&env,
-              "struct Box[T] { value: T; }\nvar b: Box[*i32] = undefined;\n",
-              "struct Box[T] {\n  value: T;\n}\nvar b: Box[*i32] = undefined;\n",
-              "typecheck");
+  golden_pass(
+      &env,
+      "struct Box[T] { value: T; }\nvar b: Box[*i32] = undefined;\n",
+      "struct Box[T] {\n  value: T;\n}\nvar b: Box[*i32] = undefined;\n",
+      "typecheck");
   golden_env_destroy(&env);
 }
 
@@ -883,7 +892,9 @@ TEST(PhaseAGenericTest, VerifyContractAfterMaterialization) {
   golden_env_create(&env);
   allocator_t *a = env.a;
   parser_t *p = create_parser(
-      a, "g.clux", "struct Box[T] { value: T; }\nvar b: Box[i32] = undefined;\n");
+      a,
+      "g.clux",
+      "struct Box[T] { value: T; }\nvar b: Box[i32] = undefined;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
   node_t *out = pipeline_onion_run(env.sema, ast, "typecheck");
@@ -922,8 +933,8 @@ TEST(PhaseAGenericErrorTest, RejectsMissingGenericArg) {
   golden_env_t env;
   golden_env_create(&env);
   allocator_t *a = env.a;
-  parser_t *p =
-      create_parser(a, "e.clux", "struct C[T, U] { v: T; }\nvar q: C[i32] = undefined;\n");
+  parser_t *p = create_parser(
+      a, "e.clux", "struct C[T, U] { v: T; }\nvar q: C[i32] = undefined;\n");
   node_t *ast = parser_read_program(a, p);
   ASSERT_NE(ast, nullptr);
   EXPECT_EQ(pipeline_onion_run(env.sema, ast, "typecheck"), nullptr);

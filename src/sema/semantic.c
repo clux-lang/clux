@@ -275,6 +275,10 @@ static node_t *solidify_clone_pending(allocator_t *allocator,
                                       node_t *src,
                                       const char *subst_name,
                                       node_t *subst_src);
+static node_t *solidify_render_literal(pipe_ctx_t *ctx,
+                                       allocator_t *facade,
+                                       clux_value_t *value,
+                                       const location_t *ref);
 
 /* CTFE 结果判真（旧 sema_const_truthy 同域）：BOOL 按布尔、INT 按窄宽
    读出非零、FLOAT 按数值非零；其余类型（STR/struct 等）不可作条件，
@@ -449,11 +453,35 @@ int comptime_expand_foreach(pipe_ctx_t *ctx,
    处理后装饰器节点全部消费（语义期 出口无 var 装饰器残留）。
    求值 error → ERROR diag 中止。func/type 级声明装饰器不在本通道
    （运行期 exec 安装天然应用，切换批评估收编——delta-design 2.9）。
+   模块级 var（module_level，D1 裁决 US202612190001）：材质化 CALL 后
+   立即经 exec-1 求值整条链，VALUE 槽收窄为字面量；折叠结果不可字面
+   量化 → ERROR diag 拒绝（携带变量名）。函数体内 CALL 合法（运行期
+   表达式渲染），不收窄。
    返回 0 成功 / -1 失败（diag 已报）。 */
+/* 被饰 var 源码名提取（诊断携带变量名用，validation §3.2）：
+   名字节点 loc 文本经 channel 借出即还；无名/取空回退 "<unknown>"。 */
+static void decorate_var_name_text(allocator_t *channel,
+                                   node_t *var,
+                                   char *buf,
+                                   size_t cap) {
+  snprintf(buf, cap, "<unknown>");
+  node_t *name = stmt_var_node_get_name(var);
+  if (!name) {
+    return;
+  }
+  char *text = location_get(node_get_location(name), channel);
+  if (!text) {
+    return;
+  }
+  snprintf(buf, cap, "%s", text);
+  allocator_free(channel, (void **)&text);
+}
+
 int decorate_var(pipe_ctx_t *ctx,
                  clux_context_t *exec1,
                  allocator_t *channel,
-                 node_t *var) {
+                 node_t *var,
+                 bool module_level) {
   size_t count = stmt_var_node_get_decorator_count(var);
   if (count == 0) {
     return 0;
@@ -509,6 +537,46 @@ int decorate_var(pipe_ctx_t *ctx,
       call_node_add_arg(call, value);
       stmt_var_node_set_value(var, call);
       value = call;
+      /* D1 折叠收窄（模块级专属）：材质化 CALL 后立即经 exec-1 求值
+         整条链，VALUE 槽收窄为字面量（[[twice]] var x = 21 → 42i32）。
+         链式装饰器逐轮折叠幂等（下轮实参即字面量）。折叠结果不可
+         字面量化（func 值/struct 构造等）→ ERROR diag（含变量名与
+         compile-time constant 引导）。 */
+      if (module_level) {
+        exec_call_install_executor(exec1);
+        clux_value_t *folded = exec_operand(exec1, call);
+        if (fwd_exec1_diag(ctx, exec1, call)) {
+          return -1;
+        }
+        if (!folded) {
+          clux_context_diag(
+              ctx->engine,
+              CLUX_DIAG_ERROR,
+              node_get_location(expr),
+              "decorated module-level initializer evaluation failed");
+          return -1;
+        }
+        if (is_real_error(folded)) {
+          value_diag(ctx, call, folded);
+          return -1;
+        }
+        node_t *lit = solidify_render_literal(
+            ctx, channel, folded, node_get_location(expr));
+        if (!lit) {
+          char vname[128];
+          decorate_var_name_text(channel, var, vname, sizeof(vname));
+          clux_context_diag(ctx->engine,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(expr),
+                            "decorated module-level variable '%s' initializer "
+                            "must fold to a compile-time constant",
+                            vname);
+          return -1;
+        }
+        stmt_var_node_set_value(var, lit);
+        delete_node(&call); /* 递归带走 callee 克隆与旧 value */
+        value = lit;
+      }
     }
   }
   /* 装饰器节点消费：逐个即删 + 槽位截断（node_resize_children 不释放，
@@ -838,21 +906,26 @@ static int install_marker_sweep(pipe_ctx_t *ctx, node_t *node) {
 int decorate_sweep(pipe_ctx_t *ctx,
                    clux_context_t *exec1,
                    allocator_t *channel,
-                   node_t *node) {
+                   node_t *node,
+                   bool in_func) {
   if (!node) {
     return 0;
   }
   if (decorators_consume_markers(ctx, node) != 0) {
     return -1;
   }
+  /* 模块级判定位：STMT_FUNC（含 class 成员方法包装）与闭包体
+     （EXPR_FUNC_DECL）之内即局部面，不折叠收窄。 */
   if (node_get_kind(node) == CLUX_NODE_STMT_VAR && !comptime_is_var(node) &&
-      decorate_var(ctx, exec1, channel, node) != 0) {
+      decorate_var(ctx, exec1, channel, node, !in_func) != 0) {
     return -1;
   }
   vec_t *children = node_get_children(node);
+  bool child_func = in_func || node_get_kind(node) == CLUX_NODE_STMT_FUNC ||
+                    node_get_kind(node) == CLUX_NODE_EXPR_FUNC_DECL;
   for (size_t idx = 0; idx < vec_get_size(children); idx++) {
     node_t *child = (node_t *)vec_get(children, idx);
-    if (decorate_sweep(ctx, exec1, channel, child) != 0) {
+    if (decorate_sweep(ctx, exec1, channel, child, child_func) != 0) {
       return -1;
     }
   }

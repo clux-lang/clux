@@ -26,7 +26,7 @@ node_t *pass_decorate(pipe_ctx_t *ctx, node_t *tree_in) {
     return NULL;
   }
   allocator_t *channel = clux_context_get_allocator(ctx->engine);
-  if (decorate_sweep(ctx, ctx->exec1, channel, tree_in) != 0) {
+  if (decorate_sweep(ctx, ctx->exec1, channel, tree_in, false) != 0) {
     delete_node(&tree_in);
     return NULL;
   }
