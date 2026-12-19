@@ -48,7 +48,7 @@
 
 ## T1 decorate_func 物化趟核心批（模块级 func 面）
 
-- [ ] **T1.1 sweep 双拦扩展（D1）**：`src/sema/semantic.c`
+- [x] **T1.1 sweep 双拦扩展（D1）**：`src/sema/semantic.c`
   `decorate_sweep`（:906）扩展——STMT_FUNC 带非空装饰器列表走新
   `decorate_func`；`in_func` 局部面与模块级同通道物化（T0.7 裁决
   2026-12-19：与局部泛型实例化同构，被饰函数值经 exec_operand 求
@@ -56,7 +56,7 @@
   T0.6 拒绝（英文诊断）
   - 验收：模块级与局部面均进入物化通道（白盒断言）；泛型装饰器
     用例报错且编译中止
-- [ ] **T1.2 物化主通道（D2/D3）**：`decorate_func` 实装——exec-1
+- [x] **T1.2 物化主通道（D2/D3）**：`decorate_func` 实装——exec-1
   `exec_operand` 求值装饰器表达式（复用 decorate_var :480 模式）→
   invoke wrapper(被饰函数值) → `clux_func_get_ast`
   （engine/func.c:107）回溯闭包体 FUNC_DECL → ownership-aware
@@ -64,39 +64,39 @@
   含被饰函数名）+ 失败自毁（PASS_IN_PLACE 契约）
   - 验收：`[[add100]] func raw` 物化走通（白盒 golden 三面：出树
     形态/零装饰器残留/诊断面）
-- [ ] **T1.3 壳保留体替换（D2）**：原 FUNC_DECL 壳全保留（名字/形参/
+- [x] **T1.3 壳保留体替换（D2）**：原 FUNC_DECL 壳全保留（名字/形参/
   返回类型/pot/location），仅 BODY 槽替换为 clone 后闭包体体段
   （捕获静态替换后）；原体前插改名实体
   - 验收：白盒 golden 断言重塑产物形态（壳原位 + 体替换 + 前插原体）
-- [ ] **T1.4 捕获静态化三分流（D4）**：clone 后闭包体捕获条目逐项过
+- [x] **T1.4 捕获静态化三分流（D4）**：clone 后闭包体捕获条目逐项过
   编译期可知性门禁——func 值捕获→体内引用替换为 `$decorated$`
   实体引用；字面量捕获→inline 字面量节点；运行期值捕获→ERROR
   （英文，含函数名与 "compile-time known" 引导）；替换后捕获表/
   捕获形参清除（闭包降级为普通函数体）；复用 N2 闭包退化判定基建
   （closure.c 引用点定位器）
   - 验收：三类捕获各至少一用例（两正一拒）；golden 断言捕获表清零
-- [ ] **T1.5 双实体 + 多装饰器叠放（D5）**：原体改名
+- [x] **T1.5 双实体 + 多装饰器叠放（D5）**：原体改名
   `$decorated$<name>`（synth_seq 自增消歧），新体重绑原名；多装饰
   器逐轮物化（`[[a]][[b]] fn f` ≡ `a(b(f))`，改名链
   `$decorated$f$1`→`$decorated$f$2`）；递归函数体内自引用按 T0.3
   协议改写
   - 验收：多装饰器 e2e 输出断言；递归用例（`[[log]] func fact`）
     可终止且正确
-- [ ] **T1.6 白盒测试面**：物化 golden 三面（出树形态/诊断/零残留
+- [x] **T1.6 白盒测试面**：物化 golden 三面（出树形态/诊断/零残留
   摸底断言）+ 局部面物化用例（`fn main` 内 `[[d]] func helper` 走
   同通道）+ 泛型装饰器拒绝用例 + T0.5 受影响用例重写
   - 验收：新增用例全绿；受影响 golden 重写归因落档
-- [ ] **T1.7 批收口**：构建零警告 + 全量绿 + clang-format + 逐个推送
+- [x] **T1.7 批收口**：构建零警告 + 全量绿 + clang-format + 逐个推送
   - 验收：Windows 全量 ctest 绿；提交逐 sha push
 
 ## T2 方法面批（D6）
 
-- [ ] **T2.1 class 成员方法装饰器原位物化**：decorate 层对 class 体内
+- [x] **T2.1 class 成员方法装饰器原位物化**：decorate 层对 class 体内
   STMT_FUNC 方法装饰器原位双实体物化（按 T0.1 定夺的候选 A/B 落地）；
   classflat（classflat.c）对 `$decorated$` 实体与新体按 N4 协议统一
   mangling 验证
   - 验收：方法面装饰器 e2e（class 方法 `[[d]] func m` 调用语义正确）
-- [ ] **T2.2 方法面测试 + 批收口**：方法面白盒 golden + 多装饰器方法
+- [x] **T2.2 方法面测试 + 批收口**：方法面白盒 golden + 多装饰器方法
   用例 + 全量回归 + clang-format + 逐个推送
   - 验收：全量绿；黑盒零 diff
 

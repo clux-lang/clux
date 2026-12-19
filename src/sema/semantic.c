@@ -751,8 +751,36 @@ int decorate_func(pipe_ctx_t *ctx,
     return 0;
   }
   node_t *parent = node_get_parent(stmt);
-  if (parent && node_get_kind(parent) == CLUX_NODE_CLASS_MEMBER) {
-    return 0; /* 方法面：T2 批收编（D6），本批透传 */
+  /* D6 方法面（T2）：class/struct 成员方法同通道物化。层序事实（T2.1
+     实证）：typecheck（位 7）先于 method 全局化（位 11）——orig 留在
+     类型体内则新体内部 `$decorated$` 裸名在 typecheck 期不可解析。
+     按 D5「声明序先于壳体引用」收窄：方法面前插位上移到宿主类型声明
+     所在语句序列（orig 以普通函数前插宿主 stmt 之前）；宿主壳与新体
+     原位不动，classflat/method/classdown 零特判结论维持。 */
+  bool is_method =
+      parent && (node_get_kind(parent) == CLUX_NODE_CLASS_MEMBER ||
+                 node_get_kind(parent) == CLUX_NODE_STRUCT_MEMBERS);
+  node_t *container = parent;
+  node_t *anchor = stmt;
+  if (is_method) {
+    /* 宿主上溯（≤4 跳：CLASS_MEMBER/STRUCT_MEMBERS → decl → 宿主
+       stmt），越界防御 NULL 落回模块面找不到路径报错。 */
+    node_t *host = NULL;
+    size_t hops = 0;
+    for (node_t *cur = stmt; cur && hops < 6;
+         cur = node_get_parent(cur), hops++) {
+      if (node_get_kind(cur) == CLUX_NODE_STMT_CLASS ||
+          node_get_kind(cur) == CLUX_NODE_STMT_STRUCT) {
+        host = cur;
+        break;
+      }
+    }
+    if (!host) {
+      is_method = false;
+    } else {
+      container = node_get_parent(host);
+      anchor = host;
+    }
   }
   node_t *decl = stmt_func_node_get_func_decl(stmt);
   if (!decl) {
@@ -848,14 +876,15 @@ int decorate_func(pipe_ctx_t *ctx,
       allocator_free(channel, (void **)&fname);
       return -1;
     }
-    /* D5 双实体（前插位）：壳在父语句序列的当前位（上轮前插后位移，
-       逐轮重找）。 */
+    /* D5 双实体（前插位）：壳在插入容器的当前位（上轮前插后位移，
+       逐轮重找）。容器面感知（D6）：模块级/局部面 = 父语句序列找 stmt；
+       方法面 = 祖父 CLASS_MEMBERS 找 CLASS_MEMBER 包装壳（anchor）。 */
     size_t at = 0;
     bool found = false;
-    if (parent) {
-      vec_t *siblings = node_get_children(parent);
+    if (container) {
+      vec_t *siblings = node_get_children(container);
       for (size_t s = 0; s < vec_get_size(siblings); s++) {
-        if ((node_t *)vec_get(siblings, s) == stmt) {
+        if ((node_t *)vec_get(siblings, s) == anchor) {
           at = s;
           found = true;
           break;
@@ -908,8 +937,10 @@ int decorate_func(pipe_ctx_t *ctx,
     node_t *old_name = func_decl_node_get_name(orig_decl);
     func_decl_node_set_name(orig_decl, orig_leaf);
     delete_node(&old_name);
-    node_set_parent(orig, parent);
-    vec_insert(node_get_children(parent), at, orig);
+    /* 插入节点：orig 以普通函数前插（方法面前插位 = 宿主 stmt 之前，
+       见入口注释；无壳——orig 是基建实体，仅新体捕获引用消费）。 */
+    node_set_parent(orig, container);
+    vec_insert(node_get_children(container), at, orig);
     /* 前插实体子树补扫（orig 位已被父循环游标越过）。 */
     if (decorate_sweep(ctx, exec1, channel, orig, in_func) != 0) {
       allocator_free(channel, (void **)&fname);

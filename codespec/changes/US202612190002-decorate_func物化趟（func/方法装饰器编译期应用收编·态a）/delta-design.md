@@ -174,12 +174,22 @@ DECL 全量（含原 body），**前插**于被饰声明位；**新体**（壳�
 A′，无需 class 值 member 通道）；候选 B 不启用。层序与 classflat
 零特判结论维持。
 
+**T2 层序实证修正（前插位上移宿主语句序列）**：原设计假设双实体
+留在 class 体内原位。实证推翻：typecheck（层位 7）先于 method
+全局化（层位 11）——orig 留在类型体内则新体内部 $decorated$ 裸名
+在 typecheck 期不可解析。按 D5「声明序先于壳体引用」收窄：方法面
+前插位上移到宿主类型声明所在语句序列（orig 以普通函数前插宿主
+STMT_CLASS 之前），宿主壳与新体原位不动；classflat/method 仍零
+特判（实体验证 e2e exit=102 + method 层穿透白盒绿）。多装饰器
+方法面白盒（链式引用 + 兄弟序）绿；多装饰器 e2e 受阻于 cbe 存量
+边界（type 别名 = 捕获表 func 被 transform_type.c 显式拒绝，与
+本批无关，后续立项）。
+
 **与 classflat 执行序重叠复核**（沿袭 var 面先例注记）：decorate
-只对 STMT_FUNC 做前插声明 + BODY 槽替换（树结构变更限于声明位插入，
-class 成员方法在 class 体内原位），classflat 对 STMT_VAR 只改写
-TYPE 槽、对 class 成员做平铺移动——decorate 产物（双实体在 class
-体内）被 classflat 视作普通两个成员方法平铺，作用对象不冲突；全树
-递归覆盖面等价，黑盒 e2e 零 diff 裁断。
+只对 STMT_FUNC 做前插声明 + BODY 槽替换（树结构变更限于声明位
+插入），classflat 对 STMT_VAR 只改写 TYPE 槽、对 class 成员做平铺
+移动——decorate 产物被 classflat 视作普通成员/顶层函数照常平铺，
+作用对象不冲突；全树递归覆盖面等价，黑盒 e2e 零 diff 裁断。
 
 ### 2.7 D7：局部面同通道物化——与局部泛型实例化同构
 

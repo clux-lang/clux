@@ -348,6 +348,165 @@ TEST(DecorateFuncTest, LiteralCaptureInlinesIntoBody) {
   golden_env_destroy(&env);
 }
 
+/* ---- 方法面物化（D6，T2）：orig 前插宿主语句序列 + 宿主壳原位 ---- */
+
+/* 方法面 add100 源语料：签名带显式 self（member_call 前置接收者）。 */
+const char *kMethodAdd100Src =
+    "class Calc {\n"
+    "    pub [[add100]]\n"
+    "    func raw(self: *Calc, x: i32): i32 {\n"
+    "        return x + 1;\n"
+    "    }\n"
+    "}\n"
+    "comptime func add100(f: func(*Calc, i32) -> i32): "
+    "func |f: func(*Calc, i32) -> i32| (*Calc, i32) -> i32 {\n"
+    "    return func |f| w(self: *Calc, x: i32): i32 {\n"
+    "        return f(self, x) + 100;\n"
+    "    };\n"
+    "}\n";
+
+TEST(DecorateFuncTest, MethodFaceMaterializesOrigBeforeHostClass) {
+  golden_env_t env;
+  golden_env_create(&env);
+  node_t *out = run_to_decorate(&env, kMethodAdd100Src);
+  ASSERT_NE(out, nullptr);
+
+  /* 宿主壳原位：raw 仍在 class 体内（find 递归命中）。 */
+  node_t *shell = find_stmt_func_by_name(out, "raw");
+  ASSERT_NE(shell, nullptr);
+  EXPECT_EQ(vec_get_size(node_get_children(shell)),
+            (size_t)CLUX_STMT_FUNC_FIRST_DECORATOR);
+
+  /* orig 以普通函数前插宿主语句序列（模块级直接子级）。 */
+  node_t *orig = find_stmt_func_by_name(out, "$decorated$raw$1");
+  ASSERT_NE(orig, nullptr);
+  node_t *orig_body = stmt_func_body(orig);
+  ASSERT_NE(orig_body, nullptr);
+  /* 原体保留：return x + 1;，零捕获残留。 */
+  EXPECT_TRUE(subtree_has_ident(orig_body, "x"));
+  EXPECT_FALSE(subtree_has_ident(orig_body, "$decorated$raw$1"));
+  EXPECT_FALSE(subtree_has_ident(orig_body, "f"));
+
+  /* 壳体替换：捕获 f 静态化为实体名引用。 */
+  node_t *shell_body = stmt_func_body(shell);
+  ASSERT_NE(shell_body, nullptr);
+  EXPECT_TRUE(subtree_has_ident(shell_body, "$decorated$raw$1"));
+  EXPECT_FALSE(subtree_has_ident(shell_body, "f"));
+
+  /* 兄弟序：orig 前插在宿主 class stmt 之前（声明序先于壳体引用，
+     层序事实：typecheck 位 7 先于 method 全局化位 11）。 */
+  vec_t *children = node_get_children(out);
+  size_t orig_idx = SIZE_MAX;
+  size_t class_idx = SIZE_MAX;
+  for (size_t i = 0; i < vec_get_size(children); i++) {
+    node_t *child = (node_t *)vec_get(children, i);
+    if (child == orig) {
+      orig_idx = i;
+    }
+    if (node_get_kind(child) == CLUX_NODE_STMT_CLASS) {
+      class_idx = i;
+    }
+  }
+  ASSERT_NE(orig_idx, SIZE_MAX) << "orig 须为宿主语句序列直接子级";
+  ASSERT_NE(class_idx, SIZE_MAX);
+  EXPECT_LT(orig_idx, class_idx);
+  delete_node(&out);
+  golden_env_destroy(&env);
+}
+
+/* ---- 方法面多装饰器：逐轮物化，双实体链式前插宿主之前（D5×D6） ---- */
+
+TEST(DecorateFuncTest, MethodFaceMultipleDecoratorsChainEntities) {
+  golden_env_t env;
+  golden_env_create(&env);
+  const char *src =
+      "class Calc {\n"
+      "    pub [[add1]] [[mul2]]\n"
+      "    func raw(self: *Calc, x: i32): i32 {\n"
+      "        return x;\n"
+      "    }\n"
+      "}\n"
+      "type WrapperT = func |f: func(*Calc, i32) -> i32| "
+      "(*Calc, i32) -> i32;\n"
+      "comptime func add1(f: func(*Calc, i32) -> i32): WrapperT {\n"
+      "    return func |f| w(self: *Calc, x: i32): i32 {\n"
+      "        return f(self, x) + 1;\n"
+      "    };\n"
+      "}\n"
+      "comptime func mul2(f: WrapperT): "
+      "func |f: WrapperT| (*Calc, i32) -> i32 {\n"
+      "    return func |f| w(self: *Calc, x: i32): i32 {\n"
+      "        return f(self, x) * 2;\n"
+      "    };\n"
+      "}\n";
+  node_t *out = run_to_decorate(&env, src);
+  ASSERT_NE(out, nullptr);
+
+  node_t *orig1 = find_stmt_func_by_name(out, "$decorated$raw$1");
+  node_t *orig2 = find_stmt_func_by_name(out, "$decorated$raw$2");
+  node_t *shell = find_stmt_func_by_name(out, "raw");
+  ASSERT_NE(orig1, nullptr);
+  ASSERT_NE(orig2, nullptr);
+  ASSERT_NE(shell, nullptr);
+
+  /* 链式引用：原体无实体引用；轮 2 实体引轮 1；壳体仅引轮 2。 */
+  node_t *body1 = stmt_func_body(orig1);
+  node_t *body2 = stmt_func_body(orig2);
+  node_t *body_s = stmt_func_body(shell);
+  ASSERT_NE(body1, nullptr);
+  ASSERT_NE(body2, nullptr);
+  ASSERT_NE(body_s, nullptr);
+  EXPECT_FALSE(subtree_has_ident(body1, "$decorated$raw$"));
+  EXPECT_TRUE(subtree_has_ident(body2, "$decorated$raw$1"));
+  EXPECT_TRUE(subtree_has_ident(body_s, "$decorated$raw$2"));
+  EXPECT_FALSE(subtree_has_ident(body_s, "$decorated$raw$1"));
+  EXPECT_FALSE(subtree_has_ident(body2, "f"));
+  EXPECT_FALSE(subtree_has_ident(body_s, "f"));
+
+  /* 兄弟序：两实体均在宿主之前，轮序保持。 */
+  vec_t *children = node_get_children(out);
+  size_t idx[3] = {SIZE_MAX, SIZE_MAX, SIZE_MAX};
+  for (size_t i = 0; i < vec_get_size(children); i++) {
+    node_t *child = (node_t *)vec_get(children, i);
+    if (child == orig1) {
+      idx[0] = i;
+    }
+    if (child == orig2) {
+      idx[1] = i;
+    }
+    if (node_get_kind(child) == CLUX_NODE_STMT_CLASS) {
+      idx[2] = i;
+    }
+  }
+  ASSERT_NE(idx[0], SIZE_MAX);
+  ASSERT_NE(idx[1], SIZE_MAX);
+  ASSERT_NE(idx[2], SIZE_MAX);
+  EXPECT_LT(idx[0], idx[1]);
+  EXPECT_LT(idx[1], idx[2]);
+  delete_node(&out);
+  golden_env_destroy(&env);
+}
+
+/* ---- classflat/method 零特判穿透：方法面语料越过两层无诊断（D6 佐证） ---- */
+
+TEST(DecorateFuncTest, MethodFacePassesThroughClassflatAndMethodLayers) {
+  golden_env_t env;
+  golden_env_create(&env);
+  parser_t *p = create_parser(env.a, "decorate_method.clux", kMethodAdd100Src);
+  node_t *ast = parser_read_program(env.a, p);
+  ASSERT_NE(ast, nullptr);
+  ASSERT_EQ(vec_get_size(parser_get_error(p)), 0u);
+  node_t *out = pipeline_onion_run(env.sema, ast, "method");
+  delete_parser(&p); /* ast 已被链消耗 */
+  ASSERT_NE(out, nullptr);
+  EXPECT_FALSE(clux_context_diag_has_error(env.ctx));
+  /* orig 是模块级普通函数，两层零特判穿过；壳经 classflat/method 全局化
+     后名叶形态变化，仅以零诊断 + orig 存活断言穿透事实。 */
+  EXPECT_NE(find_stmt_func_by_name(out, "$decorated$raw$1"), nullptr);
+  delete_node(&out);
+  golden_env_destroy(&env);
+}
+
 /* ---- 拒绝路径：泛型函数装饰器（T0.6 裁决） ---- */
 
 TEST(DecorateFuncTest, GenericDecoratedFuncRejects) {

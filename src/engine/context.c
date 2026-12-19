@@ -1587,15 +1587,15 @@ clux_value_t *clux_context_field(clux_context_t *self,
    驻留）。variadic 是类型属性（extern cfunc 尾参孤立 `...` 的 C
    variadic 位），参与签名判等与去重——同签名 variadic 与非 variadic
    是不同类型；普通 func 通道恒 0（具名参数包展开后是定参实参）。 */
-static clux_type_t *context_create_func_type_impl(
-    clux_context_t *self,
-    const char *name,
-    const clux_func_capture_t *captures,
-    size_t capture_count,
-    clux_type_t **params,
-    size_t param_count,
-    clux_type_t *return_type,
-    int variadic) {
+static clux_type_t *
+context_create_func_type_impl(clux_context_t *self,
+                              const char *name,
+                              const clux_func_capture_t *captures,
+                              size_t capture_count,
+                              clux_type_t **params,
+                              size_t param_count,
+                              clux_type_t *return_type,
+                              int variadic) {
   if (!name || !return_type) {
     (void)clux_context_create_error_message(
         self, NULL, "func type requires a name and a return type");
@@ -1673,14 +1673,8 @@ clux_type_t *clux_context_create_func_type(clux_context_t *self,
                                            clux_type_t **params,
                                            size_t param_count,
                                            clux_type_t *return_type) {
-  return context_create_func_type_impl(self,
-                                       name,
-                                       captures,
-                                       capture_count,
-                                       params,
-                                       param_count,
-                                       return_type,
-                                       0);
+  return context_create_func_type_impl(
+      self, name, captures, capture_count, params, param_count, return_type, 0);
 }
 
 /* US202612170002 T2.2：variadic extern cfunc 签名类型——定参逐位 +
@@ -2963,11 +2957,20 @@ clux_value_t *clux_context_safe_cast(clux_context_t *self,
   clux_type_t *source = clux_value_get_type(value);
   /* 同类型快速通道：safe_cast 到自身类型恒等放行——str 等无 safe_cast
      vtable 条目的类型在同型写入（构造/赋值）时不经 vtable 即可吸收；
-     判等与兼容运算仍走各类型 vtable，不受影响。 */
-  if (source == target) {
+     判等与兼容运算仍走各类型 vtable，不受影响。结构判等扩展覆盖
+     会话级 modules 共享（US202612170001 §5.26）下的跨 context 借用：
+     模块面值（签名/返回类型对象挂主 context）被 exec-1 独立环境借入
+     求值时，同一逻辑类型在两个 context 上是不同对象——指针判等放不走
+     快通道，func 等无 safe_cast 槽位类型会误报 cannot be safely cast。
+     同 context 去重表保证指针不等仅在跨 context 借用时出现，常规路径
+     零额外开销。带 safe_cast 槽位的类型不走结构判等快通道——即使判等
+     相等也要经槽位（struct 鸭子互赋同字段表不同声明，槽位负责产目标
+     类型的新值，绕过会漏重标记）。 */
+  clux_vtable_t *vt = clux_type_get_vtable(source);
+  if (source == target ||
+      (clux_type_equal(source, target) && (!vt || !vt->safe_cast))) {
     return value;
   }
-  clux_vtable_t *vt = clux_type_get_vtable(source);
   if (vt && vt->safe_cast) {
     return vt->safe_cast(self, value, target);
   }
