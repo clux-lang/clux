@@ -446,6 +446,45 @@ sequenceDiagram
 **幂等不变式**：复跑零漂移——标记是节点态（确定性）、BFS 确定性、
 源码序确定。
 
+### 5.2.1 终态树引用形态→边建法对照表（T2.1 调研定夺，2026-12-19）
+
+**前置事实修正**：语义期收尾挂载器 mount（`mount_ids` 于 typecheck
+层尾调用，typecheck.c:2368）在 reach（表位 18）**之前**已把值位置
+函数引用换为 id 叶（「CALL callee 及全部值位置裸名叶按作用域栈解析
+命中函数绑定 → 换 id 叶」，mount.c:12-14）。因此 reach 扫树时函数
+引用形态是 **`$f$N` id 叶体系**，非源码名叶体系；$ 保留字保证 id
+文本与源码名零碰撞。早段「reach 扫树时引用仍是名字叶」的推断作废，
+本表为定夺版。
+
+**名表构建规则**：键 = 有体 FUNC_DECL 的 NAME 叶文本（不动点 id
+协议保证模块级唯一）；实体 = 有体 FUNC_DECL（无体前向声明壳跳过
+——非消费实体）；引用判定 = 全树任意名形叶（SYMBOL /
+LITERAL_IDENTIFIER、零孩子）文本精确命中名表键，不限 CALLEE 槽位；
+FUNC_DECL 自身 NAME 槽除外（自环无意义）。
+
+| # | 引用形态 | 终态树 AST 形态（证据） | 边建法 | 白盒断言用例设计 |
+|---|----------|------------------------|--------|------------------|
+| 1 | 名字叶调用 | `EXPR_CALL`，callee = `$f$N` id 叶；FUNC_DECL NAME 槽同名 id 叶（FixpointMountTest golden：定义名 `$f$1`/callee 同名） | callee 叶文本 == 名表键，精确匹配 | `func g(): i32 { return 1; }` + main 内 `return g();` → g 零 warning；反例：声明未定义的 `cb()` 引用不换叶（ForwardDeclNotMounted golden），无体壳非实体不分析、其引用叶不建边 |
+| 2 | 取地址 `.&` | `EXPR_BINARY(".&", id 叶, NULL)` 后缀无右叶（test_cbe.cpp:1019 make_binary(".&", ident, nullptr)；test_closure golden `$f$2.&`） | `.&` 左叶按值位置名叶同规则命中名表 | main 内 `var p = g.&;` → g 经左叶边可达，零 warning |
+| 3 | 函数值传递 | 值位置裸名叶（var 初值/实参/闭包 `$callee` 字段值）——mount T12 修①已换 id 叶（golden `var fp = $f$1;`，局部遮蔽 `var q = h;` 不换）；cbe transform.c:357 `$callee` 消费同形态 | 全树名形叶文本命中名表即建边（不限槽位） | 高阶 `func run(f: func(): i32): i32 { return f(); }` + main 内 `run(g)` → g 经实参名叶边可达，零 warning |
+| 4 | 协议点跳板（cluxrt_entry 链） | **终态树零 AST 节点**——跳板由 cbe printer 生成 C 文本（printer.c:1107-1131），`<prefix>_main` 引用不经树 | **无**——main 可达性完全由 install 段 keep 标记承载（D4 表 #2，T1.3） | `func main(): i32 { return 0; }` 零 warning（T2.3 keep 面复用 pub/main 豁免断言） |
+| 5 | 方法调用（补充形态） | `s.m(args)` mount 期固化为普通调用：callee 换方法 id 叶（同 "S.m" 键幂等取号）+ receiver 前置首参（mount.c:20-28）；method 趟全局化后方法 FUNC_DECL 名叶同为该 id | 与 #1 同规则（id 叶精确匹配） | struct 方法 + main 内 `s.m()` → 方法零 warning |
+
+**遮蔽安全性**：mount 对命中变量/形参/捕获遮蔽的裸名不换叶
+（保持源码名），源码名与 `$` id 键零碰撞 → 遮蔽物永不误建边；
+先声明后定义场景引用叶统一按绑定 id 换叶（定义挂载取号），
+与 NAME 槽一致。
+
+**观察项归因**（调研副产物记录）：
+- **$eq 按需合成**（mount.c:546-575，#546 批 3）：typecheck 尾追加
+  的有体 FUNC_DECL，无 orig/keep 标记（晚于 install sweep）；但
+  「本比较点整节点固化为普通调用」——合成点即引用点，合成体恒被
+  引用，reach 边天然成立，**无需补 D4 核对表**。T2.3 可加含 `==`
+  的 class 用例断言零 warning 兜底。
+- **flowcheck 对 N5 $copy 合成体 `self.c.&` 转传 `*out` 履约 DFA
+  缺口**：flowcheck 层域问题（与 reach 无关），记录为 flowcheck
+  独立立项候选，不在本 US 范围。
+
 ---
 
 ## 6. 风险与缓解
@@ -454,7 +493,7 @@ sequenceDiagram
 |------|--------|------|----------|
 | REBUILD 层克隆丢标记（v2 命门） | 中 | 高 | D10 per-pass 传播断言（每层 golden 补标记断言）；候选 B 时裸 vec 索引消费面审计 |
 | 合成点漏打 keep → 分析层误报 | 中 | 中 | D4 核对表固化为测试（六面豁免断言）；误报表层可观测（warning），不破坏产物 |
-| 分析层引用边漏建（终态树上引用形态超出名字叶范围——如取地址、函数值传递） | 中 | 高 | 终态树形态核对：reach 实现前先做终态树引用面调研（名字叶/取地址/函数值三形态清单）；e2e/conformance 全量回归 |
+| 分析层引用边漏建（终态树上引用形态超出名字叶范围——如取地址、函数值传递） | 中 | 高 | 终态树形态核对：T2.1 已完成五形态调研（§5.2.1 对照表——mount 换 id 叶先于 reach，$id 体系精确匹配）；e2e/conformance 全量回归 |
 | orig 名附着点晚于 mangling → 报 mangled 名 | 低 | 低 | D3 附着时机锁定 install 段（mangling 前）；白盒断言 |
 | cbe attribute 渲染位置不兼容（老 cc 不识别 attribute） | 低 | 低 | cbe 目标 C 编译器已按主流 cc（gcc/clang/msvc 豁免路径已有先例）；e2e cc 零警告断言 |
 | WARNING 渲染首现（level_name 通道从未走量） | 低 | 低 | M1 冒烟断言 `warning:` 前缀 + 退出码 0 |
@@ -466,8 +505,10 @@ sequenceDiagram
 - [x] D2 标记存储形态定夺（候选 A vs B）——T0.1 审计完成
       （2026-12-19）：定候选 B，两具名槽签名已回填 §3.1，审计证据
       见 §2.2 T0.1 结论表。
-- [ ] 终态树引用形态调研：函数值传递/取地址/协议点跳板等非名字叶
-      引用形态在 reach 层的边建法——T2 实现前调研定夺。
+- [x] 终态树引用形态调研：函数值传递/取地址/协议点跳板等非名字叶
+      引用形态在 reach 层的边建法——T2.1 完成（2026-12-19）：
+      五形态对照表 + 名表构建规则回填 §5.2.1；关键事实修正——
+      mount 换 id 叶先于 reach，引用体系为 `$f$N` id 叶。
 - [ ] `[[#keep()]]`/`[[#name()]]` 用于 var/非函数实体时的诊断形态
       （本轮仅函数面——预计「marker applies to functions only」
       英文 error；实现期核实装饰器目标判别点）。

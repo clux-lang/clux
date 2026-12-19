@@ -72,12 +72,19 @@
 
 ## 2. T2 批——reach 终态可达性分析层（proposal M2）
 
-- [ ] **T2.1 终态树引用形态调研**
+- [x] **T2.1 终态树引用形态调研**（2026-12-19 完成）
   - classdown 后终态树上函数引用形态清单：名字叶调用/取地址
     （.&）/函数值传递/协议点跳板（cluxrt_entry 链）——reach 层边建法
     覆盖面定夺（delta-design 待解决问题 #2）
-  - 产出：引用形态→边建法对照表回填 delta-design §5.2
-  - 验收：每形态一个白盒断言用例设计
+  - 产出：引用形态→边建法对照表回填 delta-design §5.2（新增
+    §5.2.1——五形态对照表 + 名表构建规则）；关键事实修正：mount
+    换 id 叶先于 reach（mount_ids 于 typecheck 层尾，typecheck.c:
+    2368），reach 扫树时函数引用是 `$f$N` id 叶体系而非源码名叶
+  - 方法调用补充形态（s.m 固化）与两观察项归因（$eq 按需合成
+    恒被引用无需补标；flowcheck $copy *out DFA 缺口记 flowcheck
+    层域）同录 §5.2.1
+  - 验收：每形态一个白盒断言用例设计（对照表末列，T2.3 golden
+    四面承接）
 - [ ] **T2.2 reach 层骨架 + 层表接入**
   - 新建 `src/sema/reach.c`（pass_reach + shell_reach）；
     `src/sema/pipeline.c` g_pipeline 插 `{18,"reach",PASS_IN_PLACE}`，
