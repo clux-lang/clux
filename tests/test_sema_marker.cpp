@@ -183,9 +183,9 @@ TEST(MarkerBuiltinTest, BothMarkersCoexist) {
   golden_env_destroy(&env);
 }
 
-/* 非标记函数装饰器不落标记槽：[[meta]] 经 install 层 exec 求值通道
-   消费（只消费语义不动树——decorate.c 头注：func 级声明装饰器不动树，
-   切换批收编），marker_builtin_kind 不误判为 keep/name——标记槽恒不落。
+/* 非标记函数装饰器不落标记槽：[[meta]] 经 decorate 层 decorate_func 物化
+   通道消费（态 a：函数真身同一的直返装饰器透传——无物化实体，仅消费
+   装饰器壳），marker_builtin_kind 不误判为 keep/name——标记槽恒不落。
    装饰器须为可求值 comptime 函数应用（conformance/09 惯例）。 */
 TEST(MarkerBuiltinTest, KeepsNonMarkerDecoratorUntouched) {
   golden_env_t env;
@@ -205,10 +205,10 @@ TEST(MarkerBuiltinTest, KeepsNonMarkerDecoratorUntouched) {
   node_t *orig = func_decl_node_get_orig_name(decl);
   ASSERT_NE(orig, nullptr);
   EXPECT_TRUE(location_is(node_get_location(orig), "f"));
-  /* 非标记装饰器壳不摘除（children = FIRST_DECORATOR + 1），与标记壳
-     截断回固定槽位形成对照。 */
+  /* 直返透传无物化：无 $decorated$ 改名实体，装饰器壳消费截断回固定
+     槽位（与标记壳同形态）。 */
   EXPECT_EQ(vec_get_size(node_get_children(stmt)),
-            (size_t)CLUX_STMT_FUNC_FIRST_DECORATOR + 1);
+            (size_t)CLUX_STMT_FUNC_FIRST_DECORATOR);
   delete_node(&out); /* decorate 截断产物归调用方消耗 */
   golden_env_destroy(&env);
 }

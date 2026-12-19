@@ -5,6 +5,7 @@
 #include "core/string.h"
 #include "engine/diag.h"
 #include "engine/error.h"
+#include "engine/func.h"
 #include "engine/qualifier.h"
 #include "engine/scope.h"
 #include "engine/type.h"
@@ -12,6 +13,7 @@
 #include "exec/call.h"
 #include "exec/exec.h"
 #include "exec/expr.h"
+#include "exec/stmt.h"
 #include "parser/node_assign.h"
 #include "parser/node_binary.h"
 #include "parser/node_builtin.h"
@@ -589,6 +591,352 @@ int decorate_var(pipe_ctx_t *ctx,
   return 0;
 }
 
+/* func 面装饰器物化通道（US202612190002 态 a，T1.1 接线/T1.2 实装）：
+   STMT_FUNC 带非空装饰器列表进入本通道——func 装饰器从态 b（透传出树、
+   exec 运行期应用）收编为态 a（sema decorate 层编译期应用，与 var 面
+   D1 同一「编译期确定性单次求值」语义）。局部面与模块级同通道物化
+   （T0.7 裁决 2026-12-19：与局部泛型实例化同构——被饰函数值经求值
+   创建不依赖运行期局部帧）。class 成员 方法面本批不动（T2 方法面批
+   收编，parent=CLASS_MEMBER 短路）。
+   泛型函数装饰器显式拒绝（T0.6 裁决）：invoke wrapper(f) 的 f 是
+   func_template 值非 func 值，捕获静态化无保证；态 a 声明期一次性物化
+   对类型依赖形态语义漂移（P14「泛型按实例计算」先例）；语料零命中。
+   物化协议（delta-design D2/D3/D4/D5，T1.2-T1.5 实装）：
+   - 主通道：exec-1 匿名求值被饰函数值（exec_func_decl_value，与运行期
+     exec_stmt_func 同链）→ 逐装饰器真 invoke（exec_apply_decorator 复
+     用，标记值透传按返回指针判等跳过）→ clux_func_get_ast 一跳回溯
+     包装闭包体 → solidify_clone_pending 深克隆（ast 槽借 exec-1 输入
+     树，借用纪律不得偷挂）。
+   - 壳保留体替换（D2）：原 FUNC_DECL 壳全保留（名字/形参/返回类型），
+     仅 BODY 槽换克隆闭包体——新体重绑原名。
+   - 双实体（D5）：每轮前插改名实体 $decorated$<name>$N（pass_synth_name
+     消歧）保当轮原体，前插位在父语句序列壳之前（声明序先于壳体引用）；
+     多装饰器逐轮物化，第 N 轮被饰原体 = 第 N-1 轮产物，递归自引用经
+     改名链终止（$decorated$f$N → … → 原体）。
+   - 捕获静态化三分流（D4）：w 捕获逐项过编译期可知性门禁——被饰函数
+     值捕获→$decorated$ 实体名引用替换（function 指针判等）；字面量捕
+     获→inline 渲染（solidify_render_literal）；其余（运行期值/旁路 func
+     值）→ ERROR（英文，含捕获名与函数名）。
+   - 前插实体子树补扫：前插位移使 decorate_sweep 父循环游标跳过 orig
+     位（重复落在壳位，消费后幂等无害），orig 子树嵌套装饰器由本点显
+     式递归 decorate_sweep 补全（in_func 与壳同面）。
+   返回 0 成功 / -1 失败（diag 已报）。 */
+static node_t *decorate_synth_ident(allocator_t *channel,
+                                    const char *text,
+                                    const location_t *ref) {
+  size_t len = strlen(text);
+  node_t *leaf = create_node(channel, CLUX_NODE_LITERAL_IDENTIFIER);
+  if (!leaf) {
+    return NULL;
+  }
+  location_t loc = *ref;
+  loc.begin.offset = text;
+  loc.end.offset = text + len;
+  location_mark_synthetic(&loc);
+  node_set_location(leaf, &loc);
+  return leaf;
+}
+
+/* T1.4 捕获静态化 + 体 clone（decorate_func 子步骤）：src_body 渐进再
+   克隆逐捕获替换（每轮一个捕获名 → 替换源对），最终产出 channel 拥有
+   的独立体。失败返回 NULL（diag 已报），中间克隆体即时销毁。 */
+static node_t *decorate_func_clone_body(pipe_ctx_t *ctx,
+                                        clux_context_t *exec1,
+                                        allocator_t *channel,
+                                        clux_value_t *wrapped,
+                                        clux_value_t *decorated,
+                                        node_t *w_ast,
+                                        node_t *w_body,
+                                        const char *orig_name,
+                                        const char *fname) {
+  node_t *cur = w_body;
+  int owned = 0;
+  node_t *captures_node = func_decl_node_get_captures(w_ast);
+  node_t *cap_params =
+      captures_node ? func_captures_node_get_capture(captures_node, 0) : NULL;
+  size_t cap_count =
+      cap_params ? func_params_node_get_param_count(cap_params) : 0;
+  int failed = 0;
+  for (size_t c = 0; !failed && c < cap_count; c++) {
+    node_t *entry = func_params_node_get_param(cap_params, c);
+    node_t *cname_node = entry ? func_param_node_get_name(entry) : NULL;
+    char *cname = cname_node
+                      ? location_get(node_get_location(cname_node), channel)
+                      : NULL;
+    if (!cname) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(w_ast),
+                        "decorator capture %zu requires a name",
+                        c);
+      failed = 1;
+      break;
+    }
+    clux_value_t *cview = clux_context_func_capture(
+        exec1, wrapped, cname, node_get_location(cname_node));
+    if (clux_value_is_error(cview)) {
+      value_diag(ctx, w_ast, cview);
+      failed = 1;
+    } else {
+      node_t *subst = NULL;
+      if (clux_type_kind_unwrap(clux_value_get_type(cview)) == CLUX_TYPE_FUNC) {
+        if (clux_func_get_function(cview) ==
+            clux_func_get_function(decorated)) {
+          subst = decorate_synth_ident(
+              channel, orig_name, node_get_location(cname_node));
+        } else {
+          clux_context_diag(ctx->engine,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(cname_node),
+                            "decorator capture '%s' of function '%s' must "
+                            "reference the decorated function",
+                            cname,
+                            fname);
+        }
+      } else {
+        subst = solidify_render_literal(
+            ctx, channel, cview, node_get_location(cname_node));
+        if (!subst) {
+          clux_context_diag(ctx->engine,
+                            CLUX_DIAG_ERROR,
+                            node_get_location(cname_node),
+                            "decorator capture '%s' of function '%s' must be "
+                            "a compile-time known value",
+                            cname,
+                            fname);
+        }
+      }
+      if (subst) {
+        node_t *next = solidify_clone_pending(channel, cur, cname, subst);
+        delete_node(&subst);
+        if (next) {
+          if (owned) {
+            delete_node(&cur);
+          }
+          cur = next;
+          owned = 1;
+        } else {
+          failed = 1;
+        }
+      } else {
+        failed = 1;
+      }
+    }
+    allocator_free(channel, (void **)&cname);
+  }
+  if (failed) {
+    if (owned) {
+      delete_node(&cur);
+    }
+    return NULL;
+  }
+  node_t *out = solidify_clone_pending(channel, cur, NULL, NULL);
+  if (owned) {
+    delete_node(&cur);
+  }
+  if (!out) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+  }
+  return out;
+}
+
+int decorate_func(pipe_ctx_t *ctx,
+                  clux_context_t *exec1,
+                  allocator_t *channel,
+                  node_t *stmt,
+                  bool in_func) {
+  size_t count = stmt_func_node_get_decorator_count(stmt);
+  if (count == 0) {
+    return 0;
+  }
+  node_t *parent = node_get_parent(stmt);
+  if (parent && node_get_kind(parent) == CLUX_NODE_CLASS_MEMBER) {
+    return 0; /* 方法面：T2 批收编（D6），本批透传 */
+  }
+  node_t *decl = stmt_func_node_get_func_decl(stmt);
+  if (!decl) {
+    return 0; /* 容错：无声明本体无可物化，维持透传 */
+  }
+  if (func_decl_node_get_generics(decl)) {
+    node_t *name = func_decl_node_get_name(decl);
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(name ? name : stmt),
+                      "decorators on generic functions are not supported");
+    return -1;
+  }
+  node_t *name_node = func_decl_node_get_name(decl);
+  if (!name_node) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(stmt),
+                      "decorated function declaration requires a name");
+    return -1;
+  }
+  char *fname = location_get(node_get_location(name_node), channel);
+  if (!fname) {
+    clux_context_diag(
+        ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+    return -1;
+  }
+  /* T1.2 物化主通道：匿名求值源函数值（与运行期 exec_stmt_func 同链，
+     不具名 declare）；失败链 decorate_var 同款（fwd_exec1_diag 先于
+     真值判）。 */
+  clux_value_t *value = exec_func_decl_value(exec1, decl);
+  if (fwd_exec1_diag(ctx, exec1, stmt)) {
+    allocator_free(channel, (void **)&fname);
+    return -1;
+  }
+  if (is_real_error(value)) {
+    value_diag(ctx, stmt, value);
+    allocator_free(channel, (void **)&fname);
+    return -1;
+  }
+  if (!value) {
+    clux_context_diag(ctx->engine,
+                      CLUX_DIAG_ERROR,
+                      node_get_location(stmt),
+                      "decorated function value evaluation failed");
+    allocator_free(channel, (void **)&fname);
+    return -1;
+  }
+  /* 逐装饰器物化轮（T0.3 源码序零改写：[[a]][[b]] ≡ a(b(f))，value
+     逐轮演进）。标记值透传（wrapped == value 指针判等）跳过物化。 */
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *dec = stmt_func_node_get_decorator(stmt, idx);
+    clux_value_t *wrapped =
+        exec_apply_decorator(exec1, value, dec, node_get_location(stmt));
+    if (fwd_exec1_diag(ctx, exec1, dec ? dec : stmt)) {
+      allocator_free(channel, (void **)&fname);
+      return -1;
+    }
+    if (is_real_error(wrapped)) {
+      value_diag(ctx, dec ? dec : stmt, wrapped);
+      allocator_free(channel, (void **)&fname);
+      return -1;
+    }
+    if (!wrapped) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(dec ? dec : stmt),
+                        "decorator application failed");
+      allocator_free(channel, (void **)&fname);
+      return -1;
+    }
+    /* 透传判等取 clux_function_t 同一性：invoke 返回按值语义 memcpy 产新
+       clux_value_t（return f 直返也换指针），值指针判等只覆盖类型标记
+       （exec_apply_decorator 非 func 包装原指针直返）——函数真身同一
+       才是"装饰器原样返回"的判据。指针比较无解引用，非 func 值安全。 */
+    if (wrapped == value ||
+        clux_func_get_function(wrapped) == clux_func_get_function(value)) {
+      continue; /* 透传消费，无物化 */
+    }
+    /* T1.3 素材回溯：ast 槽必须是带体 EXPR_FUNC_DECL（exec-1 输入树
+       借用），空体（前向声明态/cfunc）不可物化。 */
+    node_t *w_ast = (node_t *)clux_func_get_ast(wrapped);
+    node_t *w_body = (w_ast && node_get_kind(w_ast) == CLUX_NODE_EXPR_FUNC_DECL)
+                         ? func_decl_node_get_body(w_ast)
+                         : NULL;
+    if (!w_body) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(dec ? dec : stmt),
+                        "decorator result of function '%s' must be a "
+                        "function with a body",
+                        fname);
+      allocator_free(channel, (void **)&fname);
+      return -1;
+    }
+    /* D5 双实体（前插位）：壳在父语句序列的当前位（上轮前插后位移，
+       逐轮重找）。 */
+    size_t at = 0;
+    bool found = false;
+    if (parent) {
+      vec_t *siblings = node_get_children(parent);
+      for (size_t s = 0; s < vec_get_size(siblings); s++) {
+        if ((node_t *)vec_get(siblings, s) == stmt) {
+          at = s;
+          found = true;
+          break;
+        }
+      }
+    }
+    if (!found) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(stmt),
+                        "decorated function statement requires a parent "
+                        "scope");
+      allocator_free(channel, (void **)&fname);
+      return -1;
+    }
+    char prefix[96];
+    int written = snprintf(prefix, sizeof(prefix), "$decorated$%s", fname);
+    char *orig_name = (written > 0 && (size_t)written < sizeof(prefix))
+                          ? pass_synth_name(ctx, prefix)
+                          : NULL;
+    node_t *orig =
+        orig_name ? solidify_clone_pending(channel, stmt, NULL, NULL) : NULL;
+    if (!orig) {
+      clux_context_diag(
+          ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+      allocator_free(channel, (void **)&fname);
+      return -1;
+    }
+    /* 原体剥装饰器：装饰器语义已收敛进物化链，orig 带残留装饰器会被
+       sweep 再通道（嵌套装饰器属体内部，不受影响）。 */
+    for (size_t d = 0; d < count; d++) {
+      node_t *od = stmt_func_node_get_decorator(orig, d);
+      delete_node(&od);
+    }
+    node_resize_children(orig, CLUX_STMT_FUNC_FIRST_DECORATOR);
+    /* 标记打标须先于改名（orig 名取当前名叶源码名）+ 合成点产物自打
+       （install 段 sweep 已过，desugar 同款协议）。 */
+    node_t *orig_decl = stmt_func_node_get_func_decl(orig);
+    node_t *orig_leaf =
+        decorate_synth_ident(channel, orig_name, node_get_location(name_node));
+    if (!orig_decl || !orig_leaf ||
+        sema_marker_attach_orig_name(channel, orig_decl) != 0 ||
+        sema_marker_mark_keep(channel, orig_decl) != 0) {
+      delete_node(&orig);
+      clux_context_diag(
+          ctx->engine, CLUX_DIAG_ERROR, NULL, "pipeline out of memory");
+      allocator_free(channel, (void **)&fname);
+      return -1;
+    }
+    node_t *old_name = func_decl_node_get_name(orig_decl);
+    func_decl_node_set_name(orig_decl, orig_leaf);
+    delete_node(&old_name);
+    node_set_parent(orig, parent);
+    vec_insert(node_get_children(parent), at, orig);
+    /* 前插实体子树补扫（orig 位已被父循环游标越过）。 */
+    if (decorate_sweep(ctx, exec1, channel, orig, in_func) != 0) {
+      allocator_free(channel, (void **)&fname);
+      return -1;
+    }
+    /* T1.4 捕获静态化 + 体克隆；壳保留体替换（D2）。 */
+    node_t *new_body = decorate_func_clone_body(
+        ctx, exec1, channel, wrapped, value, w_ast, w_body, orig_name, fname);
+    if (!new_body) {
+      allocator_free(channel, (void **)&fname);
+      return -1;
+    }
+    node_t *old_body = func_decl_node_get_body(decl);
+    func_decl_node_set_body(decl, new_body);
+    delete_node(&old_body);
+    value = wrapped;
+  }
+  /* 装饰器节点消费：逐个即删 + 槽位截断（decorate_var 同款）。 */
+  for (size_t idx = 0; idx < count; idx++) {
+    node_t *dec = stmt_func_node_get_decorator(stmt, idx);
+    delete_node(&dec);
+  }
+  node_resize_children(stmt, CLUX_STMT_FUNC_FIRST_DECORATOR);
+  allocator_free(channel, (void **)&fname);
+  return 0;
+}
+
 /* comptime 通道全树清扫（步骤④ comptime 半部，T2.2 拆自单趟 sweep）：
    函数体内等嵌套位的 comptime if 剪枝 / comptime foreach 逐元素展开。
    顶层 comptime 已在段层安装循环解析，本通道只走嵌套位（exec-1 环境
@@ -918,6 +1266,13 @@ int decorate_sweep(pipe_ctx_t *ctx,
      （EXPR_FUNC_DECL）之内即局部面，不折叠收窄。 */
   if (node_get_kind(node) == CLUX_NODE_STMT_VAR && !comptime_is_var(node) &&
       decorate_var(ctx, exec1, channel, node, !in_func) != 0) {
+    return -1;
+  }
+  /* func 面双拦（T1.1）：STMT_FUNC 带装饰器走 decorate_func 物化通道
+     （态 a 收编）；in_func 局部面不折叠收窄——与模块级同通道（T0.7）。 */
+  if (node_get_kind(node) == CLUX_NODE_STMT_FUNC &&
+      stmt_func_node_get_decorator_count(node) > 0 &&
+      decorate_func(ctx, exec1, channel, node, in_func) != 0) {
     return -1;
   }
   vec_t *children = node_get_children(node);
@@ -5299,6 +5654,20 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
          成员与 orig 名统一循环后 sweep 收尾。 */
       if (kind == CLUX_NODE_STMT_FUNC) {
         node_t *kdecl = stmt_func_node_get_func_decl(stmt);
+        /* 泛型被饰函数前置拒绝（T1.2 D1 源码序首拦）：装饰器在下方
+           exec_node 通道即被应用，泛型 func_template 值过不了 invoke
+           交验——先于此处报语义化拒绝（decorate 层 decorate_func 顶部
+           同款拦截，覆盖局部面与非安装面）。 */
+        if (kdecl && stmt_func_node_get_decorator_count(stmt) > 0 &&
+            func_decl_node_get_generics(kdecl)) {
+          node_t *kname = func_decl_node_get_name(kdecl);
+          clux_context_diag(
+              engine,
+              CLUX_DIAG_ERROR,
+              node_get_location(kname ? kname : stmt),
+              "decorators on generic functions are not supported");
+          goto fail;
+        }
         if (kdecl &&
             (stmt_func_node_get_export(stmt) || is_main_entry_func(kdecl)) &&
             sema_marker_mark_keep(channel, kdecl) != 0) {

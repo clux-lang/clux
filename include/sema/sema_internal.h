@@ -324,6 +324,11 @@ int decorate_var(pipe_ctx_t *ctx,
                  allocator_t *channel,
                  node_t *var,
                  bool module_level);
+int decorate_func(pipe_ctx_t *ctx,
+                  clux_context_t *exec1,
+                  allocator_t *channel,
+                  node_t *stmt,
+                  bool in_func);
 
 /* 标记打标服务（US202612180001 v2 D3/D4，实现宿主 semantic.c，T1.4 起
    classhook/desugar/lifecycle/closure 合成点共享）：合成点产物 FUNC_DECL
