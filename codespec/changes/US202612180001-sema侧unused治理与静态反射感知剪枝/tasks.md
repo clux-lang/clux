@@ -119,11 +119,21 @@
   - e2e 断言：含 unused 函数的 C 产物经 cc 编译零警告；产物含
     orig 注释
   - 验收：conformance/e2e 零回归
-- [ ] **T3.2 全量归因收口**
+- [x] **T3.2 全量归因收口**
   - conformance 语料逐例归因（unused warning 新增扰动面：诊断 golden
     断言逐例核对）
   - e2e 黑盒全量 + WSL ASAN 全量 + 构建零警告 + clang-format
   - 验收：全量绿 + ASAN 零泄漏
+  - 收口记录（2026-12-19）：Windows ctest 3552 绿（1 例 BuildCmdTest
+    并行 flaky 单例复跑绿，非回归）；WSL ASAN 3551 PASSED + 1
+    SKIPPED（EntryModulesLinkAndRun WSL 条件跳过）零泄漏；e2e 黑盒
+    7/7 PASS（含 07-unused）；conformance 探针（has_error 判据）全绿。
+    warning 归因四类：①magic_consume_* 等顶层非 test 消费函数 8 条
+    = 正确警告（本身无人调用）；②泛型魔法模板物化
+    （Pair.__add__[U]）；③类型判等编译期折叠（AlwaysEq.__eq__）；
+    ④帧外 __call__ 渲染期固化（Ticker.__call__）。②③④为 AST 可达性
+    分析固有消费盲区，非 reach 缺陷——细节与裁决待定项见
+    delta-design §7。
 
 ## 4. T4 批——文档链与收口（proposal M4）
 

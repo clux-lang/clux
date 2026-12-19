@@ -515,6 +515,19 @@ FUNC_DECL 自身 NAME 槽除外（自环无意义）。
 - [ ] 跨模块场景：import 消费侧对导出模块实体的 unused 语义——
       pub 打标天然豁免导出实体（keep 集合含全部 pub）；非导出实体不
       跨模块可见，天然无跨模块引用边。多模块 e2e 实证。
+- [ ] AST 可达性分析的固有消费盲区（T3.2 conformance 归因发现，
+      2026-12-19）——三类终态树上零引用边但语义上被消费的形态会产生
+      unused warning 误报，属 AST 分析的语义边界而非 reach 实现缺陷：
+      1. **泛型魔法模板物化**（Pair.__add__[U]）：消费走 solidify
+         物化实例，模板本体树留而无人引用 → 误报；
+      2. **类型判等编译期折叠**（AlwaysEq.__eq__）：`assert(a==b)`
+         批3通道折成常量，树上零引用边 → 误报；
+      3. **帧外 __call__ 渲染期固化**（Ticker.__call__）：test 块内
+         `t()` 的 __call__ 在 cbe 渲染期固化，AST 不可见 → 误报
+         （对照 Adder.__call__ 帧内固化有边、不报）。
+      裁决待定：豁免面扩展（消费方合成点打 keep，T1.4 模式推广）
+      vs 接受噪音（warning 不阻断门禁）。三类盲区实体均为 conformance
+      语料消费函数，不影响 CbeConformanceGate（has_error 判据）全绿。
 
 ---
 
