@@ -64,7 +64,7 @@
     标记在终态树存在——run_upto("classdown") 出树标记断言）
   - 验收：六面标记在 classdown 后树上不丢（per-pass 传播断言的第一
     个消费面）
-- [ ] **T1.5 WARNING 通道接线 + 冒烟**
+- [x] **T1.5 WARNING 通道接线 + 冒烟**
   - 冒烟断言：构造含 CLUX_DIAG_WARNING 的 context → `clux_diag_to_string`
     断言 `warning:` 首行前缀；`clux_context_diag_has_error` 对纯
     WARNING context 返回 false

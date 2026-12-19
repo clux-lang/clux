@@ -28,6 +28,10 @@ uint32_t g_perf_parse_name;
 uint32_t g_perf_json_name;
 bool g_perf_report_enabled;
 
+/* 前置声明：emit_c 成功路径（T1.5 纯 WARNING 透传）消费，定义在
+   build 默认路径段。 */
+static void build_print_diags(allocator_t *allocator, clux_context_t *ctx);
+
 static char *read_source_file(allocator_t *allocator, const char *path) {
   FILE *file = fopen(path, "rb");
   if (!file) {
@@ -170,6 +174,9 @@ static int emit_c(allocator_t *allocator,
         delete_string(&d);
       }
     } else {
+      /* US202612180001 T1.5：纯 WARNING 通道——has_error 不含 WARNING，
+         成功（退出码 0）路径残余 WARNING/NOTE 仍须透传到 stderr。 */
+      build_print_diags(allocator, ctx);
       program_t *program = pipeline_output(sema, final);
       if (!program) {
         fprintf(stderr, "error: pipeline output failed for '%s'\n", input);
@@ -224,7 +231,9 @@ static char *build_strdup(allocator_t *allocator, const char *s) {
   return copy;
 }
 
-/* context 托管诊断全量打印（orchestrate 四类 import 诊断透传，规则 5）。 */
+/* context 托管诊断全量打印（orchestrate 四类 import 诊断透传，规则 5；
+   US202612180001 T1.5 起兼作纯 WARNING 透传——has_error 不含 WARNING，
+   成功路径调用本函数只打 WARNING/NOTE，退出码不受影响）。 */
 static void build_print_diags(allocator_t *allocator, clux_context_t *ctx) {
   size_t n = clux_context_diag_count(ctx);
   for (size_t i = 0; i < n; i++) {
@@ -248,6 +257,9 @@ static int build_run(allocator_t *allocator,
     build_print_diags(allocator, ctx);
     status = 1;
   } else {
+    /* US202612180001 T1.5：orchestrate 无错时残余诊断只可能是
+       WARNING/NOTE，透传到 stderr 且不改变退出码。 */
+    build_print_diags(allocator, ctx);
     const char *output = cmdline_options_get_string(options, "output");
     const char *out_dir = output ? output : "out";
     char *stem = emit_c_stem(allocator, input);
