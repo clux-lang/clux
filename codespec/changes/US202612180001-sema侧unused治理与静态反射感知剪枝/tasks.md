@@ -38,7 +38,7 @@
   - 验收通过：目标 4/4 绿 + 全量 ctest 3522/3522 绿（189s）+ 构建
     零警告 + clang-format；构造器单点核查（create_node 唯一走
     create_func_decl_node）
-- [ ] **T1.2 `[[#keep()]]`/`[[#name()]]` 装饰器拦截**
+- [x] **T1.2 `[[#keep()]]`/`[[#name()]]` 装饰器拦截**
   - `src/sema/semantic.c` decorate 段：装饰器求值前识别 EXPR_BUILTIN
     ——`keep` → 落 keep 标记 + 删装饰器节点；`name` → 实参字符串字面量
     校验（非字面量英文 error）→ 落 orig 覆盖 + 删节点（两内建不进

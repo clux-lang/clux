@@ -32,8 +32,10 @@
 #include "parser/node_program.h"
 #include "parser/node_rest.h"
 #include "parser/node_slice.h"
+#include "parser/node_stmt_bitfield.h"
 #include "parser/node_stmt_block.h"
 #include "parser/node_stmt_class.h"
+#include "parser/node_stmt_enum.h"
 #include "parser/node_stmt_expr.h"
 #include "parser/node_stmt_foreach.h"
 #include "parser/node_stmt_func.h"
@@ -577,6 +579,144 @@ int comptime_sweep(pipe_ctx_t *ctx,
   return 0;
 }
 
+/* ---- #keep/#name 标记内建拦截（US202612180001 v2 D1，T1.2） ---- */
+
+/* 带装饰器变长尾的节点 → 尾区起始下标（FIRST_DECORATOR 协议）；
+   无装饰器协议的 kind 返回 (size_t)-1。 */
+static size_t decorator_tail_begin(int kind) {
+  switch (kind) {
+  case CLUX_NODE_STMT_FUNC:
+    return CLUX_STMT_FUNC_FIRST_DECORATOR;
+  case CLUX_NODE_STMT_VAR:
+    return CLUX_STMT_VAR_FIRST_DECORATOR;
+  case CLUX_NODE_STMT_TYPE:
+    return CLUX_STMT_TYPE_FIRST_DECORATOR;
+  case CLUX_NODE_STMT_STRUCT:
+    return CLUX_STMT_STRUCT_FIRST_DECORATOR;
+  case CLUX_NODE_STMT_ENUM:
+    return CLUX_STMT_ENUM_FIRST_DECORATOR;
+  case CLUX_NODE_STMT_UNION:
+    return CLUX_STMT_UNION_FIRST_DECORATOR;
+  case CLUX_NODE_STMT_BITFIELD:
+    return CLUX_STMT_BITFIELD_FIRST_DECORATOR;
+  case CLUX_NODE_STMT_INTERFACE:
+    return CLUX_STMT_INTERFACE_FIRST_DECORATOR;
+  case CLUX_NODE_STMT_CLASS:
+    return CLUX_STMT_CLASS_FIRST_DECORATOR;
+  case CLUX_NODE_FIELD:
+    return CLUX_FIELD_FIRST_DECORATOR;
+  default:
+    return (size_t)-1;
+  }
+}
+
+/* 识别标记内建装饰器：表达式为 EXPR_BUILTIN 且内建名 keep/name。
+   返回 0=非标记 / 1=keep / 2=name。 */
+static int marker_builtin_kind(node_t *decorator) {
+  node_t *expr = decorator ? decorator_node_get_expr(decorator) : NULL;
+  if (!expr || node_get_kind(expr) != CLUX_NODE_EXPR_BUILTIN) {
+    return 0;
+  }
+  node_t *name = builtin_node_get_name(expr);
+  if (!name) {
+    return 0;
+  }
+  if (location_is(node_get_location(name), "keep")) {
+    return 1;
+  }
+  if (location_is(node_get_location(name), "name")) {
+    return 2;
+  }
+  return 0;
+}
+
+/* 扫描节点装饰器变长尾，consume 两标记内建（US202612180001 v2 D1）：
+   装饰器求值应用前拦截（不进 exec-1 求值通道——两内建是编译期标记
+   语法，非可求值函数）。STMT_FUNC 目标：keep → 原EXPR_BUILTIN节点搬入
+   FUNC_DECL KEEP 槽（presence 即豁免位）；name → 唯一实参字符串字面量
+   搬入 ORIG_NAME 槽。装饰器壳消费（vec_erase + delete：children 手工
+   维护，先摘槽再删节点防二次释放）。非函数目标报英文 error（本轮仅
+   函数面）。重复标记英文 error。返回 0 成功 / -1 失败（diag 已报）。 */
+static int decorators_consume_markers(pipe_ctx_t *ctx, node_t *node) {
+  size_t begin = decorator_tail_begin(node_get_kind(node));
+  if (begin == (size_t)-1) {
+    return 0;
+  }
+  vec_t *children = node_get_children(node);
+  size_t idx = begin;
+  while (idx < vec_get_size(children)) {
+    node_t *dec = (node_t *)vec_get(children, idx);
+    int marker = marker_builtin_kind(dec);
+    if (!marker) {
+      idx++;
+      continue;
+    }
+    node_t *expr = decorator_node_get_expr(dec);
+    const char *bname = marker == 1 ? "keep" : "name";
+    if (node_get_kind(node) != CLUX_NODE_STMT_FUNC) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(expr ? expr : dec),
+                        "'#%s' marker applies to functions only",
+                        bname);
+      return -1;
+    }
+    node_t *decl = stmt_func_node_get_func_decl(node);
+    if (!decl) {
+      clux_context_diag(ctx->engine,
+                        CLUX_DIAG_ERROR,
+                        node_get_location(expr),
+                        "'#%s' marker requires a function declaration",
+                        bname);
+      return -1;
+    }
+    if (marker == 1) {
+      if (builtin_node_get_arg_count(expr) != 0) {
+        clux_context_diag(ctx->engine,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(expr),
+                          "'#keep()' takes no arguments");
+        return -1;
+      }
+      if (func_decl_node_get_annotation_keep(decl)) {
+        clux_context_diag(ctx->engine,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(expr),
+                          "duplicate '#keep()' marker on the same function");
+        return -1;
+      }
+      decorator_node_set_expr(dec, NULL); /* 摘槽防随壳 delete 二次释放 */
+      func_decl_node_set_annotation_keep(decl, expr);
+    } else {
+      node_t *arg = builtin_node_get_arg_count(expr) == 1
+                        ? builtin_node_get_arg(expr, 0)
+                        : NULL;
+      if (!arg || node_get_kind(arg) != CLUX_NODE_LITERAL_STRING) {
+        clux_context_diag(
+            ctx->engine,
+            CLUX_DIAG_ERROR,
+            node_get_location(expr),
+            "'#name()' requires exactly one string literal argument");
+        return -1;
+      }
+      if (func_decl_node_get_orig_name(decl)) {
+        clux_context_diag(ctx->engine,
+                          CLUX_DIAG_ERROR,
+                          node_get_location(expr),
+                          "duplicate '#name()' marker on the same function");
+        return -1;
+      }
+      node_set_child(expr, CLUX_EXPR_BUILTIN_FIRST_ARG, NULL); /* 摘实参 */
+      func_decl_node_set_orig_name(decl, arg);
+      decorator_node_set_expr(dec, NULL);
+      delete_node(&expr); /* 实参已搬入 ORIG_NAME，余壳销毁 */
+    }
+    vec_erase(children, idx); /* 壳消费：erase 后该位为下一装饰器，idx 不动 */
+    delete_node(&dec);
+  }
+  return 0;
+}
+
 /* decorate 通道全树清扫（步骤④ 装饰器半部，T2.2 拆自单趟 sweep）：
    任意位置普通 var 装饰器材质化（func 值→value 槽改写调用链、标记
    值→透传、TDZ 无初值→静默消费；func/type 级声明装饰器本批不动树，
@@ -590,6 +730,9 @@ int decorate_sweep(pipe_ctx_t *ctx,
                    node_t *node) {
   if (!node) {
     return 0;
+  }
+  if (decorators_consume_markers(ctx, node) != 0) {
+    return -1;
   }
   if (node_get_kind(node) == CLUX_NODE_STMT_VAR && !comptime_is_var(node) &&
       decorate_var(ctx, exec1, channel, node) != 0) {
@@ -4919,6 +5062,14 @@ pkg_t pass_install_layer(pipe_ctx_t *ctx, pkg_t in, layer_next_t *next) {
         ctx->install_cursor++; /* 编译器合成声明（物化体等）不进安装段
                                    （T2.2 跨 run 护栏，见 helper 注释） */
         continue;
+      }
+      /* 标记内建拦截（US202612180001 v2 D1，T1.2）：函数/类型级声明
+         装饰器在下方 exec_node 安装通道内求值（exec_apply_decorator），
+         keep/name 两标记不进 exec-1 求值——安装前先消费落 FUNC_DECL
+         具名槽 / 报英文 error。非安装面（普通 var / 局部作用域）由
+         decorate 层 decorate_sweep 顶部同一拦截接续覆盖。 */
+      if (decorators_consume_markers(ctx, stmt) != 0) {
+        goto fail;
       }
       /* comptime var 声明形态（comptime var a: T;，5.14 规则 5）：放行
          经 exec_node 走 exec 声明通道（TDZ 注册进 exec-1），不报错；
