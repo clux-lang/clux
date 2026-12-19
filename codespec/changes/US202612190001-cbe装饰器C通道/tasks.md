@@ -43,13 +43,13 @@
 
 ### T3 收口批（e2e 黑盒 + 全量回归 + ASAN）
 
-- [ ] T3.1 e2e 黑盒用例：装饰器 var build→cc→run 输出断言
+- [x] T3.1 e2e 黑盒用例：装饰器 var build→cc→run 输出断言
   （decorated_var ≡ 42，run_stdout 协议）；comptime func 消亡
   路径 cc 零警告核实（D4 实证收口）
-- [ ] T3.2 全量回归：clux_test 全量 + e2e/cbe 全家 + build_smoke
+- [x] T3.2 全量回归：clux_test 全量 + e2e/cbe 全家 + build_smoke
   双端
-- [ ] T3.3 WSL ASAN 全量零泄漏
-- [ ] T3.4 批收口：提交
+- [x] T3.3 WSL ASAN 全量零泄漏
+- [x] T3.4 批收口：提交
 
 ### T4 文档链批
 
@@ -67,8 +67,8 @@
 - [ ] 模块级被饰 var C 产物 cc -std=c11 -Wall -Wextra 零警告
 - [ ] 模块级非可折叠被饰初始化器报英文语义化错误
 - [ ] 局部 var 装饰器行为零变动（exec 语义 + cbe 局部渲染）
-- [ ] e2e 黑盒 build→cc→run 输出断言通过
-- [ ] 全量回归绿 + WSL ASAN 零泄漏
+- [x] e2e 黑盒 build→cc→run 输出断言通过
+- [x] 全量回归绿 + WSL ASAN 零泄漏
 - [x] kDeferredFaces 登记与实际诊断零漂移
 - [ ] 白名单结构零改动（#529 不变式终验）
 
