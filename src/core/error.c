@@ -48,7 +48,7 @@ err_t *create_errv(allocator_t *allocator,
   /* The diagnostic owns a deep copy of the file name: the location
      value copy only shares the pointer, and upstream owners (e.g. a
      pass arena with a synthesized name) may outlive nothing. Freed
-     by delete_error alongside msg. */
+     by delete_err alongside msg. */
   if (err->loc.filename) {
     size_t flen = strlen(err->loc.filename) + 1;
     char *fname = allocator_alloc(allocator, flen);
@@ -240,7 +240,7 @@ err_to_string(err_t *self, allocator_t *allocator, const char *source) {
   string_append_char(out, '\n');
   return out;
 }
-void delete_error(err_t **error) {
+void delete_err(err_t **error) {
   if (!error || !*error) {
     return;
   }

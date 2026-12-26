@@ -39,7 +39,7 @@ typedef struct _err_t err_t;
  *                   zeroed location rendered as `<unknown>` position.
  * @param fmt        printf-style format string.
  * @param ...        Format arguments.
- * @return Owned diagnostic; release with delete_error().
+ * @return Owned diagnostic; release with delete_err().
  */
 err_t *create_err(allocator_t *allocator,
                   const char *level,
@@ -95,7 +95,7 @@ string_t *err_to_string(err_t *self, allocator_t *allocator, const char *source)
 /**
  * @brief Release a diagnostic. Idempotent, NULL-safe.
  */
-void delete_error(err_t **error);
+void delete_err(err_t **error);
 
 #ifdef __cplusplus
 }
