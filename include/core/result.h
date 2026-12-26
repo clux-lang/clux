@@ -14,10 +14,11 @@ extern "C" {
  * — C mode only, not for C++ translation units.
  *
  * ```c
- * define_result(int, parse);            // typedef parse_result_t
+ * define_result(int, parse);        // typedef parse_result_t
  * parse_result_t f(void) {
- *   int *v = try(parse, maybe_fails()); // early-returns error result
- *   return of_value(parse, v);
+ *   // try() unwraps or early-returns an error result:
+ *   int *v = try(parse_result_t, maybe_fails());
+ *   return of_value(parse_result_t, v);
  * }
  * ```
  */

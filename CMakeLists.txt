@@ -116,13 +116,17 @@ if(BUILD_TESTS)
   # Glob every *.cpp under tests/ so new test files are picked up automatically
   # (CONFIGURE_DEPENDS re-runs globbing on each configure when the filesystem changes).
   file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp")
+  # C companion TUs for tests exercising GNU-C-only macros that cannot be
+  # compiled as C++ (e.g. tests/core/result_c.c for include/core/result.h).
+  # Globbed separately so CMake compiles them as C, not C++.
+  file(GLOB_RECURSE TEST_C_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.c")
 
   # 测试临时文件统一放在构建目录下的 tmp，避免依赖操作系统临时目录。
   set(CLUX_TEST_TMP_DIR "${CMAKE_CURRENT_BINARY_DIR}/tmp")
   file(MAKE_DIRECTORY "${CLUX_TEST_TMP_DIR}")
   
   # CMD_SOURCE：test_toolchain.cpp 等白盒单测直测 src/cmd 工具链层。
-  add_executable(clux_test ${TEST_SOURCES} ${CORE_SOURCE} ${PARSER_SOURCE} ${CMD_SOURCE})
+  add_executable(clux_test ${TEST_SOURCES} ${TEST_C_SOURCES} ${CORE_SOURCE} ${PARSER_SOURCE} ${CMD_SOURCE})
   target_include_directories(clux_test PRIVATE include)
   target_include_directories(clux_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
   target_compile_definitions(clux_test PRIVATE
