@@ -9,33 +9,71 @@
 extern "C" {
 #endif
 
-/* 轻量性能采样器：perf_start/perf_end 只接受 uint32_t 数字 name，
-   避免热路径上的字符串查找。name 由 perf_create 在初始化阶段预先分配，
-   每个 name 拥有 max_count 个环形槽位，写满后覆盖最旧样本。 */
+/**
+ * @file perf.h
+ * @brief Lightweight sampling profiler.
+ *
+ * perf_start()/perf_end() take a pre-allocated `uint32_t` handle so
+ * the hot path avoids any string lookup. Handles come from
+ * perf_create() at init time; each handle owns a ring of @p max_count
+ * samples, overwriting the oldest once full.
+ *
+ * `perf_start`/`perf_end` must be **paired**; ending without a start
+ * leaves the sample flagged invalid (the start timestamp is stale),
+ * and a sample interrupted by a new start on the same handle is
+ * discarded.
+ */
 typedef struct _perf_state_t perf_state_t;
 
+/** @brief Sentinel returned by perf_create() on invalid arguments or
+ *         slot-index exhaustion. */
 #define PERF_INVALID_NAME ((uint32_t)-1)
 
+/** @brief Create an empty profiler. @return Owned; release with
+ *         delete_perf_state(). */
 perf_state_t *create_perf_state(allocator_t *allocator);
+
+/** @brief Release the profiler. Idempotent, NULL-safe. */
 void delete_perf_state(perf_state_t **state);
 
-/* 注册一个采样名，返回槽位起始下标；name 字符串由调用方保证生命周期。
-   max_count 为环形槽位数，0 或槽位下标溢出时返回 PERF_INVALID_NAME。 */
+/**
+ * @brief Register a named sampler and return its slot base index.
+ *
+ * @param name Borrowed label used only by perf_report(); must outlive
+ *             the perf_state_t.
+ * @param max_count Ring capacity in samples; 0 is invalid.
+ * @return Slot handle, or PERF_INVALID_NAME when @p max_count is 0 or
+ *         the slot index would overflow uint32_t.
+ */
 uint32_t perf_create(perf_state_t *state, const char *name, size_t max_count);
 
-/* 记录一次采样；name 非法时为空操作。 */
+/** @brief Record a start timestamp; no-op on invalid handle. */
 void perf_start(perf_state_t *state, uint32_t name);
+
+/** @brief Record an end timestamp; no-op on invalid handle. */
 void perf_end(perf_state_t *state, uint32_t name);
 
-/* 查询环形缓冲区中的样本（按时间顺序，0 为最旧）。 */
+/** @brief Number of valid samples recorded for @p name. */
 size_t perf_get_sample_count(const perf_state_t *state, uint32_t name);
+
+/**
+ * @brief Fetch sample @p idx in chronological order (0 = oldest).
+ *
+ * @param start_ns Optional out: sample start in nanoseconds.
+ * @param end_ns Optional out: sample end in nanoseconds.
+ * @return false for invalid handle, out-of-range index, or an
+ *         incomplete/invalid sample.
+ */
 bool perf_get_sample(const perf_state_t *state,
                      uint32_t name,
                      size_t idx,
                      uint64_t *start_ns,
                      uint64_t *end_ns);
 
-/* 输出每个采样名的 count/min/avg/max（微秒）。 */
+/**
+ * @brief Print a per-sampler summary (`n`/min/avg/max in microseconds)
+ *        to @p out. Invalid or inverted samples are skipped.
+ */
 void perf_report(const perf_state_t *state, FILE *out);
 
 #ifdef __cplusplus

@@ -30,7 +30,8 @@ struct _safe_allocator_t {
   allocator_t *allocator;
 };
 
-/* 句柄表是进程级全局表：句柄本身只含下标+代际，查询接口无需再传分配器。 */
+/* The handle table is a process-wide global: a handle encodes only
+   index + generation, so the query APIs never need the allocator. */
 static safe_slot_t *g_slots;
 static size_t g_slot_count;
 static size_t g_slot_capacity;
@@ -72,7 +73,7 @@ static void ensure_free_capacity(size_t needed) {
   g_free_capacity = capacity;
 }
 
-/* 返回 SIZE_MAX 表示句柄表已满。 */
+/* Returns SIZE_MAX when the handle table is full. */
 static size_t registry_alloc_slot(void) {
   if (g_free_count > 0) {
     return g_free_slots[--g_free_count];
