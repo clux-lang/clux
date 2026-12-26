@@ -1,23 +1,31 @@
-// Description: core position 单元测试（position_next / position_peek，
-//              UTF-8 源码游标：字节偏移 + 1 基行/列）
+// Description: Unit tests for the core position module
+//              (position_next / position_peek — a UTF-8 source cursor:
+//              byte offset + 1-based line/column).
 // Create: 2026-12-26
 #include "core/position.h"
 #include <gtest/gtest.h>
 #include <string>
 
-// position 是借用 NUL 终结缓冲区的轻量值类型，测试直接用字符串字面量
-// 构造游标；无需 panic 拦截（本模块不 panic）。
+// position is a lightweight value type borrowing a NUL-terminated
+// buffer; the tests build cursors directly from string literals. No
+// panic interception is needed (this module never panics).
 //
-// 契约要点（与 include/core/position.h 的 Doxygen 注释一一对应）：
-//   - position_next 消费一个码点：\n 或孤立 \r → line++/column=1；
-//     \r\n 合并为一次 line++；其余码点 column++（多字节算 1 列）。
-//   - 非法 UTF-8：恰好前进 1 字节且 column++（恢复不吞后续合法字节）。
-//   - 到 NUL 返回 false 且游标不动。
-//   - position_peek 不推进；-1 同时表示 EOF 与非法序列，调用方须先判
-//     *offset=='\0' 区分（本文件用两个用例把该重载语义钉死）。
+// Contract under test (mirrors the Doxygen comments in
+// include/core/position.h):
+//   - position_next consumes one code point: '\n' or a lone '\r' does
+//     line++/column=1; "\r\n" counts as a single line increment; every
+//     other code point does column++ (multi-byte counts as 1).
+//   - Illegal UTF-8: advances exactly 1 byte and column++ (recovery
+//     never swallows following valid bytes).
+//   - At the NUL terminator next returns false and leaves the cursor
+//     unmoved.
+//   - position_peek does not advance; -1 means both EOF and an illegal
+//     sequence, and the caller must disambiguate via *offset=='\0'
+//     (two cases below pin that overloaded semantics).
 class TestPosition : public ::testing::Test {
 protected:
-  // 从 NUL 终结的源码构造 1 基行列的初始游标。
+  // Builds an initial cursor over a NUL-terminated source with 1-based
+  // line/column.
   static position_t make_position(const char *src) {
     position_t pos;
     pos.offset = src;
@@ -28,8 +36,8 @@ protected:
 };
 
 /**
- * 场景: ASCII 字符 'A' 上执行 position_next
- * 预期: 返回 true，column 1→2，offset 前进 1 字节，line 不变
+ * Verifies position_next over the ASCII char 'A': returns true, column
+ * goes 1->2, the offset advances by exactly 1 byte, the line stays.
  */
 TEST_F(TestPosition, NextAsciiAdvancesColumnAndOffset) {
   const char *src = "A";
@@ -41,8 +49,9 @@ TEST_F(TestPosition, NextAsciiAdvancesColumnAndOffset) {
 }
 
 /**
- * 场景: 2 字节 Latin-1 字符 é (U+00E9) 上执行 position_next
- * 预期: 返回 true，column 恰好 +1（码点计数而非字节），offset 前进 2 字节
+ * Verifies position_next over the 2-byte Latin-1 char é (U+00E9):
+ * returns true and the column grows by exactly 1 (code points, not
+ * bytes) while the offset advances 2 bytes.
  */
 TEST_F(TestPosition, NextTwoByteCharCountsOneColumn) {
   const char *src = "\xC3\xA9"; // é
@@ -54,8 +63,8 @@ TEST_F(TestPosition, NextTwoByteCharCountsOneColumn) {
 }
 
 /**
- * 场景: 3 字节 CJK 字符「中」(U+4E2D) 上执行 position_next
- * 预期: column 恰好 +1，offset 前进 3 字节
+ * Verifies position_next over the 3-byte CJK char 「中」 (U+4E2D): the
+ * column grows by exactly 1 and the offset advances 3 bytes.
  */
 TEST_F(TestPosition, NextCjkCharCountsOneColumn) {
   const char *src = "\xE4\xB8\xAD"; // 中
@@ -67,8 +76,9 @@ TEST_F(TestPosition, NextCjkCharCountsOneColumn) {
 }
 
 /**
- * 场景: 4 字节 astral 码点 U+1F600（emoji）上执行 position_next
- * 预期: column 恰好 +1，offset 前进 4 字节
+ * Verifies position_next over the 4-byte astral code point U+1F600
+ * (emoji): the column grows by exactly 1 and the offset advances 4
+ * bytes.
  */
 TEST_F(TestPosition, NextAstralCharCountsOneColumn) {
   const char *src = "\xF0\x9F\x98\x80"; // U+1F600
@@ -80,8 +90,8 @@ TEST_F(TestPosition, NextAstralCharCountsOneColumn) {
 }
 
 /**
- * 场景: 换行符 '\n' 上执行 position_next
- * 预期: line 1→2，column 重置为 1，offset 前进 1 字节
+ * Verifies position_next over the newline '\n': line goes 1->2, the
+ * column resets to 1, the offset advances 1 byte.
  */
 TEST_F(TestPosition, NextNewlineIncrementsLineResetsColumn) {
   const char *src = "\n";
@@ -93,8 +103,9 @@ TEST_F(TestPosition, NextNewlineIncrementsLineResetsColumn) {
 }
 
 /**
- * 场景: CRLF 序列 "\r\n" 上执行 position_next
- * 预期: 整对被一次消费：line 只 +1，column=1，offset 前进 2 字节
+ * Verifies position_next over the CRLF sequence "\r\n": the pair is
+ * consumed as one unit — the line goes up by exactly 1, the column is 1
+ * and the offset advances 2 bytes.
  */
 TEST_F(TestPosition, NextCrlfConsumedAsSingleUnit) {
   const char *src = "\r\n";
@@ -106,8 +117,8 @@ TEST_F(TestPosition, NextCrlfConsumedAsSingleUnit) {
 }
 
 /**
- * 场景: 输入末尾的孤立 '\r'（后跟 NUL）上执行 position_next
- * 预期: line 1→2，column=1，offset 前进 1 字节
+ * Verifies position_next over a lone '\r' at the end of input (followed
+ * by NUL): line goes 1->2, the column is 1, the offset advances 1 byte.
  */
 TEST_F(TestPosition, NextLoneCrIncrementsLine) {
   const char *src = "\r";
@@ -119,8 +130,9 @@ TEST_F(TestPosition, NextLoneCrIncrementsLine) {
 }
 
 /**
- * 场景: '\r' 后跟普通字符 'A'（非 CRLF）
- * 预期: 视为孤立 '\r'：line 1→2，offset 只前进 1 字节（指向 'A'）
+ * Verifies position_next over a '\r' followed by a normal char 'A' (not
+ * CRLF): treated as a lone '\r' — line goes 1->2 and the offset advances
+ * only 1 byte (now pointing at 'A').
  */
 TEST_F(TestPosition, NextCrFollowedByNonLfIsLone) {
   const char *src = "\rA";
@@ -133,8 +145,9 @@ TEST_F(TestPosition, NextCrFollowedByNonLfIsLone) {
 }
 
 /**
- * 场景: 非法 UTF-8 字节 0xFF 上执行 position_next
- * 预期: 恰好消费 1 字节且 column++（恢复游标留在坏序列内部）
+ * Verifies position_next over the illegal UTF-8 byte 0xFF: exactly 1
+ * byte is consumed and the column still increments (the cursor stays
+ * inside the bad sequence during recovery).
  */
 TEST_F(TestPosition, NextIllegalByteConsumesSingleByte) {
   const char *src = "\xFF\xFF\xFF" "A";
@@ -146,12 +159,13 @@ TEST_F(TestPosition, NextIllegalByteConsumesSingleByte) {
 }
 
 /**
- * 场景: 截断的 2 字节序列 "\xC3\x28"（0xC3 期望续字节但遇到 '('）
- * 预期: 第一次 next 非法恢复只前进 1 字节；第二次 next 消费 '('，
- *       column 累计到 3
+ * Verifies position_next over the truncated 2-byte sequence "\xC3\x28"
+ * (0xC3 expects a trail byte but meets '('): the first, illegal next
+ * recovers by exactly 1 byte; the second next consumes '(' and the
+ * column accumulates to 3.
  */
 TEST_F(TestPosition, NextTruncatedSequenceRecoversPerByte) {
-  const char *src = "\xC3\x28"; // 0xC3 + '(' — 截断序列
+  const char *src = "\xC3\x28"; // 0xC3 + '(' — truncated sequence
   position_t pos = make_position(src);
   ASSERT_TRUE(position_next(&pos));
   EXPECT_EQ(pos.offset, src + 1) << "truncated sequence must recover per byte";
@@ -163,8 +177,9 @@ TEST_F(TestPosition, NextTruncatedSequenceRecoversPerByte) {
 }
 
 /**
- * 场景: 非法字节 0xFF 后紧跟合法字符 'A'
- * 预期: 非法恢复不会吞掉 'A'：恢复后 peek 解码出 'A'，next 正常推进
+ * Verifies position_next over an illegal byte 0xFF immediately followed
+ * by the valid char 'A': the recovery must not swallow 'A' — afterwards
+ * peek decodes 'A' and next advances over it normally.
  */
 TEST_F(TestPosition, NextIllegalDoesNotSkipFollowingValid) {
   const char *src = "\xFF" "A";
@@ -178,8 +193,9 @@ TEST_F(TestPosition, NextIllegalDoesNotSkipFollowingValid) {
 }
 
 /**
- * 场景: 游标位于 NUL 终结符（空输入与耗尽两种形态）执行 position_next
- * 预期: 返回 false 且游标完全不动（offset/line/column 不变）
+ * Verifies position_next with the cursor at the NUL terminator (both
+ * shapes: empty input and exhausted cursor) returns false and leaves the
+ * cursor fully unmoved (offset/line/column unchanged).
  */
 TEST_F(TestPosition, NextAtEofReturnsFalseAndKeepsCursor) {
   const char *src = "";
@@ -188,7 +204,7 @@ TEST_F(TestPosition, NextAtEofReturnsFalseAndKeepsCursor) {
   EXPECT_EQ(pos.offset, src) << "EOF next must not move the cursor";
   EXPECT_EQ(pos.line, 1u);
   EXPECT_EQ(pos.column, 1u);
-  // 重复调用仍然 false，游标依旧不动。
+  // Repeated calls keep returning false with the cursor still unmoved.
   ASSERT_FALSE(position_next(&pos));
   EXPECT_EQ(pos.offset, src);
   EXPECT_EQ(pos.line, 1u);
@@ -196,8 +212,9 @@ TEST_F(TestPosition, NextAtEofReturnsFalseAndKeepsCursor) {
 }
 
 /**
- * 场景: 连续消费到耗尽后，position_next 在末尾保持游标不动
- * 预期: 耗尽前的最后状态与耗尽调用后的状态一致
+ * Verifies that after consuming all content, position_next at the end
+ * keeps the cursor unmoved: the state after the failed call equals the
+ * last state before exhaustion.
  */
 TEST_F(TestPosition, NextKeepsCursorWhenExhaustedAfterContent) {
   const char *src = "a";
@@ -211,8 +228,9 @@ TEST_F(TestPosition, NextKeepsCursorWhenExhaustedAfterContent) {
 }
 
 /**
- * 场景: position_peek 解码当前码点
- * 预期: 返回码点值且无副作用：offset/line/column 不变，重复 peek 同值
+ * Verifies position_peek decodes the code point at the cursor with no
+ * side effects: offset/line/column stay unchanged and repeated peeks
+ * return the same value.
  */
 TEST_F(TestPosition, PeekDecodesWithoutAdvancing) {
   const char *src = "\xE4\xB8\xAD"; // 中
@@ -226,8 +244,8 @@ TEST_F(TestPosition, PeekDecodesWithoutAdvancing) {
 }
 
 /**
- * 场景: position_peek 在 NUL 终结符上
- * 预期: 返回 -1，且可通过 *offset=='\0' 判定这是 EOF 来源的 -1
+ * Verifies position_peek at the NUL terminator returns -1, and that the
+ * EOF origin of the -1 is distinguishable via *offset=='\0'.
  */
 TEST_F(TestPosition, PeekReturnsMinusOneAtEof) {
   const char *src = "";
@@ -237,8 +255,9 @@ TEST_F(TestPosition, PeekReturnsMinusOneAtEof) {
 }
 
 /**
- * 场景: position_peek 在非法 UTF-8 字节上
- * 预期: 同样返回 -1，但 *offset!='\0'，与 EOF 的 -1 重载可区分
+ * Verifies position_peek over an illegal UTF-8 byte also returns -1, but
+ * here *offset!='\0', keeping the illegal-sequence -1 distinguishable
+ * from the EOF -1.
  */
 TEST_F(TestPosition, PeekReturnsMinusOneOnIllegalByte) {
   const char *src = "\xFF";
@@ -249,9 +268,10 @@ TEST_F(TestPosition, PeekReturnsMinusOneOnIllegalByte) {
 }
 
 /**
- * 场景: 混合输入 "a\n\r\n中" 上连续推进至耗尽
- * 预期: 共 4 次成功 next（a、\n、\r\n 合并、中），终态 line=3、column=2，
- *       随后 next 返回 false 且停在 NUL
+ * Verifies continuous advancement over the mixed input "a\n\r\n中" until
+ * exhaustion: 4 successful nexts ('a', '\n', CRLF as one unit, 中), the
+ * final state is line=3/column=2, and the following next returns false
+ * and stops at the NUL terminator.
  */
 TEST_F(TestPosition, NextOverMixedInputTracksLineColumn) {
   const std::string src = "a\n\r\n\xE4\xB8\xAD"; // a \n CRLF 中

@@ -1,5 +1,6 @@
-// Description: core location 单元测试（location_get / location_is，
-//              半开字节区间 [begin, end) 的提取与字节级比较）
+// Description: Unit tests for the core location module
+//              (location_get / location_is — extraction and byte-level
+//              comparison over the half-open byte range [begin, end)).
 // Create: 2026-12-26
 #include "core/allocator.h"
 #include "core/location.h"
@@ -9,16 +10,21 @@
 #include <gtest/gtest.h>
 #include <string>
 
-// location 是借用 NUL 终结缓冲区的轻量值类型，测试直接用字符串字面量
-// 构造区间端点。allocator 用计数 hook 注入，用于验证：
-//   - location_get 的分配请求尺寸（len + 1）；
-//   - 每个用例结束时活跃分配归零（TearDown 统一防泄漏检查）。
+// location is a lightweight value type borrowing a NUL-terminated
+// buffer; the tests build range endpoints directly from string literals.
+// The allocator gets a counting hook pair, used to verify:
+//   - the exact allocation size requested by location_get (len + 1);
+//   - zero live allocations at the end of every case (the TearDown
+//     performs a uniform leak check).
 //
-// 契约要点（与 include/core/location.h 的 Doxygen 注释一一对应）：
-//   - location_get 按字节复制：不校验/不转码 UTF-8，非法字节原样进结果；
-//     空 range 得 ""；前置条件 begin.offset <= end.offset；OOM 走 panic。
-//   - location_is 字节级比较：等价 strcmp(location_get)==0 但零分配；
-//     空 range 仅匹配 ""；无 UTF-8 感知。
+// Contract under test (mirrors the Doxygen comments in
+// include/core/location.h):
+//   - location_get copies by bytes: no UTF-8 validation, no re-encoding,
+//     illegal bytes pass through verbatim; an empty range yields "";
+//     precondition begin.offset <= end.offset; OOM goes through panic.
+//   - location_is compares at byte level: equivalent to
+//     strcmp(location_get(...)) == 0 but with zero allocations; an
+//     empty range matches only ""; no UTF-8 awareness.
 using clux_test::PanicSignal;
 using clux_test::panic_capture_throw;
 
@@ -55,7 +61,8 @@ public:
     ::operator delete(ptr);
   }
 
-  // 构造借用 src 的半开区间 [begin_idx, end_idx)，端点携带 filename/行列。
+  // Builds a half-open range [begin_idx, end_idx) borrowing src, with
+  // endpoints carrying the filename and 1-based line/column.
   static location_t make_range(const char *src, size_t begin_idx,
                                size_t end_idx, const char *filename,
                                uint32_t line, uint32_t column) {
@@ -79,8 +86,9 @@ size_t TestLocation::_last_alloc_size = 0;
 bool TestLocation::_fail_next_alloc = false;
 
 /**
- * 场景: ASCII 源码 "let x = 1;" 的子区间 "x" 上执行 location_get
- * 预期: 返回独立于源缓冲区的 "x" 副本，allocator_free 后指针置空
+ * Verifies location_get over the sub-range "x" of the ASCII source
+ * "let x = 1;": returns an "x" copy independent of the source buffer,
+ * and allocator_free nulls the caller's pointer.
  */
 TEST_F(TestLocation, GetAsciiRangeReturnsCopiedText) {
   const char *src = "let x = 1;";
@@ -97,8 +105,9 @@ TEST_F(TestLocation, GetAsciiRangeReturnsCopiedText) {
 }
 
 /**
- * 场景: begin==end 的退化空 range 上执行 location_get
- * 预期: 返回 ""，且分配请求尺寸恰为 1（仅 NUL 终结符）
+ * Verifies location_get over a degenerate empty range (begin == end):
+ * returns "" and the allocation request is exactly 1 byte (the NUL
+ * terminator only).
  */
 TEST_F(TestLocation, GetEmptyRangeReturnsEmptyString) {
   const char *src = "abc";
@@ -114,9 +123,10 @@ TEST_F(TestLocation, GetEmptyRangeReturnsEmptyString) {
 }
 
 /**
- * 场景: 含 3 字节 CJK 字符的源码 "a中b" 中跨 "中b" 的区间（从多字节
- *       字符首字节起、跨到 ASCII 字符）上执行 location_get
- * 预期: 4 个字节按原样复制（UTF-8 不转码不校验），结果 NUL 终结
+ * Verifies location_get over a range spanning "中b" in "a中b" (starting
+ * at the first byte of a multi-byte char and crossing into an ASCII
+ * char): all 4 bytes are copied verbatim (no UTF-8 re-encoding or
+ * validation) and the result is NUL-terminated.
  */
 TEST_F(TestLocation, GetMultibyteRangeCopiesBytesVerbatim) {
   const std::string src = std::string("a") + "\xE4\xB8\xAD" + "b"; // a 中 b
@@ -135,8 +145,10 @@ TEST_F(TestLocation, GetMultibyteRangeCopiesBytesVerbatim) {
 }
 
 /**
- * 场景: 含非法 UTF-8 字节 0xFF 0xFE 的区间上执行 location_get
- * 预期: 非法字节原样复制进结果，不校验不丢弃，且仍正确 NUL 终结
+ * Verifies location_get over a range containing the illegal UTF-8 bytes
+ * 0xFF 0xFE: the illegal bytes are copied verbatim into the result —
+ * neither validated nor dropped — and the result is still correctly
+ * NUL-terminated.
  */
 TEST_F(TestLocation, GetIllegalUtf8RangeCopiedVerbatim) {
   const std::string src = std::string("x") + "\xFF\xFE" + "y";
@@ -154,8 +166,9 @@ TEST_F(TestLocation, GetIllegalUtf8RangeCopiedVerbatim) {
 }
 
 /**
- * 场景: 长度 5 的 ASCII 区间上执行 location_get
- * 预期: 底层分配请求尺寸恰为 6（区间长度 + NUL 终结符 1 字节）
+ * Verifies location_get over a 5-byte ASCII range: the underlying
+ * allocation request is exactly 6 (range length + 1 byte for the NUL
+ * terminator).
  */
 TEST_F(TestLocation, GetRequestsExactLengthPlusOne) {
   const char *src = "hello world";
@@ -171,14 +184,16 @@ TEST_F(TestLocation, GetRequestsExactLengthPlusOne) {
 }
 
 /**
- * 场景: 底层 alloc hook 返回 NULL（OOM）时执行 location_get
- * 预期: panic("out of memory")，由 allocator_alloc 契约传播
+ * Verifies location_get when the underlying alloc hook returns NULL
+ * (OOM): panics with "out of memory", propagated by the allocator_alloc
+ * contract.
  */
 TEST_F(TestLocation, GetOutOfMemoryPanics) {
   const char *src = "abc";
   location_t loc = make_range(src, 0, 3, "demo.clux", 1, 1);
-  // 先在 alloc hook 正常时建好 allocator，再打开失败开关：否则
-  // create_allocator 自身的结构体分配就会先一步 panic，走不进 try。
+  // Build the allocator while the alloc hook still works, then enable
+  // the failure switch: otherwise create_allocator's own struct
+  // allocation would panic first and never reach the try block.
   allocator_t *allocator =
       create_allocator(TestLocation::alloc, TestLocation::free);
   TestLocation::_fail_next_alloc = true;
@@ -197,8 +212,9 @@ TEST_F(TestLocation, GetOutOfMemoryPanics) {
 }
 
 /**
- * 场景: location_get 执行前后检查 location_t 的契约字段
- * 预期: filename 指针与两端点行列字段保持原值（get 只读不写借用区间）
+ * Verifies the location_t contract fields before and after
+ * location_get: the filename pointer and both endpoint line/column
+ * fields keep their original values (get only reads the borrowed range).
  */
 TEST_F(TestLocation, GetLeavesLocationFieldsUnchanged) {
   const char *src = "abc";
@@ -218,8 +234,9 @@ TEST_F(TestLocation, GetLeavesLocationFieldsUnchanged) {
 }
 
 /**
- * 场景: 源码 "x if y" 的区间 "if" 与字符串 "if" 比较
- * 预期: location_is 返回 true（字节级精确匹配，且零分配）
+ * Verifies location_is comparing the range "if" of the source "x if y"
+ * against the string "if": returns true (exact byte-level match with
+ * zero allocations).
  */
 TEST_F(TestLocation, IsExactMatchReturnsTrue) {
   const char *src = "x if y";
@@ -230,8 +247,9 @@ TEST_F(TestLocation, IsExactMatchReturnsTrue) {
 }
 
 /**
- * 场景: 区间 "ab" 与首字节就不同的字符串 "ax" 比较
- * 预期: location_is 返回 false（循环内首次不等即退出）
+ * Verifies location_is comparing the range "ab" against "ax", which
+ * differs on the first byte: returns false (the loop exits at the first
+ * mismatch).
  */
 TEST_F(TestLocation, IsMismatchInsideRangeReturnsFalse) {
   const char *src = "ab";
@@ -240,8 +258,9 @@ TEST_F(TestLocation, IsMismatchInsideRangeReturnsFalse) {
 }
 
 /**
- * 场景: 区间 "ab" 与更长的字符串 "abc" 比较
- * 预期: location_is 返回 false（range 耗尽后 str 仍有剩余字节）
+ * Verifies location_is comparing the range "ab" against the longer
+ * string "abc": returns false (the range is exhausted while str still
+ * has bytes left).
  */
 TEST_F(TestLocation, IsStrLongerThanRangeReturnsFalse) {
   const char *src = "ab";
@@ -250,8 +269,9 @@ TEST_F(TestLocation, IsStrLongerThanRangeReturnsFalse) {
 }
 
 /**
- * 场景: 区间 "abc" 与更短的字符串 "ab" 比较
- * 预期: location_is 返回 false（第三个字节 a'c' 对上 str 的终结符 NUL）
+ * Verifies location_is comparing the range "abc" against the shorter
+ * string "ab": returns false (the third range byte 'c' is compared
+ * against the string's terminating NUL).
  */
 TEST_F(TestLocation, IsStrShorterThanRangeReturnsFalse) {
   const char *src = "abc";
@@ -260,8 +280,8 @@ TEST_F(TestLocation, IsStrShorterThanRangeReturnsFalse) {
 }
 
 /**
- * 场景: begin==end 的空 range 分别与 "" 和 "a" 比较
- * 预期: 仅匹配 ""；任何非空 str 都不匹配
+ * Verifies location_is for an empty range (begin == end) against "" and
+ * "a": only "" matches; any non-empty string fails.
  */
 TEST_F(TestLocation, IsEmptyRangeMatchesOnlyEmptyString) {
   const char *src = "abc";
@@ -273,9 +293,10 @@ TEST_F(TestLocation, IsEmptyRangeMatchesOnlyEmptyString) {
 }
 
 /**
- * 场景: "中"(U+4E2D) 的 3 字节区间与等价 UTF-8 字面量及尾字节差异的
- *       字面量比较
- * 预期: 字节级相等返回 true；尾字节不同返回 false（无 UTF-8 语义感知）
+ * Verifies location_is for the 3-byte range of 「中」 (U+4E2D) against
+ * an equivalent UTF-8 literal and one differing in the trailing byte:
+ * byte-level equality returns true; a different trailing byte returns
+ * false (no UTF-8 semantic awareness).
  */
 TEST_F(TestLocation, IsMultibyteRangeMatchesUtf8Literal) {
   const std::string src = "\xE4\xB8\xAD" "b"; // 中 b

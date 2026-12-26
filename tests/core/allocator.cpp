@@ -1,5 +1,6 @@
-// Description: core allocator 单元测试（create_allocator / delete_allocator /
-//              allocator_alloc / allocator_free）
+// Description: Unit tests for the core allocator module
+//              (create_allocator / delete_allocator / allocator_alloc /
+//              allocator_free).
 // Create: 2026-12-26
 #include "core/allocator.h"
 #include "core/panic.h"
@@ -8,7 +9,8 @@
 #include <gtest/gtest.h>
 #include <string>
 
-// panic 拦截工具已提取至 core/panic_test_util.h（与 panic 单测共享）。
+// Panic interception helpers live in core/panic_test_util.h (shared with
+// the panic unit tests).
 using clux_test::PanicSignal;
 using clux_test::panic_capture_throw;
 
@@ -49,9 +51,10 @@ void *TestAllocator::_last_freed_ptr = nullptr;
 bool TestAllocator::_fail_next_alloc = false;
 
 /**
-* 场景: 合法 hook 下完整的 alloc/free/delete 生命周期
-* 预期: 指针均被置空，alloc/free hook 调用次数配平（计数归零）
-*/
+ * Verifies the full alloc/free/delete lifecycle under valid hooks: all
+ * handles are nulled and the alloc/free hook call counts balance (the
+ * live count returns to zero).
+ */
 TEST_F(TestAllocator, normal) {
   allocator_t *allocator =
       create_allocator(TestAllocator::alloc, TestAllocator::free);
@@ -64,9 +67,10 @@ TEST_F(TestAllocator, normal) {
 }
 
 /**
-* 场景: create_allocator 的 alloc hook 为 NULL
-* 预期: panic("missing alloc hook for allocator")，且未发生任何分配
-*/
+ * Verifies create_allocator panics with "missing alloc hook for
+ * allocator" when the alloc hook is NULL, and that no allocation
+ * happened before the rejection.
+ */
 TEST_F(TestAllocator, CreateWithoutAllocHookPanics) {
   std::string msg;
   panic_set_hook(panic_capture_throw);
@@ -84,9 +88,10 @@ TEST_F(TestAllocator, CreateWithoutAllocHookPanics) {
 }
 
 /**
-* 场景: create_allocator 的 free hook 为 NULL
-* 预期: panic("missing free hook for allocator")，且未发生任何分配
-*/
+ * Verifies create_allocator panics with "missing free hook for
+ * allocator" when the free hook is NULL, and that no allocation
+ * happened before the rejection.
+ */
 TEST_F(TestAllocator, CreateWithoutFreeHookPanics) {
   std::string msg;
   panic_set_hook(panic_capture_throw);
@@ -102,9 +107,9 @@ TEST_F(TestAllocator, CreateWithoutFreeHookPanics) {
 }
 
 /**
-* 场景: create_allocator 时底层 alloc hook 返回 NULL（OOM）
-* 预期: panic("out of memory")
-*/
+ * Verifies create_allocator panics with "out of memory" when the
+ * underlying alloc hook returns NULL while allocating the struct.
+ */
 TEST_F(TestAllocator, CreateOutOfMemoryPanics) {
   TestAllocator::_fail_next_alloc = true;
   std::string msg;
@@ -120,9 +125,10 @@ TEST_F(TestAllocator, CreateOutOfMemoryPanics) {
 }
 
 /**
-* 场景: allocator_alloc 时底层 hook 返回 NULL（OOM）
-* 预期: panic("out of memory")；allocator 自身仍可正常 delete（计数配平）
-*/
+ * Verifies allocator_alloc panics with "out of memory" when the
+ * underlying hook returns NULL, and the allocator itself can still be
+ * deleted afterwards (live count stays balanced).
+ */
 TEST_F(TestAllocator, AllocOutOfMemoryPanics) {
   allocator_t *allocator =
       create_allocator(TestAllocator::alloc, TestAllocator::free);
@@ -144,9 +150,9 @@ TEST_F(TestAllocator, AllocOutOfMemoryPanics) {
 }
 
 /**
-* 场景: allocator_alloc 委托 hook 分配指定大小的内存
-* 预期: hook 收到请求尺寸，返回非空且互异的可用内存块（可写可读）
-*/
+ * Verifies allocator_alloc delegates the requested size to the hook and
+ * returns distinct, usable (writable and readable) memory blocks.
+ */
 TEST_F(TestAllocator, AllocDelegatesSizeAndReturnsUsableMemory) {
   allocator_t *allocator =
       create_allocator(TestAllocator::alloc, TestAllocator::free);
@@ -169,10 +175,10 @@ TEST_F(TestAllocator, AllocDelegatesSizeAndReturnsUsableMemory) {
 }
 
 /**
-* 场景: allocator_free 释放非空指针
-* 预期: free hook 收到被释放的指针本身，调用方指针被置 NULL；
-*       对已置空指针再次调用为 no-op，不触达 free hook
-*/
+ * Verifies allocator_free on a non-NULL pointer: the hook receives the
+ * exact freed pointer, the caller pointer is nulled, and a second free
+ * on the nulled pointer is a no-op that never reaches the hook.
+ */
 TEST_F(TestAllocator, FreeForwardsPointerToHookAndNullsIt) {
   allocator_t *allocator =
       create_allocator(TestAllocator::alloc, TestAllocator::free);
@@ -192,9 +198,9 @@ TEST_F(TestAllocator, FreeForwardsPointerToHookAndNullsIt) {
 }
 
 /**
-* 场景: allocator_free 收到指向 NULL 的指针
-* 预期: no-op，free hook 不被调用，计数不变
-*/
+ * Verifies allocator_free on a pointer to NULL: a no-op that leaves the
+ * free hook uninvoked and the live count unchanged.
+ */
 TEST_F(TestAllocator, FreeNullPointerIsNoOp) {
   allocator_t *allocator =
       create_allocator(TestAllocator::alloc, TestAllocator::free);
@@ -210,9 +216,9 @@ TEST_F(TestAllocator, FreeNullPointerIsNoOp) {
 }
 
 /**
-* 场景: delete_allocator 收到 NULL handle 与指向 NULL 的 handle
-* 预期: no-op，计数不变，不触达 hook
-*/
+ * Verifies delete_allocator handles a NULL handle and a handle to a NULL
+ * allocator: both are no-ops that leave the counts untouched.
+ */
 TEST_F(TestAllocator, DeleteHandlesNullArguments) {
   const size_t live = TestAllocator::_alloc_count;
   delete_allocator(nullptr);   // NULL handle
@@ -224,9 +230,9 @@ TEST_F(TestAllocator, DeleteHandlesNullArguments) {
 }
 
 /**
-* 场景: 对已置空的 allocator 句柄重复 delete_allocator
-* 预期: 第二次 delete 为 no-op，计数归零（无双重释放）
-*/
+ * Verifies a repeated delete_allocator on a nulled handle is a no-op:
+ * counts stay zero (no double free).
+ */
 TEST_F(TestAllocator, DoubleDeleteIsIdempotent) {
   allocator_t *allocator =
       create_allocator(TestAllocator::alloc, TestAllocator::free);

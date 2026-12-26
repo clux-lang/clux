@@ -1,4 +1,5 @@
-// Description: core panic 单元测试（panic_set_hook / panic）
+// Description: Unit tests for the core panic module
+//              (panic_set_hook / panic).
 // Create: 2026-12-26
 #include "core/panic.h"
 
@@ -11,8 +12,9 @@
 
 namespace {
 
-// 记录型 hook：捕获消息内容、入参指针身份与调用次数。
-// 死亡测试子进程会重新执行本二进制，函数内 static 各进程独立初始化。
+// Recording hook: captures the message content, the argument pointer
+// identity and the call count. Death-test subprocesses re-execute this
+// binary, so the function-local statics are initialized per process.
 struct HookRecorder {
   std::string last_msg;
   const char *last_ptr = nullptr;
@@ -30,7 +32,8 @@ struct HookRecorder {
   }
 };
 
-// 静默 hook：仅用于死亡测试子进程，验证 hook 模式不写 stderr、不退出。
+// Silent hook: used only in death-test subprocesses to verify the hook
+// mode writes nothing to stderr and does not exit.
 void silent_hook(const char *) {}
 
 } // namespace
@@ -48,21 +51,23 @@ protected:
 };
 
 /**
- * 场景: 安装 hook 后调用 panic
- * 预期: panic 正常返回（后续语句继续执行），hook 收到完整消息
+ * Verifies that with a hook installed, panic returns normally (execution
+ * continues past the call) and the hook receives the full message.
  */
 TEST_F(TestPanic, HookModeCapturesMessageAndReturnsNormally) {
   panic_set_hook(HookRecorder::hook);
   panic("boom-in-hook");
-  // 到达此处即证明 hook 模式下 panic 未终止进程。
+  // Reaching this point proves panic did not terminate the process in
+  // hook mode.
   const HookRecorder &recorder = HookRecorder::instance();
   EXPECT_EQ(recorder.calls, 1);
   EXPECT_EQ(recorder.last_msg, "boom-in-hook");
 }
 
 /**
- * 场景: hook 模式下消息指针按值透传
- * 预期: hook 收到的指针与调用方传入 panic 的指针恒等（消息不拷贝、不改写）
+ * Verifies the message pointer is passed through by value in hook mode:
+ * the pointer the hook receives is identical to the one handed to panic
+ * (no copy, no rewrite of the message).
  */
 TEST_F(TestPanic, HookModeReceivesCallerPointer) {
   static const char kMsg[] = "identity-probe";
@@ -73,8 +78,8 @@ TEST_F(TestPanic, HookModeReceivesCallerPointer) {
 }
 
 /**
- * 场景: hook 跨多次 panic 调用持续生效
- * 预期: 每次调用都触达 hook，消息为最新一次的内容
+ * Verifies the hook stays installed across multiple panic calls: every
+ * call reaches it, and the recorded message is the latest one.
  */
 TEST_F(TestPanic, HookStaysInstalledAcrossCalls) {
   panic_set_hook(HookRecorder::hook);
@@ -88,8 +93,8 @@ TEST_F(TestPanic, HookStaysInstalledAcrossCalls) {
 }
 
 /**
- * 场景: 二次 panic_set_hook 覆盖既有 hook
- * 预期: 仅最新 hook 被调用，旧 hook 不再触发
+ * Verifies a second panic_set_hook replaces the previous hook: only the
+ * latest hook is invoked and the old one is never reached again.
  */
 TEST_F(TestPanic, HookReplacementLastHookWins) {
   panic_set_hook(HookRecorder::hook);
@@ -102,16 +107,19 @@ TEST_F(TestPanic, HookReplacementLastHookWins) {
 }
 
 // ---------------------------------------------------------------------------
-// 死亡测试：默认终止路径（无 hook：stderr 输出 + exit 70）只能在子进程中
-// 验证，绝不可让 panic 在测试进程内触发 exit(70)。套件名含 "DeathTest"，
-// gtest 会将其提前执行以规避线程/资源干扰。
+// Death tests: the default termination path (no hook: stderr output +
+// exit 70) can only be verified in a subprocess — panic must never be
+// allowed to trigger exit(70) inside the test process. The suite name
+// contains "DeathTest" so gtest runs it first, avoiding thread/resource
+// interference.
 // ---------------------------------------------------------------------------
 class TestPanicDeath : public ::testing::Test {
 protected:
   void TearDown() override { panic_set_hook(nullptr); }
 };
 
-// 读取死亡测试子进程落盘的 stderr 捕获文件全部内容。
+// Reads the whole stderr capture file written by a death-test
+// subprocess.
 static std::string ReadCapturedStderr(const char *path) {
   std::ifstream err_file(path);
   return std::string(std::istreambuf_iterator<char>(err_file),
@@ -119,8 +127,9 @@ static std::string ReadCapturedStderr(const char *path) {
 }
 
 /**
- * 场景: panic_set_hook(NULL) 卸载 hook 后调用 panic
- * 预期: 恢复默认终止路径，进程以退出码 70 结束，stderr 含消息
+ * Verifies that after panic_set_hook(NULL) uninstalls the hook, panic
+ * restores the default termination path: the process exits with code 70
+ * and stderr contains the message.
  */
 TEST_F(TestPanicDeath, UninstallRestoresDefaultTermination) {
   EXPECT_EXIT({
@@ -132,17 +141,17 @@ TEST_F(TestPanicDeath, UninstallRestoresDefaultTermination) {
 }
 
 /**
- * 场景: 无 hook 时调用 panic（默认路径）
- * 预期: 进程以退出码 70（EX_SOFTWARE）结束，消息写入 stderr
+ * Verifies the default path (no hook installed): the process exits with
+ * code 70 (EX_SOFTWARE) and the message is written to stderr.
  */
 TEST_F(TestPanicDeath, DefaultPathExitsWithCode70AndWritesMessageToStderr) {
   EXPECT_EXIT(panic("boom"), testing::ExitedWithCode(70), "boom");
 }
 
 /**
- * 场景: 默认路径下消息后追加换行
- * 预期: stderr 捕获文件内容恰为 "nl\n"（fputs 消息 + fputc 换行），
- *       进程退出码 70
+ * Verifies the default path appends a newline after the message: the
+ * captured stderr file contains exactly "nl\n" (fputs of the message +
+ * fputc of the newline), and the process exits with code 70.
  */
 TEST_F(TestPanicDeath, DefaultPathAppendsTrailingNewline) {
   const char *const path = CLUX_TEST_TMP_DIR "/panic_default_newline.txt";
@@ -159,9 +168,9 @@ TEST_F(TestPanicDeath, DefaultPathAppendsTrailingNewline) {
 }
 
 /**
- * 场景: hook 模式下调用 panic
- * 预期: 不写任何内容到 stderr，不触发 exit(70)，panic 返回后正常走到
- *       显式 _Exit(0)
+ * Verifies that in hook mode panic writes nothing to stderr and does not
+ * trigger exit(70): panic returns normally and execution proceeds to the
+ * explicit _Exit(0).
  */
 TEST_F(TestPanicDeath, HookModeSilentNoStderrAndNoExit) {
   const char *const path = CLUX_TEST_TMP_DIR "/panic_hook_silence.txt";
@@ -171,7 +180,8 @@ TEST_F(TestPanicDeath, HookModeSilentNoStderrAndNoExit) {
     }
     panic_set_hook(silent_hook);
     panic("hook-mode-silence");
-    // 到达此处证明 hook 模式下 panic 正常返回、未终止进程。
+    // Reaching this point proves panic returned normally in hook mode
+    // without terminating the process.
     std::fflush(stderr);
     std::_Exit(0);
   },
