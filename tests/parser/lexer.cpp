@@ -1,0 +1,1336 @@
+// Description: Unit tests for the parser lexer module (the seven
+//              hand-written token readers in src/parser/lexer.c plus the
+//              token_t create/get/delete API).
+// Create: 2026-12-26
+#include "core/error.h"
+#include "core/location.h"
+#include "core/position.h"
+#include "core/vec.h"
+#include "parser/lexer.h"
+#include <cstdlib>
+#include <gtest/gtest.h>
+
+// Contract under test (mirrors the Doxygen block in
+// include/parser/lexer.h):
+//   - No match, no side effects: return NULL and leave *position (and
+//     diags) untouched.
+//   - Match: consume the token, advance *position past it, return a
+//     token whose [begin, end) location spans exactly the consumed
+//     bytes.
+//   - Lexical error: push exactly one err_t* to diags, advance
+//     *position to the farthest consumed byte, return NULL.
+//
+// Known WIP gaps (lexer.h @note) intentionally NOT tested here: the
+// TOKEN_TYPE_SYMBOL reader and the token dispatch loop do not exist.
+//
+// position_peek's -1 is overloaded (NUL terminator vs illegal UTF-8);
+// several cases below pin how each reader disambiguates them.
+
+namespace {
+
+// Heap allocation hooks: plain std::malloc/std::free.
+void *heap_alloc(size_t size) { return std::malloc(size); }
+void heap_free(void *ptr) { std::free(ptr); }
+
+} // namespace
+
+class TestLexer : public ::testing::Test {
+protected:
+  allocator_t *_allocator = nullptr;
+  vec_t *_diags = nullptr;
+
+  void SetUp() override {
+    _allocator = create_allocator(heap_alloc, heap_free);
+    _diags = create_vec(_allocator);
+  }
+
+  void TearDown() override {
+    // Release any diagnostics a failed case left behind, then the
+    // containers themselves (leak-check style cleanup).
+    for (size_t i = 0; i < vec_get_size(_diags); i++) {
+      err_t *err = (err_t *)vec_get(_diags, i);
+      delete_err(&err);
+    }
+    delete_vec(&_diags);
+    delete_allocator(&_allocator);
+  }
+
+  // Builds an initial cursor over a NUL-terminated source with 1-based
+  // line/column.
+  static position_t make_position(const char *src) {
+    position_t pos;
+    pos.offset = src;
+    pos.column = 1;
+    pos.line = 1;
+    return pos;
+  }
+
+  // Asserts the shared no-match contract: NULL token, position fully
+  // unchanged (offset, line, column), and no diagnostic pushed.
+  void expect_no_match(token_t *token, const position_t &pos,
+                       const char *src) {
+    EXPECT_EQ(token, nullptr);
+    EXPECT_EQ(pos.offset, src) << "no match must not move the cursor";
+    EXPECT_EQ(pos.line, 1u) << "no match must not touch the line";
+    EXPECT_EQ(pos.column, 1u) << "no match must not touch the column";
+    EXPECT_EQ(vec_get_size(_diags), 0u)
+        << "no match must not push a diagnostic";
+  }
+
+  // Asserts the shared lexical-error contract: exactly one diagnostic
+  // with the exact message, then releases it so TearDown sees a clean
+  // vector.
+  void assert_single_diag(const char *expected_message) {
+    ASSERT_EQ(vec_get_size(_diags), 1u)
+        << "a lexical error must push exactly one diagnostic";
+    err_t *err = (err_t *)vec_get(_diags, 0);
+    ASSERT_NE(err, nullptr);
+    EXPECT_STREQ(err_get_message(err), expected_message);
+    delete_err(&err);
+    (void)vec_pop(_diags);
+  }
+};
+
+// ---------------------------------------------------------------------------
+// token_t API: create_token / delete_token / token_get_type /
+// token_get_location
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies create_token with a NULL location yields a token whose
+ * location is fully zeroed (filename, both offsets, line/column), and
+ * that the type round-trips.
+ */
+TEST_F(TestLexer, CreateTokenWithNullLocYieldsZeroedLocation) {
+  token_t *token = create_token(_allocator, TOKEN_TYPE_KEYWORD, nullptr);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_KEYWORD);
+  const location_t *loc = token_get_location(token);
+  ASSERT_NE(loc, nullptr);
+  EXPECT_EQ(loc->filename, nullptr);
+  EXPECT_EQ(loc->begin.offset, nullptr);
+  EXPECT_EQ(loc->begin.line, 0u);
+  EXPECT_EQ(loc->begin.column, 0u);
+  EXPECT_EQ(loc->end.offset, nullptr);
+  EXPECT_EQ(loc->end.line, 0u);
+  EXPECT_EQ(loc->end.column, 0u);
+  delete_token(&token);
+}
+
+/**
+ * Verifies create_token copies the given location by value and the
+ * getters expose it: type round-trips, filename is the borrowed
+ * pointer, and the span text matches via location_is.
+ */
+TEST_F(TestLexer, CreateTokenRoundTripsTypeAndLocation) {
+  const char *src = "abc";
+  location_t loc;
+  loc.filename = "test.clux";
+  loc.begin = make_position(src);
+  loc.end = make_position(src + 3);
+  loc.end.column = 4;
+  token_t *token = create_token(_allocator, TOKEN_TYPE_IDENTIFIER, &loc);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  const location_t *got = token_get_location(token);
+  ASSERT_NE(got, nullptr);
+  EXPECT_EQ(got->filename, loc.filename);
+  EXPECT_EQ(got->begin.offset, src);
+  EXPECT_EQ(got->end.offset, src + 3);
+  EXPECT_EQ(got->end.column, 4u);
+  EXPECT_TRUE(location_is(got, "abc"));
+  delete_token(&token);
+}
+
+/**
+ * Verifies delete_token's idempotence claim covers the NULL-safe
+ * paths: repeated calls with a NULL double-pointer and repeated calls
+ * through a pointer to a NULL token are all harmless no-ops. (The
+ * stale non-NULL out-param path is NOT idempotent — delete_token does
+ * not null the caller's variable — so it is deliberately not
+ * exercised; see the contract note in the module report.)
+ */
+TEST_F(TestLexer, DeleteTokenIsIdempotent) {
+  delete_token(nullptr); // NULL double-pointer, twice.
+  delete_token(nullptr);
+  token_t *token = nullptr;
+  delete_token(&token); // Pointer to NULL token, twice.
+  delete_token(&token);
+  EXPECT_EQ(token, nullptr);
+}
+
+/**
+ * Verifies delete_token is NULL-safe in both shapes: a NULL
+ * double-pointer and a non-NULL pointer to a NULL token.
+ */
+TEST_F(TestLexer, DeleteTokenWithNullArgumentsIsSafe) {
+  delete_token(nullptr); // NULL double-pointer.
+  token_t *token = nullptr;
+  delete_token(&token); // Pointer to NULL token.
+  EXPECT_EQ(token, nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// lexer_read_whitespace
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies an empty run at end of input returns NULL with no side
+ * effects (the first byte being the NUL terminator).
+ */
+TEST_F(TestLexer, WhitespaceEmptyInputReturnsNull) {
+  const char *src = "";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
+  expect_no_match(token, pos, src);
+}
+
+/**
+ * Verifies a non-whitespace first code point ('x') returns NULL with
+ * no side effects (empty run, nothing consumed).
+ */
+TEST_F(TestLexer, WhitespaceNonSpaceFirstCharReturnsNull) {
+  const char *src = "x  ";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
+  expect_no_match(token, pos, src);
+}
+
+/**
+ * Verifies a plain space run is consumed as one WHITESPACE token
+ * spanning exactly the spaces, leaving the cursor at the letter.
+ */
+TEST_F(TestLexer, WhitespaceSpaceRunAdvancesCursor) {
+  const char *src = "   x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_WHITESPACE);
+  EXPECT_TRUE(location_is(token_get_location(token), "   "));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(pos.line, 1u);
+  EXPECT_EQ(pos.column, 4u);
+  delete_token(&token);
+}
+
+/**
+ * Verifies a mixed tab/newline/space run: the token covers all of it
+ * and line/column track ('\n' moves to line 2, following spaces count
+ * columns).
+ */
+TEST_F(TestLexer, WhitespaceTabNewlineRunTracksLineColumn) {
+  const char *src = "\t\n  x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_WHITESPACE);
+  EXPECT_TRUE(location_is(token_get_location(token), "\t\n  "));
+  EXPECT_EQ(pos.offset, src + 4);
+  EXPECT_EQ(pos.line, 2u) << "'\\n' inside a run must increment the line";
+  EXPECT_EQ(pos.column, 3u) << "two spaces after the newline: col 1->3";
+  delete_token(&token);
+}
+
+/**
+ * Verifies a CRLF run: the pair counts as one line increment and the
+ * following space advances the column.
+ */
+TEST_F(TestLexer, WhitespaceCrlfRunCountsSingleLine) {
+  const char *src = "\r\n x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_WHITESPACE);
+  EXPECT_TRUE(location_is(token_get_location(token), "\r\n "));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(pos.line, 2u) << "CRLF must count as exactly one line";
+  EXPECT_EQ(pos.column, 2u);
+  delete_token(&token);
+}
+
+/**
+ * Verifies the multi-byte Unicode whitespace U+3000 (ideographic
+ * space) is accepted: 3 bytes consumed, column grows by 1 code point.
+ */
+TEST_F(TestLexer, WhitespaceUnicodeIdeographicSpaceAccepted) {
+  const char *src = "\xE3\x80\x80x"; // U+3000 + 'x'
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_WHITESPACE);
+  EXPECT_TRUE(location_is(token_get_location(token), "\xE3\x80\x80"));
+  EXPECT_EQ(pos.offset, src + 3) << "U+3000 spans exactly 3 bytes";
+  EXPECT_EQ(pos.column, 2u) << "one code point counts as one column";
+  delete_token(&token);
+}
+
+/**
+ * Verifies a whitespace run ending at EOF is still a valid token and
+ * the cursor lands on the NUL terminator.
+ */
+TEST_F(TestLexer, WhitespaceRunAtEofIsToken) {
+  const char *src = " \t";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_WHITESPACE);
+  EXPECT_TRUE(location_is(token_get_location(token), " \t"));
+  EXPECT_EQ(pos.offset, src + 2);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_token(&token);
+}
+
+/**
+ * Verifies an illegal UTF-8 byte at the very start of the run is a
+ * lexical error: one diagnostic with the offending byte in hex, the
+ * cursor advanced exactly one recovery byte, NULL returned.
+ */
+TEST_F(TestLexer, WhitespaceIllegalUtf8FirstByteIsError) {
+  const char *src = "\x80 ";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid unicode code: 0x80");
+  EXPECT_EQ(pos.offset, src + 1)
+      << "recovery consumes exactly one illegal byte";
+  EXPECT_EQ(pos.column, 2u);
+}
+
+/**
+ * Verifies an illegal UTF-8 byte in the middle of an otherwise valid
+ * run: the error is raised, the cursor advances past the valid prefix
+ * plus one recovery byte, and the diagnostic names the bad byte.
+ */
+TEST_F(TestLexer, WhitespaceIllegalUtf8MidRunIsError) {
+  const char *src = "  \x80 x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid unicode code: 0x80");
+  EXPECT_EQ(pos.offset, src + 3)
+      << "two valid spaces plus one recovery byte";
+  EXPECT_EQ(pos.column, 4u);
+}
+
+// ---------------------------------------------------------------------------
+// lexer_read_comment
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies the reader requires exactly "//" to match: a plain letter,
+ * a lone '/', and a slash followed by something else all return NULL
+ * with no side effects.
+ */
+TEST_F(TestLexer, CommentNoMatchReturnsNull) {
+  const char *src = "x//y";
+  position_t pos = make_position(src);
+  expect_no_match(lexer_read_comment(_allocator, &pos, "f", _diags), pos,
+                  src);
+
+  const char *slash = "/ /";
+  position_t pos2 = make_position(slash);
+  expect_no_match(lexer_read_comment(_allocator, &pos2, "f", _diags), pos2,
+                  slash);
+
+  const char *slashStar = "/*";
+  position_t pos3 = make_position(slashStar);
+  expect_no_match(lexer_read_comment(_allocator, &pos3, "f", _diags), pos3,
+                  slashStar);
+}
+
+/**
+ * Verifies a simple line comment terminated by '\n': the token spans
+ * "// hello" and the cursor stops ON the newline (not consuming it).
+ */
+TEST_F(TestLexer, CommentStopsBeforeNewline) {
+  const char *src = "// hello\nx";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_comment(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_COMMENT);
+  EXPECT_TRUE(location_is(token_get_location(token), "// hello"));
+  EXPECT_EQ(pos.offset, src + 8);
+  EXPECT_EQ(*pos.offset, '\n') << "the newline must not be consumed";
+  EXPECT_EQ(pos.line, 1u);
+  EXPECT_EQ(pos.column, 9u);
+  delete_token(&token);
+}
+
+/**
+ * Verifies a comment at EOF without any newline is still a valid
+ * token (the NUL terminator ends it cleanly).
+ */
+TEST_F(TestLexer, CommentAtEofWithoutNewlineIsToken) {
+  const char *src = "// eof";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_comment(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_COMMENT);
+  EXPECT_TRUE(location_is(token_get_location(token), "// eof"));
+  EXPECT_EQ(pos.offset, src + 6);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_token(&token);
+}
+
+/**
+ * Verifies a lone '\r' also terminates a line comment, again without
+ * being consumed.
+ */
+TEST_F(TestLexer, CommentStopsBeforeCarriageReturn) {
+  const char *src = "//x\ry";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_comment(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_COMMENT);
+  EXPECT_TRUE(location_is(token_get_location(token), "//x"));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(*pos.offset, '\r') << "the CR must not be consumed";
+  delete_token(&token);
+}
+
+/**
+ * Verifies the minimal empty comment "//": token spans exactly the two
+ * slashes and the cursor stops at the newline.
+ */
+TEST_F(TestLexer, CommentEmptyBodyIsToken) {
+  const char *src = "//\nx";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_comment(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_COMMENT);
+  EXPECT_TRUE(location_is(token_get_location(token), "//"));
+  EXPECT_EQ(pos.offset, src + 2);
+  delete_token(&token);
+}
+
+/**
+ * Verifies a multi-byte UTF-8 body is accepted (peek decodes a valid
+ * code point and the whole comment becomes one token).
+ */
+TEST_F(TestLexer, CommentUtf8BodyIsToken) {
+  const char *src = "// \xE4\xB8\xAD\nx"; // "// 中\nx"
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_comment(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_COMMENT);
+  EXPECT_TRUE(location_is(token_get_location(token), "// \xE4\xB8\xAD"));
+  EXPECT_EQ(pos.offset, src + 6);
+  delete_token(&token);
+}
+
+/**
+ * Verifies an illegal UTF-8 byte inside the comment body is a lexical
+ * error: one diagnostic naming the byte, cursor advanced past the
+ * slashes plus one recovery byte, NULL returned.
+ */
+TEST_F(TestLexer, CommentIllegalUtf8InBodyIsError) {
+  const char *src = "// \x80\n";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_comment(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid unicode code: 0x80");
+  EXPECT_EQ(pos.offset, src + 4)
+      << "'//', a space, then one recovery byte";
+}
+
+// ---------------------------------------------------------------------------
+// lexer_read_multiline_comment
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies the reader requires exactly a slash followed by a star to
+ * match: a letter, a lone slash, and a double-slash line comment all
+ * return NULL with no side effects.
+ */
+TEST_F(TestLexer, MultilineCommentNoMatchReturnsNull) {
+  const char *src = "x/*";
+  position_t pos = make_position(src);
+  expect_no_match(lexer_read_multiline_comment(_allocator, &pos, "f", _diags),
+                  pos, src);
+
+  const char *slash = " /";
+  position_t pos2 = make_position(slash);
+  expect_no_match(lexer_read_multiline_comment(_allocator, &pos2, "f", _diags),
+                  pos2, slash);
+
+  const char *lineComment = "//x";
+  position_t pos3 = make_position(lineComment);
+  expect_no_match(lexer_read_multiline_comment(_allocator, &pos3, "f", _diags),
+                  pos3, lineComment);
+}
+
+/**
+ * Verifies the minimal open-pair + star + closer sequence is consumed
+ * whole (the body star is immediately followed by the closing
+ * star-slash).
+ */
+TEST_F(TestLexer, MultilineCommentMinimalIsToken) {
+  const char *src = "/**/x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_multiline_comment(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_MULTILINE_COMMENT);
+  EXPECT_TRUE(location_is(token_get_location(token), "/**/"));
+  EXPECT_EQ(pos.offset, src + 4);
+  delete_token(&token);
+}
+
+/**
+ * Verifies a nested-looking body (a second open pair inside) closes
+ * at the FIRST star-slash (nesting is not tracked): the token spans 8
+ * bytes and the cursor lands on the trailing 'x'.
+ */
+TEST_F(TestLexer, MultilineCommentNestedLookingClosesAtFirstStarSlash) {
+  const char *src = "/* /* */x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_multiline_comment(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_MULTILINE_COMMENT);
+  EXPECT_TRUE(location_is(token_get_location(token), "/* /* */"));
+  EXPECT_EQ(pos.offset, src + 8);
+  EXPECT_EQ(*pos.offset, 'x');
+  delete_token(&token);
+}
+
+/**
+ * Verifies '*' and '/' inside the body that do not form the closing
+ * pair are consumed as body bytes.
+ */
+TEST_F(TestLexer, MultilineCommentBodyWithStarsAndSlashes) {
+  const char *src = "/*a*b/c*/x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_multiline_comment(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_MULTILINE_COMMENT);
+  EXPECT_TRUE(location_is(token_get_location(token), "/*a*b/c*/"));
+  EXPECT_EQ(pos.offset, src + 9) << "the closing */ must be consumed";
+  EXPECT_EQ(*pos.offset, 'x');
+  delete_token(&token);
+}
+
+/**
+ * Verifies a body star directly before the closer (open pair, star,
+ * star, slash) is consumed whole: the star at the body position sees
+ * a slash behind it, so the comment closes there.
+ */
+TEST_F(TestLexer, MultilineCommentTripleStarIsToken) {
+  const char *src = "/***/x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_multiline_comment(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_MULTILINE_COMMENT);
+  EXPECT_TRUE(location_is(token_get_location(token), "/***/"));
+  EXPECT_EQ(pos.offset, src + 5);
+  delete_token(&token);
+}
+
+/**
+ * Verifies a comment whose closing star-slash sits exactly at EOF is a
+ * valid token and the cursor lands on the NUL terminator.
+ */
+TEST_F(TestLexer, MultilineCommentCloseAtEofIsToken) {
+  const char *src = "/*x*/";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_multiline_comment(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_MULTILINE_COMMENT);
+  EXPECT_TRUE(location_is(token_get_location(token), "/*x*/"));
+  EXPECT_EQ(pos.offset, src + 5);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_token(&token);
+}
+
+/**
+ * Verifies an unterminated comment reaching EOF is a lexical error:
+ * one diagnostic with the "unterminated" message and the cursor at the
+ * NUL terminator.
+ */
+TEST_F(TestLexer, MultilineCommentUnterminatedAtEofIsError) {
+  const char *src = "/*abc";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_multiline_comment(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("unterminated /* comment");
+  EXPECT_EQ(pos.offset, src + 5);
+  EXPECT_EQ(*pos.offset, '\0');
+}
+
+/**
+ * Verifies the bare slash-star opener at EOF is already an
+ * unterminated error with the cursor advanced past the two opener
+ * bytes.
+ */
+TEST_F(TestLexer, MultilineCommentBareOpenAtEofIsError) {
+  const char *src = "/*";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_multiline_comment(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("unterminated /* comment");
+  EXPECT_EQ(pos.offset, src + 2);
+}
+
+/**
+ * Verifies a trailing '*' without a following '/' does NOT close the
+ * comment: it is consumed as body and the run then hits EOF as an
+ * unterminated error.
+ */
+TEST_F(TestLexer, MultilineCommentTrailingStarWithoutSlashIsError) {
+  const char *src = "/*ab*";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_multiline_comment(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("unterminated /* comment");
+  EXPECT_EQ(pos.offset, src + 5)
+      << "the lone trailing '*' is consumed as body, then EOF";
+}
+
+/**
+ * Verifies an illegal UTF-8 byte inside the body is a lexical error:
+ * one diagnostic naming the byte, cursor past the opener plus one
+ * recovery byte.
+ */
+TEST_F(TestLexer, MultilineCommentIllegalUtf8InBodyIsError) {
+  const char *src = "/*\x80*/";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_multiline_comment(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid unicode code: 0x80");
+  EXPECT_EQ(pos.offset, src + 3);
+}
+
+// ---------------------------------------------------------------------------
+// lexer_read_identifier
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies the reader rejects non-start code points: end of input, a
+ * digit, and punctuation all return NULL with no side effects.
+ */
+TEST_F(TestLexer, IdentifierNonStartCharsReturnNull) {
+  const char *empty = "";
+  position_t pos = make_position(empty);
+  expect_no_match(lexer_read_identifier(_allocator, &pos, "f", _diags), pos,
+                  empty);
+
+  const char *digit = "1abc";
+  position_t pos2 = make_position(digit);
+  expect_no_match(lexer_read_identifier(_allocator, &pos2, "f", _diags),
+                  pos2, digit);
+
+  const char *plus = "+abc";
+  position_t pos3 = make_position(plus);
+  expect_no_match(lexer_read_identifier(_allocator, &pos3, "f", _diags),
+                  pos3, plus);
+
+  const char *paren = "(abc)";
+  position_t pos4 = make_position(paren);
+  expect_no_match(lexer_read_identifier(_allocator, &pos4, "f", _diags),
+                  pos4, paren);
+}
+
+/**
+ * Verifies a plain ASCII identifier is consumed up to the first
+ * non-part code point (the space) with exact byte/column accounting.
+ */
+TEST_F(TestLexer, IdentifierAsciiAdvancesCursor) {
+  const char *src = "abc x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token), "abc"));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(pos.line, 1u);
+  EXPECT_EQ(pos.column, 4u);
+  delete_token(&token);
+}
+
+/**
+ * Verifies '_' and '$' are valid both as the start and as continuation
+ * characters, alongside digits.
+ */
+TEST_F(TestLexer, IdentifierUnderscoreDollarStartAndParts) {
+  const char *src = "_$a1 x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token), "_$a1"));
+  EXPECT_EQ(pos.offset, src + 4);
+
+  const char *dollar = "$x y";
+  position_t pos2 = make_position(dollar);
+  token_t *token2 = lexer_read_identifier(_allocator, &pos2, "f", _diags);
+  ASSERT_NE(token2, nullptr);
+  EXPECT_EQ(token_get_type(token2), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token2), "$x"));
+  delete_token(&token);
+  delete_token(&token2);
+}
+
+/**
+ * Verifies an exact keyword match is tagged TOKEN_TYPE_KEYWORD.
+ */
+TEST_F(TestLexer, IdentifierExactKeywordTaggedKeyword) {
+  const char *src = "if x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_KEYWORD);
+  EXPECT_TRUE(location_is(token_get_location(token), "if"));
+  EXPECT_EQ(pos.offset, src + 2);
+  delete_token(&token);
+}
+
+/**
+ * Verifies a keyword consumed entirely at EOF still resolves via the
+ * keyword table ("while" with no trailing character).
+ */
+TEST_F(TestLexer, IdentifierKeywordAtEofTaggedKeyword) {
+  const char *src = "while";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_KEYWORD);
+  EXPECT_TRUE(location_is(token_get_location(token), "while"));
+  EXPECT_EQ(pos.offset, src + 5);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_token(&token);
+}
+
+/**
+ * Verifies a keyword-prefixed identifier stays TOKEN_TYPE_IDENTIFIER
+ * ("iffy" must match the full span, not just the prefix "if").
+ * Regression nail for the keyword boundary logic.
+ */
+TEST_F(TestLexer, IdentifierKeywordPrefixStaysIdentifier) {
+  const char *src = "iffy x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token), "iffy"));
+  EXPECT_EQ(pos.offset, src + 4);
+  delete_token(&token);
+}
+
+/**
+ * Verifies a keyword followed by an identifier part character stays an
+ * identifier ("true1": the continuation scan eats the digit so the
+ * span no longer equals "true").
+ */
+TEST_F(TestLexer, IdentifierKeywordWithDigitSuffixStaysIdentifier) {
+  const char *src = "true1 x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token), "true1"));
+  EXPECT_EQ(pos.offset, src + 5);
+  delete_token(&token);
+}
+
+/**
+ * Verifies a Unicode (CJK) identifier is accepted: 2 code points = 6
+ * bytes, column grows by 2 (code points, not bytes).
+ */
+TEST_F(TestLexer, IdentifierUnicodeCjkAccepted) {
+  const char *src = "\xE5\x8F\x98\xE9\x87\x8F x"; // "变量 x"
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token),
+                          "\xE5\x8F\x98\xE9\x87\x8F"));
+  EXPECT_EQ(pos.offset, src + 6);
+  EXPECT_EQ(pos.column, 3u) << "two CJK code points advance col 1->3";
+  delete_token(&token);
+}
+
+/**
+ * Verifies an illegal UTF-8 byte at the identifier start is a lexical
+ * error: one diagnostic, cursor advanced one recovery byte.
+ */
+TEST_F(TestLexer, IdentifierIllegalUtf8StartIsError) {
+  const char *src = "\x80" "bc";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid unicode code: 0x80");
+  EXPECT_EQ(pos.offset, src + 1);
+}
+
+/**
+ * Verifies an illegal UTF-8 byte after a valid prefix is a lexical
+ * error and the cursor keeps the valid prefix consumed.
+ */
+TEST_F(TestLexer, IdentifierIllegalUtf8MidIdentifierIsError) {
+  const char *src = "ab\x80" "c";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid unicode code: 0x80");
+  EXPECT_EQ(pos.offset, src + 3) << "'a', 'b', then one recovery byte";
+}
+
+/**
+ * Verifies an identifier running to EOF (no terminator) is a valid
+ * token with the cursor on the NUL byte.
+ */
+TEST_F(TestLexer, IdentifierAtEofIsToken) {
+  const char *src = "abc";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token), "abc"));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_token(&token);
+}
+
+// ---------------------------------------------------------------------------
+// lexer_read_character
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies the reader only matches an opening single quote: a letter
+ * and a double quote both return NULL with no side effects.
+ */
+TEST_F(TestLexer, CharacterNoMatchReturnsNull) {
+  const char *src = "x'a'";
+  position_t pos = make_position(src);
+  expect_no_match(lexer_read_character(_allocator, &pos, "f", _diags), pos,
+                  src);
+
+  const char *dquote = "\"a\"";
+  position_t pos2 = make_position(dquote);
+  expect_no_match(lexer_read_character(_allocator, &pos2, "f", _diags), pos2,
+                  dquote);
+}
+
+/**
+ * Verifies a simple 'a' literal: token spans the 3 bytes including
+ * both quotes.
+ */
+TEST_F(TestLexer, CharacterSimpleLiteral) {
+  const char *src = "'a'x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_character(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_CHARACTER);
+  EXPECT_TRUE(location_is(token_get_location(token), "'a'"));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(pos.column, 4u);
+  delete_token(&token);
+}
+
+/**
+ * Verifies the empty literal '' is accepted as a complete CHARACTER
+ * token spanning both quotes (pins the actual close-quote behavior:
+ * the loop sees the second quote immediately and breaks).
+ */
+TEST_F(TestLexer, CharacterEmptyLiteralIsToken) {
+  const char *src = "''x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_character(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_CHARACTER);
+  EXPECT_TRUE(location_is(token_get_location(token), "''"));
+  EXPECT_EQ(pos.offset, src + 2);
+  delete_token(&token);
+}
+
+/**
+ * Verifies the backslash-escaped quote '\'' consumes both the escape
+ * and the quote as ONE code point, then the real closer ends the
+ * token.
+ */
+TEST_F(TestLexer, CharacterEscapedQuoteIsToken) {
+  const char *src = "'\\''x"; // bytes: ' \ ' ' x
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_character(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_CHARACTER);
+  EXPECT_TRUE(location_is(token_get_location(token), "'\\''"));
+  EXPECT_EQ(pos.offset, src + 4);
+  delete_token(&token);
+}
+
+/**
+ * Verifies the escaped backslash '\\': the escape pair is consumed as
+ * one unit and the following quote closes the literal.
+ */
+TEST_F(TestLexer, CharacterEscapedBackslashIsToken) {
+  const char *src = "'\\\\'x"; // bytes: ' \ \ ' x
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_character(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_CHARACTER);
+  EXPECT_TRUE(location_is(token_get_location(token), "'\\\\'"));
+  EXPECT_EQ(pos.offset, src + 4);
+  delete_token(&token);
+}
+
+/**
+ * Verifies a multi-byte character literal '中': 5 bytes total, column
+ * grows by 3 (open quote, one code point, close quote).
+ */
+TEST_F(TestLexer, CharacterMultiByteLiteral) {
+  const char *src = "'\xE4\xB8\xAD'x"; // '中'x
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_character(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_CHARACTER);
+  EXPECT_TRUE(location_is(token_get_location(token), "'\xE4\xB8\xAD'"));
+  EXPECT_EQ(pos.offset, src + 5);
+  EXPECT_EQ(pos.column, 4u);
+  delete_token(&token);
+}
+
+/**
+ * Verifies EOF inside the literal is an error: peek returns -1 at the
+ * NUL terminator, the "missing terminating" diagnostic is pushed, and
+ * the cursor stays at the farthest consumed byte.
+ */
+TEST_F(TestLexer, CharacterEofInsideLiteralIsError) {
+  const char *src = "'a";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_character(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing terminating ' character");
+  EXPECT_EQ(pos.offset, src + 2);
+  EXPECT_EQ(*pos.offset, '\0');
+}
+
+/**
+ * Verifies a literal '\n' before the closing quote is an error, and
+ * the newline itself is consumed as part of the failed read (line
+ * moves to 2).
+ */
+TEST_F(TestLexer, CharacterNewlineInsideLiteralIsError) {
+  const char *src = "'a\nb";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_character(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing terminating ' character");
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(pos.line, 2u) << "the offending newline is consumed";
+  EXPECT_EQ(pos.column, 1u);
+}
+
+/**
+ * Verifies a literal '\r' before the closing quote is the same
+ * "missing terminating" error with the CR consumed.
+ */
+TEST_F(TestLexer, CharacterCarriageReturnInsideLiteralIsError) {
+  const char *src = "'a\rb";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_character(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing terminating ' character");
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(pos.line, 2u);
+  EXPECT_EQ(pos.column, 1u);
+}
+
+/**
+ * Verifies a trailing backslash at EOF: the escape branch consumes one
+ * code point, position_next then hits the NUL terminator (peek's -1
+ * overload), and the read fails with the missing-quote error without
+ * advancing past EOF. Pins the peek -1 disambiguation.
+ */
+TEST_F(TestLexer, CharacterBackslashAtEofIsError) {
+  const char *src = "'a\\"; // bytes: ' a backslash NUL
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_character(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing terminating ' character");
+  EXPECT_EQ(pos.offset, src + 3) << "escape consumed, EOF not moved past";
+  EXPECT_EQ(pos.column, 4u);
+}
+
+// ---------------------------------------------------------------------------
+// lexer_read_string
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies the reader only matches an opening double quote: a letter
+ * and a single-quoted literal both return NULL with no side effects.
+ */
+TEST_F(TestLexer, StringNoMatchReturnsNull) {
+  const char *src = "x\"a\"";
+  position_t pos = make_position(src);
+  expect_no_match(lexer_read_string(_allocator, &pos, "f", _diags), pos, src);
+
+  const char *squote = "'a'";
+  position_t pos2 = make_position(squote);
+  expect_no_match(lexer_read_string(_allocator, &pos2, "f", _diags), pos2,
+                  squote);
+}
+
+/**
+ * Verifies a simple "abc" literal: STRING token, span includes both
+ * quotes, cursor after the closer.
+ */
+TEST_F(TestLexer, StringSimpleLiteral) {
+  const char *src = "\"abc\"x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_string(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_STRING);
+  EXPECT_TRUE(location_is(token_get_location(token), "\"abc\""));
+  EXPECT_EQ(pos.offset, src + 5);
+  EXPECT_EQ(pos.column, 6u);
+  delete_token(&token);
+}
+
+/**
+ * Verifies the escaped quote "a\"b": the backslash pair is one unit,
+ * the inner quote does not close the string.
+ */
+TEST_F(TestLexer, StringEscapedQuoteIsToken) {
+  const char *src = "\"a\\\"b\"x"; // bytes: " a \ " b " x
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_string(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_STRING);
+  EXPECT_TRUE(location_is(token_get_location(token), "\"a\\\"b\""));
+  EXPECT_EQ(pos.offset, src + 6);
+  delete_token(&token);
+}
+
+/**
+ * Verifies the escaped backslash "a\\b" consumes both backslashes as
+ * one unit and the final quote still closes.
+ */
+TEST_F(TestLexer, StringEscapedBackslashIsToken) {
+  const char *src = "\"a\\\\b\"x"; // bytes: " a \ \ b " x
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_string(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_STRING);
+  EXPECT_TRUE(location_is(token_get_location(token), "\"a\\\\b\""));
+  EXPECT_EQ(pos.offset, src + 6);
+  delete_token(&token);
+}
+
+/**
+ * Verifies the empty string "" is a valid STRING token spanning both
+ * quotes.
+ */
+TEST_F(TestLexer, StringEmptyLiteralIsToken) {
+  const char *src = "\"\"x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_string(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_STRING);
+  EXPECT_TRUE(location_is(token_get_location(token), "\"\""));
+  EXPECT_EQ(pos.offset, src + 2);
+  delete_token(&token);
+}
+
+/**
+ * Verifies EOF inside the string is an error with the exact
+ * "missing terminating \" message and the cursor left at the farthest
+ * consumed byte.
+ */
+TEST_F(TestLexer, StringEofInsideLiteralIsError) {
+  const char *src = "\"abc";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_string(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing terminating \" character");
+  EXPECT_EQ(pos.offset, src + 4);
+  EXPECT_EQ(*pos.offset, '\0');
+}
+
+/**
+ * Verifies a literal newline inside the string is an error and the
+ * offending newline is consumed (line moves to 2).
+ */
+TEST_F(TestLexer, StringNewlineInsideLiteralIsError) {
+  const char *src = "\"ab\nc";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_string(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing terminating \" character");
+  EXPECT_EQ(pos.offset, src + 4);
+  EXPECT_EQ(pos.line, 2u);
+  EXPECT_EQ(pos.column, 1u);
+}
+
+/**
+ * Verifies a literal carriage return inside the string is the same
+ * missing-quote error as '\n' (both line terminators are rejected
+ * inside string literals), with the CR consumed.
+ */
+TEST_F(TestLexer, StringCarriageReturnInsideLiteralIsError) {
+  const char *src = "\"ab\rc";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_string(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing terminating \" character");
+  EXPECT_EQ(pos.offset, src + 4);
+  EXPECT_EQ(pos.line, 2u);
+  EXPECT_EQ(pos.column, 1u);
+}
+
+/**
+ * Verifies a trailing backslash at EOF inside the string: the escape
+ * consumes one code point, the second position_next hits EOF, and the
+ * missing-quote error fires with the cursor at the last byte.
+ */
+TEST_F(TestLexer, StringBackslashAtEofIsError) {
+  const char *src = "\"a\\";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_string(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing terminating \" character");
+  EXPECT_EQ(pos.offset, src + 3);
+}
+
+// ---------------------------------------------------------------------------
+// lexer_read_numeric
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies the reader only matches a leading decimal digit: a letter,
+ * a leading '.', a minus, and a space all return NULL with no side
+ * effects (leading-dot floats are not numerics at all).
+ */
+TEST_F(TestLexer, NumericNoMatchReturnsNull) {
+  const char *letter = "x12";
+  position_t pos = make_position(letter);
+  expect_no_match(lexer_read_numeric(_allocator, &pos, "f", _diags), pos,
+                  letter);
+
+  const char *dot = ".5";
+  position_t pos2 = make_position(dot);
+  expect_no_match(lexer_read_numeric(_allocator, &pos2, "f", _diags), pos2,
+                  dot);
+
+  const char *minus = "-1";
+  position_t pos3 = make_position(minus);
+  expect_no_match(lexer_read_numeric(_allocator, &pos3, "f", _diags), pos3,
+                  minus);
+
+  const char *space = " 1";
+  position_t pos4 = make_position(space);
+  expect_no_match(lexer_read_numeric(_allocator, &pos4, "f", _diags), pos4,
+                  space);
+}
+
+/**
+ * Verifies a plain integer run consumed up to the first non-digit.
+ */
+TEST_F(TestLexer, NumericIntegerAdvancesCursor) {
+  const char *src = "123 x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_NUMERIC);
+  EXPECT_TRUE(location_is(token_get_location(token), "123"));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(pos.column, 4u);
+  delete_token(&token);
+}
+
+/**
+ * Verifies the single digit "0" is a valid numeric and digits at EOF
+ * end cleanly on the NUL terminator.
+ */
+TEST_F(TestLexer, NumericSingleDigitAtEofIsToken) {
+  const char *src = "0";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_NUMERIC);
+  EXPECT_TRUE(location_is(token_get_location(token), "0"));
+  EXPECT_EQ(pos.offset, src + 1);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_token(&token);
+}
+
+/**
+ * Verifies a full float "123.456" consumes the fraction digits too.
+ */
+TEST_F(TestLexer, NumericFloatFractionIsToken) {
+  const char *src = "123.456 x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_NUMERIC);
+  EXPECT_TRUE(location_is(token_get_location(token), "123.456"));
+  EXPECT_EQ(pos.offset, src + 7);
+  delete_token(&token);
+}
+
+/**
+ * Verifies both exponent cases 'e' and 'E' are accepted ("123e5" and
+ * "123E5") with the digits consumed.
+ */
+TEST_F(TestLexer, NumericExponentLowerAndUpperIsToken) {
+  const char *src = "123e5 x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_NUMERIC);
+  EXPECT_TRUE(location_is(token_get_location(token), "123e5"));
+  EXPECT_EQ(pos.offset, src + 5);
+  delete_token(&token);
+
+  const char *upper = "123E5x";
+  position_t pos2 = make_position(upper);
+  token_t *token2 = lexer_read_numeric(_allocator, &pos2, "f", _diags);
+  ASSERT_NE(token2, nullptr);
+  EXPECT_EQ(token_get_type(token2), TOKEN_TYPE_NUMERIC);
+  EXPECT_TRUE(location_is(token_get_location(token2), "123E5"));
+  EXPECT_EQ(pos2.offset, upper + 5) << "the reader must stop at 'x'";
+  delete_token(&token2);
+}
+
+/**
+ * Verifies "1.5.6": the token is "1.5" and the cursor is left on the
+ * second '.' (only one fraction group is consumed).
+ * Regression nail for the number boundary fix.
+ */
+TEST_F(TestLexer, NumericSecondDotNotConsumed) {
+  const char *src = "1.5.6 ";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_NUMERIC);
+  EXPECT_TRUE(location_is(token_get_location(token), "1.5"));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(*pos.offset, '.') << "the second '.' must be left unconsumed";
+  delete_token(&token);
+}
+
+/**
+ * Verifies digits run into identifier characters: "123abc" stops the
+ * numeric token at 'a'.
+ */
+TEST_F(TestLexer, NumericStopsBeforeIdentifierChar) {
+  const char *src = "123abc ";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_NUMERIC);
+  EXPECT_TRUE(location_is(token_get_location(token), "123"));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(*pos.offset, 'a');
+  delete_token(&token);
+}
+
+/**
+ * Verifies "123." followed by a non-digit is the "invalid floating
+ * numeric" error; the offending non-digit byte is also consumed
+ * (error path advances one byte past the '.').
+ */
+/**
+ * Verifies "123.x": the non-digit after '.' fails the fraction check
+ * from the upper side (byte > '9', unlike the space case which is
+ * < '0'), triggering the same floating error with 'x' consumed.
+ */
+TEST_F(TestLexer, NumericDotFollowedByHighByteIsError) {
+  const char *src = "123.x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid floating numeric");
+  EXPECT_EQ(pos.offset, src + 5) << "digits, the dot, and 'x' consumed";
+}
+
+TEST_F(TestLexer, NumericDotWithoutFractionIsError) {
+  const char *src = "123. x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid floating numeric");
+  EXPECT_EQ(pos.offset, src + 5)
+      << "digits, the dot, and one offending byte consumed";
+}
+
+/**
+ * Verifies "123." at EOF yields the same floating error with the
+ * cursor at the NUL terminator (the extra position_next cannot move
+ * past EOF).
+ */
+TEST_F(TestLexer, NumericDotAtEofIsError) {
+  const char *src = "123.";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid floating numeric");
+  EXPECT_EQ(pos.offset, src + 4);
+  EXPECT_EQ(*pos.offset, '\0');
+}
+
+/**
+ * Verifies "1e" followed by a non-digit is the "invalid exp numeric"
+ * error; the offending byte after 'e' is consumed.
+ */
+TEST_F(TestLexer, NumericExpWithoutDigitsIsError) {
+  const char *src = "1e;x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid exp numeric");
+  EXPECT_EQ(pos.offset, src + 3);
+}
+
+/**
+ * Verifies "1e" at EOF yields the exponent error with the cursor at
+ * the terminator.
+ */
+TEST_F(TestLexer, NumericExpAtEofIsError) {
+  const char *src = "1e";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid exp numeric");
+  EXPECT_EQ(pos.offset, src + 2);
+  EXPECT_EQ(*pos.offset, '\0');
+}
+
+/**
+ * Verifies "1e+2" is an error: the grammar has NO exponent sign, so
+ * '+' after 'e' fails with the exp message ('+' consumed).
+ */
+TEST_F(TestLexer, NumericExponentSignNotSupportedIsError) {
+  const char *src = "1e+2 ";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid exp numeric");
+  EXPECT_EQ(pos.offset, src + 3) << "'1', 'e', and the '+' consumed";
+}
+
+// ---------------------------------------------------------------------------
+// Shared contract across all seven readers: a successful read copies
+// the fully advanced cursor into *position AND mirrors it in
+// loc->end (line/column included), with the filename borrowed.
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies the success contract's position/location mirror on a token
+ * whose read crosses a line boundary: a leading-newline whitespace run
+ * moves line 1->2, and the token location's end position equals the
+ * final cursor in offset, line, and column, with the filename
+ * borrowed as-is.
+ */
+TEST_F(TestLexer, SuccessMirrorsAdvancedPositionInLocationEnd) {
+  const char *src = "\n  x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_NE(loc, nullptr);
+  EXPECT_STREQ(loc->filename, "f") << "filename is borrowed as-is";
+  EXPECT_EQ(loc->end.offset, pos.offset) << "loc->end must mirror *position";
+  EXPECT_EQ(loc->end.line, pos.line);
+  EXPECT_EQ(loc->end.column, pos.column);
+  EXPECT_EQ(pos.line, 2u) << "the leading newline advanced the line";
+  delete_token(&token);
+}

@@ -52,7 +52,7 @@ typedef struct _token_t token_t;
 token_t *
 create_token(allocator_t *allocator, token_type_t type, const location_t *loc);
 
-/** @brief Release the token. Idempotent, NULL-safe. */
+/** @brief Release the token. Idempotent, NULL-safe; clears @p *token. */
 void delete_token(token_t **token);
 
 /** @brief The token's kind. */

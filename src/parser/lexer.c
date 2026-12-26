@@ -28,6 +28,7 @@ void delete_token(token_t **token) {
     return;
   }
   token_t *self = *token;
+  *token = NULL;
   allocator_free(self->allocator, (void **)&self);
 }
 token_type_t token_get_type(const token_t *self) { return self->type; }
