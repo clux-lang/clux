@@ -313,13 +313,14 @@ char *toolchain_join_argv_windows(allocator_t *allocator, vec_t *argv) {
         }
       }
     }
-    /* Trailing backslashes double before the closing quote. */
+    /* Trailing backslashes double before the closing quote. A quote
+       immediately before them would make tail 0, and any backslashes
+       preceding that quote were already doubled by the forward scan,
+       so the raw tail count is safe to use as-is. */
     size_t len = strlen(arg);
     size_t tail = 0;
     while (tail < len && arg[len - 1 - tail] == '\\')
       tail++;
-    if (tail > 0 && arg[len - tail] == '"')
-      tail = 0; /* quote-adjacent case already handled by the forward scan */
     for (size_t k = 0; k < tail; k++)
       string_append_char(line, '\\');
     string_append_char(line, '"');

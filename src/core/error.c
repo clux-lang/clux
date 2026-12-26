@@ -193,8 +193,10 @@ err_to_string(err_t *self, allocator_t *allocator, const char *source) {
     find_line_bounds(source, begin, &line_start, &line_end);
     line = line_number_of(source, line_start);
     column = display_width(line_start, begin);
+    /* end is non-NULL here (render_snippet guarantees it); clamp it
+       into the line so a multi-line span still renders a caret. */
     const char *caret_end = end;
-    if (!caret_end || caret_end < begin || caret_end > line_end) {
+    if (caret_end < begin || caret_end > line_end) {
       caret_end = line_end;
     }
     size_t end_column = display_width(line_start, caret_end);
