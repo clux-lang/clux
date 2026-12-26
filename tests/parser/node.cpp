@@ -1,0 +1,388 @@
+// Description: Unit tests for the parser generic tree node module
+//              (src/parser/node.c plus the contract in
+//              include/parser/node.h).
+// Create: 2026-12-26
+#include "core/allocator.h"
+#include "core/vec.h"
+#include "parser/node.h"
+#include <cstdlib>
+#include <gtest/gtest.h>
+
+// Contract under test (mirrors the Doxygen block in
+// include/parser/node.h):
+//   - create_node: an empty node of the given type whose children
+//     vector is empty.
+//   - delete_node: recursively deletes the whole subtree, is
+//     idempotent and NULL-safe, and clears *node.
+//   - node_get_child: child at idx, or NULL when out of range or when
+//     the slot is empty (after node_remove_child / hole-filling
+//     node_set_child).
+//   - node_remove_child: deletes the subtree at idx, the slot becomes
+//     NULL (the vector does not shrink); out of range is a no-op.
+//   - node_set_child: replaces the child at idx; grows the vector
+//     with NULL holes when idx is beyond the size; deletes the old
+//     subtree unless it is the same pointer.
+//   - node_append: appends at the end, taking ownership.
+//   - node_get_children: read-only index-ordered view of all slots.
+//
+// The counting allocator below is the leak oracle: every block that
+// create_node/create_vec allocate is counted, and TearDown asserts the
+// count drops to zero, which is exactly what proves the recursive
+// delete_node fix (it must free the node itself and every subtree,
+// not only the children vector).
+
+namespace {
+
+// Allocation shape (deterministic, verified against src/core/vec.c):
+//   create_allocator -> 1 block (the allocator struct itself)
+//   create_node      -> 3 blocks (node struct + vec struct + the
+//                      8-slot data array create_vec allocates)
+constexpr size_t kAllocatorBlocks = 1;
+constexpr size_t kBlocksPerNode = 3;
+
+} // namespace
+
+class TestNode : public ::testing::Test {
+protected:
+  // Counting allocation hooks: track live blocks so leak regressions
+  // (e.g. delete_node forgetting to free the node itself again) fail
+  // the TearDown assertion instead of passing silently.
+  static size_t _live_blocks;
+
+  static void *counting_alloc(size_t size) {
+    ++_live_blocks;
+    return std::malloc(size);
+  }
+
+  static void counting_free(void *ptr) {
+    if (ptr != nullptr) {
+      --_live_blocks;
+    }
+    std::free(ptr);
+  }
+
+  allocator_t *_allocator = nullptr;
+
+  void SetUp() override {
+    _live_blocks = 0;
+    _allocator = create_allocator(counting_alloc, counting_free);
+  }
+
+  void TearDown() override {
+    delete_allocator(&_allocator);
+    EXPECT_EQ(_live_blocks, 0u)
+        << "every node/vec block must have been released";
+  }
+
+  size_t live_blocks() const { return _live_blocks; }
+
+  // Baseline after SetUp: only the allocator struct is live.
+  size_t baseline() const { return kAllocatorBlocks; }
+
+  allocator_t *allocator() const { return _allocator; }
+};
+
+size_t TestNode::_live_blocks = 0;
+
+// ---------------------------------------------------------------------------
+// create_node / node_get_type / node_get_children (empty)
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies create_node round-trips every enum value through
+ * node_get_type, starts with an empty children view, and that
+ * delete_node clears the caller's pointer and releases the node's
+ * blocks (live count returns to the baseline each iteration).
+ */
+TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
+  const node_type_t types[] = {
+      NODE_TYPE_ERROR,
+      NODE_TYPE_PROGRAM,
+      NODE_TYPE_LITERAL_MULTILINE_COMMENT,
+      NODE_TYPE_LITERAL_COMMENT,
+      NODE_TYPE_LITERAL_NUMERIC,
+      NODE_TYPE_LITERAL_IDENTIFIER,
+      NODE_TYPE_LITERAL_KEYWORD,
+      NODE_TYPE_LITERAL_STRING,
+      NODE_TYPE_LITERAL_CHAR,
+  };
+  for (node_type_t type : types) {
+    node_t *node = create_node(allocator(), type);
+    ASSERT_NE(node, nullptr);
+    EXPECT_EQ(node_get_type(node), type);
+    const vec_t *children = node_get_children(node);
+    ASSERT_NE(children, nullptr);
+    EXPECT_EQ(vec_get_size(children), 0u)
+        << "a fresh node must have no children";
+    EXPECT_EQ(live_blocks(), baseline() + kBlocksPerNode);
+    delete_node(&node);
+    EXPECT_EQ(node, nullptr) << "delete_node must clear *node";
+    EXPECT_EQ(live_blocks(), baseline());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// delete_node: leak proof for single node and deep trees
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies delete_node on a leaf releases exactly the node's own
+ * blocks (node struct + children vec struct + vec data array) and
+ * clears the out-param.
+ */
+TEST_F(TestNode, DeleteNodeFreesExactlyNodeBlocks) {
+  node_t *node = create_node(allocator(), NODE_TYPE_LITERAL_STRING);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(live_blocks(), baseline() + kBlocksPerNode);
+  delete_node(&node);
+  EXPECT_EQ(node, nullptr);
+  EXPECT_EQ(live_blocks(), baseline())
+      << "delete_node must free the node itself, not only its children";
+}
+
+/**
+ * Verifies delete_node recursively frees a 3-level tree (root + 2
+ * middles + 4 leaves = 7 nodes = 21 blocks). This is the direct leak
+ * proof of the recursive-delete fix: a leak at any level would leave
+ * live_blocks above the baseline and fail TearDown.
+ */
+TEST_F(TestNode, DeleteNodeDeepTreeFreesAllSubtreeNodes) {
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
+  ASSERT_NE(root, nullptr);
+  for (int mid = 0; mid < 2; mid++) {
+    node_t *middle = create_node(allocator(), NODE_TYPE_LITERAL_COMMENT);
+    ASSERT_NE(middle, nullptr);
+    node_append(root, middle);
+    for (int leaf = 0; leaf < 2; leaf++) {
+      node_t *leaf_node = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC);
+      ASSERT_NE(leaf_node, nullptr);
+      node_append(middle, leaf_node);
+    }
+  }
+  EXPECT_EQ(live_blocks(), baseline() + 7 * kBlocksPerNode);
+  delete_node(&root);
+  EXPECT_EQ(root, nullptr);
+  EXPECT_EQ(live_blocks(), baseline())
+      << "all 7 subtree nodes (21 blocks) must be freed by one delete";
+}
+
+/**
+ * Verifies delete_node's idempotence and NULL-safety contract: a NULL
+ * double-pointer, a pointer to a NULL node, and a repeated call after
+ * a successful delete (through the cleared pointer) are all harmless.
+ */
+TEST_F(TestNode, DeleteNodeIsIdempotentAndNullSafe) {
+  delete_node(nullptr); // NULL double-pointer, twice.
+  delete_node(nullptr);
+  node_t *node = nullptr;
+  delete_node(&node); // Pointer to NULL node, twice.
+  delete_node(&node);
+  EXPECT_EQ(node, nullptr);
+  node = create_node(allocator(), NODE_TYPE_ERROR);
+  ASSERT_NE(node, nullptr);
+  delete_node(&node);
+  delete_node(&node); // Second call through the cleared pointer.
+  EXPECT_EQ(node, nullptr);
+  EXPECT_EQ(live_blocks(), baseline());
+}
+
+// ---------------------------------------------------------------------------
+// node_get_child
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies node_get_child returns NULL on an empty node, for idx equal
+ * to the size, and for an idx far beyond the size; an in-range child
+ * is returned by identity.
+ */
+TEST_F(TestNode, NodeGetChildReturnsNullOutOfRangeAndOnEmpty) {
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
+  ASSERT_NE(root, nullptr);
+  EXPECT_EQ(node_get_child(root, 0), nullptr) << "empty node: idx 0";
+  EXPECT_EQ(node_get_child(root, 1), nullptr) << "empty node: idx 1";
+  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER);
+  ASSERT_NE(child, nullptr);
+  node_append(root, child);
+  EXPECT_EQ(node_get_child(root, 0), child);
+  EXPECT_EQ(node_get_child(root, 1), nullptr) << "idx == size";
+  EXPECT_EQ(node_get_child(root, 100), nullptr) << "idx far beyond size";
+  delete_node(&root);
+}
+
+// ---------------------------------------------------------------------------
+// node_remove_child
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies node_remove_child deletes the subtree at idx (its blocks
+ * drop from the live count), leaves a NULL slot without shrinking the
+ * vector, keeps the neighbouring children intact, and is a no-op for
+ * an out-of-range idx.
+ */
+TEST_F(TestNode, NodeRemoveChildDeletesSubtreeAndLeavesNullSlot) {
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
+  node_t *keep0 = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC);
+  node_t *victim = create_node(allocator(), NODE_TYPE_LITERAL_STRING);
+  node_t *victim_child = create_node(allocator(), NODE_TYPE_LITERAL_CHAR);
+  node_t *keep2 = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER);
+  ASSERT_NE(root, nullptr);
+  ASSERT_NE(keep0, nullptr);
+  ASSERT_NE(victim, nullptr);
+  ASSERT_NE(victim_child, nullptr);
+  ASSERT_NE(keep2, nullptr);
+  node_append(root, keep0);
+  node_append(root, victim);
+  node_append(root, keep2);
+  node_append(victim, victim_child);
+  const size_t before = live_blocks();
+  node_remove_child(root, 1);
+  // The whole victim subtree (victim + its child = 2 nodes) is freed,
+  // the vector does not shrink, and the neighbours are untouched.
+  EXPECT_EQ(live_blocks(), before - 2 * kBlocksPerNode)
+      << "the removed subtree must be freed";
+  const vec_t *children = node_get_children(root);
+  EXPECT_EQ(vec_get_size(children), 3u)
+      << "remove must not shrink the children vector";
+  EXPECT_EQ(node_get_child(root, 0), keep0);
+  EXPECT_EQ(node_get_child(root, 1), nullptr) << "slot must become empty";
+  EXPECT_EQ(node_get_child(root, 2), keep2);
+  // Out-of-range removal is a no-op: nothing freed, size unchanged.
+  node_remove_child(root, 3);
+  EXPECT_EQ(vec_get_size(node_get_children(root)), 3u);
+  EXPECT_EQ(live_blocks(), before - 2 * kBlocksPerNode);
+  delete_node(&root);
+}
+
+/**
+ * Verifies removing an already-removed (NULL) slot is safe: the vector
+ * stays the same size and no blocks are freed or leaked (delete_node
+ * handles the NULL slot the vec_set returns).
+ */
+TEST_F(TestNode, NodeRemoveChildOnNullSlotIsSafe) {
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
+  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_KEYWORD);
+  ASSERT_NE(root, nullptr);
+  ASSERT_NE(child, nullptr);
+  node_append(root, child);
+  node_remove_child(root, 0);
+  const size_t before = live_blocks();
+  node_remove_child(root, 0); // Slot is already NULL.
+  EXPECT_EQ(vec_get_size(node_get_children(root)), 1u);
+  EXPECT_EQ(node_get_child(root, 0), nullptr);
+  EXPECT_EQ(live_blocks(), before) << "no blocks may move on a NULL slot";
+  delete_node(&root);
+}
+
+// ---------------------------------------------------------------------------
+// node_set_child
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies node_set_child replaces an existing child: the old subtree
+ * is freed (live count drops by its blocks) and the new child is
+ * visible through node_get_child.
+ */
+TEST_F(TestNode, NodeSetChildReplacesAndDeletesOldSubtree) {
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
+  node_t *old = create_node(allocator(), NODE_TYPE_LITERAL_STRING);
+  node_t *old_child = create_node(allocator(), NODE_TYPE_LITERAL_CHAR);
+  node_t *replacement = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC);
+  ASSERT_NE(root, nullptr);
+  ASSERT_NE(old, nullptr);
+  ASSERT_NE(old_child, nullptr);
+  ASSERT_NE(replacement, nullptr);
+  node_append(root, old);
+  node_append(old, old_child);
+  const size_t live_with_all = live_blocks();
+  node_set_child(root, 0, replacement);
+  EXPECT_EQ(live_blocks(), live_with_all - 2 * kBlocksPerNode)
+      << "the replaced subtree (old + its child) must be freed";
+  EXPECT_EQ(node_get_child(root, 0), replacement);
+  EXPECT_EQ(node_get_type(node_get_child(root, 0)), NODE_TYPE_LITERAL_NUMERIC);
+  delete_node(&root);
+}
+
+/**
+ * Verifies node_set_child does NOT free the old child when it is the
+ * same pointer as the new one (no self-delete): no blocks move, the
+ * child stays readable, and the later tree delete does not double-free
+ * (TearDown's zero-live assertion would catch it).
+ */
+TEST_F(TestNode, NodeSetChildSamePointerDoesNotSelfDelete) {
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
+  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC);
+  ASSERT_NE(root, nullptr);
+  ASSERT_NE(child, nullptr);
+  node_append(root, child);
+  const size_t before = live_blocks();
+  node_set_child(root, 0, child);
+  EXPECT_EQ(live_blocks(), before)
+      << "re-setting the same child must not free anything";
+  EXPECT_EQ(node_get_child(root, 0), child);
+  delete_node(&root);
+}
+
+/**
+ * Verifies node_set_child beyond the current size grows the vector
+ * with NULL holes: the target slot is set, the intermediate slots read
+ * as NULL, the target child is visible, and the holes stay usable for
+ * a later set (and for delete_node's recursion).
+ */
+TEST_F(TestNode, NodeSetChildBeyondSizeGrowsWithNullHoles) {
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
+  node_t *far = create_node(allocator(), NODE_TYPE_LITERAL_STRING);
+  node_t *hole_filler = create_node(allocator(), NODE_TYPE_LITERAL_CHAR);
+  ASSERT_NE(root, nullptr);
+  ASSERT_NE(far, nullptr);
+  ASSERT_NE(hole_filler, nullptr);
+  node_set_child(root, 3, far); // Empty vector: grow to size 4.
+  const vec_t *children = node_get_children(root);
+  EXPECT_EQ(vec_get_size(children), 4u);
+  EXPECT_EQ(node_get_child(root, 0), nullptr) << "hole 0";
+  EXPECT_EQ(node_get_child(root, 1), nullptr) << "hole 1";
+  EXPECT_EQ(node_get_child(root, 2), nullptr) << "hole 2";
+  EXPECT_EQ(node_get_child(root, 3), far);
+  EXPECT_EQ(node_get_type(node_get_child(root, 3)), NODE_TYPE_LITERAL_STRING);
+  // The intermediate hole is usable by a later set.
+  node_set_child(root, 1, hole_filler);
+  EXPECT_EQ(vec_get_size(node_get_children(root)), 4u)
+      << "filling a hole must not grow the vector again";
+  EXPECT_EQ(node_get_child(root, 1), hole_filler);
+  EXPECT_EQ(node_get_child(root, 3), far);
+  delete_node(&root);
+}
+
+// ---------------------------------------------------------------------------
+// node_append / node_get_children
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies node_append appends at the end in order and that
+ * node_get_children exposes an index-ordered view: three appends grow
+ * the size from 0 to 3 and the view returns exactly the appended
+ * pointers in order, matching node_get_child for each index.
+ */
+TEST_F(TestNode, NodeAppendPreservesOrderInView) {
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
+  node_t *first = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC);
+  node_t *second = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER);
+  node_t *third = create_node(allocator(), NODE_TYPE_LITERAL_KEYWORD);
+  ASSERT_NE(root, nullptr);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  ASSERT_NE(third, nullptr);
+  EXPECT_EQ(vec_get_size(node_get_children(root)), 0u);
+  node_append(root, first);
+  EXPECT_EQ(vec_get_size(node_get_children(root)), 1u);
+  node_append(root, second);
+  node_append(root, third);
+  const vec_t *children = node_get_children(root);
+  ASSERT_EQ(vec_get_size(children), 3u);
+  EXPECT_EQ(vec_get_const(children, 0), first);
+  EXPECT_EQ(vec_get_const(children, 1), second);
+  EXPECT_EQ(vec_get_const(children, 2), third);
+  EXPECT_EQ(node_get_child(root, 0), first);
+  EXPECT_EQ(node_get_child(root, 1), second);
+  EXPECT_EQ(node_get_child(root, 2), third);
+  delete_node(&root);
+}
