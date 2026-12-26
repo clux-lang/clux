@@ -1,0 +1,30 @@
+.codegraph/
+.cac/
+build/
+build*/
+*.o
+*.exe
+*.obj
+*.pdb
+cmake_install.cmake
+CMakeCache.txt
+CMakeFiles/
+.cache
+.vscode
+
+# Visual Studio generator output (produced when cmake runs in the source tree)
+*.vcxproj
+*.vcxproj.filters
+*.slnx
+CTestTestfile.cmake
+*_include.cmake
+_deps/
+
+# ICU local archives (drop into third_party/icu/download/ for offline builds)
+third_party/icu/download/
+
+# Test run artifacts (transient logs kept locally, not tracked)
+test_all.txt
+
+# Transient commit-message files
+.git-commit-msg.tmp
