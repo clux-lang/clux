@@ -1,0 +1,359 @@
+#include "parser/lexer.h"
+#include "core/allocator.h"
+#include "core/error.h"
+#include "core/location.h"
+#include "core/position.h"
+#include "core/vec.h"
+#include "unicode/uchar.h"
+#include <string.h>
+struct _token_t {
+  allocator_t *allocator;
+  token_type_t type;
+  location_t loc;
+};
+token_t *
+create_token(allocator_t *allocator, token_type_t type, const location_t *loc) {
+  token_t *token = allocator_alloc(allocator, sizeof(struct _token_t));
+  token->allocator = allocator;
+  token->type = type;
+  if (loc) {
+    token->loc = *loc;
+  } else {
+    memset(&token->loc, 0, sizeof(token->loc));
+  }
+  return token;
+}
+void delete_token(token_t **token) {
+  if (!token || !*token) {
+    return;
+  }
+  token_t *self = *token;
+  allocator_free(self->allocator, (void **)&self);
+}
+token_type_t token_get_type(const token_t *self) { return self->type; }
+const location_t *token_get_location(const token_t *self) { return &self->loc; }
+token_t *lexer_read_whitespace(allocator_t *allocator,
+                               position_t *position,
+                               const char *filename,
+                               vec_t *diags) {
+  if (*position->offset == '\0') {
+    return NULL;
+  }
+  token_t *token = NULL;
+  location_t loc = {filename, *position, *position};
+  position_t *current = &loc.end;
+  for (;;) {
+    if (*current->offset == '\0') {
+      break;
+    }
+    int32_t c = position_peek(current);
+    if (c < 0) {
+      uint8_t code = *current->offset;
+      position_next(current);
+      err_t *err = create_err(
+          allocator, "error", &loc, "invalid unicode code: 0x%x", code);
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
+    }
+    if (!u_isWhitespace(c)) {
+      break;
+    }
+    (void)position_next(current);
+  }
+  if (current->offset == loc.begin.offset) {
+    return NULL; /* 首字符不是空白，未消费任何输入 */
+  }
+  token = create_token(allocator, TOKEN_TYPE_WHITESPACE, &loc);
+  *position = *current;
+  return token;
+onerror:
+  delete_token(&token);
+  return NULL;
+}
+
+token_t *lexer_read_comment(allocator_t *allocator,
+                            position_t *position,
+                            const char *filename,
+                            vec_t *diags) {
+  if (*position->offset != '/' || *(position->offset + 1) != '/') {
+    return NULL;
+  }
+  token_t *token = NULL;
+  location_t loc = {filename, *position, *position};
+  position_t *current = &loc.end;
+  position_next(current); /* 第一个 '/' */
+  position_next(current); /* 第二个 '/' */
+  for (;;) {
+    if (*current->offset == '\0') {
+      break;
+    }
+    if (*current->offset == '\n' || *current->offset == '\r') {
+      break;
+    }
+    if (position_peek(current) < 0) {
+      uint8_t code = *current->offset;
+      position_next(current);
+      err_t *err = create_err(
+          allocator, "error", &loc, "invalid unicode code: 0x%x", code);
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
+    }
+    (void)position_next(current);
+  }
+  token = create_token(allocator, TOKEN_TYPE_COMMENT, &loc);
+  *position = *current;
+  return token;
+onerror:
+  delete_token(&token);
+  return NULL;
+}
+
+token_t *lexer_read_multiline_comment(allocator_t *allocator,
+                                      position_t *position,
+                                      const char *filename,
+                                      vec_t *diags) {
+  if (*position->offset != '/' || *(position->offset + 1) != '*') {
+    return NULL;
+  }
+  token_t *token = NULL;
+  location_t loc = {filename, *position, *position};
+  position_t *current = &loc.end;
+  position_next(current); /* '/' */
+  position_next(current); /* '*' */
+  for (;;) {
+    if (*current->offset == '\0') {
+      err_t *err =
+          create_err(allocator, "error", &loc, "unterminated /* comment");
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
+    }
+    if (*current->offset == '*' && *(current->offset + 1) == '/') {
+      (void)position_next(current);
+      (void)position_next(current);
+      break;
+    }
+    if (position_peek(current) < 0) {
+      uint8_t code = *current->offset;
+      position_next(current);
+      err_t *err = create_err(
+          allocator, "error", &loc, "invalid unicode code: 0x%x", code);
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
+    }
+    (void)position_next(current);
+  }
+  token = create_token(allocator, TOKEN_TYPE_MULTILINE_COMMENT, &loc);
+  *position = *current;
+  return token;
+onerror:
+  delete_token(&token);
+  return NULL;
+}
+
+static const char *keywords[] = {
+    "bool",   "break", "cfunc",   "comptime", "continue", "default",
+    "do",     "else",  "export",  "extern",   "f32",      "f64",
+    "false",  "for",   "foreach", "from",     "func",     "lib",
+    "i8",     "i16",   "i32",     "i64",      "if",       "import",
+    "return", "str",   "switch",  "true",     "u8",       "u16",
+    "u32",    "u64",   "var",     "void",     "while",    NULL,
+};
+
+token_t *lexer_read_identifier(allocator_t *allocator,
+                               position_t *position,
+                               const char *filename,
+                               vec_t *diags) {
+  if (*position->offset == '\0') {
+    return NULL;
+  }
+  token_t *token = NULL;
+  location_t loc = {filename, *position, *position};
+  position_t *current = &loc.end;
+  int32_t code = position_peek(current);
+  if (code < 0) {
+    uint8_t code = *current->offset;
+    position_next(current);
+    err_t *err = create_err(
+        allocator, "error", &loc, "invalid unicode code: 0x%x", code);
+    vec_push(diags, err);
+    *position = *current;
+    goto onerror;
+  }
+  if (!u_isIDStart(code) && code != '_' && code != '$') {
+    return NULL;
+  }
+  (void)position_next(current);
+  for (;;) {
+    if (*current->offset == '\0') {
+      break;
+    }
+    code = position_peek(current);
+    if (code < 0) {
+      uint8_t code = *current->offset;
+      position_next(current);
+      err_t *err = create_err(
+          allocator, "error", &loc, "invalid unicode code: 0x%x", code);
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
+    }
+    if (!u_isIDPart(code) && code != '_' && code != '$') {
+      break;
+    }
+    (void)position_next(current);
+  }
+  token_type_t type = TOKEN_TYPE_IDENTIFIER;
+  for (size_t idx = 0; keywords[idx] != NULL; idx++) {
+    if (location_is(&loc, keywords[idx])) {
+      type = TOKEN_TYPE_KEYWORD;
+      break;
+    }
+  }
+  token = create_token(allocator, type, &loc);
+  *position = *current;
+  return token;
+onerror:
+  delete_token(&token);
+  return NULL;
+}
+
+token_t *lexer_read_character(allocator_t *allocator,
+                              position_t *position,
+                              const char *filename,
+                              vec_t *diags) {
+  if (*position->offset != '\'') {
+    return NULL;
+  }
+  token_t *token = NULL;
+  location_t loc = {filename, *position, *position};
+  position_t *current = &loc.end;
+  position_next(current);
+  for (;;) {
+    int32_t code = position_peek(current);
+    if (code < 0 || code == '\n' || code == '\r') {
+      position_next(current);
+      err_t *err = create_err(
+          allocator, "error", &loc, "missing terminating \' character");
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
+    }
+    if (code == '\\') {
+      position_next(current);
+      position_next(current);
+    } else if (code == '\'') {
+      position_next(current);
+      break;
+    } else {
+      position_next(current);
+    }
+  }
+  token = create_token(allocator, TOKEN_TYPE_CHARACTER, &loc);
+  *position = *current;
+  return token;
+onerror:
+  delete_token(&token);
+  return NULL;
+}
+
+token_t *lexer_read_string(allocator_t *allocator,
+                           position_t *position,
+                           const char *filename,
+                           vec_t *diags) {
+  if (*position->offset != '\"') {
+    return NULL;
+  }
+  token_t *token = NULL;
+  location_t loc = {filename, *position, *position};
+  position_t *current = &loc.end;
+  position_next(current);
+  for (;;) {
+    int32_t code = position_peek(current);
+    if (code < 0 || code == '\n' || code == '\r') {
+      position_next(current);
+      err_t *err = create_err(
+          allocator, "error", &loc, "missing terminating \" character");
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
+    }
+    if (code == '\\') {
+      (void)position_next(current);
+      (void)position_next(current);
+    } else if (code == '\"') {
+      (void)position_next(current);
+      break;
+    } else {
+      (void)position_next(current);
+    }
+  }
+  token = create_token(allocator, TOKEN_TYPE_STRING, &loc);
+  *position = *current;
+  return token;
+onerror:
+  delete_token(&token);
+  return NULL;
+}
+token_t *lexer_read_numeric(allocator_t *allocator,
+                            position_t *position,
+                            const char *filename,
+                            vec_t *diags) {
+  if (*position->offset < '0' || *position->offset > '9') {
+    return NULL;
+  }
+  token_t *token = NULL;
+  location_t loc = {filename, *position, *position};
+  position_t *current = &loc.end;
+  for (;;) {
+    if (*current->offset >= '0' && *current->offset <= '9') {
+      position_next(current);
+    } else {
+      break;
+    }
+  }
+  if (*current->offset == '.') {
+    position_next(current);
+    if (*current->offset < '0' || *current->offset > '9') {
+      position_next(current);
+      err_t *err =
+          create_err(allocator, "error", &loc, "invalid floating numeric");
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
+    }
+    for (;;) {
+      if (*current->offset >= '0' && *current->offset <= '9') {
+        position_next(current);
+      } else {
+        break;
+      }
+    }
+  }
+  if (*current->offset == 'e' || *current->offset == 'E') {
+    position_next(current);
+    if (*current->offset < '0' || *current->offset > '9') {
+      position_next(current);
+      err_t *err = create_err(allocator, "error", &loc, "invalid exp numeric");
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
+    }
+    for (;;) {
+      if (*current->offset >= '0' && *current->offset <= '9') {
+        position_next(current);
+      } else {
+        break;
+      }
+    }
+  }
+  token = create_token(allocator, TOKEN_TYPE_NUMERIC, &loc);
+  *position = *current;
+  return token;
+onerror:
+  delete_token(&token);
+  return NULL;
+}
