@@ -358,3 +358,41 @@ onerror:
   delete_token(&token);
   return NULL;
 }
+static const char *symbols[] = {
+    ">>=", "<<=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
+    "^=",  "~=",  "::", "&&", "||", "+",  "-",  "*",  "/",  "%",  ":",
+    "=",   ";",   "(",  ")",  "[",  "]",  "{",  "}",  ".",  ",",
+    "&",   "|",   "^",  "!",  "?",  "~",  ">",  "<",  NULL,
+};
+token_t *lexer_read_symbol(allocator_t *allocator,
+                           position_t *position,
+                           const char *filename,
+                           vec_t *diags) {
+  (void)diags;
+  location_t loc = {filename, *position, *position};
+  position_t *current = &loc.end;
+  size_t idx = 0;
+  for (; symbols[idx] != NULL; idx++) {
+    const char *symbol = symbols[idx];
+    size_t offset = 0;
+    for (; symbol[offset] != '\0'; offset++) {
+      if (symbol[offset] != current->offset[offset]) {
+        break;
+      }
+    }
+    if (symbol[offset] == '\0') {
+      /* Consume via position_next so end.column advances (all
+         symbols are single-byte ASCII). */
+      for (size_t i = 0; i < offset; i++) {
+        (void)position_next(current);
+      }
+      break;
+    }
+  }
+  if (symbols[idx] != NULL) {
+    token_t *token = create_token(allocator, TOKEN_TYPE_SYMBOL, &loc);
+    *position = *current;
+    return token;
+  }
+  return NULL;
+}

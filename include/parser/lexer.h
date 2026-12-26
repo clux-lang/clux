@@ -29,8 +29,8 @@ extern "C" {
  * outlive the call. @p position always points into the same
  * NUL-terminated UTF-8 buffer.
  *
- * @note Still missing: the `TOKEN_TYPE_SYMBOL` reader and the
- *       dispatch loop that turns a source buffer into a token vector.
+ * @note Still missing: the dispatch loop that turns a source buffer
+ *       into a token vector.
  */
 
 typedef enum _token_type_t {
@@ -136,6 +136,17 @@ token_t *lexer_read_numeric(allocator_t *allocator,
                             position_t *position,
                             const char *filename,
                             vec_t *diags);
+
+/**
+ * @brief Read an operator or punctuation symbol via longest-match
+ *        against the symbol table (3-char assignments like `>>=`,
+ *        then 2-char operators, then single chars).
+ */
+token_t *lexer_read_symbol(allocator_t *allocator,
+                           position_t *position,
+                           const char *filename,
+                           vec_t *diags);
+
 
 #ifdef __cplusplus
 }
