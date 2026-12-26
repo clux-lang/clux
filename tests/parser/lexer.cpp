@@ -1,4 +1,4 @@
-// Description: Unit tests for the parser lexer module (the seven
+// Description: Unit tests for the parser lexer module (the eight
 //              hand-written token readers in src/parser/lexer.c plus the
 //              token_t create/get/delete API).
 // Create: 2026-12-26
@@ -20,8 +20,8 @@
 //   - Lexical error: push exactly one err_t* to diags, advance
 //     *position to the farthest consumed byte, return NULL.
 //
-// Known WIP gaps (lexer.h @note) intentionally NOT tested here: the
-// TOKEN_TYPE_SYMBOL reader and the token dispatch loop do not exist.
+// Known WIP gap (lexer.h @note) intentionally NOT tested here: the
+// token dispatch loop does not exist.
 //
 // position_peek's -1 is overloaded (NUL terminator vs illegal UTF-8);
 // several cases below pin how each reader disambiguates them.
@@ -1333,4 +1333,353 @@ TEST_F(TestLexer, SuccessMirrorsAdvancedPositionInLocationEnd) {
   EXPECT_EQ(loc->end.column, pos.column);
   EXPECT_EQ(pos.line, 2u) << "the leading newline advanced the line";
   delete_token(&token);
+}
+
+// ---------------------------------------------------------------------------
+// lexer_read_symbol
+// ---------------------------------------------------------------------------
+
+// The production symbol table, mirrored verbatim (41 entries; the ':'
+// entry genuinely appears twice in src/parser/lexer.c — the duplicate
+// is unreachable/harmless but is kept here so the exhaustive test walks
+// every real entry).
+static const char *const kSymbolTable[] = {
+    ">>=", "<<=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
+    "^=",  "~=",  "::", "&&", "||", "+",  "-",  "*",  "/",  "%",  ":",
+    "=",   ";",   ":",  "(",  ")",  "[",  "]",  "{",  "}",  ".",  ",",
+    "&",   "|",   "^",   "!",  "?",   "~",  ">",  "<",
+};
+
+/**
+ * Parses one symbol at *pos and asserts the success contract: a
+ * TOKEN_TYPE_SYMBOL token whose span is exactly @p text, the cursor
+ * advanced @p len bytes with column += len (symbols are single-byte
+ * ASCII), the line unchanged (no symbol contains a newline), and no
+ * diagnostic pushed. Returns the token for caller-side extra asserts;
+ * the caller must delete it. Returns nullptr if the read did not match
+ * (the failure is already reported through EXPECT).
+ */
+static token_t *expect_symbol(allocator_t *allocator,
+                              vec_t *diags,
+                              position_t *pos,
+                              const char *text,
+                              size_t len) {
+  const char *before = pos->offset;
+  const size_t line_before = pos->line;
+  const size_t column_before = pos->column;
+  token_t *token = lexer_read_symbol(allocator, pos, "f", diags);
+  EXPECT_NE(token, nullptr) << "expected a match for: " << text;
+  if (token == nullptr) {
+    return nullptr;
+  }
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_SYMBOL);
+  EXPECT_TRUE(location_is(token_get_location(token), text))
+      << "expected span: " << text;
+  EXPECT_EQ(pos->offset, before + len)
+      << "cursor must advance exactly the symbol's byte length";
+  EXPECT_EQ(pos->line, line_before) << "symbols never contain a newline";
+  EXPECT_EQ(pos->column, column_before + len)
+      << "each single-byte ASCII symbol byte advances one column";
+  EXPECT_EQ(vec_get_size(diags), 0u) << "a match must not push a diagnostic";
+  return token;
+}
+
+/**
+ * Verifies EVERY entry of the symbol table parses alone at EOF:
+ * TOKEN_TYPE_SYMBOL, location_is matches the exact symbol text, the
+ * cursor advances by exactly its byte length onto the NUL terminator
+ * (3-char entries also pin that trailing-byte comparisons read the NUL
+ * but never match past it), column advances by the byte count, and no
+ * diagnostic is pushed.
+ */
+TEST_F(TestLexer, SymbolEveryTableEntryMatchesAtEof) {
+  for (size_t i = 0; i < sizeof(kSymbolTable) / sizeof(kSymbolTable[0]);
+       i++) {
+    const char *symbol = kSymbolTable[i];
+    size_t len = 0;
+    while (symbol[len] != '\0') {
+      len++;
+    }
+    position_t pos = make_position(symbol);
+    token_t *token = lexer_read_symbol(_allocator, &pos, "f", _diags);
+    ASSERT_NE(token, nullptr) << "table entry must match itself: " << symbol;
+    EXPECT_EQ(token_get_type(token), TOKEN_TYPE_SYMBOL) << symbol;
+    EXPECT_TRUE(location_is(token_get_location(token), symbol)) << symbol;
+    EXPECT_EQ(pos.offset, symbol + len) << symbol;
+    EXPECT_EQ(*pos.offset, '\0') << symbol;
+    EXPECT_EQ(pos.line, 1u) << symbol;
+    EXPECT_EQ(pos.column, 1u + len) << symbol;
+    EXPECT_EQ(vec_get_size(_diags), 0u) << symbol;
+    delete_token(&token);
+  }
+}
+
+/**
+ * Verifies longest-match prefers the 3-char assignments over their
+ * 2-char prefixes (">>=" over ">>"), that a 2-char operator wins when
+ * the third byte breaks the assignment (">>x" -> ">>"), and that
+ * ">>>" lexes as ">>" followed by ">" (no 3-char entry applies once
+ * the third byte is not '=').
+ */
+TEST_F(TestLexer, SymbolLongestMatchPrefersThreeCharOverTwoChar) {
+  const char *src = ">>=";
+  position_t pos = make_position(src);
+  token_t *token = expect_symbol(_allocator, _diags, &pos, ">>=", 3);
+  ASSERT_NE(token, nullptr);
+  delete_token(&token);
+
+  const char *shl = "<<=";
+  position_t pos2 = make_position(shl);
+  token_t *token2 = expect_symbol(_allocator, _diags, &pos2, "<<=", 3);
+  ASSERT_NE(token2, nullptr);
+  delete_token(&token2);
+
+  const char *broken = ">>x";
+  position_t pos3 = make_position(broken);
+  token_t *token3 = expect_symbol(_allocator, _diags, &pos3, ">>", 2);
+  ASSERT_NE(token3, nullptr);
+  EXPECT_EQ(*pos3.offset, 'x') << "the trailing 'x' must stay unconsumed";
+  delete_token(&token3);
+
+  // ">>>": ">>" first, then the remaining ">" at EOF lexes as ">".
+  const char *three = ">>>";
+  position_t pos4 = make_position(three);
+  token_t *token4 = expect_symbol(_allocator, _diags, &pos4, ">>", 2);
+  ASSERT_NE(token4, nullptr);
+  delete_token(&token4);
+  token_t *token5 = expect_symbol(_allocator, _diags, &pos4, ">", 1);
+  ASSERT_NE(token5, nullptr);
+  delete_token(&token5);
+  EXPECT_EQ(*pos4.offset, '\0');
+}
+
+/**
+ * Verifies the 2-char operators win over their 1-char prefixes:
+ * assignment forms ("+=", "~="), the pure operator ("+x" -> "+",
+ * "~x" -> "~"), and the "::" scope colon versus a lone colon
+ * (":x" -> ":").
+ */
+TEST_F(TestLexer, SymbolTwoCharAssignmentAndColonPreferredOverSingle) {
+  const char *assign = "+=";
+  position_t pos = make_position(assign);
+  token_t *token = expect_symbol(_allocator, _diags, &pos, "+=", 2);
+  ASSERT_NE(token, nullptr);
+  delete_token(&token);
+
+  const char *plus = "+x";
+  position_t pos2 = make_position(plus);
+  token_t *token2 = expect_symbol(_allocator, _diags, &pos2, "+", 1);
+  ASSERT_NE(token2, nullptr);
+  EXPECT_EQ(*pos2.offset, 'x');
+  delete_token(&token2);
+
+  const char *tildeAssign = "~=";
+  position_t pos3 = make_position(tildeAssign);
+  token_t *token3 = expect_symbol(_allocator, _diags, &pos3, "~=", 2);
+  ASSERT_NE(token3, nullptr);
+  delete_token(&token3);
+
+  const char *tilde = "~x";
+  position_t pos4 = make_position(tilde);
+  token_t *token4 = expect_symbol(_allocator, _diags, &pos4, "~", 1);
+  ASSERT_NE(token4, nullptr);
+  delete_token(&token4);
+
+  const char *scope = "::";
+  position_t pos5 = make_position(scope);
+  token_t *token5 = expect_symbol(_allocator, _diags, &pos5, "::", 2);
+  ASSERT_NE(token5, nullptr);
+  delete_token(&token5);
+
+  const char *colon = ":x";
+  position_t pos6 = make_position(colon);
+  token_t *token6 = expect_symbol(_allocator, _diags, &pos6, ":", 1);
+  ASSERT_NE(token6, nullptr);
+  delete_token(&token6);
+}
+
+/**
+ * Verifies the three-way longest-match for the '&' and '|' families:
+ * assignment ("&=a" -> "&="), logical ("&&b" -> "&&"), and the bare
+ * single char ("&c" -> "&"); likewise for '|'.
+ */
+TEST_F(TestLexer, SymbolAmpersandAndPipeFamiliesLongestMatch) {
+  struct {
+    const char *src;
+    const char *text;
+    size_t len;
+  } cases[] = {
+      {"&=a", "&=", 2},
+      {"&&b", "&&", 2},
+      {"&c", "&", 1},
+      {"|=a", "|=", 2},
+      {"||b", "||", 2},
+      {"|c", "|", 1},
+  };
+  for (const auto &item : cases) {
+    position_t pos = make_position(item.src);
+    token_t *token =
+        expect_symbol(_allocator, _diags, &pos, item.text, item.len);
+    ASSERT_NE(token, nullptr) << "input: " << item.src;
+    delete_token(&token);
+  }
+}
+
+/**
+ * Verifies "==" is NOT a table entry: the input lexes as two separate
+ * "=" tokens, each advancing one byte. Pins longest-match against the
+ * single "=" entry and the success write-back between the two reads.
+ */
+TEST_F(TestLexer, SymbolDoubleEqualsYieldsTwoSingleEquals) {
+  const char *src = "==";
+  position_t pos = make_position(src);
+  token_t *token = expect_symbol(_allocator, _diags, &pos, "=", 1);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(pos.offset, src + 1);
+  delete_token(&token);
+
+  token_t *token2 = expect_symbol(_allocator, _diags, &pos, "=", 1);
+  ASSERT_NE(token2, nullptr);
+  EXPECT_EQ(pos.offset, src + 2);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_token(&token2);
+}
+
+/**
+ * Verifies the no-match contract for every non-symbol start class: a
+ * letter, a digit, both quote characters, whitespace, an empty buffer,
+ * and a multi-byte UTF-8 sequence all return NULL with *position
+ * byte-identical (offset/line/column unchanged) and diags untouched.
+ */
+TEST_F(TestLexer, SymbolNoMatchLeavesPositionAndDiagsUntouched) {
+  const char *letter = "abc";
+  position_t pos = make_position(letter);
+  expect_no_match(lexer_read_symbol(_allocator, &pos, "f", _diags), pos,
+                  letter);
+
+  const char *digit = "0";
+  position_t pos2 = make_position(digit);
+  expect_no_match(lexer_read_symbol(_allocator, &pos2, "f", _diags), pos2,
+                  digit);
+
+  const char *dquote = "\"s\"";
+  position_t pos3 = make_position(dquote);
+  expect_no_match(lexer_read_symbol(_allocator, &pos3, "f", _diags), pos3,
+                  dquote);
+
+  const char *squote = "'c'";
+  position_t pos4 = make_position(squote);
+  expect_no_match(lexer_read_symbol(_allocator, &pos4, "f", _diags), pos4,
+                  squote);
+
+  const char *space = "  ";
+  position_t pos5 = make_position(space);
+  expect_no_match(lexer_read_symbol(_allocator, &pos5, "f", _diags), pos5,
+                  space);
+
+  const char *empty = "";
+  position_t pos6 = make_position(empty);
+  expect_no_match(lexer_read_symbol(_allocator, &pos6, "f", _diags), pos6,
+                  empty);
+
+  const char *utf8 = "\xC3\xA9"; // U+00E9 'e-acute'
+  position_t pos7 = make_position(utf8);
+  expect_no_match(lexer_read_symbol(_allocator, &pos7, "f", _diags), pos7,
+                  utf8);
+}
+
+/**
+ * Verifies sequential symbol reads track columns and spans exactly:
+ * ">>=<<=" lexes as ">>=" (column 1 -> 4) then "<<=" (column 4 -> 7),
+ * the first token's location has the borrowed filename, begin at the
+ * original cursor, and end mirroring the advanced position.
+ */
+TEST_F(TestLexer, SymbolSequentialSymbolsAdvanceColumnsAndSpanExactly) {
+  const char *src = ">>=<<=";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_symbol(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_SYMBOL);
+  const location_t *loc = token_get_location(token);
+  ASSERT_NE(loc, nullptr);
+  EXPECT_STREQ(loc->filename, "f") << "filename is borrowed as-is";
+  EXPECT_EQ(loc->begin.offset, src);
+  EXPECT_EQ(loc->begin.line, 1u);
+  EXPECT_EQ(loc->begin.column, 1u);
+  EXPECT_TRUE(location_is(loc, ">>="));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(pos.line, 1u);
+  EXPECT_EQ(pos.column, 4u) << "three bytes: column 1 -> 4";
+  EXPECT_EQ(loc->end.offset, pos.offset) << "loc->end must mirror *position";
+  EXPECT_EQ(loc->end.column, 4u);
+  delete_token(&token);
+
+  token_t *token2 = expect_symbol(_allocator, _diags, &pos, "<<=", 3);
+  ASSERT_NE(token2, nullptr);
+  EXPECT_EQ(pos.offset, src + 6);
+  EXPECT_EQ(pos.column, 7u) << "three more bytes: column 4 -> 7";
+  delete_token(&token2);
+}
+
+/**
+ * Verifies the reader never touches the line field when the cursor
+ * already sits mid-line: starting at line 2, ">>" advances offset and
+ * column only, and the token's location records begin/end on line 2
+ * with the exact columns.
+ */
+TEST_F(TestLexer, SymbolDoesNotTouchLineWhenStartingMidLine) {
+  const char *src = "x\n>> y";
+  position_t pos;
+  pos.offset = src + 2;
+  pos.line = 2;
+  pos.column = 1;
+  token_t *token = expect_symbol(_allocator, _diags, &pos, ">>", 2);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_NE(loc, nullptr);
+  EXPECT_EQ(loc->begin.line, 2u);
+  EXPECT_EQ(loc->begin.column, 1u);
+  EXPECT_EQ(loc->end.line, 2u) << "no newline consumed inside a symbol";
+  EXPECT_EQ(loc->end.column, 3u);
+  EXPECT_EQ(*pos.offset, ' ');
+  delete_token(&token);
+}
+
+/**
+ * Verifies the success write-back of *position (regression nail for
+ * the old missing "*position = *current" bug): after lexing ">>=" the
+ * next call must see the trailing ">" and return a ">" token instead
+ * of replaying the input.
+ */
+TEST_F(TestLexer, SymbolWriteBackLetsNextReadSeeNextByte) {
+  const char *src = ">>=>"; // ">>=" then a leftover ">".
+  position_t pos = make_position(src);
+  token_t *token = expect_symbol(_allocator, _diags, &pos, ">>=", 3);
+  ASSERT_NE(token, nullptr);
+  delete_token(&token);
+
+  token_t *token2 = expect_symbol(_allocator, _diags, &pos, ">", 1);
+  ASSERT_NE(token2, nullptr) << "the second read must see the real '>'";
+  EXPECT_EQ(pos.offset, src + 4);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_token(&token2);
+}
+
+/**
+ * Verifies consecutive distinct single-char symbols each advance the
+ * cursor by exactly one byte: ".," lexes as "." then ",", ending on
+ * the NUL terminator.
+ */
+TEST_F(TestLexer, SymbolConsecutiveSingleCharTokensEachAdvanceOneByte) {
+  const char *src = ".,";
+  position_t pos = make_position(src);
+  token_t *token = expect_symbol(_allocator, _diags, &pos, ".", 1);
+  ASSERT_NE(token, nullptr);
+  delete_token(&token);
+
+  token_t *token2 = expect_symbol(_allocator, _diags, &pos, ",", 1);
+  ASSERT_NE(token2, nullptr);
+  EXPECT_EQ(pos.offset, src + 2);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_token(&token2);
 }
