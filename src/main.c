@@ -9,8 +9,8 @@
 #include "core/cmdline.h"
 #include <stdlib.h>
 
-/* perf 全局定义已下沉 src/cmd/build.c（链接闭包共享），此处经
-   cmd/perf.h extern 消费。 */
+/* The perf globals are defined in src/cmd/build.c (shared link
+   closure); this file consumes them via the cmd/perf.h externs. */
 
 int main(int argc, char *argv[]) {
   allocator_t *allocator = create_allocator(malloc, free);
