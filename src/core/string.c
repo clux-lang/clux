@@ -14,7 +14,7 @@ struct _string_t {
   allocator_t *allocator;
 };
 
-/* data 是否指向容器自身缓冲区。 */
+/* Does data point into the container's own buffer? */
 static bool string_data_aliases(string_t *self, const char *data) {
   if (!data) {
     return false;
@@ -117,7 +117,7 @@ size_t string_append(string_t *self, const char *data, size_t len) {
   size_t offset = alias ? (size_t)(data - self->data) : 0;
   size_t needed = self->size + len + 1;
   if (needed > self->capacity) {
-    /* 按几何增长扩容，避免逐字节追加退化为 O(n^2)。 */
+    /* Grow geometrically so byte-by-byte appends stay amortized O(1). */
     size_t new_capacity = self->capacity;
     while (new_capacity < needed) {
       if (new_capacity > (size_t)-1 / 2) {
@@ -178,7 +178,9 @@ size_t string_insert(string_t *self, size_t idx, const char *data, size_t len) {
   if (len >= (size_t)-1 - self->size) {
     return (size_t)-1;
   }
-  /* 源区间可能与右移后的目标区间重叠，先复制到临时缓冲区。 */
+  /* The source range may overlap the shifted destination range (and
+     the offset would dangle across the reserve below); copy to a
+     temporary buffer first. */
   char *temp = NULL;
   if (string_data_aliases(self, data)) {
     temp = allocator_alloc(self->allocator, len);

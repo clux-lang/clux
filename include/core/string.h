@@ -6,46 +6,118 @@
 extern "C" {
 #endif
 
-/* 变长字节字符串容器。size 不含结尾 NUL；capacity 是已分配字节数，
-   始终至少为 size + 1，data[size] 恒为 '\0'。 */
+/**
+ * @file string.h
+ * @brief Growable byte string.
+ *
+ * Invariant: `size` excludes the terminator; `capacity` is the
+ * allocated byte count and is always at least `size + 1`; the buffer
+ * stays NUL-terminated, i.e. `data[size] == '\0'` at all times.
+ * The payload is opaque bytes — nothing here is UTF-8-aware.
+ */
 typedef struct _string_t string_t;
 
+/**
+ * @brief Create an empty string (min capacity 8).
+ *
+ * @param allocator  Owner of all internal allocations.
+ * @return Owned string; release with delete_string().
+ */
 string_t *create_string(allocator_t *allocator);
+
+/**
+ * @brief Release a string. Idempotent, NULL-safe.
+ */
 void delete_string(string_t **string);
 
+/** @brief Payload length in bytes, excluding the NUL terminator. */
 size_t string_get_size(string_t *self);
+
+/** @brief Allocated bytes; always at least size + 1. */
 size_t string_get_capacity(string_t *self);
 
-/* 借用内部缓冲区，保证 NUL 结尾。指针在下一次修改容器前有效。 */
+/**
+ * @brief Borrow the buffer as a read-only C string.
+ *
+ * Guaranteed NUL-terminated. The pointer is invalidated by the next
+ * mutating operation on the container.
+ */
 const char *string_get_data(string_t *self);
-/* 可写借用；调用方不得改变 size 或破坏结尾 NUL。 */
+
+/**
+ * @brief Borrow the buffer for in-place writes.
+ *
+ * The caller must not change the size, write past `data[size]`, or
+ * break the NUL terminator.
+ */
 char *string_get_data_mut(string_t *self);
 
-/* 保证可容纳至少 capacity 字节（含结尾 NUL）。只增不减。 */
+/**
+ * @brief Ensure room for at least @p capacity bytes.
+ *
+ * Never shrinks: requests at or below the current capacity are no-ops.
+ * The minimum capacity is 8.
+ */
 string_t *string_reserve(string_t *self, size_t capacity);
-/* 调整 size；扩展部分填 '\0'。 */
+
+/**
+ * @brief Set the size; newly exposed bytes are zero-filled.
+ *
+ * @note `(size_t)-1` is rejected: the function returns `NULL` instead
+ *       of a string — a guard against error sentinels from the
+ *       append/insert family being blindly forwarded here.
+ */
 string_t *string_resize(string_t *self, size_t size);
+
+/** @brief Reset to the empty string (capacity unchanged). */
 void string_clear(string_t *self);
 
-/* 越界返回 '\0'。 */
+/** @brief Byte at @p idx, or `'\0'` when out of bounds. */
 char string_get(string_t *self, size_t idx);
-/* 越界返回 false。 */
+
+/**
+ * @brief Overwrite the byte at @p idx.
+ * @return `false` when @p idx is out of bounds (string unchanged).
+ */
 bool string_set(string_t *self, size_t idx, char c);
 
-/* 追加 / 赋值，返回新的 size；参数非法或越界返回 (size_t)-1。
-   data 可以与容器自身缓冲区重叠。 */
+/**
+ * @name Append / assign family
+ * All return the new size; invalid arguments (NULL data with nonzero
+ * length, out-of-bounds index, or an overflow of the size) return
+ * `(size_t)-1` and leave the string unchanged. @p data may overlap
+ * (alias) the container's own buffer; internally it is re-resolved
+ * after any reallocation.
+ */
+/**@{*/
 size_t string_append(string_t *self, const char *data, size_t len);
 size_t string_append_cstr(string_t *self, const char *cstr);
 size_t string_append_char(string_t *self, char c);
 size_t string_assign(string_t *self, const char *data, size_t len);
+/**@}*/
 
-/* 在 idx 处插入 / 删除 len 字节，返回新的 size；idx 越界返回 (size_t)-1。 */
+/**
+ * @name Splice family
+ * Insert @p len bytes at / remove @p len bytes from @p idx, returning
+ * the new size. `idx > size` (or NULL data with nonzero length) is
+ * rejected with `(size_t)-1`; `len == 0` is a no-op returning the
+ * size. `string_erase` additionally rejects ranges running past the
+ * end.
+ */
+/**@{*/
 size_t string_insert(string_t *self, size_t idx, const char *data, size_t len);
 size_t string_erase(string_t *self, size_t idx, size_t len);
+/**@}*/
 
-/* 尾部压入 / 弹出单字节，返回新的 size；空串弹出返回 (size_t)-1。 */
+/**
+ * @name Stack interface
+ * Push/pop a single byte at the tail; return the new size. Popping an
+ * empty string returns `(size_t)-1`.
+ */
+/**@{*/
 size_t string_push(string_t *self, char c);
 size_t string_pop(string_t *self);
+/**@}*/
 
 #ifdef __cplusplus
 }
