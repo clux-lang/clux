@@ -1,5 +1,6 @@
 #include "core/vec.h"
 #include "core/allocator.h"
+#include "core/panic.h"
 #ifndef CLUX_VEC_MIN_CAPACITY
 #define CLUX_VEC_MIN_CAPACITY 8
 #endif
@@ -20,6 +21,9 @@ vec_t *create_vec(allocator_t *allocator) {
   return self;
 }
 void delete_vec(vec_t **vec) {
+  if (!vec || !*vec) {
+    return;
+  }
   allocator_t *allocator = (*vec)->allocator;
   allocator_free(allocator, (void **)&(*vec)->data);
   allocator_free(allocator, (void **)vec);
@@ -31,7 +35,14 @@ void *const *vec_get_data_const(const vec_t *self) { return self->data; }
 vec_t *vec_resize(vec_t *self, size_t size) {
   if (size > self->capacity) {
     size_t new_cap = self->capacity;
+    /* Grow geometrically, clamping to the request before the double
+       would wrap size_t (an unguarded SIZE_MAX request used to
+       overflow into an infinite loop / bogus capacity). */
     while (new_cap < size) {
+      if (new_cap > (size_t)-1 / 2) {
+        new_cap = size;
+        break;
+      }
       new_cap *= 2;
     }
     vec_reserve(self, new_cap);
@@ -50,6 +61,12 @@ vec_t *vec_reserve(vec_t *self, size_t capacity) {
   }
   if (capacity <= self->capacity) {
     return self;
+  }
+  /* Reject before the slot-array byte count would overflow size_t
+     and wrap into a small allocation (which the copy loop below
+     would then overrun). */
+  if (capacity > (size_t)-1 / sizeof(void *)) {
+    panic("vec capacity overflow");
   }
   void **data = allocator_alloc(self->allocator, sizeof(void *) * capacity);
   for (size_t idx = 0; idx < self->size; idx++) {
