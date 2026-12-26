@@ -45,9 +45,10 @@ err_t *create_errv(allocator_t *allocator,
     memset(&err->loc, 0, sizeof(err->loc));
   }
   err->level = level;
-  /* filename 归诊断所有（深拷贝）：loc 值拷贝只浅拷 filename 指针，
-     上游（如 sema pass arena 内合成名）销毁后打印悬垂乱码——与 msg
-     同款深拷，delete_error 配套释放。 */
+  /* The diagnostic owns a deep copy of the file name: the location
+     value copy only shares the pointer, and upstream owners (e.g. a
+     pass arena with a synthesized name) may outlive nothing. Freed
+     by delete_error alongside msg. */
   if (err->loc.filename) {
     size_t flen = strlen(err->loc.filename) + 1;
     char *fname = allocator_alloc(allocator, flen);
@@ -57,8 +58,8 @@ err_t *create_errv(allocator_t *allocator,
   err->allocator = allocator;
   return err;
 }
-const location_t *error_get_location(err_t *self) { return &self->loc; }
-const char *error_get_message(err_t *self) { return self->msg; }
+const location_t *err_get_location(err_t *self) { return &self->loc; }
+const char *err_get_message(err_t *self) { return self->msg; }
 
 static size_t append_spaces(string_t *out, size_t count) {
   for (size_t i = 0; i < count; i++) {
@@ -85,7 +86,8 @@ static size_t digit_count(size_t value) {
   return digits;
 }
 
-/* 从 start 到 end 的显示宽度；制表符按 4 列对齐，UTF-8 码点按 1 列。 */
+/* Display width from start to end: tabs advance to the next 4-column
+   tab stop, every other UTF-8 code point counts as one column. */
 static size_t display_width(const char *start, const char *end) {
   size_t width = 0;
   const char *p = start;
@@ -108,7 +110,8 @@ static size_t display_width(const char *start, const char *end) {
   return width;
 }
 
-/* 追加源码行，制表符展开为空格以保持与 caret 对齐。 */
+/* Append the source line, expanding tabs to spaces so the caret row
+   below stays visually aligned. */
 static void
 append_source_line(string_t *out, const char *start, const char *end) {
   size_t width = 0;
@@ -135,7 +138,8 @@ append_source_line(string_t *out, const char *start, const char *end) {
   }
 }
 
-/* 找到 begin 所在行的起点与终点（不含换行）。 */
+/* Find the start and end of the line containing begin (the end
+   excludes the line terminator). */
 static void find_line_bounds(const char *source,
                              const char *begin,
                              const char **line_start,
@@ -173,6 +177,11 @@ err_to_string(err_t *self, allocator_t *allocator, const char *source) {
   const char *filename = self->loc.filename ? self->loc.filename : "<unknown>";
   const char *begin = self->loc.begin.offset;
   const char *end = self->loc.end.offset;
+  /* A zeroed location (create_err with loc=NULL) carries NULL
+     offsets: only render the snippet when the source text *and* both
+     offsets are available, otherwise dereferencing begin would
+     crash. */
+  bool render_snippet = source && begin && end;
 
   size_t line = 1;
   size_t column = 0;
@@ -180,7 +189,7 @@ err_to_string(err_t *self, allocator_t *allocator, const char *source) {
   const char *line_start = NULL;
   const char *line_end = NULL;
 
-  if (source) {
+  if (render_snippet) {
     find_line_bounds(source, begin, &line_start, &line_end);
     line = line_number_of(source, line_start);
     column = display_width(line_start, begin);
@@ -191,8 +200,14 @@ err_to_string(err_t *self, allocator_t *allocator, const char *source) {
     size_t end_column = display_width(line_start, caret_end);
     caret_len = end_column > column ? end_column - column : 1;
   } else {
-    line = (size_t)self->loc.begin.line + 1;
-    column = (size_t)self->loc.begin.column;
+    /* No source text: trust the 1-based position fields. Keep the
+       internal 0-based display-width convention (column) so the
+       shared "+1" below matches the snippet path; zeroed fields of a
+       memset location fall back to line 1, column 1. */
+    line = self->loc.begin.line > 0 ? (size_t)self->loc.begin.line : 1;
+    column = self->loc.begin.column > 0
+                  ? (size_t)self->loc.begin.column - 1
+                  : 0;
   }
 
   string_append_cstr(out, " --> ");
@@ -203,7 +218,7 @@ err_to_string(err_t *self, allocator_t *allocator, const char *source) {
   append_size(out, column + 1);
   string_append_char(out, '\n');
 
-  if (!source) {
+  if (!render_snippet) {
     return out;
   }
 
