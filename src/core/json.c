@@ -1,5 +1,6 @@
 #include "core/json.h"
 #include "core/location.h"
+#include "core/panic.h"
 #include "core/string.h"
 #include <stdio.h>
 #include <string.h>
@@ -100,7 +101,10 @@ static void before_value(json_writer_t *self) {
 
 static void push_container(json_writer_t *self, json_container_kind_t kind) {
   if (self->depth >= JSON_MAX_DEPTH) {
-    return;
+    /* The opening brace was already emitted; silently refusing the
+       push would make the matching end_* pop the wrong container and
+       corrupt the output. Bail out loudly instead. */
+    panic("json writer nesting depth exceeded");
   }
   json_container_t *entry = &self->stack[self->depth];
   entry->kind = kind;
