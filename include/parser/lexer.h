@@ -35,6 +35,8 @@ extern "C" {
 
 typedef enum _token_type_t {
   TOKEN_TYPE_IDENTIFIER,
+  /** @brief A compiler builtin: an identifier with a leading '#'. */
+  TOKEN_TYPE_BUILTIN,
   TOKEN_TYPE_NUMERIC,
   TOKEN_TYPE_STRING,
   TOKEN_TYPE_CHARACTER,
@@ -94,11 +96,14 @@ token_t *lexer_read_multiline_comment(allocator_t *allocator,
                                       vec_t *diags);
 
 /**
- * @brief Read an identifier or keyword: `[A-Za-z_$\u...]` start plus
- *        Unicode ID continuation parts (also `_`/`$`).
+ * @brief Read an identifier, keyword, or builtin: `[A-Za-z_$\u...]`
+ *        start plus Unicode ID continuation parts (also `_`/`$`).
  *
  * Identifiers matching the keyword table are tagged
- * TOKEN_TYPE_KEYWORD instead of TOKEN_TYPE_IDENTIFIER.
+ * TOKEN_TYPE_KEYWORD instead of TOKEN_TYPE_IDENTIFIER. A leading `#`
+ * marks a compiler builtin: the token is tagged TOKEN_TYPE_BUILTIN
+ * and the keyword table is skipped. A `#` not followed by a valid
+ * identifier start is no match.
  */
 token_t *lexer_read_identifier(allocator_t *allocator,
                                position_t *position,

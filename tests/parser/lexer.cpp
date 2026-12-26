@@ -789,6 +789,191 @@ TEST_F(TestLexer, IdentifierAtEofIsToken) {
   delete_token(&token);
 }
 
+/**
+ * Verifies a '#'-prefixed identifier is tagged TOKEN_TYPE_BUILTIN: the
+ * location span includes the leading '#' (loc->begin sits on it), the
+ * cursor advances past all four bytes of "#foo", and the column counts
+ * the '#' as one column.
+ */
+TEST_F(TestLexer, BuiltinHashPrefixIsBuiltinToken) {
+  const char *src = "#foo x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_BUILTIN);
+  const location_t *loc = token_get_location(token);
+  ASSERT_NE(loc, nullptr);
+  EXPECT_EQ(loc->begin.offset, src) << "the span must start at the '#'";
+  EXPECT_TRUE(location_is(loc, "#foo"));
+  EXPECT_EQ(pos.offset, src + 4);
+  EXPECT_EQ(pos.column, 5u) << "'#' plus three letters: column 1 -> 5";
+  delete_token(&token);
+}
+
+/**
+ * Verifies a '#'-prefixed token whose text collides with a keyword
+ * ("#for", "#bool") is still TOKEN_TYPE_BUILTIN: the leading '#' skips
+ * the keyword table entirely.
+ */
+TEST_F(TestLexer, BuiltinKeywordTextAfterHashStaysBuiltin) {
+  const char *src = "#for x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_BUILTIN)
+      << "'#'-prefixed text must skip the keyword table";
+  EXPECT_TRUE(location_is(token_get_location(token), "#for"));
+  delete_token(&token);
+
+  const char *boolSrc = "#bool x";
+  position_t pos2 = make_position(boolSrc);
+  token_t *token2 = lexer_read_identifier(_allocator, &pos2, "f", _diags);
+  ASSERT_NE(token2, nullptr);
+  EXPECT_EQ(token_get_type(token2), TOKEN_TYPE_BUILTIN);
+  EXPECT_TRUE(location_is(token_get_location(token2), "#bool"));
+  delete_token(&token2);
+}
+
+/**
+ * Verifies the builtin's identifier part follows the same start rules
+ * as plain identifiers: '_' and '$' ("#_x", "#$x") and a Unicode
+ * IDStart ("#变量") are all accepted and tagged TOKEN_TYPE_BUILTIN.
+ */
+TEST_F(TestLexer, BuiltinIdentifierPartAcceptsUnderscoreDollarUnicode) {
+  const char *underscore = "#_x y";
+  position_t pos = make_position(underscore);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_BUILTIN);
+  EXPECT_TRUE(location_is(token_get_location(token), "#_x"));
+  delete_token(&token);
+
+  const char *dollar = "#$x y";
+  position_t pos2 = make_position(dollar);
+  token_t *token2 = lexer_read_identifier(_allocator, &pos2, "f", _diags);
+  ASSERT_NE(token2, nullptr);
+  EXPECT_EQ(token_get_type(token2), TOKEN_TYPE_BUILTIN);
+  EXPECT_TRUE(location_is(token_get_location(token2), "#$x"));
+  delete_token(&token2);
+
+  const char *cjk = "#\xE5\x8F\x98\xE9\x87\x8F x"; // "#变量 x"
+  position_t pos3 = make_position(cjk);
+  token_t *token3 = lexer_read_identifier(_allocator, &pos3, "f", _diags);
+  ASSERT_NE(token3, nullptr);
+  EXPECT_EQ(token_get_type(token3), TOKEN_TYPE_BUILTIN);
+  EXPECT_TRUE(location_is(token_get_location(token3),
+                          "#\xE5\x8F\x98\xE9\x87\x8F"));
+  EXPECT_EQ(pos3.offset, cjk + 7) << "'#' plus 6 CJK bytes";
+  EXPECT_EQ(pos3.column, 4u) << "'#' and two code points: column 1 -> 4";
+  delete_token(&token3);
+}
+
+/**
+ * Verifies a lone '#' at EOF is no match with zero side effects: NULL
+ * token, *position byte-identical (the '#' is not consumed), and no
+ * diagnostic pushed. Regression nail for the missing NUL guard right
+ * after consuming the '#'.
+ */
+TEST_F(TestLexer, BuiltinLoneHashAtEofIsNoMatch) {
+  const char *src = "#";
+  position_t pos = make_position(src);
+  expect_no_match(lexer_read_identifier(_allocator, &pos, "f", _diags), pos,
+                  src);
+}
+
+/**
+ * Verifies '#' followed by a non-identifier-start byte ('(', '1', ' ')
+ * is no match with zero side effects: the '#' is not consumed and
+ * *position/diags stay untouched (the !u_isIDStart early return).
+ */
+TEST_F(TestLexer, BuiltinHashFollowedByNonIdStartIsNoMatch) {
+  const char *paren = "#(x";
+  position_t pos = make_position(paren);
+  expect_no_match(lexer_read_identifier(_allocator, &pos, "f", _diags), pos,
+                  paren);
+
+  const char *digit = "#1x";
+  position_t pos2 = make_position(digit);
+  expect_no_match(lexer_read_identifier(_allocator, &pos2, "f", _diags), pos2,
+                  digit);
+
+  const char *space = "# x";
+  position_t pos3 = make_position(space);
+  expect_no_match(lexer_read_identifier(_allocator, &pos3, "f", _diags), pos3,
+                  space);
+}
+
+/**
+ * Verifies '#' followed by an illegal UTF-8 byte takes the existing
+ * lexical-error path: exactly one "invalid unicode code" diagnostic,
+ * the cursor advances past the '#' plus one recovery byte, NULL
+ * returned.
+ */
+TEST_F(TestLexer, BuiltinHashFollowedByIllegalUtf8IsError) {
+  const char *src = "#\x80" "c";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("invalid unicode code: 0x80");
+  EXPECT_EQ(pos.offset, src + 2) << "'#' plus one recovery byte";
+}
+
+/**
+ * Verifies the success write-back of *position across builtin reads:
+ * "#ab#cd" first yields a BUILTIN "#ab", and the second call, resuming
+ * from the written-back cursor, reads "#cd" as another BUILTIN whose
+ * begin sits on the original src+3 — then lands on the NUL terminator.
+ * Also pins BUILTIN tokens running into EOF.
+ */
+TEST_F(TestLexer, BuiltinWriteBackLetsNextReadSeeNextHash) {
+  const char *src = "#ab#cd";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_BUILTIN);
+  EXPECT_TRUE(location_is(token_get_location(token), "#ab"));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(pos.column, 4u);
+  delete_token(&token);
+
+  token_t *token2 = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token2, nullptr) << "the second read must resume at the next '#'";
+  EXPECT_EQ(token_get_type(token2), TOKEN_TYPE_BUILTIN);
+  const location_t *loc = token_get_location(token2);
+  ASSERT_NE(loc, nullptr);
+  EXPECT_EQ(loc->begin.offset, src + 3);
+  EXPECT_TRUE(location_is(loc, "#cd"));
+  EXPECT_EQ(pos.offset, src + 6);
+  EXPECT_EQ(*pos.offset, '\0');
+  EXPECT_EQ(pos.column, 7u);
+  delete_token(&token2);
+}
+
+/**
+ * Verifies '_' is accepted as an identifier CONTINUATION character by
+ * the scan loop: "ab_c" stays one TOKEN_TYPE_IDENTIFIER and "#a_b"
+ * stays one TOKEN_TYPE_BUILTIN (no split at the underscore).
+ */
+TEST_F(TestLexer, IdentifierUnderscoreInContinuationAccepted) {
+  const char *src = "ab_c x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token), "ab_c"));
+  EXPECT_EQ(pos.offset, src + 4);
+  delete_token(&token);
+
+  const char *builtin = "#a_b x";
+  position_t pos2 = make_position(builtin);
+  token_t *token2 = lexer_read_identifier(_allocator, &pos2, "f", _diags);
+  ASSERT_NE(token2, nullptr);
+  EXPECT_EQ(token_get_type(token2), TOKEN_TYPE_BUILTIN);
+  EXPECT_TRUE(location_is(token_get_location(token2), "#a_b"));
+  EXPECT_EQ(pos2.offset, builtin + 4);
+  delete_token(&token2);
+}
+
 // ---------------------------------------------------------------------------
 // lexer_read_character
 // ---------------------------------------------------------------------------

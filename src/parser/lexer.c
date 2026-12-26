@@ -174,6 +174,12 @@ token_t *lexer_read_identifier(allocator_t *allocator,
   token_t *token = NULL;
   location_t loc = {filename, *position, *position};
   position_t *current = &loc.end;
+  if (*current->offset == '#') {
+    (void)position_next(current);
+    if (*current->offset == '\0') {
+      return NULL; /* Lone '#' at EOF: no match, zero side effects. */
+    }
+  }
   int32_t code = position_peek(current);
   if (code < 0) {
     uint8_t code = *current->offset;
@@ -208,10 +214,14 @@ token_t *lexer_read_identifier(allocator_t *allocator,
     (void)position_next(current);
   }
   token_type_t type = TOKEN_TYPE_IDENTIFIER;
-  for (size_t idx = 0; keywords[idx] != NULL; idx++) {
-    if (location_is(&loc, keywords[idx])) {
-      type = TOKEN_TYPE_KEYWORD;
-      break;
+  if (*position->offset == '#') {
+    type = TOKEN_TYPE_BUILTIN;
+  } else {
+    for (size_t idx = 0; keywords[idx] != NULL; idx++) {
+      if (location_is(&loc, keywords[idx])) {
+        type = TOKEN_TYPE_KEYWORD;
+        break;
+      }
     }
   }
   token = create_token(allocator, type, &loc);
@@ -361,8 +371,8 @@ onerror:
 static const char *symbols[] = {
     ">>=", "<<=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
     "^=",  "~=",  "::", "&&", "||", "+",  "-",  "*",  "/",  "%",  ":",
-    "=",   ";",   "(",  ")",  "[",  "]",  "{",  "}",  ".",  ",",
-    "&",   "|",   "^",  "!",  "?",  "~",  ">",  "<",  NULL,
+    "=",   ";",   "(",  ")",  "[",  "]",  "{",  "}",  ".",  ",",  "&",
+    "|",   "^",   "!",  "?",  "~",  ">",  "<",  NULL,
 };
 token_t *lexer_read_symbol(allocator_t *allocator,
                            position_t *position,
