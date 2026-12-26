@@ -3,20 +3,14 @@
 // Create: 2026-12-26
 #include "core/allocator.h"
 #include "core/panic.h"
+#include "core/panic_test_util.h"
 #include <cstring>
 #include <gtest/gtest.h>
 #include <string>
 
-// panic() with a hook installed returns to the caller, so a NULL-hook
-// create_allocator would keep running into a NULL function call. The hook
-// throws a C++ exception instead: on Windows x64 unwinding is table-based
-// and the exception safely jumps out of the C frames back into the test.
-namespace {
-struct PanicSignal {
-  std::string msg;
-};
-void panic_capture_throw(const char *msg) { throw PanicSignal{msg}; }
-} // namespace
+// panic 拦截工具已提取至 core/panic_test_util.h（与 panic 单测共享）。
+using clux_test::PanicSignal;
+using clux_test::panic_capture_throw;
 
 class TestAllocator : public ::testing::Test {
 protected:
