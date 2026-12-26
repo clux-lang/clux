@@ -14,6 +14,17 @@
 
 #include <gtest/gtest.h>
 
+// Process id for collision-free temp file names: ctest -j runs each gtest
+// case as a separate clux_test.exe process, so a per-process counter alone
+// would let concurrent instances clobber the same %TEMP% report file.
+#ifdef _WIN32
+#include <process.h>
+#define CLUX_GETPID() _getpid()
+#else
+#include <unistd.h>
+#define CLUX_GETPID() getpid()
+#endif
+
 // Contract under test (include/core/perf.h Doxygen):
 //   - create_perf_state: empty profiler; delete_perf_state is idempotent
 //     and NULL-safe and releases every per-sample buffer.
@@ -59,11 +70,13 @@ void counting_free(void *ptr) {
 
 // Runs perf_report into a temporary file and returns its contents so the
 // exact text can be asserted (tmpfile() itself is unreliable on Windows
-// because it wants to create files in the drive root).
+// because it wants to create files in the drive root). The name carries the
+// process id so parallel clux_test.exe instances never share a file, plus a
+// per-process counter for multiple captures within one process.
 std::string capture_report(const perf_state_t *state) {
   std::string path = std::string(getenv("TEMP") ? getenv("TEMP") : ".") +
-                     "/clux_perf_report_" + std::to_string(++tmp_file_counter) +
-                     ".txt";
+                     "/clux_perf_report_" + std::to_string(CLUX_GETPID()) +
+                     "_" + std::to_string(++tmp_file_counter) + ".txt";
   FILE *out = std::fopen(path.c_str(), "w+");
   EXPECT_NE(out, nullptr);
   if (out == nullptr) {
