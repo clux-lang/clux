@@ -1,7 +1,8 @@
-/* 工具链层实现（US202612170003 delta-design §2.1/§2.2/§2.4/§2.6）。
-   嗅探（CC>clang>gcc>cc，--version 实跑探测）+ 命令组装纯函数 +
-   spawn 双实现（posix_spawn / CreateProcessW，禁止 system()）。
-   库模式（cdylib/staticlib）与 AR 嗅探随库模式 story 暂缓另立项。 */
+/* Toolchain layer implementation.
+   Sniffing (CC > clang > gcc > cc, probed by actually running
+   --version) + command-assembly pure functions + dual spawn
+   implementations (posix_spawn / CreateProcessW, system() forbidden).
+   Library modes (cdylib/staticlib) and AR sniffing are deferred. */
 #include "cmd/toolchain.h"
 
 #include "core/string.h"
@@ -20,7 +21,8 @@
 extern char **environ;
 #endif
 
-/* ---- 内部工具：allocator 通道字符串拷贝与错误消息组装 ---- */
+/* ---- Internal helpers: allocator-channel string copy and error
+       message assembly ---- */
 
 static char *tc_strdup(allocator_t *allocator, const char *s) {
   size_t len = strlen(s) + 1;
@@ -41,7 +43,8 @@ tc_set_err(allocator_t *allocator, char **err_msg, const char *fmt, ...) {
   return false;
 }
 
-/* ---- MSVC 风格判别（delta-design §2.2 两级：基名短路 + msvc 子串） */
+/* ---- MSVC-style detection (two levels: exact basename + msvc
+       substring) ---- */
 
 static char tc_lower(char c) {
   if (c >= 'A' && c <= 'Z') return (char)(c - 'A' + 'a');
@@ -59,7 +62,7 @@ static bool tc_streq_ci(const char *a, const char *b) {
 
 bool toolchain_is_msvc_name(const char *name) {
   if (name == NULL) return false;
-  /* 值含 msvc 三元组子串（大小写不敏感）。 */
+  /* Any msvc substring, case-insensitive. */
   const char *p = name;
   while (*p != '\0') {
     if (tc_lower(p[0]) == 'm' && tc_lower(p[1]) == 's' &&
@@ -67,7 +70,8 @@ bool toolchain_is_msvc_name(const char *name) {
       return true;
     p++;
   }
-  /* 基名（最后一个路径分隔符之后）去扩展名后全等 cl / clang-cl。 */
+  /* Basename (after the last path separator), extension stripped,
+     exactly cl or clang-cl. */
   const char *base = name;
   for (const char *p2 = name; *p2 != '\0'; p2++) {
     if (*p2 == '/' || *p2 == '\\') base = p2 + 1;
@@ -82,15 +86,16 @@ bool toolchain_is_msvc_name(const char *name) {
   return tc_streq_ci(base_buf, "cl") || tc_streq_ci(base_buf, "clang-cl");
 }
 
-/* ---- 探测：实跑 <候选> --version（silence_stdout），启动成功且退出
-   码 0 判可用；启动失败 = "不可执行"（规则 1 判别信号）。 ---- */
+/* ---- Probe: actually run <candidate> --version with stdout
+       silenced; spawn success + exit code 0 means usable. A spawn
+       failure means "not executable". ---- */
 
 static bool tc_probe_candidate(allocator_t *allocator, const char *candidate) {
   vec_t *argv = create_vec(allocator);
   char *prog = tc_strdup(allocator, candidate);
   char *ver = tc_strdup(allocator, "--version");
   if (argv == NULL || prog == NULL || ver == NULL)
-    return false; /* OOM：视为不可用，让上层报 no C compiler */
+    return false; /* OOM: treat as unusable, let the caller report no C compiler */
   vec_push(argv, prog);
   vec_push(argv, ver);
   char *err = NULL;
@@ -115,7 +120,8 @@ bool toolchain_probe_candidates(allocator_t *allocator,
   memset(tc, 0, sizeof(*tc));
   *err_msg = NULL;
 
-  /* CC 显式设置：独占语义——失败不静默回退 PATH 嗅探（规则 1）。 */
+  /* CC is set: exclusive semantics — no silent fallback to PATH
+     sniffing on failure. */
   if (cc_env != NULL && cc_env[0] != '\0') {
     if (toolchain_is_msvc_name(cc_env))
       return tc_set_err(
@@ -134,7 +140,7 @@ bool toolchain_probe_candidates(allocator_t *allocator,
                       cc_env);
   }
 
-  /* PATH 嗅探候选依序尝试，首个可用者胜出。 */
+  /* PATH sniffing: try candidates in order, first usable one wins. */
   for (size_t i = 0; i < candidate_count; i++) {
     if (toolchain_is_msvc_name(candidates[i]))
       return tc_set_err(
@@ -148,7 +154,7 @@ bool toolchain_probe_candidates(allocator_t *allocator,
     }
   }
 
-  /* 全失败：列出已尝试候选 + CC 覆盖提示。 */
+  /* All failed: list what was tried and hint at the CC override. */
   char tried[256];
   size_t off = 0;
   tried[0] = '\0';
@@ -173,15 +179,16 @@ bool toolchain_probe(allocator_t *allocator, toolchain_t *tc, char **err_msg) {
   return toolchain_probe_candidates(allocator, cc, defaults, 3, tc, err_msg);
 }
 
-/* ---- 命令组装纯函数（delta-design §2.4：致命项后置覆盖策略） ---- */
+/* ---- Command-assembly pure functions (fatal args last, so later
+       args win and cannot be overridden) ---- */
 
 static void tc_push(allocator_t *allocator, vec_t *argv, const char *s) {
   char *copy = tc_strdup(allocator, s);
   if (copy != NULL) vec_push(argv, copy);
 }
 
-/* 档位项：debug = -g -O0；release = -O2；两者恒附 -Wall -Wextra，
-   永不 -Werror（规则 3 禁止项）。 */
+/* Profile args: debug = -g -O0; release = -O2. Both always append
+   -Wall -Wextra; -Werror is never added. */
 static void tc_push_profile(allocator_t *allocator, vec_t *argv, bool release) {
   if (release) {
     tc_push(allocator, argv, "-O2");
@@ -193,8 +200,9 @@ static void tc_push_profile(allocator_t *allocator, vec_t *argv, bool release) {
   tc_push(allocator, argv, "-Wextra");
 }
 
-/* CFLAGS 拆分：按空白拆分（连续空白一个分隔符），不支持引号内嵌
-   空格（首版收窄）。手写扫描避免 strtok_r/strtok_s 平台分叉。 */
+/* CFLAGS splitting: split on whitespace (runs count as one
+   separator); quoted embedded spaces are not supported in this first
+   version. Hand-written scan to avoid strtok_r/strtok_s divergence. */
 static void
 tc_push_cflags(allocator_t *allocator, vec_t *argv, const char *cflags_env) {
   if (cflags_env == NULL) return;
@@ -209,7 +217,7 @@ tc_push_cflags(allocator_t *allocator, vec_t *argv, const char *cflags_env) {
     size_t len = (size_t)(p - start);
     char *tok = (char *)allocator_alloc(allocator, len + 1);
     if (tok == NULL)
-      continue; /* OOM：跳过该项（allocator_alloc 失败已 abort 上层兜底） */
+      continue; /* OOM: skip this token (allocator OOM aborts upstream anyway) */
     memcpy(tok, start, len);
     tok[len] = '\0';
     vec_push(argv, tok);
@@ -229,17 +237,19 @@ void toolchain_build_compile_cmd(allocator_t *allocator,
                                  vec_t *argv) {
   tc_push(allocator, argv, tc->cc_path);
 
-  /* bin 无模式前置项（cdylib -shared -fPIC 等随库模式暂缓）。 */
+  /* No mode-prefixed args for bin yet (cdylib -shared -fPIC etc. are
+     deferred with library modes). */
   tc_push_profile(allocator, argv, cfg->release);
   tc_push_cflags(allocator, argv, cfg->cflags_env);
 
-  /* 致命项后置：后项覆盖前项构造不可覆盖性（规则 2）。 */
+  /* Fatal args last: a later arg overrides an earlier one, making
+     these impossible to override via CFLAGS. */
   tc_push(allocator, argv, "-std=c11");
   char include_opt[512];
   snprintf(include_opt, sizeof(include_opt), "-I%s", cfg->out_dir);
   tc_push(allocator, argv, include_opt);
 
-  /* -o 目标：Windows 显带 .exe 后缀（posix 无后缀）。 */
+  /* -o target: explicit .exe suffix on Windows, none on POSIX. */
   char output_opt[1024];
 #ifdef _WIN32
   snprintf(output_opt,
@@ -255,7 +265,8 @@ void toolchain_build_compile_cmd(allocator_t *allocator,
   tc_push(allocator, argv, "-o");
   tc_push(allocator, argv, output_opt);
 
-  /* 输入集合：显式列出全部翻译单元 + cluxrt.c（不用通配符）。 */
+  /* Input set: every translation unit + cluxrt.c listed explicitly
+     (no wildcards). */
   size_t n = vec_get_size(cfg->src_files);
   for (size_t i = 0; i < n; i++) {
     const char *src = (const char *)vec_get(cfg->src_files, i);
@@ -263,7 +274,8 @@ void toolchain_build_compile_cmd(allocator_t *allocator,
   }
 }
 
-/* ---- Windows CRT 转义 join（MSVC 命令行解析规则单点实现） ---- */
+/* ---- Windows CRT-quoting join (single point implementing the MSVC
+       command-line parsing rules) ---- */
 
 char *toolchain_join_argv_windows(allocator_t *allocator, vec_t *argv) {
   string_t *line = create_string(allocator);
@@ -272,7 +284,7 @@ char *toolchain_join_argv_windows(allocator_t *allocator, vec_t *argv) {
   for (size_t i = 0; i < n; i++) {
     const char *arg = (const char *)vec_get(argv, i);
     if (i > 0) string_append_char(line, ' ');
-    /* 无空白/引号的参数原样直传。 */
+    /* Arguments without whitespace/quotes pass through verbatim. */
     bool need_quotes = arg[0] == '\0' || strpbrk(arg, " \t") != NULL ||
                        strchr(arg, '"') != NULL;
     if (!need_quotes) {
@@ -286,7 +298,7 @@ char *toolchain_join_argv_windows(allocator_t *allocator, vec_t *argv) {
       while (arg[j + bs] == '\\')
         bs++;
       if (arg[j + bs] == '"') {
-        /* n 个反斜杠后跟引号：加倍 + 转义引号。 */
+        /* n backslashes before a quote: double them + escape the quote. */
         for (size_t k = 0; k < bs * 2 + 1; k++)
           string_append_char(line, '\\');
         string_append_char(line, '"');
@@ -301,13 +313,13 @@ char *toolchain_join_argv_windows(allocator_t *allocator, vec_t *argv) {
         }
       }
     }
-    /* 结尾反斜杠在闭合引号前加倍。 */
+    /* Trailing backslashes double before the closing quote. */
     size_t len = strlen(arg);
     size_t tail = 0;
     while (tail < len && arg[len - 1 - tail] == '\\')
       tail++;
     if (tail > 0 && arg[len - tail] == '"')
-      tail = 0; /* 引号紧邻场景已在前向扫描中加倍 */
+      tail = 0; /* quote-adjacent case already handled by the forward scan */
     for (size_t k = 0; k < tail; k++)
       string_append_char(line, '\\');
     string_append_char(line, '"');
@@ -317,7 +329,7 @@ char *toolchain_join_argv_windows(allocator_t *allocator, vec_t *argv) {
   return out;
 }
 
-/* ---- spawn 双实现（delta-design §2.1）：argv 直传零 shell ---- */
+/* ---- Dual spawn implementations: argv passed through, zero shell ---- */
 
 #ifdef _WIN32
 
@@ -349,9 +361,10 @@ static bool tc_spawn_windows(allocator_t *allocator,
   si.cb = sizeof(si);
   HANDLE null_out = NULL;
   if (silence_stdout) {
-    /* NUL 句柄须可继承（STARTF_USESTDHANDLES 生效前提：三个 std 槽
-       都必须在子进程句柄表中存在；不可继承句柄让 clang 报 IO
-       failure on output stream）。 */
+    /* The NUL handle must be inheritable: STARTF_USESTDHANDLES only
+       works when all three std slots exist in the child's handle
+       table, and a non-inheritable handle makes clang report "IO
+       failure on output stream". */
     SECURITY_ATTRIBUTES sa;
     sa.nLength = sizeof(sa);
     sa.lpSecurityDescriptor = NULL;
@@ -364,8 +377,10 @@ static bool tc_spawn_windows(allocator_t *allocator,
                            0,
                            NULL);
     if (null_out != INVALID_HANDLE_VALUE) {
-      /* stdin/stderr 沿用父进程句柄，强制标记可继承（失败容忍：
-         bash 管道下部分句柄无法改标，子进程退回无效句柄）。 */
+      /* stdin/stderr keep the parent handles, force-marked
+         inheritable (failure tolerated: some handles under bash
+         pipes cannot be re-marked and the child falls back to an
+         invalid handle). */
       HANDLE hstdin = GetStdHandle(STD_INPUT_HANDLE);
       HANDLE hstderr = GetStdHandle(STD_ERROR_HANDLE);
       SetHandleInformation(hstdin, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
@@ -373,7 +388,7 @@ static bool tc_spawn_windows(allocator_t *allocator,
       si.dwFlags = STARTF_USESTDHANDLES;
       si.hStdInput = hstdin;
       si.hStdOutput = null_out;
-      si.hStdError = hstderr; /* stderr 恒透传 */
+      si.hStdError = hstderr; /* stderr always passes through */
     }
   }
 
@@ -433,24 +448,28 @@ static bool tc_spawn_posix(allocator_t *allocator,
   if (silence_stdout) {
     devnull = open("/dev/null", O_WRONLY);
     if (devnull >= 0) {
-      /* 探针 stdout 重定向空设备；子进程 dup2 后关闭原 fd。 */
+      /* Probe stdout goes to the null device; the child dup2s then
+         closes the original fd. */
       posix_spawn_file_actions_adddup2(&actions, devnull, STDOUT_FILENO);
       posix_spawn_file_actions_addclose(&actions, devnull);
     }
   }
 
   pid_t pid;
-  /* posix_spawnp 而非 posix_spawn：裸名候选（cc/gcc/clang）须经 PATH
-     查找（等同 execvp 语义）；posix_spawn 只接受含斜杠的路径，裸名一律
-     ENOENT——被探针当作"不可用"吞掉，WSL 下三候选全灭。 */
+  /* posix_spawnp, not posix_spawn: bare-name candidates (cc/gcc/
+     clang) must go through PATH lookup (execvp semantics);
+     posix_spawn only accepts paths containing a slash and fails
+     bare names with ENOENT — which the probe would swallow as
+     "unusable", wiping out all three candidates under WSL. */
   int rc =
       posix_spawnp(&pid, child_argv[0], &actions, NULL, child_argv, environ);
   posix_spawn_file_actions_destroy(&actions);
   if (devnull >= 0) close(devnull);
   allocator_free(allocator, (void **)&child_argv);
   if (rc != 0) {
-    /* 启动失败 = 不可执行（ENOENT/EACCES 同形皆算）——与运行失败
-       分开报错，保住规则 1 的精确诊断。 */
+    /* Start failure = not executable (ENOENT/EACCES both count) —
+       reported separately from run failure to keep the diagnosis
+       precise. */
     tc_set_err(allocator,
                err_msg,
                "failed to start %s: %s (%s)",
@@ -479,7 +498,7 @@ bool toolchain_spawn(allocator_t *allocator,
                      bool silence_stdout,
                      const char *stage_desc,
                      char **err_msg) {
-  (void)tc; /* argv[0] 即命令；tc 可为 NULL（探针复用路径），预留扩展 */
+  (void)tc; /* argv[0] is the command; tc may be NULL (probe reuse path); reserved for future use */
 #ifdef _WIN32
   return tc_spawn_windows(allocator, argv, silence_stdout, stage_desc, err_msg);
 #else

@@ -7,7 +7,8 @@ extern "C" {
 
 #define CMD_ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 
-/* 子命令共用的位置参数读取与未实现提示。 */
+/* Shared helpers for subcommands: first-positional access and the
+   not-implemented stub message. */
 const char *cmd_first_positional(const cmdline_options_t *options);
 int cmd_not_implemented(const char *command, const char *input);
 #ifdef __cplusplus

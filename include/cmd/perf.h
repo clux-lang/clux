@@ -7,12 +7,14 @@
 extern "C" {
 #endif
 
-/* 由 main 在启动时预创建的采样名；业务代码只持有数字下标。 */
+/* Sampler names pre-created by main at startup; business code only
+   holds the numeric handles. */
 extern perf_state_t *g_perf_state;
 extern uint32_t g_perf_parse_name;
 extern uint32_t g_perf_json_name;
 
-/* 探针常驻，仅报告默认关闭；由命令行的 --perf 打开。 */
+/* The profiler is always resident; only the report is off by default
+   and enabled by the --perf command-line flag. */
 extern bool g_perf_report_enabled;
 #ifdef __cplusplus
 }

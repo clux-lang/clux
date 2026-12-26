@@ -3,8 +3,9 @@
 #include "cmd/perf.h"
 #include <stdio.h>
 
-/* perf 全局唯一定义点：归 cmd 层（CMD_SOURCE 同时进入 clux 与
-   test 链接闭包），main.c 经 cmd/perf.h extern 消费。 */
+/* Single definition point of the perf globals: owned by the cmd layer
+   (CMD_SOURCE is linked into both the clux and test binaries);
+   main.c consumes them via the cmd/perf.h externs. */
 perf_state_t *g_perf_state;
 uint32_t g_perf_parse_name;
 uint32_t g_perf_json_name;
@@ -28,9 +29,11 @@ static int emit_c(allocator_t *allocator,
   return 0;
 }
 
-/* build_run 管线：orchestrate → 逐 program cbe_emit_program 同一 <out>
-   （cluxrt 覆盖写单份幂等）→ toolchain_probe → bin 单命令编译链接 →
-   产物路径打印。任一阶段诊断全量打印后快速失败，杜绝编译调用。 */
+/* build_run pipeline: orchestrate -> per-program cbe_emit_program into
+   the same <out> (cluxrt overwrite is single-copy idempotent) ->
+   toolchain_probe -> single-command bin compile+link -> print the
+   artifact path. Any stage's diagnostics are printed in full before
+   failing fast, never reaching the compile step. */
 static int build_run(allocator_t *allocator,
                      const cmdline_options_t *options,
                      const char *input) {
