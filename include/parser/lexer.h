@@ -8,6 +8,31 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/**
+ * @file lexer.h
+ * @brief Hand-written readers, one per token kind.
+ *
+ * Every `lexer_read_*` function follows the same contract:
+ *
+ * - **No match, no side effects**: when the upcoming input does not
+ *   start a token of this kind, return NULL and leave `*position`
+ *   (and @p diags) untouched.
+ * - **Match**: consume the token, advance `*position` past it, and
+ *   return a token whose [begin, end) location spans exactly the
+ *   consumed bytes.
+ * - **Lexical error**: append one `err_t *` to @p diags, advance
+ *   `*position` to the farthest consumed byte, and return NULL.
+ *   Recovery is the caller's business.
+ *
+ * @p filename, the source buffer, and @p diags are borrowed and must
+ * outlive the call. @p position always points into the same
+ * NUL-terminated UTF-8 buffer.
+ *
+ * @note Still missing: the `TOKEN_TYPE_SYMBOL` reader and the
+ *       dispatch loop that turns a source buffer into a token vector.
+ */
+
 typedef enum _token_type_t {
   TOKEN_TYPE_IDENTIFIER,
   TOKEN_TYPE_NUMERIC,
@@ -19,40 +44,99 @@ typedef enum _token_type_t {
   TOKEN_TYPE_MULTILINE_COMMENT,
   TOKEN_TYPE_WHITESPACE,
 } token_type_t;
+
 typedef struct _token_t token_t;
+
+/** @brief Create a token; @p loc may be NULL for a zero location.
+ *  @return Owned token; release with delete_token(). */
 token_t *
 create_token(allocator_t *allocator, token_type_t type, const location_t *loc);
+
+/** @brief Release the token. Idempotent, NULL-safe. */
 void delete_token(token_t **token);
+
+/** @brief The token's kind. */
 token_type_t token_get_type(const token_t *token);
+
+/** @brief The token's [begin, end) source location. */
 const location_t *token_get_location(const token_t *token);
+
+/**
+ * @brief Read a whitespace run (Unicode-aware via ICU).
+ *
+ * An illegal UTF-8 byte inside the run is a lexical error; an empty
+ * run (next code point is not whitespace) returns NULL.
+ */
 token_t *lexer_read_whitespace(allocator_t *allocator,
                                position_t *position,
                                const char *filename,
                                vec_t *diags);
+
+/**
+ * @brief Read a `//` line comment up to (not including) the line
+ *        terminator. Newline-less EOF ends the comment cleanly.
+ */
 token_t *lexer_read_comment(allocator_t *allocator,
                             position_t *position,
                             const char *filename,
                             vec_t *diags);
+
+/**
+ * @brief Read a slash-star block comment.
+ *
+ * The opening two bytes and the closing star-slash are consumed;
+ * unterminated comments reaching EOF are a lexical error. `*` and
+ * `/` inside the body are allowed.
+ */
 token_t *lexer_read_multiline_comment(allocator_t *allocator,
                                       position_t *position,
                                       const char *filename,
                                       vec_t *diags);
+
+/**
+ * @brief Read an identifier or keyword: `[A-Za-z_$\u...]` start plus
+ *        Unicode ID continuation parts (also `_`/`$`).
+ *
+ * Identifiers matching the keyword table are tagged
+ * TOKEN_TYPE_KEYWORD instead of TOKEN_TYPE_IDENTIFIER.
+ */
 token_t *lexer_read_identifier(allocator_t *allocator,
                                position_t *position,
                                const char *filename,
                                vec_t *diags);
+
+/**
+ * @brief Read a `'.'` character literal; `\'` escapes any one code
+ *        point. A literal newline or EOF before the closing quote is
+ *        a lexical error.
+ */
 token_t *lexer_read_character(allocator_t *allocator,
                               position_t *position,
                               const char *filename,
                               vec_t *diags);
+
+/**
+ * @brief Read a `"..."` string literal; `\"` escapes any one code
+ *        point. A literal newline or EOF before the closing quote is
+ *        a lexical error.
+ */
 token_t *lexer_read_string(allocator_t *allocator,
                            position_t *position,
                            const char *filename,
                            vec_t *diags);
+
+/**
+ * @brief Read a decimal numeric literal: digits, optionally followed
+ *        by a `.` + digits fraction and/or an `e`/`E` + digits
+ *        exponent (no exponent sign, no leading dot).
+ *
+ * `1.` / `.5` / `1e` / `1e+2` shapes are lexical errors.
+ */
 token_t *lexer_read_numeric(allocator_t *allocator,
                             position_t *position,
                             const char *filename,
                             vec_t *diags);
+
 #ifdef __cplusplus
 }
 #endif

@@ -14,12 +14,17 @@ node_t *create_node(allocator_t *allocator, node_type_t type) {
   return node;
 }
 void delete_node(node_t **node) {
+  if (!node || !*node) {
+    return;
+  }
   node_t *self = *node;
+  *node = NULL;
   for (size_t idx = 0; idx < vec_get_size(self->children); idx++) {
     node_t *child = vec_get(self->children, idx);
     delete_node(&child);
   }
   delete_vec(&self->children);
+  allocator_free(self->allocator, (void **)&self);
 }
 node_type_t node_get_type(const node_t *self) { return self->type; }
 const node_t *node_get_child(const node_t *self, size_t idx) {

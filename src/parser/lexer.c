@@ -62,7 +62,7 @@ token_t *lexer_read_whitespace(allocator_t *allocator,
     (void)position_next(current);
   }
   if (current->offset == loc.begin.offset) {
-    return NULL; /* 首字符不是空白，未消费任何输入 */
+    return NULL; /* No whitespace consumed: the first code point did not match. */
   }
   token = create_token(allocator, TOKEN_TYPE_WHITESPACE, &loc);
   *position = *current;
