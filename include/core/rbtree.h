@@ -6,24 +6,65 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/**
+ * @file rbtree.h
+ * @brief Sentinel-based red-black tree keyed by uintptr_t (CLRS).
+ *
+ * The tree owns only its node memory; keys and values are entirely
+ * caller-owned and never dereferenced by the tree.
+ */
 typedef struct _rbtree_t rbtree_t;
-/* 树只管理自身节点内存；key/value 的生命周期完全由调用方负责。 */
+
+/**
+ * @brief Create an empty tree.
+ * @return Owned tree; release with delete_rbtree().
+ */
 rbtree_t *create_rbtree(allocator_t *allocator);
+
+/**
+ * @brief Release tree. Idempotent, NULL-safe.
+ *
+ * Frees the nodes and the container only — **not** the values.
+ */
 void delete_rbtree(rbtree_t **tree);
+
+/** @brief Number of live entries. */
 size_t rbtree_get_size(rbtree_t *self);
-/* 插入键值对，key 由调用方提供（按 uintptr_t 比较）。
-   value 不能为 NULL。key 已存在时替换并返回被替换的旧值；
-   新 key 或参数错误返回 NULL。 */
+
+/**
+ * @brief Insert or replace a key.
+ *
+ * Keys compare as `uintptr_t`. `value` must be non-NULL. When @p key
+ * already exists its entry is replaced: the old value is handed back
+ * for the caller to release.
+ *
+ * @return The replaced old value, or `NULL` when @p key was new (or
+ *         @p value was NULL — rejected, tree unchanged).
+ */
 void *rbtree_insert(rbtree_t *self, uintptr_t key, void *value);
-/* 查找 key 对应的值，未找到返回 NULL。 */
+
+/**
+ * @brief Value stored under @p key, or `NULL` when absent.
+ */
 void *rbtree_find(rbtree_t *self, uintptr_t key);
-/* 删除 key 对应的节点并返回关联值；key 不存在返回 NULL。 */
+
+/**
+ * @brief Erase @p key and hand back its value.
+ * @return The erased value, or `NULL` when @p key is absent.
+ */
 void *rbtree_erase(rbtree_t *self, uintptr_t key);
-/* 遍历：按 key 升序对每个元素调用 callback。 */
+
+/** @brief Callback for rbtree_foreach(). */
 typedef void (*rbtree_callback_t)(uintptr_t key, void *value, void *user_data);
+
+/**
+ * @brief Invoke @p callback for every entry in ascending key order.
+ */
 void rbtree_foreach(rbtree_t *self,
                     rbtree_callback_t callback,
                     void *user_data);
+
 #ifdef __cplusplus
 }
 #endif

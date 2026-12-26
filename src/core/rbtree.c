@@ -13,7 +13,7 @@ typedef struct _rbnode_t {
 
 struct _rbtree_t {
   rbnode_t *root;
-  rbnode_t *nil; /* 哨兵节点 */
+  rbnode_t *nil; /* sentinel node */
   size_t size;
   allocator_t *allocator;
 };
@@ -33,7 +33,7 @@ rbtree_t *create_rbtree(allocator_t *allocator) {
   rbtree_t *tree = allocator_alloc(allocator, sizeof(struct _rbtree_t));
   tree->allocator = allocator;
   tree->size = 0;
-  /* 哨兵节点：黑色，所有叶子指向它 */
+  /* Sentinel: black, and the child/parent of every "missing" link. */
   rbnode_t *nil = allocator_alloc(allocator, sizeof(struct _rbnode_t));
   nil->key = 0;
   nil->value = NULL;
@@ -46,7 +46,8 @@ rbtree_t *create_rbtree(allocator_t *allocator) {
   return tree;
 }
 
-/* 只释放节点自身；value 归调用方所有。 */
+/* Free the node struct only (recursing both subtrees); values are
+   caller-owned and never touched. */
 static void node_free(rbtree_t *tree, rbnode_t *node) {
   if (node == tree->nil) return;
   node_free(tree, node->left);
@@ -63,7 +64,7 @@ void delete_rbtree(rbtree_t **tree) {
 
 size_t rbtree_get_size(rbtree_t *self) { return self->size; }
 
-/* ---- 旋转 ---- */
+/* ---- Rotations ---- */
 static void rotate_left(rbtree_t *tree, rbnode_t *x) {
   rbnode_t *y = x->right;
   x->right = y->left;
@@ -94,7 +95,7 @@ static void rotate_right(rbtree_t *tree, rbnode_t *x) {
   x->parent = y;
 }
 
-/* ---- 插入修复 ---- */
+/* ---- Insert fixup ---- */
 static void insert_fixup(rbtree_t *tree, rbnode_t *z) {
   while (z->parent->red) {
     if (z->parent == z->parent->parent->left) {
@@ -146,7 +147,8 @@ void *rbtree_insert(rbtree_t *self, uintptr_t key, void *value) {
     else if (key > x->key)
       x = x->right;
     else {
-      /* key 已存在：替换并交还旧值，由调用方负责释放。 */
+      /* Key exists: replace the value and hand the old one back for
+         the caller to release; the freshly allocated node is freed. */
       void *old_value = x->value;
       x->value = value;
       allocator_free(self->allocator, (void **)&z);
@@ -165,7 +167,7 @@ void *rbtree_insert(rbtree_t *self, uintptr_t key, void *value) {
   return NULL;
 }
 
-/* ---- 查找 ---- */
+/* ---- Lookup ---- */
 void *rbtree_find(rbtree_t *self, uintptr_t key) {
   rbnode_t *x = self->root;
   while (x != self->nil) {
@@ -179,7 +181,7 @@ void *rbtree_find(rbtree_t *self, uintptr_t key) {
   return NULL;
 }
 
-/* ---- 删除修复 ---- */
+/* ---- Erase fixup ---- */
 static void delete_fixup(rbtree_t *tree, rbnode_t *x) {
   while (x != tree->root && !x->red) {
     if (x == x->parent->left) {
@@ -235,14 +237,14 @@ static void delete_fixup(rbtree_t *tree, rbnode_t *x) {
   x->red = false;
 }
 
-/* 求子树最小节点 */
+/* Smallest node of a subtree. */
 static rbnode_t *tree_minimum(rbtree_t *tree, rbnode_t *x) {
   while (x->left != tree->nil)
     x = x->left;
   return x;
 }
 
-/* 用 v 子树替换 u 子树的位置 */
+/* Replace the subtree rooted at u with the subtree rooted at v. */
 static void rb_transplant(rbtree_t *tree, rbnode_t *u, rbnode_t *v) {
   if (u->parent == tree->nil)
     tree->root = v;
@@ -297,7 +299,7 @@ void *rbtree_erase(rbtree_t *self, uintptr_t key) {
   return value;
 }
 
-/* ---- 遍历（中序） ---- */
+/* ---- In-order traversal ---- */
 static void foreach_inorder(rbtree_t *tree,
                             rbnode_t *node,
                             rbtree_callback_t callback,
