@@ -438,6 +438,107 @@ TEST_F(TestReadExprValue, NoneReportedOutsideOptionalAssignment) {
 }
 
 /**
+ * Verifies the aborted bubble suppression for the undefined rule: with
+ * the abort flag set, read_expr_value on "undefined" returns NULL, and
+ * the "undefined value outside a var initializer" diagnostic (which the
+ * non-aborted path reports — see the earlier reporting tests) must NOT
+ * appear: the only diagnostic stays the guard's own depth message. A
+ * node is never produced, so nothing leaks.
+ */
+TEST_F(TestReadExprValue, AbortedSuppressesUndefinedDiagnostic) {
+  parser_t *parser = make_parser("undefined");
+  parser_set_max_depth(parser, 1);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_FALSE(parser_push_stack(parser, loc))  // depth 0: 0 + 1 >= 1
+      << "the first push at max_depth 1 must trip the guard";
+  ASSERT_TRUE(parser_is_aborted(parser));
+  EXPECT_EQ(read_expr_value(_allocator, parser), nullptr)
+      << "an aborted parser must return NULL, not an undefined error node";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the aborted bubble must not consume any token";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "the outside-a-var-initializer diagnostic must be suppressed";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "expression nesting is too deep (limit is 1)")
+      << "the sole diagnostic must be the depth one";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the aborted bubble suppression for the none rule: with the
+ * abort flag set, read_expr_value on "#none" returns NULL, and the
+ * "none value outside an optional assignment" diagnostic must NOT
+ * appear — the only diagnostic stays the guard's own depth message.
+ */
+TEST_F(TestReadExprValue, AbortedSuppressesNoneDiagnostic) {
+  parser_t *parser = make_parser("#none");
+  parser_set_max_depth(parser, 1);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_FALSE(parser_push_stack(parser, loc))  // depth 0: 0 + 1 >= 1
+      << "the first push at max_depth 1 must trip the guard";
+  ASSERT_TRUE(parser_is_aborted(parser));
+  EXPECT_EQ(read_expr_value(_allocator, parser), nullptr)
+      << "an aborted parser must return NULL, not a none error node";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the aborted bubble must not consume any token";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "the outside-an-optional-assignment diagnostic must be suppressed";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "expression nesting is too deep (limit is 1)")
+      << "the sole diagnostic must be the depth one";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the full bubble chain recovers after parser_reset_aborted:
+ * the same parser first short-circuits read_expr_value (NULL, cursor
+ * untouched), then the reset clears the flag and read_expr_value on the
+ * still-unconsumed "true" parses a normal bool node — the aborted
+ * episode must leave no residue in the parse chain.
+ */
+TEST_F(TestReadExprValue, ResetAbortedRestoresValueParsing) {
+  parser_t *parser = make_parser("true");
+  parser_set_max_depth(parser, 1);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_FALSE(parser_push_stack(parser, loc))  // depth 0: 0 + 1 >= 1
+      << "the first push at max_depth 1 must trip the guard";
+  ASSERT_TRUE(parser_is_aborted(parser));
+  EXPECT_EQ(read_expr_value(_allocator, parser), nullptr)
+      << "while aborted the value read must short-circuit to NULL";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the aborted read must leave the cursor untouched for recovery";
+  parser_reset_aborted(parser);
+  EXPECT_FALSE(parser_is_aborted(parser))
+      << "reset must clear the abort flag";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "after reset the value chain must parse normally again";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_BOOL);
+  EXPECT_TRUE(location_is(node_get_location(node), "true"))
+      << "the recovered node must span the whole keyword";
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the recovered parse must consume exactly the true token";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 1u)
+      << "recovery must not add any new diagnostic";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
  * Verifies the reporting does not interrupt parsing: in "#none abc"
  * (BUILTIN, WHITESPACE, IDENTIFIER) read_expr_value returns the none
  * node with the outside-optional-assignment diagnostic, consumes only

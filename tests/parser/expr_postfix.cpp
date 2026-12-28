@@ -373,3 +373,39 @@ TEST_F(TestReadExprPostfix, NumericErrorRecoveryPassesThrough) {
   delete_node(&node);
   delete_parser(&parser);
 }
+
+/**
+ * Verifies the aborted entry short-circuit of the postfix chain: after
+ * a rejected push sets the abort flag, read_expr_postfix on "a." (a
+ * dangling member arm that would otherwise report "missing member
+ * name") returns NULL without consuming any token and without adding
+ * any diagnostic — the entry probe must bail out before read_expr_value
+ * or the member arm ever run, so no secondary diagnostic can bubble.
+ */
+TEST_F(TestReadExprPostfix, AbortedEntryShortCircuitsChainSilently) {
+  parser_t *parser = make_parser("a.");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"a.\" must lex to IDENTIFIER + SYMBOL";
+  parser_set_max_depth(parser, 1);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_FALSE(parser_push_stack(parser, loc))  // depth 0: 0 + 1 >= 1
+      << "the first push at max_depth 1 must trip the guard";
+  ASSERT_TRUE(parser_is_aborted(parser));
+  EXPECT_EQ(read_expr_postfix(_allocator, parser), nullptr)
+      << "an aborted parser must short-circuit at the postfix entry, even "
+         "though 'a.' would otherwise take the member error branch";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the aborted short-circuit must not consume any token";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "no secondary diagnostic may join the guard's own";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "expression nesting is too deep (limit is 1)")
+      << "the sole diagnostic must be the depth one, proving no "
+         "\"missing member name\" was reported";
+  delete_parser(&parser);
+}

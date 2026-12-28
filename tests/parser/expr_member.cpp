@@ -304,3 +304,35 @@ TEST_F(TestReadExprMember, KeywordFieldTakesMissingBranch) {
   delete_node(&node);
   delete_parser(&parser);
 }
+
+/**
+ * Verifies the aborted entry short-circuit: after a rejected push sets
+ * the abort flag, read_expr_member on "." (no field after it) returns
+ * NULL — not the usual error-recovery node — without consuming any
+ * token and without reporting "missing member name": the entry probe
+ * must bail out before the missing-field branch is ever reached.
+ */
+TEST_F(TestReadExprMember, AbortedEntryShortCircuitsWithoutDiagnostic) {
+  parser_t *parser = make_parser(".");
+  parser_set_max_depth(parser, 1);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_FALSE(parser_push_stack(parser, loc))  // depth 0: 0 + 1 >= 1
+      << "the first push at max_depth 1 must trip the guard";
+  ASSERT_TRUE(parser_is_aborted(parser));
+  EXPECT_EQ(read_expr_member(_allocator, parser), nullptr)
+      << "an aborted parser must short-circuit at the member entry, even "
+         "though the '.' rule would otherwise take error recovery";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the aborted short-circuit must not consume any token";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "no secondary diagnostic may join the guard's own";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "expression nesting is too deep (limit is 1)")
+      << "the sole diagnostic must be the depth one, proving no "
+         "\"missing member name\" was reported";
+  delete_parser(&parser);
+}

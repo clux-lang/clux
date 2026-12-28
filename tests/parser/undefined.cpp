@@ -235,3 +235,27 @@ TEST_F(TestReadUndefined, NoMatchAfterEofFollowUpRead) {
   delete_node(&node);
   delete_parser(&parser);
 }
+
+/**
+ * Verifies the aborted entry short-circuit: after a rejected push sets
+ * the abort flag (exactly one depth diagnostic), read_undefined returns
+ * NULL without matching, without moving the cursor, and without adding
+ * any diagnostic — the entry probe must bail out before anything else.
+ */
+TEST_F(TestReadUndefined, AbortedEntryShortCircuitsWithoutConsuming) {
+  parser_t *parser = make_parser("undefined");
+  parser_set_max_depth(parser, 1);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_FALSE(parser_push_stack(parser, loc))  // depth 0: 0 + 1 >= 1
+      << "the first push at max_depth 1 must trip the guard";
+  ASSERT_TRUE(parser_is_aborted(parser));
+  EXPECT_EQ(read_undefined(_allocator, parser), nullptr)
+      << "an aborted parser must short-circuit at the read_undefined entry";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the aborted short-circuit must not consume any token";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 1u)
+      << "only the guard's own depth diagnostic may exist";
+  delete_parser(&parser);
+}
