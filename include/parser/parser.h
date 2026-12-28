@@ -106,6 +106,15 @@ bool parser_check(const parser_t *self,
                   size_t offset,
                   token_type_t type,
                   const char *str);
+
+/** @brief Advance the cursor past any run of whitespace and comment
+ *         tokens (TOKEN_TYPE_WHITESPACE, TOKEN_TYPE_COMMENT,
+ *         TOKEN_TYPE_MULTILINE_COMMENT).
+ *
+ * Stops at the first token of another kind or at the end of the
+ * stream (the cursor may land exactly on token_count).
+ */
+void parser_skip_whitespace(parser_t *self);
 #ifdef __cplusplus
 }
 #endif

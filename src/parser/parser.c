@@ -5,6 +5,7 @@
 #include "core/position.h"
 #include "core/vec.h"
 #include "parser/lexer.h"
+#include "parser/token.h"
 struct _parser_t {
   allocator_t *allocator;
   size_t position;
@@ -92,4 +93,19 @@ bool parser_check(const parser_t *self,
     return false;
   }
   return true;
+}
+
+void parser_skip_whitespace(parser_t *self) {
+  for (;;) {
+    const token_t *token = parser_peek(self, 0);
+    if (!token) {
+      return;
+    }
+    if (token_get_type(token) != TOKEN_TYPE_WHITESPACE &&
+        token_get_type(token) != TOKEN_TYPE_COMMENT &&
+        token_get_type(token) != TOKEN_TYPE_MULTILINE_COMMENT) {
+      return;
+    }
+    parser_next(self, 1);
+  }
 }

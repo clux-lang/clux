@@ -356,3 +356,125 @@ TEST_F(TestParser, WhitespaceOnlySourceYieldsOneWhitespaceToken) {
   EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
   delete_parser(&parser);
 }
+
+/**
+ * Verifies parser_skip_whitespace is a no-op when the cursor already
+ * sits on a non-skippable token: in "a b" (IDENTIFIER, WHITESPACE,
+ * IDENTIFIER) the cursor at slot 0 is on the IDENTIFIER "a", so skip
+ * leaves the position at 0 and peek(0) still returns that
+ * non-whitespace token.
+ */
+TEST_F(TestParser, SkipWhitespaceOnNonWhitespaceKeepsCursor) {
+  parser_t *parser = make_parser("a b");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"a b\" must lex to IDENTIFIER, WHITESPACE, IDENTIFIER";
+  EXPECT_EQ(parser_get_position(parser), 0u);
+  parser_skip_whitespace(parser);
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "a cursor on a non-skippable token must not move";
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr)
+      << "peek(0) after the skip must still resolve";
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER)
+      << "the token after the skip must be a non-whitespace token";
+  EXPECT_TRUE(location_is(token_get_location(token), "a"));
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies parser_skip_whitespace hops a leading WHITESPACE token and
+ * stops on the next non-skippable token: in "  a" (WHITESPACE,
+ * IDENTIFIER) skipping advances the cursor from 0 to 1, where peek(0)
+ * is the IDENTIFIER "a" — the first token that is not whitespace.
+ */
+TEST_F(TestParser, SkipWhitespaceStopsOnIdentifier) {
+  parser_t *parser = make_parser("  a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"  a\" must lex to WHITESPACE, IDENTIFIER";
+  parser_skip_whitespace(parser);
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the skip must consume the leading whitespace and stop";
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr)
+      << "peek(0) after the skip must land on a real token";
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token), "a"))
+      << "the first non-whitespace token must be the identifier \"a\"";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies parser_skip_whitespace walks a mixed chain of comment and
+ * whitespace tokens: on a source of a multiline comment, then one
+ * space, then "a" (lexing to MULTILINE_COMMENT, WHITESPACE,
+ * IDENTIFIER) the skip consumes both skippable tokens and stops on the
+ * IDENTIFIER "a" (position 0 to 2, peek(0) non-whitespace).
+ */
+TEST_F(TestParser, SkipWhitespaceCrossesCommentAndWhitespaceChain) {
+  parser_t *parser = make_parser("/*x*/ a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"/*x*/ a\" must lex to MULTILINE_COMMENT, WHITESPACE, "
+         "IDENTIFIER";
+  expect_token(parser_get_tokens(parser), 0, TOKEN_TYPE_MULTILINE_COMMENT,
+               "/*x*/");
+  parser_skip_whitespace(parser);
+  EXPECT_EQ(parser_get_position(parser), 2u)
+      << "the whole comment+whitespace chain must be skipped";
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER)
+      << "the skip must stop on a non-whitespace, non-comment token";
+  EXPECT_TRUE(location_is(token_get_location(token), "a"));
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies parser_skip_whitespace runs to the end of the stream and
+ * stays there on a repeated call (idempotent, never past the end): in
+ * " // line\n" (WHITESPACE, COMMENT, WHITESPACE) the skip lands exactly
+ * on token_count (3) with peek(0) NULL, and a second skip keeps the
+ * position there; a pure-whitespace source (" \n\t ", one WHITESPACE
+ * token) behaves the same way (position 1 == token_count, stable).
+ */
+TEST_F(TestParser, SkipWhitespaceToStreamEndIsIdempotent) {
+  parser_t *parser = make_parser(" // line\n");
+  const size_t count = vec_get_size(parser_get_tokens(parser));
+  ASSERT_EQ(count, 3u)
+      << "\" // line\\n\" must lex to WHITESPACE, COMMENT, WHITESPACE";
+  expect_token(parser_get_tokens(parser), 0, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(parser_get_tokens(parser), 1, TOKEN_TYPE_COMMENT, "// line");
+  expect_token(parser_get_tokens(parser), 2, TOKEN_TYPE_WHITESPACE, "\n");
+  parser_skip_whitespace(parser);
+  EXPECT_EQ(parser_get_position(parser), count)
+      << "a fully skippable stream must skip to the end position";
+  EXPECT_EQ(parser_peek(parser, 0), nullptr)
+      << "at the end position peek(0) must yield NULL";
+  parser_skip_whitespace(parser);
+  EXPECT_EQ(parser_get_position(parser), count)
+      << "skipping at the end must stay at the end, never past it";
+  delete_parser(&parser);
+  // Pure-whitespace source: one WHITESPACE token, same end behavior.
+  parser_t *ws = make_parser(" \n\t ");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(ws)), 1u);
+  parser_skip_whitespace(ws);
+  EXPECT_EQ(parser_get_position(ws), 1u)
+      << "the whitespace run must be skipped to the end";
+  parser_skip_whitespace(ws);
+  EXPECT_EQ(parser_get_position(ws), 1u)
+      << "a second skip must be a stable no-op at the end";
+  delete_parser(&ws);
+}
+
+/**
+ * Verifies parser_skip_whitespace on an empty source (zero tokens,
+ * peek(0) NULL from the start) leaves the cursor at 0.
+ */
+TEST_F(TestParser, SkipWhitespaceOnEmptySourceStaysAtZero) {
+  parser_t *parser = make_parser("");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 0u);
+  parser_skip_whitespace(parser);
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "an empty source has nothing to skip";
+  EXPECT_EQ(parser_peek(parser, 0), nullptr);
+  delete_parser(&parser);
+}
