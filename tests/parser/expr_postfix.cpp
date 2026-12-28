@@ -1,0 +1,375 @@
+// Description: Unit tests for the postfix expression layer
+//              (src/parser/expr_postfix.c): read_expr_postfix parses an
+//              operand via read_expr_value and then greedily chains
+//              member arms with a probe-rewind loop — each round
+//              remembers the pre-trial cursor, skips whitespace, and on
+//              a failed trial rewinds the cursor so only the operand is
+//              consumed (pinned: 'a +b' consumes exactly 'a', the space
+//              and '+' stay for the caller). A successful member trial
+//              extends its span back to the host's begin and attaches
+//              the host into slot 0, so the chain root spans the whole
+//              expression. Error states bubble up: a member node with a
+//              missing field still joins the chain with its diagnostic
+//              recorded.
+// Create: 2026-12-28
+#include "core/allocator.h"
+#include "core/error.h"
+#include "core/location.h"
+#include "core/vec.h"
+#include "parser/expr_member.h"
+#include "parser/expr_postfix.h"
+#include "parser/node.h"
+#include "parser/parser.h"
+#include "parser/token.h"
+#include <cstdlib>
+
+#include <gtest/gtest.h>
+
+// The counting allocation hooks mirror the TestReadExprValue fixture:
+// every block is tracked so TearDown can assert every parser/node/err
+// block was released (delete_node + delete_parser leak oracle). Freeing
+// the chain root proves the host attachment transfers ownership.
+class TestReadExprPostfix : public ::testing::Test {
+protected:
+  static size_t _live_blocks;
+
+  static void *counting_alloc(size_t size) {
+    ++_live_blocks;
+    return std::malloc(size);
+  }
+
+  static void counting_free(void *ptr) {
+    if (ptr != nullptr) {
+      --_live_blocks;
+    }
+    std::free(ptr);
+  }
+
+  allocator_t *_allocator = nullptr;
+
+  void SetUp() override {
+    _live_blocks = 0;
+    _allocator = create_allocator(counting_alloc, counting_free);
+  }
+
+  void TearDown() override {
+    delete_allocator(&_allocator);
+    EXPECT_EQ(_live_blocks, 0u)
+        << "every parser/node/err block must have been released";
+  }
+
+  // Creates a parser over @p source with a stable borrowed filename.
+  parser_t *make_parser(const char *source) {
+    parser_t *parser = create_parser(_allocator, "test.clx", source);
+    EXPECT_NE(parser, nullptr);
+    return parser;
+  }
+};
+
+size_t TestReadExprPostfix::_live_blocks = 0;
+
+/**
+ * Verifies a lone operand passes through unchanged: on "abc" (a single
+ * IDENTIFIER token) read_expr_postfix returns the identifier node
+ * itself — no postfix matched, so the operand is the chain — and the
+ * cursor has consumed exactly the abc token (position 1, the end of the
+ * one-token stream).
+ */
+TEST_F(TestReadExprPostfix, BareValueReturnsOperandNode) {
+  parser_t *parser = make_parser("abc");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "an IDENTIFIER operand must match through read_expr_value";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_IDENTIFIER)
+      << "with no postfix the operand itself is the chain root";
+  EXPECT_TRUE(location_is(node_get_location(node), "abc"));
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "only the abc token may be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the single member chain on "a.b" (IDENTIFIER, SYMBOL,
+ * IDENTIFIER): the root is a NODE_TYPE_EXPR_MEMBER whose slot 0 holds
+ * the host identifier "a" and slot 1 the field "b"; the root's span is
+ * extended back to the host's begin, so it decodes to the whole "a.b";
+ * all three tokens are consumed.
+ */
+TEST_F(TestReadExprPostfix, MemberChainAttachesHostAndExtendsSpan) {
+  parser_t *parser = make_parser("a.b");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"a.b\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_MEMBER);
+  const node_t *host = node_get_child(node, NODE_EXPR_MEMBER_HOST);
+  ASSERT_NE(host, nullptr) << "the host must be attached into slot 0";
+  EXPECT_EQ(node_get_type(host), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host), "a"));
+  const node_t *field = node_get_child(node, NODE_EXPR_MEMBER_FIELD);
+  ASSERT_NE(field, nullptr);
+  EXPECT_EQ(node_get_type(field), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(field), "b"));
+  EXPECT_TRUE(location_is(node_get_location(node), "a.b"))
+      << "the root's span must run from a.begin to b.end";
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "the whole operand + member chain must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies whitespace between the host and "." is crossed by the trial
+ * loop: on "a .b" (IDENTIFIER, WHITESPACE, SYMBOL, IDENTIFIER) the
+ * member trial matches, so the chain root is the member node and its
+ * span runs from a.begin to b.end. The span contains the space, so the
+ * endpoints are pinned by offset: begin points at 'a' and end at one
+ * past 'b' (source + 4).
+ */
+TEST_F(TestReadExprPostfix, WhitespaceBeforeDotIsCrossedByTrial) {
+  parser_t *parser = make_parser("a .b");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 4u)
+      << "\"a .b\" must lex to IDENTIFIER, WHITESPACE, SYMBOL, "
+         "IDENTIFIER";
+  const char *source = parser_get_source(parser);
+  ASSERT_NE(source, nullptr);
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_MEMBER);
+  const node_t *host = node_get_child(node, NODE_EXPR_MEMBER_HOST);
+  ASSERT_NE(host, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(host), "a"));
+  const node_t *field = node_get_child(node, NODE_EXPR_MEMBER_FIELD);
+  ASSERT_NE(field, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(field), "b"));
+  const location_t *span = node_get_location(node);
+  ASSERT_NE(span, nullptr);
+  EXPECT_EQ(span->begin.offset, source)
+      << "the span must begin at the host's 'a'";
+  EXPECT_EQ(span->end.offset, source + 4)
+      << "the span must end one past the field's 'b'";
+  EXPECT_EQ(parser_get_position(parser), 4u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the greedy chain on "a.b.c" (5 tokens): the root is the
+ * second member node (field "c"), its slot 0 holds the first member
+ * node (field "b"), and that node's slot 0 holds the host identifier
+ * "a" — each round attaches the previous chain as the new host. The
+ * root's span covers the whole "a.b.c" and the cursor consumes all 5
+ * tokens.
+ */
+TEST_F(TestReadExprPostfix, ChainedMembersNestHostPerRound) {
+  parser_t *parser = make_parser("a.b.c");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 5u);
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_MEMBER)
+      << "the root must be the last (outermost) member";
+  const node_t *field_c = node_get_child(node, NODE_EXPR_MEMBER_FIELD);
+  ASSERT_NE(field_c, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(field_c), "c"));
+  const node_t *first = node_get_child(node, NODE_EXPR_MEMBER_HOST);
+  ASSERT_NE(first, nullptr)
+      << "the first member must nest as the second one's host";
+  EXPECT_EQ(node_get_type(first), NODE_TYPE_EXPR_MEMBER);
+  const node_t *field_b = node_get_child(first, NODE_EXPR_MEMBER_FIELD);
+  ASSERT_NE(field_b, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(field_b), "b"));
+  const node_t *host_a = node_get_child(first, NODE_EXPR_MEMBER_HOST);
+  ASSERT_NE(host_a, nullptr);
+  EXPECT_EQ(node_get_type(host_a), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host_a), "a"));
+  EXPECT_TRUE(location_is(node_get_location(node), "a.b.c"))
+      << "the root's span must cover the whole chain";
+  EXPECT_EQ(parser_get_position(parser), 5u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the trial-guard rewind, pinned: 'abc + d' consumes exactly
+ * 'abc'. After the operand the loop probes across the whitespace, the
+ * '+' fails the member trial, and the cursor is rewound to the
+ * pre-trial position 1 — peek(0) is the WHITESPACE and peek(1) the '+'
+ * SYMBOL, both left for the caller. The chain root is the bare operand.
+ */
+TEST_F(TestReadExprPostfix, FailedTrialRewindsWhitespaceToCaller) {
+  parser_t *parser = make_parser("abc + d");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 5u)
+      << "\"abc + d\" must lex to IDENTIFIER, WHITESPACE, SYMBOL, "
+         "WHITESPACE, IDENTIFIER";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_IDENTIFIER)
+      << "the failed member trial must leave the bare operand as root";
+  EXPECT_TRUE(location_is(node_get_location(node), "abc"));
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "pinned: 'abc + d' must consume exactly 'abc' — the trial "
+         "whitespace is rewound";
+  const token_t *whitespace = parser_peek(parser, 0);
+  ASSERT_NE(whitespace, nullptr) << "the whitespace must stay unconsumed";
+  EXPECT_EQ(token_get_type(whitespace), TOKEN_TYPE_WHITESPACE);
+  const token_t *plus = parser_peek(parser, 1);
+  ASSERT_NE(plus, nullptr) << "the '+' must stay unconsumed";
+  EXPECT_EQ(token_get_type(plus), TOKEN_TYPE_SYMBOL);
+  EXPECT_TRUE(location_is(token_get_location(plus), "+"));
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
+      << "an unmatched trial is not an error and must not report";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the rewind when the trial runs off the end on trailing
+ * whitespace: on "abc " (IDENTIFIER, WHITESPACE) the loop skips the
+ * whitespace to the end of the stream, the member trial fails on
+ * peek(0) NULL, and the cursor is rewound to position 1 — the root is
+ * the identifier and the trailing whitespace is not consumed.
+ */
+TEST_F(TestReadExprPostfix, TrailingWhitespaceTrialRewindsToOperand) {
+  parser_t *parser = make_parser("abc ");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"abc \" must lex to IDENTIFIER, WHITESPACE";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(node), "abc"));
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the trailing whitespace must be handed back to the caller";
+  const token_t *whitespace = parser_peek(parser, 0);
+  ASSERT_NE(whitespace, nullptr);
+  EXPECT_EQ(token_get_type(whitespace), TOKEN_TYPE_WHITESPACE);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies a member arm's error state bubbles up through the chain: on
+ * "a." (IDENTIFIER, SYMBOL) the member trial consumes the "." but finds
+ * no field, so read_expr_postfix still returns the member node (slot 1
+ * empty, slot 0 the host "a") with exactly one "missing member name"
+ * diagnostic; the root's span covers "a." (extended back to a.begin, so
+ * the chain keeps one span) and both tokens are consumed.
+ */
+TEST_F(TestReadExprPostfix, MemberErrorStateBubblesUpThroughChain) {
+  parser_t *parser = make_parser("a.");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"a.\" must lex to IDENTIFIER + SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the chain must still be returned";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_MEMBER);
+  const node_t *host = node_get_child(node, NODE_EXPR_MEMBER_HOST);
+  ASSERT_NE(host, nullptr);
+  EXPECT_EQ(node_get_type(host), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host), "a"));
+  EXPECT_EQ(node_get_child(node, NODE_EXPR_MEMBER_FIELD), nullptr)
+      << "the field slot must stay empty";
+  EXPECT_TRUE(location_is(node_get_location(node), "a."))
+      << "the root's span must cover the host and the consumed '.'";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the member rule's diagnostic must be forwarded";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "missing member name");
+  EXPECT_EQ(parser_get_position(parser), 2u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer's undefined reporting passes through the
+ * postfix layer untouched: on "undefined" (a single KEYWORD token) the
+ * returned node is the UNDEFINED node, no member matches, exactly one
+ * "undefined value outside a var initializer" diagnostic is recorded,
+ * and the cursor sits at position 1 (the keyword consumed, no probe
+ * movement).
+ */
+TEST_F(TestReadExprPostfix, UndefinedDiagnosticPassesThroughUntouched) {
+  parser_t *parser = make_parser("undefined");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"undefined\" must lex to a single KEYWORD token";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the value layer's error-recovery node must pass through";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_UNDEFINED)
+      << "no postfix matched: the undefined node is the chain root";
+  EXPECT_TRUE(location_is(node_get_location(node), "undefined"));
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "only the keyword may be consumed";
+  EXPECT_EQ(vec_get_size(node_get_children(node)), 0u);
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u);
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "undefined value outside a var initializer");
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the no-match pass-through: on "+" (a single SYMBOL token)
+ * read_expr_value matches nothing, so read_expr_postfix returns NULL
+ * with the cursor at slot 0 and no diagnostics.
+ */
+TEST_F(TestReadExprPostfix, NoMatchOnSymbolReturnsNull) {
+  parser_t *parser = make_parser("+");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  EXPECT_EQ(read_expr_postfix(_allocator, parser), nullptr)
+      << "a value no-match must propagate as a postfix no-match";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "a no-match must not move the cursor";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer's numeric error recovery passes through: on
+ * "1.5i32" (NUMERIC + KEYWORD — a float with an integer suffix) the
+ * numeric rule consumes both tokens and returns its node with one
+ * "float literal with integer suffix" diagnostic; the postfix layer
+ * hands that NUMERIC node up unchanged — slot 1 holds the erroneous
+ * "i32" NUMERIC_POSTFIX child, the span decodes to "1.5i32", and the
+ * position stays at 2.
+ */
+TEST_F(TestReadExprPostfix, NumericErrorRecoveryPassesThrough) {
+  parser_t *parser = make_parser("1.5i32");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"1.5i32\" must lex to NUMERIC + KEYWORD";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the numeric error-recovery node must pass through";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_TRUE(location_is(node_get_location(node), "1.5i32"))
+      << "the forwarded node's span must cover both tokens";
+  const node_t *postfix = node_get_child(node, 1);
+  ASSERT_NE(postfix, nullptr)
+      << "slot 1 must hold the erroneous numeric postfix child";
+  EXPECT_EQ(node_get_type(postfix), NODE_TYPE_LITERAL_NUMERIC_POSTFIX);
+  EXPECT_TRUE(location_is(node_get_location(postfix), "i32"));
+  EXPECT_EQ(parser_get_position(parser), 2u)
+      << "both tokens must stay consumed after the pass-through";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u);
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "float literal with integer suffix");
+  delete_node(&node);
+  delete_parser(&parser);
+}

@@ -52,6 +52,15 @@ const vec_t *parser_get_tokens(const parser_t *self) { return self->tokens; }
 const char *parser_get_filename(const parser_t *self) { return self->filename; }
 const char *parser_get_source(const parser_t *self) { return self->source; }
 size_t parser_get_position(const parser_t *self) { return self->position; }
+void parser_set_position(parser_t *self, size_t position) {
+  /* Clamp instead of letting a huge value wrap or run past the end;
+     position is a valid size_t, so the plain compare cannot
+     overflow. */
+  if (position > vec_get_size(self->tokens)) {
+    position = vec_get_size(self->tokens);
+  }
+  self->position = position;
+}
 void parser_next(parser_t *self, size_t offset) {
   /* Subtraction form: self->position <= size always holds, so
      size - position cannot underflow, while offset + position could

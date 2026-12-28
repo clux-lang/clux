@@ -58,6 +58,16 @@ const char *parser_get_source(const parser_t *self);
 size_t parser_get_position(const parser_t *self);
 
 /**
+ * @brief Set the cursor position directly (e.g. to rewind a failed
+ *        trial parse back to a saved parser_get_position() value).
+ *
+ * A @p position beyond token_count clamps to token_count. Moving
+ * both directions is safe; the cursor never leaves
+ * [0, token_count].
+ */
+void parser_set_position(parser_t *self, size_t position);
+
+/**
  * @brief Advance the cursor by @p offset.
  *
  * The cursor clamps to token_count (the end position): an @p offset

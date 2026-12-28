@@ -466,6 +466,88 @@ TEST_F(TestParser, SkipWhitespaceToStreamEndIsIdempotent) {
 }
 
 /**
+ * Verifies parser_set_position rewinds the cursor: after advancing to
+ * position 2, setting back to 0 restores peek(0) to the first token
+ * ("var") with the position reported as 0.
+ */
+TEST_F(TestParser, SetPositionRewindsAndRestoresFirstToken) {
+  parser_t *parser = make_parser("var a = 1;");
+  parser_next(parser, 2);
+  ASSERT_EQ(parser_get_position(parser), 2u);
+  parser_set_position(parser, 0);
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "set_position must move the cursor backwards";
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_KEYWORD);
+  EXPECT_TRUE(location_is(token_get_location(token), "var"))
+      << "peek(0) after the rewind must resolve to the first token";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies reading continues correctly after a rewind: the cursor is
+ * advanced to 4, rewound to 2, and the continued reads (next + peek)
+ * walk the same stream as a fresh parse — position 2's identifier "a"
+ * then position 3's whitespace.
+ */
+TEST_F(TestParser, SetPositionRewindThenContinueReadsCorrectTokens) {
+  parser_t *parser = make_parser("var a = 1;");
+  parser_next(parser, 4);
+  ASSERT_EQ(parser_get_position(parser), 4u);
+  parser_set_position(parser, 2);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token), "a"))
+      << "the rewound cursor must resume at position 2";
+  parser_next(parser, 1);
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "advancement after the rewind must continue from position 2";
+  const token_t *next = parser_peek(parser, 0);
+  ASSERT_NE(next, nullptr);
+  EXPECT_EQ(token_get_type(next), TOKEN_TYPE_WHITESPACE);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies an out-of-range set clamps to token_count: setting a huge
+ * position (SIZE_MAX) lands exactly on the end, peek(0) there yields
+ * NULL, and the clamped position equals the token count.
+ */
+TEST_F(TestParser, SetPositionClampsToTokenCount) {
+  parser_t *parser = make_parser("var a = 1;");
+  const size_t count = vec_get_size(parser_get_tokens(parser));
+  ASSERT_EQ(count, 8u);
+  parser_set_position(parser, SIZE_MAX);
+  EXPECT_EQ(parser_get_position(parser), count)
+      << "a position beyond token_count must clamp to token_count";
+  EXPECT_EQ(parser_peek(parser, 0), nullptr)
+      << "peek at the clamped end position must yield NULL";
+  parser_set_position(parser, count + 1);
+  EXPECT_EQ(parser_get_position(parser), count)
+      << "a one-past set must clamp to the end as well";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies set_position is legal on an empty stream (token_count 0):
+ * setting 0 keeps the position at 0, and setting past it clamps to 0
+ * as well.
+ */
+TEST_F(TestParser, SetPositionOnEmptyStreamStaysAtZero) {
+  parser_t *parser = make_parser("");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 0u);
+  parser_set_position(parser, 0);
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "set(0) on an empty stream must be a legal no-op";
+  parser_set_position(parser, SIZE_MAX);
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "an out-of-range set on an empty stream must clamp to 0";
+  delete_parser(&parser);
+}
+
+/**
  * Verifies parser_skip_whitespace on an empty source (zero tokens,
  * peek(0) NULL from the start) leaves the cursor at 0.
  */
