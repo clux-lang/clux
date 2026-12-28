@@ -20,8 +20,9 @@
 //   - Lexical error: push exactly one err_t* to diags, advance
 //     *position to the farthest consumed byte, return NULL.
 //
-// Known WIP gap (lexer.h @note) intentionally NOT tested here: the
-// token dispatch loop does not exist.
+// The dispatch loop (lexer_read_tokens) has its own section below: the
+// fixed reader order, error recovery without re-reporting, and exactly
+// one "invalid or unexpected token" per unclaimed code point.
 //
 // position_peek's -1 is overloaded (NUL terminator vs illegal UTF-8);
 // several cases below pin how each reader disambiguates them.
@@ -67,8 +68,7 @@ protected:
 
   // Asserts the shared no-match contract: NULL token, position fully
   // unchanged (offset, line, column), and no diagnostic pushed.
-  void expect_no_match(token_t *token, const position_t &pos,
-                       const char *src) {
+  void expect_no_match(token_t *token, const position_t &pos, const char *src) {
     EXPECT_EQ(token, nullptr);
     EXPECT_EQ(pos.offset, src) << "no match must not move the cursor";
     EXPECT_EQ(pos.line, 1u) << "no match must not touch the line";
@@ -88,6 +88,44 @@ protected:
     EXPECT_STREQ(err_get_message(err), expected_message);
     delete_err(&err);
     (void)vec_pop(_diags);
+  }
+
+  // Asserts the token at @p index exists, has @p type, and its
+  // location spans exactly @p text. read_tokens cases use this to pin
+  // the whole token stream shape without per-token boilerplate.
+  void expect_token(vec_t *tokens, size_t index, token_type_t type,
+                    const char *text) {
+    ASSERT_LT(index, vec_get_size(tokens)) << "index " << index;
+    token_t *token = (token_t *)vec_get(tokens, index);
+    ASSERT_NE(token, nullptr) << "index " << index;
+    EXPECT_EQ(token_get_type(token), type) << "index " << index;
+    EXPECT_TRUE(location_is(token_get_location(token), text))
+        << "index " << index;
+  }
+
+  // Asserts the diagnostic at @p index carries the exact message.
+  // Unlike assert_single_diag this does NOT drain: read_tokens cases
+  // may push several diagnostics and TearDown releases them.
+  void expect_diag_message(size_t index, const char *expected_message) {
+    ASSERT_LT(index, vec_get_size(_diags)) << "index " << index;
+    err_t *err = (err_t *)vec_get(_diags, index);
+    ASSERT_NE(err, nullptr) << "index " << index;
+    EXPECT_STREQ(err_get_message(err), expected_message) << "index " << index;
+  }
+
+  // Releases a token vector following the documented ownership order:
+  // every element is an owned token deleted individually, then the
+  // vector itself goes to delete_vec. Doubles as the ownership check:
+  // any token the loop failed to own properly crashes or leaks here.
+  void delete_all_tokens(vec_t **tokens) {
+    ASSERT_NE(tokens, nullptr);
+    ASSERT_NE(*tokens, nullptr);
+    for (size_t i = 0; i < vec_get_size(*tokens); i++) {
+      token_t *token = (token_t *)vec_get(*tokens, i);
+      delete_token(&token);
+    }
+    delete_vec(tokens);
+    EXPECT_EQ(*tokens, nullptr);
   }
 };
 
@@ -307,8 +345,7 @@ TEST_F(TestLexer, WhitespaceIllegalUtf8MidRunIsError) {
   token_t *token = lexer_read_whitespace(_allocator, &pos, "f", _diags);
   EXPECT_EQ(token, nullptr);
   assert_single_diag("invalid unicode code: 0x80");
-  EXPECT_EQ(pos.offset, src + 3)
-      << "two valid spaces plus one recovery byte";
+  EXPECT_EQ(pos.offset, src + 3) << "two valid spaces plus one recovery byte";
   EXPECT_EQ(pos.column, 4u);
 }
 
@@ -324,18 +361,17 @@ TEST_F(TestLexer, WhitespaceIllegalUtf8MidRunIsError) {
 TEST_F(TestLexer, CommentNoMatchReturnsNull) {
   const char *src = "x//y";
   position_t pos = make_position(src);
-  expect_no_match(lexer_read_comment(_allocator, &pos, "f", _diags), pos,
-                  src);
+  expect_no_match(lexer_read_comment(_allocator, &pos, "f", _diags), pos, src);
 
   const char *slash = "/ /";
   position_t pos2 = make_position(slash);
-  expect_no_match(lexer_read_comment(_allocator, &pos2, "f", _diags), pos2,
-                  slash);
+  expect_no_match(
+      lexer_read_comment(_allocator, &pos2, "f", _diags), pos2, slash);
 
   const char *slashStar = "/*";
   position_t pos3 = make_position(slashStar);
-  expect_no_match(lexer_read_comment(_allocator, &pos3, "f", _diags), pos3,
-                  slashStar);
+  expect_no_match(
+      lexer_read_comment(_allocator, &pos3, "f", _diags), pos3, slashStar);
 }
 
 /**
@@ -429,8 +465,7 @@ TEST_F(TestLexer, CommentIllegalUtf8InBodyIsError) {
   token_t *token = lexer_read_comment(_allocator, &pos, "f", _diags);
   EXPECT_EQ(token, nullptr);
   assert_single_diag("invalid unicode code: 0x80");
-  EXPECT_EQ(pos.offset, src + 4)
-      << "'//', a space, then one recovery byte";
+  EXPECT_EQ(pos.offset, src + 4) << "'//', a space, then one recovery byte";
 }
 
 // ---------------------------------------------------------------------------
@@ -445,18 +480,20 @@ TEST_F(TestLexer, CommentIllegalUtf8InBodyIsError) {
 TEST_F(TestLexer, MultilineCommentNoMatchReturnsNull) {
   const char *src = "x/*";
   position_t pos = make_position(src);
-  expect_no_match(lexer_read_multiline_comment(_allocator, &pos, "f", _diags),
-                  pos, src);
+  expect_no_match(
+      lexer_read_multiline_comment(_allocator, &pos, "f", _diags), pos, src);
 
   const char *slash = " /";
   position_t pos2 = make_position(slash);
   expect_no_match(lexer_read_multiline_comment(_allocator, &pos2, "f", _diags),
-                  pos2, slash);
+                  pos2,
+                  slash);
 
   const char *lineComment = "//x";
   position_t pos3 = make_position(lineComment);
   expect_no_match(lexer_read_multiline_comment(_allocator, &pos3, "f", _diags),
-                  pos3, lineComment);
+                  pos3,
+                  lineComment);
 }
 
 /**
@@ -609,23 +646,23 @@ TEST_F(TestLexer, MultilineCommentIllegalUtf8InBodyIsError) {
 TEST_F(TestLexer, IdentifierNonStartCharsReturnNull) {
   const char *empty = "";
   position_t pos = make_position(empty);
-  expect_no_match(lexer_read_identifier(_allocator, &pos, "f", _diags), pos,
-                  empty);
+  expect_no_match(
+      lexer_read_identifier(_allocator, &pos, "f", _diags), pos, empty);
 
   const char *digit = "1abc";
   position_t pos2 = make_position(digit);
-  expect_no_match(lexer_read_identifier(_allocator, &pos2, "f", _diags),
-                  pos2, digit);
+  expect_no_match(
+      lexer_read_identifier(_allocator, &pos2, "f", _diags), pos2, digit);
 
   const char *plus = "+abc";
   position_t pos3 = make_position(plus);
-  expect_no_match(lexer_read_identifier(_allocator, &pos3, "f", _diags),
-                  pos3, plus);
+  expect_no_match(
+      lexer_read_identifier(_allocator, &pos3, "f", _diags), pos3, plus);
 
   const char *paren = "(abc)";
   position_t pos4 = make_position(paren);
-  expect_no_match(lexer_read_identifier(_allocator, &pos4, "f", _diags),
-                  pos4, paren);
+  expect_no_match(
+      lexer_read_identifier(_allocator, &pos4, "f", _diags), pos4, paren);
 }
 
 /**
@@ -740,8 +777,8 @@ TEST_F(TestLexer, IdentifierUnicodeCjkAccepted) {
   token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
   ASSERT_NE(token, nullptr);
   EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
-  EXPECT_TRUE(location_is(token_get_location(token),
-                          "\xE5\x8F\x98\xE9\x87\x8F"));
+  EXPECT_TRUE(
+      location_is(token_get_location(token), "\xE5\x8F\x98\xE9\x87\x8F"));
   EXPECT_EQ(pos.offset, src + 6);
   EXPECT_EQ(pos.column, 3u) << "two CJK code points advance col 1->3";
   delete_token(&token);
@@ -752,7 +789,8 @@ TEST_F(TestLexer, IdentifierUnicodeCjkAccepted) {
  * error: one diagnostic, cursor advanced one recovery byte.
  */
 TEST_F(TestLexer, IdentifierIllegalUtf8StartIsError) {
-  const char *src = "\x80" "bc";
+  const char *src = "\x80"
+                    "bc";
   position_t pos = make_position(src);
   token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
   EXPECT_EQ(token, nullptr);
@@ -765,7 +803,8 @@ TEST_F(TestLexer, IdentifierIllegalUtf8StartIsError) {
  * error and the cursor keeps the valid prefix consumed.
  */
 TEST_F(TestLexer, IdentifierIllegalUtf8MidIdentifierIsError) {
-  const char *src = "ab\x80" "c";
+  const char *src = "ab\x80"
+                    "c";
   position_t pos = make_position(src);
   token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
   EXPECT_EQ(token, nullptr);
@@ -861,8 +900,8 @@ TEST_F(TestLexer, BuiltinIdentifierPartAcceptsUnderscoreDollarUnicode) {
   token_t *token3 = lexer_read_identifier(_allocator, &pos3, "f", _diags);
   ASSERT_NE(token3, nullptr);
   EXPECT_EQ(token_get_type(token3), TOKEN_TYPE_BUILTIN);
-  EXPECT_TRUE(location_is(token_get_location(token3),
-                          "#\xE5\x8F\x98\xE9\x87\x8F"));
+  EXPECT_TRUE(
+      location_is(token_get_location(token3), "#\xE5\x8F\x98\xE9\x87\x8F"));
   EXPECT_EQ(pos3.offset, cjk + 7) << "'#' plus 6 CJK bytes";
   EXPECT_EQ(pos3.column, 4u) << "'#' and two code points: column 1 -> 4";
   delete_token(&token3);
@@ -926,7 +965,8 @@ TEST_F(TestLexer, BuiltinHashFollowedByNonIdStartIsError) {
  * returned.
  */
 TEST_F(TestLexer, BuiltinHashFollowedByIllegalUtf8IsError) {
-  const char *src = "#\x80" "c";
+  const char *src = "#\x80"
+                    "c";
   position_t pos = make_position(src);
   token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
   EXPECT_EQ(token, nullptr);
@@ -1001,13 +1041,13 @@ TEST_F(TestLexer, IdentifierUnderscoreInContinuationAccepted) {
 TEST_F(TestLexer, CharacterNoMatchReturnsNull) {
   const char *src = "x'a'";
   position_t pos = make_position(src);
-  expect_no_match(lexer_read_character(_allocator, &pos, "f", _diags), pos,
-                  src);
+  expect_no_match(
+      lexer_read_character(_allocator, &pos, "f", _diags), pos, src);
 
   const char *dquote = "\"a\"";
   position_t pos2 = make_position(dquote);
-  expect_no_match(lexer_read_character(_allocator, &pos2, "f", _diags), pos2,
-                  dquote);
+  expect_no_match(
+      lexer_read_character(_allocator, &pos2, "f", _diags), pos2, dquote);
 }
 
 /**
@@ -1166,8 +1206,8 @@ TEST_F(TestLexer, StringNoMatchReturnsNull) {
 
   const char *squote = "'a'";
   position_t pos2 = make_position(squote);
-  expect_no_match(lexer_read_string(_allocator, &pos2, "f", _diags), pos2,
-                  squote);
+  expect_no_match(
+      lexer_read_string(_allocator, &pos2, "f", _diags), pos2, squote);
 }
 
 /**
@@ -1303,23 +1343,23 @@ TEST_F(TestLexer, StringBackslashAtEofIsError) {
 TEST_F(TestLexer, NumericNoMatchReturnsNull) {
   const char *letter = "x12";
   position_t pos = make_position(letter);
-  expect_no_match(lexer_read_numeric(_allocator, &pos, "f", _diags), pos,
-                  letter);
+  expect_no_match(
+      lexer_read_numeric(_allocator, &pos, "f", _diags), pos, letter);
 
   const char *dot = ".5";
   position_t pos2 = make_position(dot);
-  expect_no_match(lexer_read_numeric(_allocator, &pos2, "f", _diags), pos2,
-                  dot);
+  expect_no_match(
+      lexer_read_numeric(_allocator, &pos2, "f", _diags), pos2, dot);
 
   const char *minus = "-1";
   position_t pos3 = make_position(minus);
-  expect_no_match(lexer_read_numeric(_allocator, &pos3, "f", _diags), pos3,
-                  minus);
+  expect_no_match(
+      lexer_read_numeric(_allocator, &pos3, "f", _diags), pos3, minus);
 
   const char *space = " 1";
   position_t pos4 = make_position(space);
-  expect_no_match(lexer_read_numeric(_allocator, &pos4, "f", _diags), pos4,
-                  space);
+  expect_no_match(
+      lexer_read_numeric(_allocator, &pos4, "f", _diags), pos4, space);
 }
 
 /**
@@ -1389,6 +1429,25 @@ TEST_F(TestLexer, NumericExponentLowerAndUpperIsToken) {
   EXPECT_TRUE(location_is(token_get_location(token2), "123E5"));
   EXPECT_EQ(pos2.offset, upper + 5) << "the reader must stop at 'x'";
   delete_token(&token2);
+}
+
+/**
+ * Verifies a fraction directly followed by a byte ABOVE '9' ("1.5;"
+ * where ';' is 0x3B) ends the numeric at the lower-bound side of the
+ * digit check: the token is "1.5" and the ';' stays unconsumed.
+ * Complements NumericSecondDotNotConsumed, whose '.' fails the check
+ * from the upper side (below '0').
+ */
+TEST_F(TestLexer, NumericFractionFollowedByByteAboveNineStopsToken) {
+  const char *src = "1.5;";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_numeric(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_NUMERIC);
+  EXPECT_TRUE(location_is(token_get_location(token), "1.5"));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(*pos.offset, ';') << "the ';' must stay unconsumed";
+  delete_token(&token);
 }
 
 /**
@@ -1548,7 +1607,7 @@ static const char *const kSymbolTable[] = {
     ">>=", "<<=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
     "^=",  "~=",  "::", "&&", "||", "+",  "-",  "*",  "/",  "%",  ":",
     "=",   ";",   ":",  "(",  ")",  "[",  "]",  "{",  "}",  ".",  ",",
-    "&",   "|",   "^",   "!",  "?",   "~",  ">",  "<",
+    "&",   "|",   "^",  "!",  "?",  "~",  ">",  "<",
 };
 
 /**
@@ -1594,8 +1653,7 @@ static token_t *expect_symbol(allocator_t *allocator,
  * diagnostic is pushed.
  */
 TEST_F(TestLexer, SymbolEveryTableEntryMatchesAtEof) {
-  for (size_t i = 0; i < sizeof(kSymbolTable) / sizeof(kSymbolTable[0]);
-       i++) {
+  for (size_t i = 0; i < sizeof(kSymbolTable) / sizeof(kSymbolTable[0]); i++) {
     const char *symbol = kSymbolTable[i];
     size_t len = 0;
     while (symbol[len] != '\0') {
@@ -1755,38 +1813,38 @@ TEST_F(TestLexer, SymbolDoubleEqualsYieldsTwoSingleEquals) {
 TEST_F(TestLexer, SymbolNoMatchLeavesPositionAndDiagsUntouched) {
   const char *letter = "abc";
   position_t pos = make_position(letter);
-  expect_no_match(lexer_read_symbol(_allocator, &pos, "f", _diags), pos,
-                  letter);
+  expect_no_match(
+      lexer_read_symbol(_allocator, &pos, "f", _diags), pos, letter);
 
   const char *digit = "0";
   position_t pos2 = make_position(digit);
-  expect_no_match(lexer_read_symbol(_allocator, &pos2, "f", _diags), pos2,
-                  digit);
+  expect_no_match(
+      lexer_read_symbol(_allocator, &pos2, "f", _diags), pos2, digit);
 
   const char *dquote = "\"s\"";
   position_t pos3 = make_position(dquote);
-  expect_no_match(lexer_read_symbol(_allocator, &pos3, "f", _diags), pos3,
-                  dquote);
+  expect_no_match(
+      lexer_read_symbol(_allocator, &pos3, "f", _diags), pos3, dquote);
 
   const char *squote = "'c'";
   position_t pos4 = make_position(squote);
-  expect_no_match(lexer_read_symbol(_allocator, &pos4, "f", _diags), pos4,
-                  squote);
+  expect_no_match(
+      lexer_read_symbol(_allocator, &pos4, "f", _diags), pos4, squote);
 
   const char *space = "  ";
   position_t pos5 = make_position(space);
-  expect_no_match(lexer_read_symbol(_allocator, &pos5, "f", _diags), pos5,
-                  space);
+  expect_no_match(
+      lexer_read_symbol(_allocator, &pos5, "f", _diags), pos5, space);
 
   const char *empty = "";
   position_t pos6 = make_position(empty);
-  expect_no_match(lexer_read_symbol(_allocator, &pos6, "f", _diags), pos6,
-                  empty);
+  expect_no_match(
+      lexer_read_symbol(_allocator, &pos6, "f", _diags), pos6, empty);
 
   const char *utf8 = "\xC3\xA9"; // U+00E9 'e-acute'
   position_t pos7 = make_position(utf8);
-  expect_no_match(lexer_read_symbol(_allocator, &pos7, "f", _diags), pos7,
-                  utf8);
+  expect_no_match(
+      lexer_read_symbol(_allocator, &pos7, "f", _diags), pos7, utf8);
 }
 
 /**
@@ -1883,4 +1941,285 @@ TEST_F(TestLexer, SymbolConsecutiveSingleCharTokensEachAdvanceOneByte) {
   EXPECT_EQ(pos.offset, src + 2);
   EXPECT_EQ(*pos.offset, '\0');
   delete_token(&token2);
+}
+
+/**
+ * Verifies '$' is accepted as an identifier CONTINUATION character in
+ * the scan loop: "a$b" stays one TOKEN_TYPE_IDENTIFIER (the
+ * mid-identifier '$' does not split the token), unlike the start
+ * position already covered above.
+ */
+TEST_F(TestLexer, IdentifierDollarInContinuationAccepted) {
+  const char *src = "a$b x";
+  position_t pos = make_position(src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(token), "a$b"));
+  EXPECT_EQ(pos.offset, src + 3);
+  EXPECT_EQ(pos.column, 4u);
+  delete_token(&token);
+}
+
+// ---------------------------------------------------------------------------
+// lexer_read_tokens (the dispatch loop)
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies an empty input produces an empty token vector: the loop sees
+ * the NUL terminator immediately, so zero tokens, zero diagnostics, and
+ * the cursor does not move.
+ */
+TEST_F(TestLexer, ReadTokensEmptyInputYieldsEmptyVector) {
+  const char *src = "";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_NE(tokens, nullptr);
+  EXPECT_EQ(vec_get_size(tokens), 0u);
+  EXPECT_EQ(vec_get_size(_diags), 0u);
+  EXPECT_EQ(pos.offset, src) << "the cursor must not move on empty input";
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies a pure-whitespace input collapses into exactly one
+ * WHITESPACE token that includes the embedded newline and tab, and the
+ * cursor lands on the NUL terminator with line/column advanced: the two
+ * spaces stay on line 1, the '\n' opens line 2 at column 1, and the
+ * trailing tab lands on line 2 column 2.
+ */
+TEST_F(TestLexer, ReadTokensPureWhitespaceIsSingleWhitespaceToken) {
+  const char *src = "  \n\t";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 1u);
+  expect_token(tokens, 0, TOKEN_TYPE_WHITESPACE, "  \n\t");
+  EXPECT_EQ(pos.offset, src + 4);
+  EXPECT_EQ(*pos.offset, '\0');
+  EXPECT_EQ(pos.line, 2u) << "the embedded newline advanced the line";
+  EXPECT_EQ(pos.column, 2u) << "the tab after the newline is column 2";
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies one pass over a mixed stream interleaves every token kind in
+ * order and keeps the trivia in the stream: WHITESPACE, COMMENT, and
+ * MULTILINE_COMMENT tokens stay between the payload tokens, the '#foo'
+ * builtin skips the keyword table, the line comment stops before its
+ * newline (the newline itself becomes the next WHITESPACE token), and
+ * adjacent '+' and ';' symbols lex separately. Also spot-checks the
+ * locations: the borrowed filename, begin columns, and the line switch
+ * after the newline.
+ */
+TEST_F(TestLexer, ReadTokensMixedStreamKeepsEveryKindAndLocation) {
+  const char *src = "if #foo 1.5 \"s\" 'c' // note\n/*blk*/ +;";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 16u);
+  expect_token(tokens, 0, TOKEN_TYPE_KEYWORD, "if");
+  expect_token(tokens, 1, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 2, TOKEN_TYPE_BUILTIN, "#foo");
+  expect_token(tokens, 3, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 4, TOKEN_TYPE_NUMERIC, "1.5");
+  expect_token(tokens, 5, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 6, TOKEN_TYPE_STRING, "\"s\"");
+  expect_token(tokens, 7, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 8, TOKEN_TYPE_CHARACTER, "'c'");
+  expect_token(tokens, 9, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 10, TOKEN_TYPE_COMMENT, "// note");
+  expect_token(tokens, 11, TOKEN_TYPE_WHITESPACE, "\n");
+  expect_token(tokens, 12, TOKEN_TYPE_MULTILINE_COMMENT, "/*blk*/");
+  expect_token(tokens, 13, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 14, TOKEN_TYPE_SYMBOL, "+");
+  expect_token(tokens, 15, TOKEN_TYPE_SYMBOL, ";");
+
+  const location_t *loc =
+      token_get_location((token_t *)vec_get(tokens, 0));
+  EXPECT_STREQ(loc->filename, "f") << "filename is borrowed as-is";
+  EXPECT_EQ(loc->begin.column, 1u);
+  loc = token_get_location((token_t *)vec_get(tokens, 2));
+  EXPECT_EQ(loc->begin.column, 4u) << "'#foo' starts right after \"if \"";
+  loc = token_get_location((token_t *)vec_get(tokens, 12));
+  EXPECT_EQ(loc->begin.line, 2u) << "the multiline comment is on line 2";
+  EXPECT_EQ(pos.offset, src + 38);
+  EXPECT_EQ(*pos.offset, '\0');
+  EXPECT_EQ(pos.line, 2u);
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies a code point no reader claims ('@') pushes exactly one
+ * "invalid or unexpected token" diagnostic and the loop KEEPS lexing
+ * after skipping it: the keyword before the '@' and the whitespace plus
+ * identifier after it are all produced normally.
+ */
+TEST_F(TestLexer, ReadTokensUnclaimedCharDiagnosedOnceAndLexingContinues) {
+  const char *src = "var @ x";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(tokens), 4u);
+  expect_token(tokens, 0, TOKEN_TYPE_KEYWORD, "var");
+  expect_token(tokens, 1, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 2, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 3, TOKEN_TYPE_IDENTIFIER, "x");
+  ASSERT_EQ(vec_get_size(_diags), 1u);
+  expect_diag_message(0, "invalid or unexpected token");
+  EXPECT_EQ(pos.offset, src + 7);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies every unclaimed or illegal code point gets its OWN
+ * diagnostic, with no batching and no swallowing: a run of three '@'
+ * yields three "invalid or unexpected token" diagnostics, and an '@'
+ * followed by an illegal UTF-8 byte yields one "invalid or unexpected
+ * token" (the '@') plus one "invalid unicode code" (the lone byte,
+ * diagnosed by the whitespace reader and recovered one byte). Zero
+ * tokens come out of either input.
+ */
+TEST_F(TestLexer, ReadTokensEachIllegalCodePointDiagnosedSeparately) {
+  const char *src = "@@@";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(vec_get_size(tokens), 0u);
+  ASSERT_EQ(vec_get_size(_diags), 3u) << "one diagnostic per '@'";
+  expect_diag_message(0, "invalid or unexpected token");
+  expect_diag_message(1, "invalid or unexpected token");
+  expect_diag_message(2, "invalid or unexpected token");
+  EXPECT_EQ(pos.offset, src + 3);
+  delete_all_tokens(&tokens);
+
+  // The '@@@' diagnostics above stay in _diags (TearDown drains at case
+  // end), so the second block asserts the increment, not the total.
+  const size_t diags_before = vec_get_size(_diags);
+  const char *mixed = "@\x80";
+  position_t pos2 = make_position(mixed);
+  vec_t *tokens2 = lexer_read_tokens(_allocator, &pos2, "f", _diags);
+  EXPECT_EQ(vec_get_size(tokens2), 0u);
+  ASSERT_EQ(vec_get_size(_diags), diags_before + 2u)
+      << "one diagnostic per illegal byte";
+  expect_diag_message(diags_before, "invalid or unexpected token");
+  expect_diag_message(diags_before + 1, "invalid unicode code: 0x80");
+  EXPECT_EQ(pos2.offset, mixed + 2) << "the illegal byte was recovered";
+  EXPECT_EQ(*pos2.offset, '\0');
+  delete_all_tokens(&tokens2);
+}
+
+/**
+ * Verifies a reader's lexical error is NOT re-reported by the dispatch
+ * loop: "var #" ends in a lone '#' whose "missing builtin name" error
+ * from lexer_read_identifier is the ONLY diagnostic (no second
+ * "invalid or unexpected token" for the already-diagnosed position),
+ * and the tokens before the error — the keyword and the whitespace —
+ * are still produced.
+ */
+TEST_F(TestLexer, ReadTokensReaderErrorNotReReportedMissingBuiltin) {
+  const char *src = "var #";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(tokens), 2u);
+  expect_token(tokens, 0, TOKEN_TYPE_KEYWORD, "var");
+  expect_token(tokens, 1, TOKEN_TYPE_WHITESPACE, " ");
+  ASSERT_EQ(vec_get_size(_diags), 1u);
+  expect_diag_message(0, "missing builtin name");
+  EXPECT_EQ(pos.offset, src + 5) << "the '#' was consumed by the reader";
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies the same no-re-report contract for the string reader: an
+ * unterminated "abc literal pushes exactly one "missing terminating \"
+ * character" diagnostic (not a second unexpected-token error), and the
+ * identifier plus whitespace before it are still produced.
+ */
+TEST_F(TestLexer, ReadTokensReaderErrorNotReReportedUnterminatedString) {
+  const char *src = "x \"abc";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(tokens), 2u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "x");
+  expect_token(tokens, 1, TOKEN_TYPE_WHITESPACE, " ");
+  ASSERT_EQ(vec_get_size(_diags), 1u);
+  expect_diag_message(0, "missing terminating \" character");
+  EXPECT_EQ(pos.offset, src + 6);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies the recovery-point semantics after an unterminated block
+ * comment: "ab" still lexes as an identifier, the comment reader then
+ * consumes the whole tail to EOF and pushes exactly one "unterminated
+ * comment" diagnostic, and the loop resumes at the reader's recovery
+ * point — the NUL terminator — without any unexpected-token error.
+ */
+TEST_F(TestLexer, ReadTokensUnterminatedMultilineCommentAfterIdentifier) {
+  const char *src = "ab/*x";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(tokens), 1u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "ab");
+  ASSERT_EQ(vec_get_size(_diags), 1u);
+  expect_diag_message(0, "unterminated /* comment");
+  EXPECT_EQ(pos.offset, src + 5) << "the comment reader ate the tail";
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies a small assignment statement lexes into exactly 8 tokens
+ * with the trivia preserved: keyword, whitespace, identifier,
+ * whitespace, symbol, whitespace, numeric, symbol — each span matching
+ * its source text — and the returned vector is fully released in the
+ * documented order (every token deleted, then the vector).
+ */
+TEST_F(TestLexer, ReadTokenList) {
+  const char *src = "var a = 1;";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "<internal>", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0);
+  ASSERT_EQ(vec_get_size(tokens), 8);
+  token_t *token = NULL;
+  const location_t *loc = NULL;
+  token = (token_t *)vec_get(tokens, 0);
+  ASSERT_EQ(token_get_type(token), TOKEN_TYPE_KEYWORD);
+  loc = token_get_location(token);
+  ASSERT_TRUE(location_is(loc, "var"));
+  token = (token_t *)vec_get(tokens, 1);
+  ASSERT_EQ(token_get_type(token), TOKEN_TYPE_WHITESPACE);
+  loc = token_get_location(token);
+  ASSERT_TRUE(location_is(loc, " "));
+  token = (token_t *)vec_get(tokens, 2);
+  ASSERT_EQ(token_get_type(token), TOKEN_TYPE_IDENTIFIER);
+  loc = token_get_location(token);
+  ASSERT_TRUE(location_is(loc, "a"));
+  token = (token_t *)vec_get(tokens, 3);
+  ASSERT_EQ(token_get_type(token), TOKEN_TYPE_WHITESPACE);
+  loc = token_get_location(token);
+  ASSERT_TRUE(location_is(loc, " "));
+  token = (token_t *)vec_get(tokens, 4);
+  ASSERT_EQ(token_get_type(token), TOKEN_TYPE_SYMBOL);
+  loc = token_get_location(token);
+  ASSERT_TRUE(location_is(loc, "="));
+  token = (token_t *)vec_get(tokens, 5);
+  ASSERT_EQ(token_get_type(token), TOKEN_TYPE_WHITESPACE);
+  loc = token_get_location(token);
+  ASSERT_TRUE(location_is(loc, " "));
+  token = (token_t *)vec_get(tokens, 6);
+  ASSERT_EQ(token_get_type(token), TOKEN_TYPE_NUMERIC);
+  loc = token_get_location(token);
+  ASSERT_TRUE(location_is(loc, "1"));
+  token = (token_t *)vec_get(tokens, 7);
+  ASSERT_EQ(token_get_type(token), TOKEN_TYPE_SYMBOL);
+  loc = token_get_location(token);
+  ASSERT_TRUE(location_is(loc, ";"));
+  for (size_t idx = 0; idx < vec_get_size(tokens); idx++) {
+    token_t *token = (token_t *)vec_get(tokens, idx);
+    delete_token(&token);
+  }
+  delete_vec(&tokens);
 }

@@ -420,3 +420,60 @@ token_t *lexer_read_symbol(allocator_t *allocator,
   }
   return NULL;
 }
+vec_t *lexer_read_tokens(allocator_t *allocator,
+                         position_t *position,
+                         const char *filename,
+                         vec_t *diags) {
+  vec_t *tokens = create_vec(allocator);
+  for (;;) {
+    if (*position->offset == '\0') {
+      break;
+    }
+    /* Baseline so a reader's lexical error can be told apart from a
+       plain no-match: an error pushes a diagnostic and still returns
+       NULL, which would otherwise fall through and be re-reported. */
+    size_t diags_before = vec_get_size(diags);
+    token_t *token =
+        lexer_read_whitespace(allocator, position, filename, diags);
+    if (!token) {
+      token =
+          lexer_read_multiline_comment(allocator, position, filename, diags);
+    }
+    if (!token) {
+      token = lexer_read_comment(allocator, position, filename, diags);
+    }
+    if (!token) {
+      token = lexer_read_character(allocator, position, filename, diags);
+    }
+    if (!token) {
+      token = lexer_read_string(allocator, position, filename, diags);
+    }
+    if (!token) {
+      token = lexer_read_numeric(allocator, position, filename, diags);
+    }
+    if (!token) {
+      token = lexer_read_identifier(allocator, position, filename, diags);
+    }
+    if (!token) {
+      token = lexer_read_symbol(allocator, position, filename, diags);
+    }
+    if (!token) {
+      if (vec_get_size(diags) > diags_before) {
+        /* Already diagnosed by a reader; the position sits at the
+           reader's recovery point, so just keep lexing. */
+        continue;
+      }
+      /* No reader claims this code point: diagnose it and skip one
+         code point, then keep scanning the rest of the buffer. */
+      location_t loc = {filename, *position, *position};
+      (void)position_next(&loc.end);
+      *position = loc.end;
+      err_t *err =
+          create_err(allocator, "error", &loc, "invalid or unexpected token");
+      vec_push(diags, err);
+      continue;
+    }
+    vec_push(tokens, token);
+  }
+  return tokens;
+}

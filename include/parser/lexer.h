@@ -28,9 +28,6 @@ extern "C" {
  * @p filename, the source buffer, and @p diags are borrowed and must
  * outlive the call. @p position always points into the same
  * NUL-terminated UTF-8 buffer.
- *
- * @note Still missing: the dispatch loop that turns a source buffer
- *       into a token vector.
  */
 
 typedef enum _token_type_t {
@@ -154,6 +151,24 @@ token_t *lexer_read_symbol(allocator_t *allocator,
                            const char *filename,
                            vec_t *diags);
 
+/**
+ * @brief Tokenize from @p position through the end of the buffer
+ *        (NUL terminator) into a token vector.
+ *
+ * Every reader is tried in a fixed order per iteration; whitespace
+ * and comment tokens stay in the stream. Lexical errors do not stop
+ * the loop: the failing reader's diagnostic lands in @p diags and
+ * lexing resumes at the reader's recovery point. A code point no
+ * reader claims pushes one "invalid or unexpected token" diagnostic
+ * and is skipped.
+ *
+ * @return Owned vector of owned tokens: release each token with
+ *         delete_token(), then the vector with delete_vec().
+ */
+vec_t *lexer_read_tokens(allocator_t *allocator,
+                         position_t *position,
+                         const char *filename,
+                         vec_t *diags);
 #ifdef __cplusplus
 }
 #endif
