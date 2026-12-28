@@ -18,11 +18,10 @@ extern "C" {
 typedef enum _node_type_t {
   NODE_TYPE_ERROR,
   NODE_TYPE_PROGRAM,
-  NODE_TYPE_LITERAL_MULTILINE_COMMENT,
-  NODE_TYPE_LITERAL_COMMENT,
   NODE_TYPE_LITERAL_NUMERIC,
+  NODE_TYPE_LITERAL_NUMERIC_VALUE,
+  NODE_TYPE_LITERAL_NUMERIC_POSTFIX,
   NODE_TYPE_LITERAL_IDENTIFIER,
-  NODE_TYPE_LITERAL_KEYWORD,
   NODE_TYPE_LITERAL_STRING,
   NODE_TYPE_LITERAL_CHAR,
 } node_type_t;
@@ -77,6 +76,11 @@ void node_append(node_t *self, node_t *child);
 
 /** @brief Read-only view of all children slots, in index order. */
 const vec_t *node_get_children(const node_t *self);
+
+/** @brief Replace the node's stored location.
+ *
+ * @p loc may be NULL to reset the location to zero. */
+void node_set_location(node_t *self, const location_t *loc);
 
 #ifdef __cplusplus
 }

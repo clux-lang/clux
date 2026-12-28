@@ -26,6 +26,8 @@
 //   - node_get_children: read-only index-ordered view of all slots.
 //   - node_get_location: the node's stored [begin, end) span — a copy
 //     made at create_node() time; zeroed when created with loc NULL.
+//   - node_set_location: replaces the stored span with a copy of *loc,
+//     or zeroes it when loc is NULL.
 //
 // The counting allocator below is the leak oracle: every block that
 // create_node/create_vec allocate is counted, and TearDown asserts the
@@ -100,11 +102,10 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
   const node_type_t types[] = {
       NODE_TYPE_ERROR,
       NODE_TYPE_PROGRAM,
-      NODE_TYPE_LITERAL_MULTILINE_COMMENT,
-      NODE_TYPE_LITERAL_COMMENT,
       NODE_TYPE_LITERAL_NUMERIC,
+      NODE_TYPE_LITERAL_NUMERIC_VALUE,
+      NODE_TYPE_LITERAL_NUMERIC_POSTFIX,
       NODE_TYPE_LITERAL_IDENTIFIER,
-      NODE_TYPE_LITERAL_KEYWORD,
       NODE_TYPE_LITERAL_STRING,
       NODE_TYPE_LITERAL_CHAR,
   };
@@ -152,7 +153,7 @@ TEST_F(TestNode, DeleteNodeDeepTreeFreesAllSubtreeNodes) {
   node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
   ASSERT_NE(root, nullptr);
   for (int mid = 0; mid < 2; mid++) {
-    node_t *middle = create_node(allocator(), NODE_TYPE_LITERAL_COMMENT, nullptr);
+    node_t *middle = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER, nullptr);
     ASSERT_NE(middle, nullptr);
     node_append(root, middle);
     for (int leaf = 0; leaf < 2; leaf++) {
@@ -262,7 +263,7 @@ TEST_F(TestNode, NodeRemoveChildDeletesSubtreeAndLeavesNullSlot) {
  */
 TEST_F(TestNode, NodeRemoveChildOnNullSlotIsSafe) {
   node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
-  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_KEYWORD, nullptr);
+  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_STRING, nullptr);
   ASSERT_NE(root, nullptr);
   ASSERT_NE(child, nullptr);
   node_append(root, child);
@@ -368,7 +369,7 @@ TEST_F(TestNode, NodeAppendPreservesOrderInView) {
   node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
   node_t *first = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC, nullptr);
   node_t *second = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER, nullptr);
-  node_t *third = create_node(allocator(), NODE_TYPE_LITERAL_KEYWORD, nullptr);
+  node_t *third = create_node(allocator(), NODE_TYPE_LITERAL_STRING, nullptr);
   ASSERT_NE(root, nullptr);
   ASSERT_NE(first, nullptr);
   ASSERT_NE(second, nullptr);
@@ -446,5 +447,118 @@ TEST_F(TestNode, CreateNodeWithLocCopiesLocationFieldByField) {
   EXPECT_EQ(stored->end.line, loc.end.line);
   EXPECT_TRUE(location_is(stored, "hello"))
       << "the copied span must still decode to the source text";
+  delete_node(&node);
+}
+
+// ---------------------------------------------------------------------------
+// node_set_location
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies node_set_location replaces the stored location with a copy
+ * of the caller's location: node_get_location returns a different
+ * address than the caller's struct, with identical filename pointer and
+ * begin/end offsets, columns, and lines, and the new span still decodes
+ * to the original text through location_is.
+ */
+TEST_F(TestNode, NodeSetLocationCopiesNewLocationFieldByField) {
+  static const char *src = "world";
+  location_t loc;
+  loc.filename = "set.clx";
+  loc.begin.offset = src;
+  loc.begin.column = 3u;
+  loc.begin.line = 7u;
+  loc.end.offset = src + 5;
+  loc.end.column = 8u;
+  loc.end.line = 7u;
+  node_t *node = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER,
+                             nullptr);
+  ASSERT_NE(node, nullptr);
+  node_set_location(node, &loc);
+  const location_t *stored = node_get_location(node);
+  ASSERT_NE(stored, nullptr);
+  EXPECT_NE(stored, &loc) << "the node must store a copy, not the pointer";
+  EXPECT_EQ(stored->filename, loc.filename);
+  EXPECT_EQ(stored->begin.offset, loc.begin.offset);
+  EXPECT_EQ(stored->begin.column, loc.begin.column);
+  EXPECT_EQ(stored->begin.line, loc.begin.line);
+  EXPECT_EQ(stored->end.offset, loc.end.offset);
+  EXPECT_EQ(stored->end.column, loc.end.column);
+  EXPECT_EQ(stored->end.line, loc.end.line);
+  EXPECT_TRUE(location_is(stored, "world"))
+      << "the set span must still decode to the source text";
+  delete_node(&node);
+}
+
+/**
+ * Verifies node_set_location with a NULL loc resets the stored location
+ * to all zeros, even when the node previously held a non-zero span.
+ */
+TEST_F(TestNode, NodeSetLocationNullResetsToZero) {
+  static const char *src = "reset";
+  location_t loc;
+  loc.filename = "reset.clx";
+  loc.begin.offset = src;
+  loc.begin.column = 1u;
+  loc.begin.line = 1u;
+  loc.end.offset = src + 5;
+  loc.end.column = 6u;
+  loc.end.line = 1u;
+  node_t *node = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER,
+                             &loc);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_location(node)->begin.line, 1u)
+      << "precondition: the node starts with a non-zero location";
+  node_set_location(node, nullptr);
+  const location_t *stored = node_get_location(node);
+  ASSERT_NE(stored, nullptr);
+  EXPECT_EQ(stored->filename, nullptr);
+  EXPECT_EQ(stored->begin.offset, nullptr);
+  EXPECT_EQ(stored->begin.column, 0u);
+  EXPECT_EQ(stored->begin.line, 0u);
+  EXPECT_EQ(stored->end.offset, nullptr);
+  EXPECT_EQ(stored->end.column, 0u);
+  EXPECT_EQ(stored->end.line, 0u);
+  delete_node(&node);
+}
+
+/**
+ * Verifies node_set_location overwrites a previously stored location:
+ * after a second set the node reports the second span (both offset
+ * range and decoded text), with no trace of the first span.
+ */
+TEST_F(TestNode, NodeSetLocationOverwritesExistingLocation) {
+  static const char *first_src = "first";
+  static const char *second_src = "second!";
+  location_t first;
+  first.filename = "a.clx";
+  first.begin.offset = first_src;
+  first.begin.column = 1u;
+  first.begin.line = 1u;
+  first.end.offset = first_src + 5;
+  first.end.column = 6u;
+  first.end.line = 1u;
+  location_t second;
+  second.filename = "b.clx";
+  second.begin.offset = second_src;
+  second.begin.column = 4u;
+  second.begin.line = 9u;
+  second.end.offset = second_src + 7;
+  second.end.column = 11u;
+  second.end.line = 9u;
+  node_t *node = create_node(allocator(), NODE_TYPE_LITERAL_STRING, &first);
+  ASSERT_NE(node, nullptr);
+  node_set_location(node, &second);
+  const location_t *stored = node_get_location(node);
+  ASSERT_NE(stored, nullptr);
+  EXPECT_EQ(stored->filename, second.filename);
+  EXPECT_EQ(stored->begin.offset, second.begin.offset);
+  EXPECT_EQ(stored->begin.line, second.begin.line);
+  EXPECT_EQ(stored->end.offset, second.end.offset);
+  EXPECT_EQ(stored->end.column, second.end.column);
+  EXPECT_FALSE(location_is(stored, "first"))
+      << "the overwritten span must not decode to the old text";
+  EXPECT_TRUE(location_is(stored, "second!"))
+      << "the node must report the second span's text";
   delete_node(&node);
 }

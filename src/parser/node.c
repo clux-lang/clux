@@ -65,3 +65,11 @@ void node_append(node_t *self, node_t *child) {
   vec_push(self->children, child);
 }
 const vec_t *node_get_children(const node_t *self) { return self->children; }
+
+void node_set_location(node_t *self, const location_t *loc) {
+  if (loc) {
+    self->location = *loc;
+  } else {
+    memset(&self->location, 0, sizeof(self->location));
+  }
+}
