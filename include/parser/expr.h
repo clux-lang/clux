@@ -23,7 +23,9 @@ extern "C" {
  * path emits "undefined value outside a var initializer" while
  * still returning the node (error recovery — parsing continues and
  * the top level skips semantic analysis whenever any diagnostic
- * exists).
+ * exists). The "#none" builtin is handled the same way — it only
+ * belongs to an optional assignment, reported as "none value
+ * outside an optional assignment" with the node still returned.
  *
  * Contract (inherited from read_literal()):
  * - no match: returns NULL with the cursor untouched.

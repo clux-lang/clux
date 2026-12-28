@@ -395,3 +395,82 @@ TEST_F(TestReadExprValue, UndefinedKeepsTrailingTokenAfterDiagnostic) {
   delete_node(&node);
   delete_parser(&parser);
 }
+
+/**
+ * Verifies the none-value reporting on the generic value path: on
+ * "#none" (a single BUILTIN token) read_expr_value accepts it via the
+ * none rule but reports exactly one diagnostic — the literal message
+ * "none value outside an optional assignment" spanning the "#none"
+ * builtin — while still returning the NODE_TYPE_NONE node and
+ * consuming exactly one token (position 0 to 1). The returned-node
+ * assertion pins the error-recovery contract (parsing continues, the
+ * top level skips semantic analysis whenever any diagnostic exists);
+ * it mirrors the undefined reporting exactly.
+ */
+TEST_F(TestReadExprValue, NoneReportedOutsideOptionalAssignment) {
+  parser_t *parser = make_parser("#none");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"#none\" must lex to a single BUILTIN token";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the none node must be returned despite the "
+         "diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_NONE);
+  EXPECT_TRUE(location_is(node_get_location(node), "#none"))
+      << "the node's span must cover \"#none\"";
+  EXPECT_EQ(vec_get_size(node_get_children(node)), 0u)
+      << "a none node has no children";
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the #none builtin must be consumed by the value path";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the outside-optional-assignment diagnostic must be "
+         "reported";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "none value outside an optional assignment");
+  EXPECT_TRUE(location_is(err_get_location(err), "#none"))
+      << "the diagnostic's span must cover the \"#none\" builtin";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the reporting does not interrupt parsing: in "#none abc"
+ * (BUILTIN, WHITESPACE, IDENTIFIER) read_expr_value returns the none
+ * node with the outside-optional-assignment diagnostic, consumes only
+ * the builtin (position 1), and leaves the trailing tokens for the
+ * caller — peek(0) is the WHITESPACE the cursor sits on and peek(1)
+ * the "abc" IDENTIFIER, so the parse continues from the identifier.
+ */
+TEST_F(TestReadExprValue, NoneKeepsTrailingTokenAfterDiagnostic) {
+  parser_t *parser = make_parser("#none abc");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"#none abc\" must lex to BUILTIN, WHITESPACE, IDENTIFIER";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the none node must be returned despite the diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_NONE);
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "only the #none builtin may be consumed";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly one diagnostic must be reported";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "none value outside an optional assignment");
+  const token_t *whitespace = parser_peek(parser, 0);
+  ASSERT_NE(whitespace, nullptr) << "the whitespace must stay unconsumed";
+  EXPECT_EQ(token_get_type(whitespace), TOKEN_TYPE_WHITESPACE);
+  const token_t *identifier = parser_peek(parser, 1);
+  ASSERT_NE(identifier, nullptr) << "the abc identifier must stay for the caller";
+  EXPECT_EQ(token_get_type(identifier), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(identifier), "abc"))
+      << "parsing must continue from the abc identifier";
+  delete_node(&node);
+  delete_parser(&parser);
+}

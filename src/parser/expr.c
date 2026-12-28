@@ -2,6 +2,7 @@
 #include "core/error.h"
 #include "parser/literal.h"
 #include "parser/node.h"
+#include "parser/none.h"
 #include "parser/parser.h"
 #include "parser/undefined.h"
 
@@ -21,6 +22,20 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
                             "error",
                             node_get_location(node),
                             "undefined value outside a var initializer");
+    parser_report(parser, err);
+    return node;
+  }
+  node = read_none(allocator, parser);
+  if (node) {
+    /* Like "undefined", "#none" has one legal home — an optional
+       assignment — and is an error on the generic value path. Error
+       recovery: report, still return the node so parsing continues;
+       the top level skips semantic analysis whenever any diagnostic
+       exists. */
+    err_t *err = create_err(allocator,
+                            "error",
+                            node_get_location(node),
+                            "none value outside an optional assignment");
     parser_report(parser, err);
     return node;
   }
