@@ -11,6 +11,7 @@
 #include "parser/literal_identifier.h"
 #include "parser/node.h"
 #include "parser/parser.h"
+#include "parser/token.h"
 #include <cstdlib>
 #include <gtest/gtest.h>
 
@@ -151,5 +152,85 @@ TEST_F(TestReadLiteralIdentifier, ConsecutiveMatchesEachConsumeOneToken) {
   EXPECT_EQ(parser_get_position(parser), 3u);
   delete_node(&first);
   delete_node(&second);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the match path for every builtin type name: each of the 13
+ * names (void, bool, str, i8..i64, u8..u64, f32, f64) lexes as a
+ * KEYWORD token, and the reader accepts it exactly like an IDENTIFIER:
+ * it returns a NODE_TYPE_LITERAL_IDENTIFIER node whose location spans
+ * exactly the type name and consumes exactly one token (position 0 to
+ * 1) per name.
+ */
+TEST_F(TestReadLiteralIdentifier, MatchBuiltinTypeKeywordPerName) {
+  const std::vector<std::string> type_names = {
+      "void", "bool", "str", "i8",  "i16", "i32", "i64",
+      "u8",   "u16",  "u32", "u64", "f32", "f64",
+  };
+  for (const std::string &name : type_names) {
+    SCOPED_TRACE(name);
+    parser_t *parser = make_parser(name.c_str());
+    ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+        << "each builtin type name must lex to one token";
+    const token_t *token = parser_peek(parser, 0);
+    ASSERT_NE(token, nullptr);
+    EXPECT_EQ(token_get_type(token), TOKEN_TYPE_KEYWORD)
+        << "precondition: a builtin type name lexes as a KEYWORD";
+    node_t *node = read_literal_identifier(_allocator, parser);
+    ASSERT_NE(node, nullptr)
+        << "a builtin type KEYWORD must match the identifier rule";
+    EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_IDENTIFIER);
+    EXPECT_TRUE(location_is(node_get_location(node), name.c_str()))
+        << "the node's span must cover the type name";
+    EXPECT_EQ(parser_get_position(parser), 1u)
+        << "a builtin type match must consume exactly one token";
+    delete_node(&node);
+    delete_parser(&parser);
+  }
+}
+
+/**
+ * Verifies the no-match path for KEYWORDs outside the builtin type
+ * table: "var" (a plain language keyword) and "true" (the bool rule's
+ * keyword, deliberately outside the type table) each make the reader
+ * return NULL with the cursor unmoved at slot 0 — "true" belongs to
+ * the bool literal rule, not the identifier rule.
+ */
+TEST_F(TestReadLiteralIdentifier, NoMatchOnNonTypeKeywordKeepsCursor) {
+  const std::vector<std::string> sources = {"var", "true"};
+  for (const std::string &source : sources) {
+    SCOPED_TRACE(source);
+    parser_t *parser = make_parser(source.c_str());
+    ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+    const token_t *token = parser_peek(parser, 0);
+    ASSERT_NE(token, nullptr);
+    EXPECT_EQ(token_get_type(token), TOKEN_TYPE_KEYWORD)
+        << "precondition: the candidate must lex as a KEYWORD";
+    EXPECT_EQ(read_literal_identifier(_allocator, parser), nullptr)
+        << "a non-type KEYWORD must not match the identifier rule";
+    EXPECT_EQ(parser_get_position(parser), 0u)
+        << "a keyword mismatch must not move the cursor";
+    delete_parser(&parser);
+  }
+}
+
+/**
+ * Verifies the no-match path for a BUILTIN token: on "#print" (a
+ * compiler builtin, lexed as TOKEN_TYPE_BUILTIN — not an IDENTIFIER)
+ * the reader returns NULL with the cursor still at slot 0.
+ */
+TEST_F(TestReadLiteralIdentifier, NoMatchOnBuiltinTokenKeepsCursor) {
+  parser_t *parser = make_parser("#print");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"#print\" must lex to a single BUILTIN token";
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_BUILTIN)
+      << "precondition: a leading '#' must lex as a BUILTIN token";
+  EXPECT_EQ(read_literal_identifier(_allocator, parser), nullptr)
+      << "a BUILTIN token must not match the identifier rule";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "a builtin-token mismatch must not move the cursor";
   delete_parser(&parser);
 }
