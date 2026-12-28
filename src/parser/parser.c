@@ -94,6 +94,16 @@ void parser_pop_stack(parser_t *self) {
   }
 }
 
+location_t parser_point_here(const parser_t *self) {
+  const token_t *token = parser_peek(self, 0);
+  if (!token) {
+    location_t empty = {0};
+    return empty;
+  }
+  const location_t *loc = token_get_location(token);
+  return location_point(parser_get_filename(self), &loc->begin);
+}
+
 const vec_t *parser_get_tokens(const parser_t *self) { return self->tokens; }
 const char *parser_get_filename(const parser_t *self) { return self->filename; }
 const char *parser_get_source(const parser_t *self) { return self->source; }

@@ -108,6 +108,19 @@ size_t parser_get_max_depth(const parser_t *self);
 bool parser_push_stack(parser_t *self, const location_t *loc);
 
 /**
+ * @brief A point location (begin == end) at the cursor's current
+ *        token — the standard location to hand parser_push_stack().
+ *
+ * Diagnostics flag one precise spot: this is the token the parser
+ * is about to consume, i.e. where the guarded rule would trip. At
+ * end of input (no token under the cursor) a zeroed location is
+ * returned so the push can still happen.
+ *
+ * @return location_point() at the current token's begin position.
+ */
+location_t parser_point_here(const parser_t *self);
+
+/**
  * @brief Leave one recursive-descent level (the mandatory pair of a
  *        successful parser_push_stack()).
  *

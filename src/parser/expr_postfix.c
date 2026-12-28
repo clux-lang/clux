@@ -9,7 +9,15 @@ node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
   if (parser_is_aborted(parser)) {
     return NULL;
   }
+  /* Each read-to-read call edge is one C stack frame: push the
+     depth guard around it — the guard covers the whole descent
+     tree, not just recursion cycles. */
+  location_t here = parser_point_here(parser);
+  if (!parser_push_stack(parser, &here)) {
+    return NULL;
+  }
   node_t *node = read_expr_value(allocator, parser);
+  parser_pop_stack(parser);
   if (parser_is_aborted(parser)) {
     return NULL;
   }
@@ -24,7 +32,15 @@ node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
        pre-trial cursor. */
     size_t probe = parser_get_position(parser);
     parser_skip_whitespace(parser);
+    /* The member trial is a call edge too — push/pop per round; the
+       iterative chain therefore never accumulates depth, matching
+       the C stack (one frame per active call, not one per round). */
+    location_t here = parser_point_here(parser);
+    if (!parser_push_stack(parser, &here)) {
+      return NULL;
+    }
     node_t *postfix = read_expr_member(allocator, parser);
+    parser_pop_stack(parser);
     if (parser_is_aborted(parser)) {
       return NULL;
     }

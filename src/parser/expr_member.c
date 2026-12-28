@@ -28,7 +28,14 @@ node_t *read_expr_member(allocator_t *allocator, parser_t *parser) {
   node_set_child(node, NODE_EXPR_MEMBER_HOST, NULL);
   token = parser_peek(parser, 0);
   if (token && token_get_type(token) == TOKEN_TYPE_IDENTIFIER) {
+    /* Call edge into the identifier rule: push the depth guard
+       around it (see parser_push_stack). */
+    location_t here = parser_point_here(parser);
+    if (!parser_push_stack(parser, &here)) {
+      return NULL;
+    }
     node_t *field = read_literal_identifier(allocator, parser);
+    parser_pop_stack(parser);
     if (parser_is_aborted(parser)) {
       return NULL;
     }

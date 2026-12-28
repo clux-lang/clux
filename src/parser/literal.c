@@ -28,7 +28,15 @@ node_t *read_literal(allocator_t *allocator, parser_t *parser) {
     return NULL;
   }
   for (size_t idx = 0; kLiteralReaders[idx] != NULL; idx++) {
+    /* Each dispatched reader is one C stack frame: push the depth
+       guard around the call edge; the loop itself never accumulates
+       depth (pop pairs after every reader). */
+    location_t here = parser_point_here(parser);
+    if (!parser_push_stack(parser, &here)) {
+      return NULL;
+    }
     node_t *node = kLiteralReaders[idx](allocator, parser);
+    parser_pop_stack(parser);
     /* Callee abort check: bubble silently — no node, no diagnostics
        (see parser_is_aborted for the protocol). Trying the remaining
        readers after an abort would only produce garbage matches. */

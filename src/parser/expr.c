@@ -14,7 +14,17 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
      needs a prefix check on the opening parenthesis — before falling
      back to the literal rule. It waits until the expression tree is
      complete, since the group rule recurses into it. */
+  /* Every read-to-read call is one C stack frame, so each call edge
+     pushes the depth guard — the guard covers the whole descent
+     tree, not just recursion cycles. The push also screens the
+     already-aborted case, and the post-call pop pairs with it on
+     this single exit path. */
+  location_t here = parser_point_here(parser);
+  if (!parser_push_stack(parser, &here)) {
+    return NULL;
+  }
   node_t *node = read_undefined(allocator, parser);
+  parser_pop_stack(parser);
   /* Callee abort check: bubble silently — no node, no diagnostics
      (see parser_is_aborted for the protocol). */
   if (parser_is_aborted(parser)) {
@@ -33,7 +43,12 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
     parser_report(parser, err);
     return node;
   }
+  here = parser_point_here(parser);
+  if (!parser_push_stack(parser, &here)) {
+    return NULL;
+  }
   node = read_none(allocator, parser);
+  parser_pop_stack(parser);
   if (parser_is_aborted(parser)) {
     return NULL;
   }
@@ -50,7 +65,12 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
     parser_report(parser, err);
     return node;
   }
+  here = parser_point_here(parser);
+  if (!parser_push_stack(parser, &here)) {
+    return NULL;
+  }
   node = read_literal(allocator, parser);
+  parser_pop_stack(parser);
   if (parser_is_aborted(parser)) {
     return NULL;
   }
