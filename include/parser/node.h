@@ -25,6 +25,7 @@ typedef enum _node_type_t {
   NODE_TYPE_LITERAL_STRING,
   NODE_TYPE_LITERAL_CHAR,
   NODE_TYPE_LITERAL_BOOL,
+  NODE_TYPE_UNDEFINED,
 } node_type_t;
 
 typedef struct _node_t node_t;
