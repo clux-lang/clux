@@ -1,5 +1,9 @@
 #include "core/location.h"
 #include "core/allocator.h"
+location_t location_point(const char *filename, const position_t *pos) {
+  location_t loc = {filename, *pos, *pos};
+  return loc;
+}
 char *location_get(const location_t *loc, allocator_t *allocator) {
   size_t len = loc->end.offset - loc->begin.offset;
   char *s = allocator_alloc(allocator, (len + 1) * sizeof(char));

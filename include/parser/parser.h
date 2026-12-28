@@ -96,7 +96,10 @@ size_t parser_get_max_depth(const parser_t *self);
  * episode — further pushes while already aborted stay silent), and
  * returns false — the caller must then bail out immediately and let
  * the abort bubble up to the top level (it fails the file's parse).
- * Each successful push
+ * In this overflow scenario @p loc should normally be a point
+ * location (begin == end, built with location_point()) at the token
+ * that triggered the push, so the diagnostic flags one precise spot
+ * rather than a vague span. Each successful push
  * must pair with exactly one parser_pop_stack() on every return
  * path.
  *

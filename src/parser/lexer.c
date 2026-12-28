@@ -14,7 +14,7 @@ token_t *lexer_read_whitespace(allocator_t *allocator,
     return NULL;
   }
   token_t *token = NULL;
-  location_t loc = {filename, *position, *position};
+  location_t loc = location_point(filename, position);
   position_t *current = &loc.end;
   for (;;) {
     if (*current->offset == '\0') {
@@ -54,7 +54,7 @@ token_t *lexer_read_comment(allocator_t *allocator,
     return NULL;
   }
   token_t *token = NULL;
-  location_t loc = {filename, *position, *position};
+  location_t loc = location_point(filename, position);
   position_t *current = &loc.end;
   position_next(current); /* 第一个 '/' */
   position_next(current); /* 第二个 '/' */
@@ -92,7 +92,7 @@ token_t *lexer_read_multiline_comment(allocator_t *allocator,
     return NULL;
   }
   token_t *token = NULL;
-  location_t loc = {filename, *position, *position};
+  location_t loc = location_point(filename, position);
   position_t *current = &loc.end;
   position_next(current); /* '/' */
   position_next(current); /* '*' */
@@ -145,7 +145,7 @@ token_t *lexer_read_identifier(allocator_t *allocator,
     return NULL;
   }
   token_t *token = NULL;
-  location_t loc = {filename, *position, *position};
+  location_t loc = location_point(filename, position);
   position_t *current = &loc.end;
   bool builtin = *current->offset == '#';
   if (builtin) {
@@ -227,7 +227,7 @@ token_t *lexer_read_character(allocator_t *allocator,
     return NULL;
   }
   token_t *token = NULL;
-  location_t loc = {filename, *position, *position};
+  location_t loc = location_point(filename, position);
   position_t *current = &loc.end;
   position_next(current);
   for (;;) {
@@ -266,7 +266,7 @@ token_t *lexer_read_string(allocator_t *allocator,
     return NULL;
   }
   token_t *token = NULL;
-  location_t loc = {filename, *position, *position};
+  location_t loc = location_point(filename, position);
   position_t *current = &loc.end;
   position_next(current);
   for (;;) {
@@ -304,7 +304,7 @@ token_t *lexer_read_numeric(allocator_t *allocator,
     return NULL;
   }
   token_t *token = NULL;
-  location_t loc = {filename, *position, *position};
+  location_t loc = location_point(filename, position);
   position_t *current = &loc.end;
   for (;;) {
     if (*current->offset >= '0' && *current->offset <= '9') {
@@ -366,7 +366,7 @@ token_t *lexer_read_symbol(allocator_t *allocator,
                            const char *filename,
                            vec_t *diags) {
   (void)diags;
-  location_t loc = {filename, *position, *position};
+  location_t loc = location_point(filename, position);
   position_t *current = &loc.end;
   size_t idx = 0;
   for (; symbols[idx] != NULL; idx++) {
@@ -438,7 +438,7 @@ vec_t *lexer_read_tokens(allocator_t *allocator,
       }
       /* No reader claims this code point: diagnose it and skip one
          code point, then keep scanning the rest of the buffer. */
-      location_t loc = {filename, *position, *position};
+      location_t loc = location_point(filename, position);
       (void)position_next(&loc.end);
       *position = loc.end;
       err_t *err =

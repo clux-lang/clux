@@ -30,6 +30,22 @@ struct _location_t {
 typedef struct _location_t location_t;
 
 /**
+ * @brief A degenerate empty location at @p pos: begin == end.
+ *
+ * The canonical way to talk about a *point* rather than a range —
+ * diagnostics that flag one precise spot (the token that tripped
+ * the parser depth limit, a mismatched closing bracket, ...) take a
+ * point location. Readers that grow a span as they consume can also
+ * start from this and advance @p end only.
+ *
+ * @param filename  Borrowed file name (may be NULL for synthesized
+ *                  input).
+ * @param pos       The point; borrowed content, copied by value.
+ * @return A location with both endpoints equal to @p pos.
+ */
+location_t location_point(const char *filename, const position_t *pos);
+
+/**
  * @brief Copy the text covered by the range into a fresh C string.
  *
  * @pre `loc->begin.offset <= loc->end.offset` (a degenerate empty
