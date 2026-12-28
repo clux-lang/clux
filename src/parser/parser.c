@@ -1,0 +1,88 @@
+#include "parser/parser.h"
+#include "core/allocator.h"
+#include "core/error.h"
+#include "core/location.h"
+#include "core/position.h"
+#include "core/vec.h"
+#include "parser/lexer.h"
+struct _parser_t {
+  allocator_t *allocator;
+  size_t position;
+  vec_t *tokens;
+  vec_t *diags;
+  const char *filename;
+  const char *source;
+};
+parser_t *create_parser(allocator_t *allocator,
+                        const char *filename,
+                        const char *source) {
+  parser_t *parser = allocator_alloc(allocator, sizeof(struct _parser_t));
+  parser->allocator = allocator;
+  parser->filename = filename;
+  parser->source = source;
+  parser->position = 0;
+  parser->diags = create_vec(allocator);
+  position_t pos = {
+      .offset = source,
+      .column = 1,
+      .line = 1,
+  };
+  parser->tokens = lexer_read_tokens(allocator, &pos, filename, parser->diags);
+  return parser;
+}
+void delete_parser(parser_t **parser) {
+  if (!parser || !*parser) {
+    return;
+  }
+  parser_t *self = *parser;
+  for (size_t idx = 0; idx < vec_get_size(self->tokens); idx++) {
+    token_t *token = vec_get(self->tokens, idx);
+    delete_token(&token);
+  }
+  delete_vec(&self->tokens);
+  for (size_t idx = 0; idx < vec_get_size(self->diags); idx++) {
+    err_t *err = vec_get(self->diags, idx);
+    delete_err(&err);
+  }
+  delete_vec(&self->diags);
+  allocator_free(self->allocator, (void **)parser);
+}
+const vec_t *parser_get_tokens(const parser_t *self) { return self->tokens; }
+const char *parser_get_filename(const parser_t *self) { return self->filename; }
+const char *parser_get_source(const parser_t *self) { return self->source; }
+size_t parser_get_position(const parser_t *self) { return self->position; }
+void parser_next(parser_t *self, size_t offset) {
+  /* Subtraction form: self->position <= size always holds, so
+     size - position cannot underflow, while offset + position could
+     wrap around SIZE_MAX and skip the clamp. */
+  if (offset >= vec_get_size(self->tokens) - self->position) {
+    self->position = vec_get_size(self->tokens);
+  } else {
+    self->position += offset;
+  }
+}
+const token_t *parser_peek(const parser_t *self, size_t offset) {
+  if (offset >= vec_get_size(self->tokens) - self->position) {
+    return NULL;
+  }
+  return vec_get(self->tokens, offset + self->position);
+}
+const vec_t *parser_get_diags(const parser_t *self) { return self->diags; }
+
+bool parser_check(const parser_t *self,
+                  size_t offset,
+                  token_type_t type,
+                  const char *str) {
+  const token_t *token = parser_peek(self, offset);
+  if (!token) {
+    return false;
+  }
+  if (token_get_type(token) != type) {
+    return false;
+  }
+  const location_t *loc = token_get_location(token);
+  if (!location_is(loc, str)) {
+    return false;
+  }
+  return true;
+}
