@@ -869,38 +869,54 @@ TEST_F(TestLexer, BuiltinIdentifierPartAcceptsUnderscoreDollarUnicode) {
 }
 
 /**
- * Verifies a lone '#' at EOF is no match with zero side effects: NULL
- * token, *position byte-identical (the '#' is not consumed), and no
- * diagnostic pushed. Regression nail for the missing NUL guard right
- * after consuming the '#'.
+ * Verifies a lone '#' at EOF is a lexical error: the consumed '#' has
+ * already committed the reader to a builtin, so exactly one "missing
+ * builtin name" diagnostic is pushed, the '#' counts as consumed (the
+ * cursor sits on the NUL terminator), and NULL is returned.
  */
-TEST_F(TestLexer, BuiltinLoneHashAtEofIsNoMatch) {
+TEST_F(TestLexer, BuiltinLoneHashAtEofIsError) {
   const char *src = "#";
   position_t pos = make_position(src);
-  expect_no_match(lexer_read_identifier(_allocator, &pos, "f", _diags), pos,
-                  src);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing builtin name");
+  EXPECT_EQ(pos.offset, src + 1) << "the '#' is consumed";
+  EXPECT_EQ(*pos.offset, '\0');
+  EXPECT_EQ(pos.column, 2u) << "the consumed '#' advanced the column";
 }
 
 /**
  * Verifies '#' followed by a non-identifier-start byte ('(', '1', ' ')
- * is no match with zero side effects: the '#' is not consumed and
- * *position/diags stay untouched (the !u_isIDStart early return).
+ * is the same "missing builtin name" lexical error, NOT a no-match:
+ * exactly one diagnostic per input, the cursor advanced past only the
+ * '#' (the offending byte stays unconsumed as the recovery point), and
+ * NULL returned.
  */
-TEST_F(TestLexer, BuiltinHashFollowedByNonIdStartIsNoMatch) {
+TEST_F(TestLexer, BuiltinHashFollowedByNonIdStartIsError) {
   const char *paren = "#(x";
   position_t pos = make_position(paren);
-  expect_no_match(lexer_read_identifier(_allocator, &pos, "f", _diags), pos,
-                  paren);
+  token_t *token = lexer_read_identifier(_allocator, &pos, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing builtin name");
+  EXPECT_EQ(pos.offset, paren + 1) << "only the '#' is consumed";
+  EXPECT_EQ(*pos.offset, '(') << "the '(' must stay unconsumed";
+  EXPECT_EQ(pos.column, 2u);
 
   const char *digit = "#1x";
   position_t pos2 = make_position(digit);
-  expect_no_match(lexer_read_identifier(_allocator, &pos2, "f", _diags), pos2,
-                  digit);
+  token = lexer_read_identifier(_allocator, &pos2, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing builtin name");
+  EXPECT_EQ(pos2.offset, digit + 1) << "only the '#' is consumed";
+  EXPECT_EQ(*pos2.offset, '1') << "the digit must stay unconsumed";
 
   const char *space = "# x";
   position_t pos3 = make_position(space);
-  expect_no_match(lexer_read_identifier(_allocator, &pos3, "f", _diags), pos3,
-                  space);
+  token = lexer_read_identifier(_allocator, &pos3, "f", _diags);
+  EXPECT_EQ(token, nullptr);
+  assert_single_diag("missing builtin name");
+  EXPECT_EQ(pos3.offset, space + 1) << "only the '#' is consumed";
+  EXPECT_EQ(*pos3.offset, ' ') << "the space must stay unconsumed";
 }
 
 /**

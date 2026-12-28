@@ -174,10 +174,14 @@ token_t *lexer_read_identifier(allocator_t *allocator,
   token_t *token = NULL;
   location_t loc = {filename, *position, *position};
   position_t *current = &loc.end;
-  if (*current->offset == '#') {
+  bool builtin = *current->offset == '#';
+  if (builtin) {
     (void)position_next(current);
     if (*current->offset == '\0') {
-      return NULL; /* Lone '#' at EOF: no match, zero side effects. */
+      err_t *err = create_err(allocator, "error", &loc, "missing builtin name");
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
     }
   }
   int32_t code = position_peek(current);
@@ -191,6 +195,14 @@ token_t *lexer_read_identifier(allocator_t *allocator,
     goto onerror;
   }
   if (!u_isIDStart(code) && code != '_' && code != '$') {
+    if (builtin) {
+      /* A '#' already committed us to a builtin, so a missing name is
+         a lexical error rather than a plain no-match. */
+      err_t *err = create_err(allocator, "error", &loc, "missing builtin name");
+      vec_push(diags, err);
+      *position = *current;
+      goto onerror;
+    }
     return NULL;
   }
   (void)position_next(current);
@@ -208,13 +220,15 @@ token_t *lexer_read_identifier(allocator_t *allocator,
       *position = *current;
       goto onerror;
     }
-    if (!u_isIDPart(code) && code != '_' && code != '$') {
+    /* '_' needs no escape here: u_isIDPart('_') is always true
+       (ID_Continue includes connector punctuation). */
+    if (!u_isIDPart(code) && code != '$') {
       break;
     }
     (void)position_next(current);
   }
   token_type_t type = TOKEN_TYPE_IDENTIFIER;
-  if (*position->offset == '#') {
+  if (builtin) {
     type = TOKEN_TYPE_BUILTIN;
   } else {
     for (size_t idx = 0; keywords[idx] != NULL; idx++) {

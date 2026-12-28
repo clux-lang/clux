@@ -103,7 +103,9 @@ token_t *lexer_read_multiline_comment(allocator_t *allocator,
  * TOKEN_TYPE_KEYWORD instead of TOKEN_TYPE_IDENTIFIER. A leading `#`
  * marks a compiler builtin: the token is tagged TOKEN_TYPE_BUILTIN
  * and the keyword table is skipped. A `#` not followed by a valid
- * identifier start is no match.
+ * identifier start (including a lone `#` at EOF) is a lexical error
+ * ("missing builtin name"), since the `#` already committed the
+ * reader to a builtin.
  */
 token_t *lexer_read_identifier(allocator_t *allocator,
                                position_t *position,
@@ -151,7 +153,6 @@ token_t *lexer_read_symbol(allocator_t *allocator,
                            position_t *position,
                            const char *filename,
                            vec_t *diags);
-
 
 #ifdef __cplusplus
 }
