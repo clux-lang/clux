@@ -1,0 +1,318 @@
+// Description: Unit tests for the expression value skeleton
+//              (src/parser/expr.c): read_expr_value currently delegates
+//              straight to read_literal(), so every test pins that
+//              forwarding contract — each literal kind must come back
+//              as its own node with the cursor advanced, a reader's
+//              error state must be handed up untouched (node +
+//              diagnostic + preserved consumption), a no-match token
+//              must leave the cursor alone, and "(" (the future group
+//              rule's prefix) must not match while the skeleton has no
+//              group rule. These forwarding assertions stay valid after
+//              the group rule lands, because the group rule only adds a
+//              disjunct ahead of the same literal fallback.
+// Create: 2026-12-28
+#include "core/allocator.h"
+#include "core/error.h"
+#include "core/location.h"
+#include "core/vec.h"
+#include "parser/expr.h"
+#include "parser/node.h"
+#include "parser/parser.h"
+#include <cstdlib>
+
+#include <gtest/gtest.h>
+
+// The counting allocation hooks live inside the fixture below: every
+// block is tracked so TearDown can assert every parser/node/err block
+// was released (delete_node + delete_parser leak oracle). Mirrors the
+// TestReadLiteral fixture so both dispatch layers share one oracle
+// pattern.
+class TestReadExprValue : public ::testing::Test {
+protected:
+  static size_t _live_blocks;
+
+  static void *counting_alloc(size_t size) {
+    ++_live_blocks;
+    return std::malloc(size);
+  }
+
+  static void counting_free(void *ptr) {
+    if (ptr != nullptr) {
+      --_live_blocks;
+    }
+    std::free(ptr);
+  }
+
+  allocator_t *_allocator = nullptr;
+
+  void SetUp() override {
+    _live_blocks = 0;
+    _allocator = create_allocator(counting_alloc, counting_free);
+  }
+
+  void TearDown() override {
+    delete_allocator(&_allocator);
+    EXPECT_EQ(_live_blocks, 0u)
+        << "every parser/node/err block must have been released";
+  }
+
+  // Creates a parser over @p source with a stable borrowed filename.
+  parser_t *make_parser(const char *source) {
+    parser_t *parser = create_parser(_allocator, "test.clx", source);
+    EXPECT_NE(parser, nullptr);
+    return parser;
+  }
+};
+
+size_t TestReadExprValue::_live_blocks = 0;
+
+/**
+ * Verifies the forwarding of a character literal: on "'a'" (a single
+ * CHARACTER token) read_expr_value returns the char reader's
+ * NODE_TYPE_LITERAL_CHAR node spanning exactly "'a'", consumes exactly
+ * one token (position 0 to 1), and reports no diagnostics.
+ */
+TEST_F(TestReadExprValue, ForwardsCharLiteralReturnsCharNode) {
+  parser_t *parser = make_parser("'a'");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"'a'\" must lex to a single CHARACTER token";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "a CHARACTER at the cursor must forward to the char rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_CHAR);
+  EXPECT_TRUE(location_is(node_get_location(node), "'a'"))
+      << "the node's span must cover \"'a'\"";
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "a char match must consume exactly one token";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the forwarding of a string literal: on "\"s\"" (a single
+ * STRING token) read_expr_value returns the string reader's
+ * NODE_TYPE_LITERAL_STRING node spanning the quoted text, consumes
+ * exactly one token (position 0 to 1), and reports no diagnostics.
+ */
+TEST_F(TestReadExprValue, ForwardsStringLiteralReturnsStringNode) {
+  parser_t *parser = make_parser("\"s\"");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"\\\"s\\\"\" must lex to a single STRING token";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "a STRING at the cursor must forward to the string rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_STRING);
+  EXPECT_TRUE(location_is(node_get_location(node), "\"s\""));
+  EXPECT_EQ(parser_get_position(parser), 1u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the forwarding of a boolean literal: on "true" (a single
+ * KEYWORD token) read_expr_value returns the bool reader's
+ * NODE_TYPE_LITERAL_BOOL node spanning the keyword, consumes exactly
+ * one token (position 0 to 1), and reports no diagnostics.
+ */
+TEST_F(TestReadExprValue, ForwardsBoolLiteralReturnsBoolNode) {
+  parser_t *parser = make_parser("true");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"true\" must lex to a single KEYWORD token";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "a bool keyword must forward to the bool rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_BOOL);
+  EXPECT_TRUE(location_is(node_get_location(node), "true"));
+  EXPECT_EQ(parser_get_position(parser), 1u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the forwarding of a plain integer: on "1234" (a single
+ * NUMERIC token) read_expr_value returns the numeric reader's
+ * NODE_TYPE_LITERAL_NUMERIC node and consumes exactly one token
+ * (position 0 to 1) with no diagnostics.
+ */
+TEST_F(TestReadExprValue, ForwardsNumericLiteralReturnsNumericNode) {
+  parser_t *parser = make_parser("1234");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "a NUMERIC at the cursor must forward to the numeric rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "a value-only numeric must consume exactly one token";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the forwarding of a plain identifier: on "abc" (a single
+ * IDENTIFIER token) read_expr_value falls through the literal rules to
+ * the identifier catch-all and returns a NODE_TYPE_LITERAL_IDENTIFIER
+ * node spanning "abc", consuming exactly one token (position 0 to 1).
+ */
+TEST_F(TestReadExprValue, ForwardsIdentifierReturnsIdentifierNode) {
+  parser_t *parser = make_parser("abc");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "an IDENTIFIER must be caught by the catch-all rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(node), "abc"));
+  EXPECT_EQ(parser_get_position(parser), 1u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the forwarding of a builtin type keyword: on "i32" (a KEYWORD
+ * token naming a builtin type) read_expr_value returns the identifier
+ * catch-all's NODE_TYPE_LITERAL_IDENTIFIER node spanning "i32" and
+ * consumes exactly one token — the keyword nature must not leak out of
+ * the value layer.
+ */
+TEST_F(TestReadExprValue, ForwardsBuiltinTypeKeywordToIdentifier) {
+  parser_t *parser = make_parser("i32");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"i32\" must lex to a single KEYWORD token";
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_KEYWORD)
+      << "precondition: a builtin type name lexes as a KEYWORD token";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "a builtin type keyword must be caught by the identifier rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(node), "i32"))
+      << "the node's span must cover \"i32\"";
+  EXPECT_EQ(parser_get_position(parser), 1u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies that read_expr_value forwards the numeric reader's error
+ * recovery untouched: on "1.5i32" the numeric rule consumes both tokens
+ * (position 0 to 2), reports "float literal with integer suffix", and
+ * returns its NUMERIC node anyway — with slot 1 holding the erroneous
+ * "i32" as a NODE_TYPE_LITERAL_NUMERIC_POSTFIX child. The delegation
+ * must hand that node up instead of swallowing it or returning NULL.
+ */
+TEST_F(TestReadExprValue, ForwardsErrorRecoveryNodeAndDiagnostic) {
+  parser_t *parser = make_parser("1.5i32");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"1.5i32\" must lex to NUMERIC + KEYWORD";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the numeric node must be handed up despite the "
+         "diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_NUMERIC);
+  const node_t *postfix = node_get_child(node, 1);
+  ASSERT_NE(postfix, nullptr)
+      << "slot 1 must hold the erroneous postfix child";
+  EXPECT_EQ(node_get_type(postfix), NODE_TYPE_LITERAL_NUMERIC_POSTFIX);
+  EXPECT_TRUE(location_is(node_get_location(postfix), "i32"))
+      << "the erroneous postfix child must span the \"i32\" keyword";
+  EXPECT_EQ(parser_get_position(parser), 2u)
+      << "the failing numeric rule's consumption (2 tokens) must be "
+         "preserved by the delegation";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the numeric rule's diagnostic must be forwarded";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "float literal with integer suffix");
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the no-match forwarding for a non-type KEYWORD: on "var" none
+ * of the literal rules match, so read_expr_value returns NULL, the
+ * cursor stays at slot 0, and nothing is reported.
+ */
+TEST_F(TestReadExprValue, NoMatchOnNonTypeKeywordKeepsCursor) {
+  parser_t *parser = make_parser("var");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  EXPECT_EQ(read_expr_value(_allocator, parser), nullptr)
+      << "a non-type keyword must not match any value rule";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "a full no-match must not move the cursor";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
+      << "a no-match is not an error and must not report";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the no-match forwarding for a SYMBOL: on "+" (a single SYMBOL
+ * token) read_expr_value returns NULL with the cursor still at slot 0
+ * and no diagnostics.
+ */
+TEST_F(TestReadExprValue, NoMatchOnSymbolKeepsCursor) {
+  parser_t *parser = make_parser("+");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_SYMBOL)
+      << "precondition: \"+\" must lex as a SYMBOL token";
+  EXPECT_EQ(read_expr_value(_allocator, parser), nullptr)
+      << "a SYMBOL must not match any value rule";
+  EXPECT_EQ(parser_get_position(parser), 0u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the no-match forwarding at an exhausted stream: with the
+ * cursor clamped to the token count (peek(0) NULL), read_expr_value
+ * returns NULL without crashing and the cursor stays at the clamped
+ * position.
+ */
+TEST_F(TestReadExprValue, NoMatchAtEndOfStreamKeepsCursor) {
+  parser_t *parser = make_parser("abc");
+  parser_next(parser, SIZE_MAX); // Clamp the cursor to the token count.
+  const size_t clamped = parser_get_position(parser);
+  EXPECT_EQ(parser_peek(parser, 0), nullptr)
+      << "precondition: the stream must be exhausted";
+  EXPECT_EQ(read_expr_value(_allocator, parser), nullptr)
+      << "an exhausted stream must not match";
+  EXPECT_EQ(parser_get_position(parser), clamped)
+      << "an end-of-stream no-match must not move the cursor";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer's behavior on the group rule's future prefix:
+ * on "(" (a single SYMBOL token) read_expr_value returns NULL with the
+ * cursor untouched — the current skeleton delegates to the literal rule
+ * only, update when the group rule lands. The group rule will add this
+ * disjunct ahead of the same literal fallback, so the position-untouched
+ * expectation is the only part that will change then.
+ */
+TEST_F(TestReadExprValue, NoMatchOnOpenParenBeforeGroupRule) {
+  parser_t *parser = make_parser("(");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"(\" must lex to a single SYMBOL token";
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(token_get_type(token), TOKEN_TYPE_SYMBOL)
+      << "precondition: \"(\" must lex as a SYMBOL token";
+  EXPECT_EQ(read_expr_value(_allocator, parser), nullptr)
+      << "current skeleton delegates to the literal rule only, so \"(\" "
+         "must not match";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the cursor must not move while no group rule exists";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
+      << "an unmatched \"(\" is not an error and must not report";
+  delete_parser(&parser);
+}
