@@ -307,3 +307,120 @@ TEST_F(TestLocation, IsMultibyteRangeMatchesUtf8Literal) {
   EXPECT_FALSE(location_is(&loc_tail, "\xE4\xB8\xAE"))
       << "a differing trailing byte must fail the byte comparison";
 }
+
+/**
+ * Verifies location_point copies the given position into both endpoints
+ * field by field: begin and end carry the same offset pointer, line and
+ * column as *pos, and the filename pointer is borrowed as-is.
+ */
+TEST_F(TestLocation, PointCopiesPositionIntoBothEndpoints) {
+  const char *src = "abc";
+  const char *filename = "point.clux";
+  position_t pos;
+  pos.offset = src + 1; // points at 'b'
+  pos.column = 5;
+  pos.line = 3;
+  location_t loc = location_point(filename, &pos);
+  EXPECT_EQ(loc.filename, filename)
+      << "filename must be the very same borrowed pointer";
+  EXPECT_EQ(loc.begin.offset, src + 1);
+  EXPECT_EQ(loc.begin.column, 5u);
+  EXPECT_EQ(loc.begin.line, 3u);
+  EXPECT_EQ(loc.end.offset, src + 1)
+      << "a point has end == begin";
+  EXPECT_EQ(loc.end.column, 5u);
+  EXPECT_EQ(loc.end.line, 3u);
+}
+
+/**
+ * Verifies location_point accepts a NULL filename (synthesized input):
+ * the result keeps the NULL pointer while both endpoints still copy
+ * the position value.
+ */
+TEST_F(TestLocation, PointKeepsNullFilename) {
+  const char *src = "x";
+  position_t pos;
+  pos.offset = src;
+  pos.column = 1;
+  pos.line = 1;
+  location_t loc = location_point(nullptr, &pos);
+  EXPECT_EQ(loc.filename, nullptr)
+      << "a NULL filename must be preserved verbatim";
+  EXPECT_EQ(loc.begin.offset, src);
+  EXPECT_EQ(loc.end.offset, src);
+}
+
+/**
+ * Verifies the "grow a span from a point" usage: advancing only end via
+ * position_next leaves begin untouched, so the location degrades from a
+ * point into a one-code-point span without affecting start fields.
+ */
+TEST_F(TestLocation, PointSpanGrowsFromEndOnly) {
+  const char *src = "ab";
+  position_t pos;
+  pos.offset = src; // points at 'a'
+  pos.column = 1;
+  pos.line = 1;
+  location_t loc = location_point("grow.clux", &pos);
+  position_next(&loc.end); // consume 'a': end moves past it
+  EXPECT_EQ(loc.end.offset, src + 1)
+      << "end advanced past the first code point";
+  EXPECT_EQ(loc.end.column, 2u) << "consuming 'a' bumps the column";
+  EXPECT_EQ(loc.end.line, 1u);
+  EXPECT_EQ(loc.begin.offset, src) << "begin must stay at the point";
+  EXPECT_EQ(loc.begin.column, 1u);
+  EXPECT_EQ(loc.begin.line, 1u);
+}
+
+/**
+ * Verifies a point location downstream: location_get over the zero-width
+ * range returns "" with a 1-byte allocation (NUL only), and location_is
+ * matches the empty string but nothing non-empty.
+ */
+TEST_F(TestLocation, PointBehavesAsEmptyRangeDownstream) {
+  const char *src = "abc";
+  position_t pos;
+  pos.offset = src + 1;
+  pos.column = 2;
+  pos.line = 1;
+  location_t loc = location_point("down.clux", &pos);
+  allocator_t *allocator = make_allocator();
+  char *text = location_get(&loc, allocator);
+  ASSERT_NE(text, nullptr);
+  EXPECT_STREQ(text, "") << "a zero-width range extracts the empty string";
+  EXPECT_EQ(TestLocation::_last_alloc_size, 1u)
+      << "only the NUL terminator is allocated";
+  allocator_free(allocator, reinterpret_cast<void **>(&text));
+  delete_allocator(&allocator);
+  EXPECT_TRUE(location_is(&loc, ""))
+      << "a point matches the empty string";
+  EXPECT_FALSE(location_is(&loc, "a"))
+      << "a point matches nothing non-empty";
+}
+
+/**
+ * Verifies location_point is field-by-field equivalent to the historical
+ * hand-written zero-span construction {filename, *pos, *pos} the lexer
+ * used before the API existed, pinning the equivalence against future
+ * field evolution.
+ */
+TEST_F(TestLocation, PointMatchesHandWrittenZeroSpanConstruction) {
+  const char *src = "zz";
+  const char *filename = "equiv.clux";
+  position_t pos;
+  pos.offset = src;
+  pos.column = 4;
+  pos.line = 9;
+  location_t from_api = location_point(filename, &pos);
+  location_t hand_written;
+  hand_written.filename = filename;
+  hand_written.begin = pos;
+  hand_written.end = pos;
+  EXPECT_EQ(from_api.filename, hand_written.filename);
+  EXPECT_EQ(from_api.begin.offset, hand_written.begin.offset);
+  EXPECT_EQ(from_api.begin.column, hand_written.begin.column);
+  EXPECT_EQ(from_api.begin.line, hand_written.begin.line);
+  EXPECT_EQ(from_api.end.offset, hand_written.end.offset);
+  EXPECT_EQ(from_api.end.column, hand_written.end.column);
+  EXPECT_EQ(from_api.end.line, hand_written.end.line);
+}
