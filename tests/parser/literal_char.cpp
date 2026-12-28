@@ -337,6 +337,182 @@ TEST_F(TestReadLiteralChar, ReportAppendsOwnedErrorsReleasedByParser) {
 }
 
 /**
+ * Verifies the match path for valid hex escapes: each of '\x41' '\xff'
+ * '\x4' '\x27' carries a backslash, 'x', and one or two hex digits, so
+ * the body checker accepts it and the reader returns a
+ * NODE_TYPE_LITERAL_CHAR node spanning the whole literal, consumes one
+ * token, and reports no diagnostics. '\x27' (0x27 == the ASCII code of
+ * the closing quote character) pins that digits are interpreted as an
+ * escape value, not as a literal quote that would break the body span.
+ */
+TEST_F(TestReadLiteralChar, MatchHexEscapes) {
+  const std::vector<std::string> escapes = {
+      "'\\x41'", "'\\xff'", "'\\x4'", "'\\x27'",
+  };
+  for (const std::string &source : escapes) {
+    parser_t *parser = make_parser(source.c_str());
+    ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+        << "each hex escape literal must lex to one CHARACTER token: "
+        << source;
+    node_t *node = read_literal_char(_allocator, parser);
+    ASSERT_NE(node, nullptr) << "a valid hex escape must match: " << source;
+    EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_CHAR) << source;
+    EXPECT_TRUE(location_is(node_get_location(node), source.c_str()))
+        << "the node's span must equal the literal " << source;
+    EXPECT_EQ(parser_get_position(parser), 1u) << source;
+    EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u) << source;
+    delete_node(&node);
+    delete_parser(&parser);
+  }
+}
+
+/**
+ * Verifies the match path for valid octal escapes: each of '\0' '\7'
+ * '\101' '\377' carries a backslash followed by one to three octal
+ * digits whose value stays within one byte (0, 7, 0o101, 0o377 == 255),
+ * so the reader returns a NODE_TYPE_LITERAL_CHAR node spanning the
+ * whole literal, consumes one token, and reports no diagnostics.
+ */
+TEST_F(TestReadLiteralChar, MatchOctalEscapes) {
+  const std::vector<std::string> escapes = {
+      "'\\0'", "'\\7'", "'\\101'", "'\\377'",
+  };
+  for (const std::string &source : escapes) {
+    parser_t *parser = make_parser(source.c_str());
+    ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+        << "each octal escape literal must lex to one CHARACTER token: "
+        << source;
+    node_t *node = read_literal_char(_allocator, parser);
+    ASSERT_NE(node, nullptr) << "a valid octal escape must match: " << source;
+    EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_CHAR) << source;
+    EXPECT_TRUE(location_is(node_get_location(node), source.c_str()))
+        << "the node's span must equal the literal " << source;
+    EXPECT_EQ(parser_get_position(parser), 1u) << source;
+    EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u) << source;
+    delete_node(&node);
+    delete_parser(&parser);
+  }
+}
+
+/**
+ * Verifies the hex-escape error arm for zero digits: "'\x'" lexes to one
+ * CHARACTER token (the lexer swallows the backslash pair blindly), but
+ * the body holds no hex digit after 'x', so the reader returns NULL,
+ * reports exactly one diagnostic with the exact message "missing hex
+ * digits", and consumes the bad token (position 0 to 1).
+ */
+TEST_F(TestReadLiteralChar, ErrorHexEscapeMissingDigits) {
+  parser_t *parser = make_parser("'\\x'");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "the lexer must consume '\\x' as an escape pair inside the token";
+  EXPECT_EQ(read_literal_char(_allocator, parser), nullptr)
+      << "'\\x' without any hex digit must be an error";
+  expect_single_diag(parser, "missing hex digits");
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the bad token must be consumed as the recovery point";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the hex-escape error arm for more than two digits: the digits
+ * after '\x' are consumed greedily, so "'\x414'" collects three digits
+ * and trips the length limit; the reader returns NULL with exactly one
+ * diagnostic "hex escape out of range" and consumes the token.
+ */
+TEST_F(TestReadLiteralChar, ErrorHexEscapeOutOfRange) {
+  parser_t *parser = make_parser("'\\x414'");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  EXPECT_EQ(read_literal_char(_allocator, parser), nullptr)
+      << "three hex digits must exceed the one-byte value range";
+  expect_single_diag(parser, "hex escape out of range");
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the bad token must be consumed as the recovery point";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the hex-digit loop stops at a non-hex character: in "'\x2g'"
+ * only '2' counts as a hex digit, the escape itself is valid (one digit
+ * is in range), but the residual 'g' fails the trailing-body check, so
+ * the reader returns NULL with exactly one diagnostic "too many
+ * characters in character literal" and consumes the token.
+ */
+TEST_F(TestReadLiteralChar, ErrorHexEscapeResidualAfterNonHexStop) {
+  parser_t *parser = make_parser("'\\x2g'");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  EXPECT_EQ(read_literal_char(_allocator, parser), nullptr)
+      << "the leftover 'g' after the hex escape must be an error";
+  expect_single_diag(parser,
+                     "too many characters in character literal");
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the bad token must be consumed as the recovery point";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the octal-escape error arm for values above 0xFF: both
+ * "'\400'" (0o400 == 256) and "'\777'" (0o777 == 511) accumulate three
+ * octal digits into a value exceeding one byte, so the reader returns
+ * NULL with exactly one diagnostic "octal escape out of range" and
+ * consumes the token. '\777' also exercises the loop exit via the
+ * three-digit cap rather than end of body.
+ */
+TEST_F(TestReadLiteralChar, ErrorOctalEscapeOutOfRange) {
+  const std::vector<std::string> escapes = {"'\\400'", "'\\777'"};
+  for (const std::string &source : escapes) {
+    parser_t *parser = make_parser(source.c_str());
+    ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+        << "each octal literal must lex to one CHARACTER token: " << source;
+    EXPECT_EQ(read_literal_char(_allocator, parser), nullptr)
+        << "an octal value above 0xFF must be an error: " << source;
+    expect_single_diag(parser, "octal escape out of range");
+    EXPECT_EQ(parser_get_position(parser), 1u)
+        << "the bad token must be consumed as the recovery point";
+    delete_parser(&parser);
+  }
+}
+
+/**
+ * Verifies the octal-digit loop stops at a character that is not an
+ * octal digit: in "'\08'" the escape consumes only '0', the residual
+ * '8' (C semantics: a NUL + '8' two-character constant) then fails the
+ * trailing-body check, so the reader returns NULL with exactly one
+ * diagnostic "too many characters in character literal" and consumes
+ * the token.
+ */
+TEST_F(TestReadLiteralChar, ErrorOctalEscapeResidualAfterNonOctalStop) {
+  parser_t *parser = make_parser("'\\08'");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  EXPECT_EQ(read_literal_char(_allocator, parser), nullptr)
+      << "the leftover '8' after the octal escape must be an error";
+  expect_single_diag(parser,
+                     "too many characters in character literal");
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the bad token must be consumed as the recovery point";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies that a digit that is neither octal nor a simple escape still
+ * lands on the unknown-escape arm: "'\8'" (the lexer consumes the
+ * backslash pair blindly) is not an octal escape because '8' is outside
+ * [0-7], and '8' is not one of the C simple escapes either, so the
+ * reader returns NULL with exactly one diagnostic "invalid escape
+ * sequence" and consumes the token.
+ */
+TEST_F(TestReadLiteralChar, ErrorDigit8AfterBackslashIsInvalidEscape) {
+  parser_t *parser = make_parser("'\\8'");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "the lexer must consume '\\8' as an escape pair inside the token";
+  EXPECT_EQ(read_literal_char(_allocator, parser), nullptr)
+      << "'\\8' must be an unknown escape, not an octal one";
+  expect_single_diag(parser, "invalid escape sequence");
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the bad token must be consumed as the recovery point";
+  delete_parser(&parser);
+}
+
+/**
  * Verifies parser_report's NULL arm: passing NULL is documented as a
  * no-op, so the diag vector of a clean parser stays empty.
  */

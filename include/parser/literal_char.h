@@ -19,15 +19,21 @@ extern "C" {
  *   the stream is exhausted) — return NULL and leave the cursor put.
  * - **Match**: the literal holds exactly one code point, or a
  *   backslash followed by one of the C simple escapes
- *   (`\' \" \? \\ \a \b \f \n \r \t \v`). Exactly one token is
- *   consumed and a NODE_TYPE_LITERAL_CHAR node carrying the token
- *   span is returned.
+ *   (`\' \" \? \\ \a \b \f \n \r \t \v`), a hex escape (`\x` plus one
+ *   or two hex digits, e.g. `'\x41'`), or an octal escape (one to
+ *   three octal digits, e.g. `'\0'`, `'\101'`; values above 0xFF are
+ *   rejected). Exactly one token is consumed and a
+ *   NODE_TYPE_LITERAL_CHAR node carrying the token span is returned.
  * - **Error**: the token is a CHARACTER literal whose content is
  *   invalid — empty (`''`), a multi-character body (`'ab'`), or an
- *   unknown escape (`'\q'`). One diagnostic is reported via
+ *   unknown escape (`'\q'`); a hex escape with no digits (`'\x'`) or
+ *   more than two digits, and an octal escape above 0xFF, are also
+ *   errors. One diagnostic with the exact reason is reported via
  *   parser_report() ("empty character literal", "too many characters
- *   in character literal", or "invalid escape sequence"), the bad
- *   token is consumed as the recovery point, and NULL is returned.
+ *   in character literal", "invalid escape sequence", "missing hex
+ *   digits", "hex escape out of range", or "octal escape out of
+ *   range"), the bad token is consumed as the recovery point, and
+ *   NULL is returned.
  *
  * The returned node is owned by the caller; release it with
  * delete_node().
