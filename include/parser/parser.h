@@ -2,12 +2,21 @@
 #define _H_PARSER_PARSER_
 #include "core/allocator.h"
 #include "core/error.h"
+#include "core/location.h"
 #include "core/vec.h"
 #include "parser/lexer.h"
 #include <stdbool.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** @brief The default recursion depth limit a parser starts with.
+ *
+ * Each recursive-descent level costs one C stack frame; 1024 keeps
+ * the worst-case stack consumption in the range every hosted thread
+ * survives, with headroom for the frames above (statement, function
+ * driver, ...). */
+#define PARSER_MAX_STACK_DEPTH 1024
 
 /**
  * @file parser.h
@@ -43,6 +52,67 @@ create_parser(allocator_t *allocator, const char *filename, const char *source);
  *        diagnostics). Idempotent, NULL-safe; clears @p *parser.
  */
 void delete_parser(parser_t **parser);
+
+/**
+ * @brief True once a rule hit the recursion depth limit and the
+ *        current subtree is being abandoned.
+ *
+ * After an abort, every read_xxx rule short-circuits to NULL
+ * without reporting anything (no cascading diagnostics); the flag
+ * bubbles up to the top level, where it fails the whole file's
+ * parse (one parser per file isolates the damage — there is no
+ * statement-level recovery).
+ */
+bool parser_is_aborted(parser_t *self);
+
+/**
+ * @brief Clear the abort flag.
+ *
+ * The top level's job once it has given up on the file and is
+ * about to finish — never call this from expression rules.
+ */
+void parser_reset_aborted(parser_t *self);
+
+/**
+ * @brief Override the recursion depth limit (initially
+ *        PARSER_MAX_STACK_DEPTH).
+ *
+ * A @p max_depth of 1 permits no nesting at all; SIZE_MAX disables
+ * the guard (the caller owns the resulting stack overflow risk).
+ */
+void parser_set_max_depth(parser_t *self, size_t max_depth);
+
+/** @brief The recursion depth limit in effect. */
+size_t parser_get_max_depth(const parser_t *self);
+
+/**
+ * @brief Enter one recursive-descent level: the guard every
+ *        recursing rule must honor.
+ *
+ * Call before recursing (e.g. the group rule before re-entering the
+ * expression grammar); on success the depth counter grows by one.
+ * At the limit this flags the parser as aborted, reports "expression
+ * nesting is too deep (limit is N)" spanning @p loc (once per abort
+ * episode — further pushes while already aborted stay silent), and
+ * returns false — the caller must then bail out immediately and let
+ * the abort bubble up to the top level (it fails the file's parse).
+ * Each successful push
+ * must pair with exactly one parser_pop_stack() on every return
+ * path.
+ *
+ * @return True to proceed, false when the depth limit aborted.
+ */
+bool parser_push_stack(parser_t *self, const location_t *loc);
+
+/**
+ * @brief Leave one recursive-descent level (the mandatory pair of a
+ *        successful parser_push_stack()).
+ *
+ * A stray pop on zero depth is a caller bug; it clamps instead of
+ * wrapping, so one unbalanced call cannot permanently disable the
+ * depth guard.
+ */
+void parser_pop_stack(parser_t *self);
 
 /** @brief The lexed token vector (whitespace/comments included).
  *  @return Borrowed vector; valid until delete_parser(). */

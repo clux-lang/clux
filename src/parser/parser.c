@@ -13,6 +13,9 @@ struct _parser_t {
   vec_t *diags;
   const char *filename;
   const char *source;
+  size_t depth;
+  size_t max_depth;
+  bool aborted;
 };
 parser_t *create_parser(allocator_t *allocator,
                         const char *filename,
@@ -29,6 +32,9 @@ parser_t *create_parser(allocator_t *allocator,
       .line = 1,
   };
   parser->tokens = lexer_read_tokens(allocator, &pos, filename, parser->diags);
+  parser->max_depth = PARSER_MAX_STACK_DEPTH;
+  parser->depth = 0;
+  parser->aborted = false;
   return parser;
 }
 void delete_parser(parser_t **parser) {
@@ -48,6 +54,46 @@ void delete_parser(parser_t **parser) {
   delete_vec(&self->diags);
   allocator_free(self->allocator, (void **)parser);
 }
+
+bool parser_is_aborted(parser_t *self) { return self->aborted; }
+
+void parser_reset_aborted(parser_t *self) { self->aborted = false; }
+
+void parser_set_max_depth(parser_t *self, size_t max_depth) {
+  self->max_depth = max_depth;
+}
+
+size_t parser_get_max_depth(const parser_t *self) { return self->max_depth; }
+
+bool parser_push_stack(parser_t *self, const location_t *loc) {
+  if (self->depth + 1 >= self->max_depth) {
+    /* Report once per abort episode: further pushes while already
+       aborted stay silent — no cascading diagnostics on the bail-out
+       path (the same principle as the read_xxx entry short-circuit). */
+    if (!self->aborted) {
+      self->aborted = true;
+      err_t *err = create_err(self->allocator,
+                              "error",
+                              loc,
+                              "expression nesting is too deep (limit is %zu)",
+                              self->max_depth);
+      parser_report(self, err);
+    }
+    return false;
+  }
+  self->depth++;
+  return true;
+}
+
+void parser_pop_stack(parser_t *self) {
+  /* An unbalanced pop is a caller bug; clamping keeps a stray pop
+     from wrapping to SIZE_MAX and permanently disabling the depth
+     guard. */
+  if (self->depth > 0) {
+    self->depth--;
+  }
+}
+
 const vec_t *parser_get_tokens(const parser_t *self) { return self->tokens; }
 const char *parser_get_filename(const parser_t *self) { return self->filename; }
 const char *parser_get_source(const parser_t *self) { return self->source; }
