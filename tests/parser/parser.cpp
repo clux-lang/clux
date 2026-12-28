@@ -560,3 +560,231 @@ TEST_F(TestParser, SkipWhitespaceOnEmptySourceStaysAtZero) {
   EXPECT_EQ(parser_peek(parser, 0), nullptr);
   delete_parser(&parser);
 }
+
+// ===========================================================================
+// Parser Depth Guard
+// The recursion-depth guard API (push/pop, abort flag, depth-limit
+// override). These tests exercise the API in isolation; the group rule
+// wiring will use it later.
+// ===========================================================================
+
+/**
+ * Verifies the guard's initial state: a fresh parser is not aborted
+ * and starts at the PARSER_MAX_STACK_DEPTH limit (1024).
+ */
+TEST_F(TestParser, DepthGuardStartsUnabortedAtDefaultLimit) {
+  parser_t *parser = make_parser("var a = 1;");
+  EXPECT_FALSE(parser_is_aborted(parser))
+      << "a fresh parser must not be aborted";
+  EXPECT_EQ(parser_get_max_depth(parser), PARSER_MAX_STACK_DEPTH);
+  EXPECT_EQ(PARSER_MAX_STACK_DEPTH, 1024);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies balanced push/pop pairs never trip the guard: eight pushes
+ * all succeed without aborting, eight pops unwind them, and pushing
+ * again afterwards still succeeds. Regression note: a push must not
+ * permanently consume budget — paired pops return the depth to zero,
+ * so the guard never trips when depth stays at zero.
+ */
+TEST_F(TestParser, DepthGuardPushPopPairsNeverTrip) {
+  parser_t *parser = make_parser("var a = 1;");
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_TRUE(parser_push_stack(parser, loc)) << "push " << i;
+  }
+  EXPECT_FALSE(parser_is_aborted(parser))
+      << "pushes far below the 1024 limit must not abort";
+  for (int i = 0; i < 8; ++i) {
+    parser_pop_stack(parser);
+  }
+  EXPECT_TRUE(parser_push_stack(parser, loc))
+      << "the guard never trips when depth stays at zero";
+  EXPECT_FALSE(parser_is_aborted(parser));
+  parser_pop_stack(parser);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the limit semantics with counted pushes at max_depth 4:
+ * three pushes succeed (depth 0 -> 3), the fourth returns false and
+ * aborts, with exactly one diagnostic rendered precisely — including
+ * the %zu substitution of the limit.
+ */
+TEST_F(TestParser, DepthGuardLimitAbortsWithSingleDiagnostic) {
+  parser_t *parser = make_parser("var a = 1;");
+  parser_set_max_depth(parser, 4);
+  const token_t *token = parser_peek(parser, 2);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  EXPECT_TRUE(parser_push_stack(parser, loc));  // depth 0 -> 1
+  EXPECT_TRUE(parser_push_stack(parser, loc));  // depth 1 -> 2
+  EXPECT_TRUE(parser_push_stack(parser, loc));  // depth 2 -> 3
+  EXPECT_FALSE(parser_is_aborted(parser))
+      << "three pushes at limit 4 stay below it";
+  EXPECT_FALSE(parser_push_stack(parser, loc))  // 3 + 1 >= 4: limit
+      << "the 4th push at max_depth 4 must hit the limit";
+  EXPECT_TRUE(parser_is_aborted(parser))
+      << "a rejected push must set the abort flag";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 1u);
+  expect_diag_message(parser_get_diags(parser), 0,
+                      "expression nesting is too deep (limit is 4)");
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the abort-episode reporting semantics: a push rejected at
+ * the limit flips aborted false -> true and reports exactly one
+ * diagnostic; every further rejected push within the same episode
+ * still returns false and keeps aborted set, but adds no diagnostic
+ * (no cascading messages on the bail-out path — the reader call sites
+ * probe the guard repeatedly while unwinding).
+ */
+TEST_F(TestParser, DepthGuardRepeatedAbortedPushStaysSilent) {
+  parser_t *parser = make_parser("var a = 1;");
+  parser_set_max_depth(parser, 4);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(parser_push_stack(parser, loc));
+  }
+  ASSERT_FALSE(parser_push_stack(parser, loc));
+  ASSERT_EQ(vec_get_size(parser_get_diags(parser)), 1u);
+  EXPECT_FALSE(parser_push_stack(parser, loc))
+      << "an aborted parser must keep rejecting pushes";
+  EXPECT_TRUE(parser_is_aborted(parser))
+      << "a repeated rejected push must keep the abort flag set";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 1u)
+      << "only the aborted false -> true transition reports; further "
+         "rejected pushes in the same episode stay silent";
+  expect_diag_message(parser_get_diags(parser), 0,
+                      "expression nesting is too deep (limit is 4)");
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the limit diagnostic's span is exactly the location passed
+ * to the rejected push: begin/end offsets (borrowed source pointers)
+ * and per-endpoint line/column match field by field, and the filename
+ * matches by content (create_err deep-copies it, so the pointer may
+ * differ).
+ */
+TEST_F(TestParser, DepthGuardDiagnosticSpanMatchesPassedLocation) {
+  parser_t *parser = make_parser("var a = 1;");
+  parser_set_max_depth(parser, 1);
+  const token_t *token = parser_peek(parser, 2);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_NE(loc, nullptr);
+  EXPECT_FALSE(parser_push_stack(parser, loc));
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_EQ(vec_get_size(diags), 1u);
+  err_t *err =
+      (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  const location_t *span = err_get_location(err);
+  ASSERT_NE(span, nullptr);
+  EXPECT_EQ(span->begin.offset, loc->begin.offset);
+  EXPECT_EQ(span->end.offset, loc->end.offset);
+  EXPECT_EQ(span->begin.column, loc->begin.column);
+  EXPECT_EQ(span->end.column, loc->end.column);
+  EXPECT_EQ(span->begin.line, loc->begin.line);
+  EXPECT_EQ(span->end.line, loc->end.line);
+  EXPECT_STREQ(span->filename, loc->filename)
+      << "filename is deep-copied, so compare by content";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies parser_reset_aborted clears the flag and the parser keeps
+ * working: after reset the limit is raised to 8 and, because rejected
+ * pushes never grew the depth (still 3 from the three successful
+ * pushes), exactly four more pushes fit before the limit rejects
+ * again.
+ */
+TEST_F(TestParser, DepthGuardResetRestoresUsability) {
+  parser_t *parser = make_parser("var a = 1;");
+  parser_set_max_depth(parser, 4);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(parser_push_stack(parser, loc));  // depth 0 -> 3
+  }
+  ASSERT_FALSE(parser_push_stack(parser, loc));  // 3 + 1 >= 4
+  ASSERT_TRUE(parser_is_aborted(parser));
+  parser_reset_aborted(parser);
+  EXPECT_FALSE(parser_is_aborted(parser))
+      << "reset must clear the abort flag";
+  parser_set_max_depth(parser, 8);
+  EXPECT_TRUE(parser_push_stack(parser, loc));   // depth 3 -> 4
+  EXPECT_TRUE(parser_push_stack(parser, loc));   // depth 4 -> 5
+  EXPECT_TRUE(parser_push_stack(parser, loc));   // depth 5 -> 6
+  EXPECT_TRUE(parser_push_stack(parser, loc))    // depth 6 -> 7
+      << "rejected pushes must not have grown the depth";
+  EXPECT_FALSE(parser_push_stack(parser, loc))   // 7 + 1 >= 8
+      << "depth is still 3 after reset: only four more pushes fit";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies a stray pop on zero depth clamps instead of wrapping: three
+ * pops on a fresh parser leave the depth usable, and with max_depth 2
+ * the push sequence is true, false, false. A wrapped depth (SIZE_MAX)
+ * would overflow depth + 1 to 0 and keep the second push succeeding,
+ * so this sequence pins the clamp exactly.
+ */
+TEST_F(TestParser, DepthGuardStrayPopClampsAtZero) {
+  parser_t *parser = make_parser("var a = 1;");
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  for (int i = 0; i < 3; ++i) {
+    parser_pop_stack(parser);  // depth stays clamped at 0
+  }
+  parser_set_max_depth(parser, 2);
+  EXPECT_TRUE(parser_push_stack(parser, loc))  // depth 0 -> 1
+      << "a clamped stray pop must not brick the depth guard";
+  EXPECT_FALSE(parser_push_stack(parser, loc))  // 1 + 1 >= 2
+      << "depth must be exactly 1 here, proving pops clamped at 0";
+  EXPECT_FALSE(parser_push_stack(parser, loc))
+      << "a rejected push does not grow depth, so this fails too";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies max_depth 1 permits no nesting at all: the very first push
+ * is rejected (depth 0: 0 + 1 >= 1), aborts the parser, and reports
+ * the limit rendered as 1.
+ */
+TEST_F(TestParser, DepthGuardMaxDepthOneRejectsFirstPush) {
+  parser_t *parser = make_parser("var a = 1;");
+  parser_set_max_depth(parser, 1);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  EXPECT_FALSE(parser_push_stack(parser, loc))
+      << "at max_depth 1 even the first push (0 + 1 >= 1) is over";
+  EXPECT_TRUE(parser_is_aborted(parser));
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 1u);
+  expect_diag_message(parser_get_diags(parser), 0,
+                      "expression nesting is too deep (limit is 1)");
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies parser_set_max_depth round-trips through
+ * parser_get_max_depth: each override is reported back verbatim.
+ */
+TEST_F(TestParser, DepthGuardSetMaxDepthRoundTrips) {
+  parser_t *parser = make_parser("var a = 1;");
+  parser_set_max_depth(parser, 7);
+  EXPECT_EQ(parser_get_max_depth(parser), 7u);
+  parser_set_max_depth(parser, 16);
+  EXPECT_EQ(parser_get_max_depth(parser), 16u);
+  delete_parser(&parser);
+}
