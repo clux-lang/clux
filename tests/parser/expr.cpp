@@ -524,6 +524,10 @@ TEST_F(TestReadExprValue, ResetAbortedRestoresValueParsing) {
   parser_reset_aborted(parser);
   EXPECT_FALSE(parser_is_aborted(parser))
       << "reset must clear the abort flag";
+  // The depth budget counts every read-call edge of the whole tree now, so
+  // restore the real limit before reparsing: max_depth 1 would abort the
+  // very first call edge again and the recovery could never be observed.
+  parser_set_max_depth(parser, PARSER_MAX_STACK_DEPTH);
   node_t *node = read_expr_value(_allocator, parser);
   ASSERT_NE(node, nullptr)
       << "after reset the value chain must parse normally again";
@@ -573,5 +577,39 @@ TEST_F(TestReadExprValue, NoneKeepsTrailingTokenAfterDiagnostic) {
   EXPECT_TRUE(location_is(token_get_location(identifier), "abc"))
       << "parsing must continue from the abc identifier";
   delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies mid-call depth aborts bubble through the whole read-call
+ * tree, not just the entry probe: with max_depth 2 on "true" the three
+ * read_expr_value call edges themselves all fit (each push runs at
+ * depth 0), but inside the read_literal edge the char-reader call edge
+ * pushes at depth 1 (1 + 1 >= 2) and trips the guard — the abort flag
+ * set deep in the dispatch loop must bubble silently: read_literal
+ * returns NULL, read_expr_value returns NULL, no node is produced, the
+ * cursor stays untouched, and exactly one depth diagnostic is
+ * reported. Under the old recursion-only guard this mid-call branch
+ * was unreachable through the public API.
+ */
+TEST_F(TestReadExprValue, MidCallDepthAbortBubblesFromLiteralEdge) {
+  parser_t *parser = make_parser("true");
+  parser_set_max_depth(parser, 2);
+  EXPECT_EQ(read_expr_value(_allocator, parser), nullptr)
+      << "the literal->char call edge pushing at depth 1 (1 + 1 >= 2) "
+         "must abort and bubble up as NULL";
+  EXPECT_TRUE(parser_is_aborted(parser))
+      << "the mid-call rejected push must have set the abort flag";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the aborted bubble must not consume any token";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "the bubble must stay silent: only the guard's own diagnostic";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "expression nesting is too deep (limit is 2)")
+      << "the sole diagnostic must be the depth one";
   delete_parser(&parser);
 }

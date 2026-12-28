@@ -391,3 +391,34 @@ TEST_F(TestReadLiteral, AbortedEntryShortCircuitsDispatcher) {
   EXPECT_STREQ(err_get_message(err), "expression nesting is too deep (limit is 1)");
   delete_parser(&parser);
 }
+
+/**
+ * Verifies the dispatch loop's own call-edge guard: with max_depth 1
+ * the very first dispatched reader (the char reader) never runs — its
+ * call-edge push is rejected at depth 0 (0 + 1 >= 1) — so read_literal
+ * returns NULL from inside the loop (not from the entry probe), the
+ * cursor stays at 0, the abort flag is set, and exactly one depth
+ * diagnostic is reported. This pins that every dispatch round pushes
+ * the whole-tree depth guard, so max_depth counts read-call edges of
+ * the entire tree, not just recursion cycles.
+ */
+TEST_F(TestReadLiteral, CharEdgePushAtDepthLimitAbortsDispatchLoop) {
+  parser_t *parser = make_parser("true");
+  parser_set_max_depth(parser, 1);
+  EXPECT_EQ(read_literal(_allocator, parser), nullptr)
+      << "the first dispatch round's call-edge push (0 + 1 >= 1) must "
+         "abort the loop before the char reader runs";
+  EXPECT_TRUE(parser_is_aborted(parser))
+      << "the rejected call-edge push must set the abort flag";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the aborted dispatch must not consume any token";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "only the guard's own depth diagnostic may exist";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "expression nesting is too deep (limit is 1)");
+  delete_parser(&parser);
+}

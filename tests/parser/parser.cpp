@@ -788,3 +788,60 @@ TEST_F(TestParser, DepthGuardSetMaxDepthRoundTrips) {
   EXPECT_EQ(parser_get_max_depth(parser), 16u);
   delete_parser(&parser);
 }
+
+// ===========================================================================
+// Parser Point Here
+// The zero-span point of the current token (the location the depth
+// guard reports when a call edge is rejected mid-descent).
+// ===========================================================================
+
+/**
+ * Verifies parser_point_here with a token at the cursor: on "true" it
+ * returns a degenerate zero-span location whose begin equals the
+ * "true" token's begin field by field (borrowed source offset, line,
+ * column), whose end equals its begin, and whose filename is the
+ * parser's borrowed one — the canonical point location for
+ * point-style diagnostics such as the depth-limit report.
+ */
+TEST_F(TestParser, PointHereAtCursorTokenIsZeroSpanPoint) {
+  parser_t *parser = make_parser("true");
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_NE(loc, nullptr);
+  location_t here = parser_point_here(parser);
+  EXPECT_EQ(here.begin.offset, loc->begin.offset)
+      << "the point must sit at the cursor token's begin offset";
+  EXPECT_EQ(here.begin.line, loc->begin.line);
+  EXPECT_EQ(here.begin.column, loc->begin.column);
+  EXPECT_EQ(here.end.offset, here.begin.offset)
+      << "a point is degenerate: end must equal begin";
+  EXPECT_EQ(here.end.line, here.begin.line);
+  EXPECT_EQ(here.end.column, here.begin.column);
+  EXPECT_STREQ(here.filename, parser_get_filename(parser))
+      << "the point borrows the parser's filename";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies parser_point_here on an exhausted stream: on "" (zero
+ * tokens, peek(0) NULL) it returns the zero location — NULL filename,
+ * NULL offset on both endpoints, and zero line/column — so callers
+ * handling end-of-input get an all-zero value, never a fabricated
+ * position.
+ */
+TEST_F(TestParser, PointHereOnEmptySourceIsZeroLocation) {
+  parser_t *parser = make_parser("");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 0u)
+      << "precondition: \"\" must lex to an empty token stream";
+  location_t here = parser_point_here(parser);
+  EXPECT_EQ(here.filename, nullptr)
+      << "an exhausted stream has no file to point at";
+  EXPECT_EQ(here.begin.offset, nullptr);
+  EXPECT_EQ(here.begin.line, 0u);
+  EXPECT_EQ(here.begin.column, 0u);
+  EXPECT_EQ(here.end.offset, nullptr);
+  EXPECT_EQ(here.end.line, 0u);
+  EXPECT_EQ(here.end.column, 0u);
+  delete_parser(&parser);
+}
