@@ -1,6 +1,7 @@
 // Description: Unit tests for the expression value skeleton
-//              (src/parser/expr.c): read_expr_value currently delegates
-//              straight to read_literal(), so every test pins that
+//              (src/parser/expr.c): read_expr_value first tries the
+//              "undefined" rule and then delegates straight to
+//              read_literal(), so every test pins that
 //              forwarding contract — each literal kind must come back
 //              as its own node with the cursor advanced, a reader's
 //              error state must be handed up untouched (node +
@@ -314,5 +315,83 @@ TEST_F(TestReadExprValue, NoMatchOnOpenParenBeforeGroupRule) {
       << "the cursor must not move while no group rule exists";
   EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
       << "an unmatched \"(\" is not an error and must not report";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the undefined-value reporting on the generic value path: on
+ * "undefined" (a single KEYWORD token) read_expr_value accepts it via
+ * the undefined rule but reports exactly one diagnostic — the literal
+ * message "undefined value outside a var initializer" spanning the
+ * "undefined" keyword — while still returning the NODE_TYPE_UNDEFINED
+ * node and consuming exactly one token (position 0 to 1). The
+ * position assertion is the regression nail for the "match must
+ * consume" fix in read_undefined; the returned-node assertion pins the
+ * error-recovery contract (parsing continues, the top level skips
+ * semantic analysis whenever any diagnostic exists).
+ */
+TEST_F(TestReadExprValue, UndefinedReportedOutsideVarInitializer) {
+  parser_t *parser = make_parser("undefined");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"undefined\" must lex to a single KEYWORD token";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the undefined node must be returned despite "
+         "the diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_UNDEFINED);
+  EXPECT_TRUE(location_is(node_get_location(node), "undefined"))
+      << "the node's span must cover \"undefined\"";
+  EXPECT_EQ(vec_get_size(node_get_children(node)), 0u);
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the undefined keyword must be consumed by the value path "
+         "(regression: the match used to leave the cursor unmoved)";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the outside-initializer diagnostic must be reported";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "undefined value outside a var initializer");
+  EXPECT_TRUE(location_is(err_get_location(err), "undefined"))
+      << "the diagnostic's span must cover the \"undefined\" keyword";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the reporting does not interrupt parsing: in
+ * "undefined abc" (KEYWORD, WHITESPACE, IDENTIFIER) read_expr_value
+ * returns the undefined node with the outside-initializer diagnostic,
+ * consumes only the keyword (position 1), and leaves the trailing
+ * tokens for the caller — peek(0) is the WHITESPACE the cursor sits
+ * on and peek(1) the "abc" IDENTIFIER, so the parse continues from
+ * the identifier.
+ */
+TEST_F(TestReadExprValue, UndefinedKeepsTrailingTokenAfterDiagnostic) {
+  parser_t *parser = make_parser("undefined abc");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"undefined abc\" must lex to KEYWORD, WHITESPACE, IDENTIFIER";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the undefined node must be returned despite the diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_UNDEFINED);
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "only the undefined keyword may be consumed";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly one diagnostic must be reported";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "undefined value outside a var initializer");
+  const token_t *whitespace = parser_peek(parser, 0);
+  ASSERT_NE(whitespace, nullptr) << "the whitespace must stay unconsumed";
+  EXPECT_EQ(token_get_type(whitespace), TOKEN_TYPE_WHITESPACE);
+  const token_t *identifier = parser_peek(parser, 1);
+  ASSERT_NE(identifier, nullptr) << "the abc identifier must stay for the caller";
+  EXPECT_EQ(token_get_type(identifier), TOKEN_TYPE_IDENTIFIER);
+  EXPECT_TRUE(location_is(token_get_location(identifier), "abc"))
+      << "parsing must continue from the abc identifier";
+  delete_node(&node);
   delete_parser(&parser);
 }

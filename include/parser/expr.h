@@ -16,8 +16,14 @@ extern "C" {
  * tries a parenthesized group ("(" expr ")", guarded by a prefix
  * check on the opening parenthesis) and then falls back to the
  * literal dispatcher; the group rule waits until the expression
- * tree is complete because it recurses into it. Until then this is
- * a straight delegation to read_literal().
+ * tree is complete because it recurses into it.
+ *
+ * The "undefined" keyword is accepted here but reported: it only
+ * belongs to a var statement's initializer clause, so the value
+ * path emits "undefined value outside a var initializer" while
+ * still returning the node (error recovery — parsing continues and
+ * the top level skips semantic analysis whenever any diagnostic
+ * exists).
  *
  * Contract (inherited from read_literal()):
  * - no match: returns NULL with the cursor untouched.
