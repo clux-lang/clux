@@ -6,7 +6,13 @@
 #include "parser/parser.h"
 
 node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
+  if (parser_is_aborted(parser)) {
+    return NULL;
+  }
   node_t *node = read_expr_value(allocator, parser);
+  if (parser_is_aborted(parser)) {
+    return NULL;
+  }
   if (!node) {
     return NULL;
   }
@@ -19,6 +25,9 @@ node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
     size_t probe = parser_get_position(parser);
     parser_skip_whitespace(parser);
     node_t *postfix = read_expr_member(allocator, parser);
+    if (parser_is_aborted(parser)) {
+      return NULL;
+    }
     if (!postfix) {
       /* Trial failed: rewind the skipped whitespace so only the
          operand is consumed — in "a +b" the caller gets back a

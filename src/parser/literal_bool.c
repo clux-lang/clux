@@ -4,6 +4,9 @@
 #include "parser/token.h"
 
 node_t *read_literal_bool(allocator_t *allocator, parser_t *parser) {
+  if (parser_is_aborted(parser)) {
+    return NULL;
+  }
   if (parser_check(parser, 0, TOKEN_TYPE_KEYWORD, "true") ||
       parser_check(parser, 0, TOKEN_TYPE_KEYWORD, "false")) {
     const token_t *token = parser_peek(parser, 0);

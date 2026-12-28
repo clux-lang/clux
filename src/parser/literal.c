@@ -4,6 +4,7 @@
 #include "parser/literal_identifier.h"
 #include "parser/literal_numeric.h"
 #include "parser/literal_string.h"
+#include "parser/parser.h"
 
 typedef node_t *(*literal_reader_t)(allocator_t *, parser_t *);
 
@@ -23,8 +24,17 @@ static const literal_reader_t kLiteralReaders[] = {
 };
 
 node_t *read_literal(allocator_t *allocator, parser_t *parser) {
+  if (parser_is_aborted(parser)) {
+    return NULL;
+  }
   for (size_t idx = 0; kLiteralReaders[idx] != NULL; idx++) {
     node_t *node = kLiteralReaders[idx](allocator, parser);
+    /* Callee abort check: bubble silently — no node, no diagnostics
+       (see parser_is_aborted for the protocol). Trying the remaining
+       readers after an abort would only produce garbage matches. */
+    if (parser_is_aborted(parser)) {
+      return NULL;
+    }
     if (node != NULL) {
       return node;
     }

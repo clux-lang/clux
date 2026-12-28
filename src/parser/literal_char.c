@@ -40,6 +40,9 @@ static const char *check_body(const char *body, const char *body_end) {
 }
 
 node_t *read_literal_char(allocator_t *allocator, parser_t *parser) {
+  if (parser_is_aborted(parser)) {
+    return NULL;
+  }
   const token_t *token = parser_peek(parser, 0);
   if (!token || token_get_type(token) != TOKEN_TYPE_CHARACTER) {
     return NULL;

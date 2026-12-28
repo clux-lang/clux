@@ -38,6 +38,9 @@ static bool is_float_value(const location_t *loc) {
 }
 
 node_t *read_literal_numeric(allocator_t *allocator, parser_t *parser) {
+  if (parser_is_aborted(parser)) {
+    return NULL;
+  }
   const token_t *token = parser_peek(parser, 0);
   if (!token || token_get_type(token) != TOKEN_TYPE_NUMERIC) {
     return NULL;

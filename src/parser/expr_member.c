@@ -7,6 +7,9 @@
 #include "parser/token.h"
 
 node_t *read_expr_member(allocator_t *allocator, parser_t *parser) {
+  if (parser_is_aborted(parser)) {
+    return NULL;
+  }
   const token_t *token = parser_peek(parser, 0);
   if (!token) {
     return NULL;
@@ -26,6 +29,9 @@ node_t *read_expr_member(allocator_t *allocator, parser_t *parser) {
   token = parser_peek(parser, 0);
   if (token && token_get_type(token) == TOKEN_TYPE_IDENTIFIER) {
     node_t *field = read_literal_identifier(allocator, parser);
+    if (parser_is_aborted(parser)) {
+      return NULL;
+    }
     node_set_child(node, NODE_EXPR_MEMBER_FIELD, field);
     loc.end = node_get_location(field)->end;
     node_set_location(node, &loc);
