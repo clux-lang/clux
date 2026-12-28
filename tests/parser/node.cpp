@@ -108,6 +108,7 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_LITERAL_IDENTIFIER,
       NODE_TYPE_LITERAL_STRING,
       NODE_TYPE_LITERAL_CHAR,
+      NODE_TYPE_LITERAL_BOOL,
   };
   for (node_type_t type : types) {
     node_t *node = create_node(allocator(), type, nullptr);
