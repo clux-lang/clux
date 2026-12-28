@@ -24,6 +24,8 @@
 //     subtree unless it is the same pointer.
 //   - node_append: appends at the end, taking ownership.
 //   - node_get_children: read-only index-ordered view of all slots.
+//   - node_get_location: the node's stored [begin, end) span — a copy
+//     made at create_node() time; zeroed when created with loc NULL.
 //
 // The counting allocator below is the leak oracle: every block that
 // create_node/create_vec allocate is counted, and TearDown asserts the
@@ -107,7 +109,7 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_LITERAL_CHAR,
   };
   for (node_type_t type : types) {
-    node_t *node = create_node(allocator(), type);
+    node_t *node = create_node(allocator(), type, nullptr);
     ASSERT_NE(node, nullptr);
     EXPECT_EQ(node_get_type(node), type);
     const vec_t *children = node_get_children(node);
@@ -131,7 +133,7 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
  * clears the out-param.
  */
 TEST_F(TestNode, DeleteNodeFreesExactlyNodeBlocks) {
-  node_t *node = create_node(allocator(), NODE_TYPE_LITERAL_STRING);
+  node_t *node = create_node(allocator(), NODE_TYPE_LITERAL_STRING, nullptr);
   ASSERT_NE(node, nullptr);
   EXPECT_EQ(live_blocks(), baseline() + kBlocksPerNode);
   delete_node(&node);
@@ -147,14 +149,14 @@ TEST_F(TestNode, DeleteNodeFreesExactlyNodeBlocks) {
  * live_blocks above the baseline and fail TearDown.
  */
 TEST_F(TestNode, DeleteNodeDeepTreeFreesAllSubtreeNodes) {
-  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
   ASSERT_NE(root, nullptr);
   for (int mid = 0; mid < 2; mid++) {
-    node_t *middle = create_node(allocator(), NODE_TYPE_LITERAL_COMMENT);
+    node_t *middle = create_node(allocator(), NODE_TYPE_LITERAL_COMMENT, nullptr);
     ASSERT_NE(middle, nullptr);
     node_append(root, middle);
     for (int leaf = 0; leaf < 2; leaf++) {
-      node_t *leaf_node = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC);
+      node_t *leaf_node = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC, nullptr);
       ASSERT_NE(leaf_node, nullptr);
       node_append(middle, leaf_node);
     }
@@ -178,7 +180,7 @@ TEST_F(TestNode, DeleteNodeIsIdempotentAndNullSafe) {
   delete_node(&node); // Pointer to NULL node, twice.
   delete_node(&node);
   EXPECT_EQ(node, nullptr);
-  node = create_node(allocator(), NODE_TYPE_ERROR);
+  node = create_node(allocator(), NODE_TYPE_ERROR, nullptr);
   ASSERT_NE(node, nullptr);
   delete_node(&node);
   delete_node(&node); // Second call through the cleared pointer.
@@ -196,11 +198,11 @@ TEST_F(TestNode, DeleteNodeIsIdempotentAndNullSafe) {
  * is returned by identity.
  */
 TEST_F(TestNode, NodeGetChildReturnsNullOutOfRangeAndOnEmpty) {
-  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
   ASSERT_NE(root, nullptr);
   EXPECT_EQ(node_get_child(root, 0), nullptr) << "empty node: idx 0";
   EXPECT_EQ(node_get_child(root, 1), nullptr) << "empty node: idx 1";
-  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER);
+  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER, nullptr);
   ASSERT_NE(child, nullptr);
   node_append(root, child);
   EXPECT_EQ(node_get_child(root, 0), child);
@@ -220,11 +222,11 @@ TEST_F(TestNode, NodeGetChildReturnsNullOutOfRangeAndOnEmpty) {
  * an out-of-range idx.
  */
 TEST_F(TestNode, NodeRemoveChildDeletesSubtreeAndLeavesNullSlot) {
-  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
-  node_t *keep0 = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC);
-  node_t *victim = create_node(allocator(), NODE_TYPE_LITERAL_STRING);
-  node_t *victim_child = create_node(allocator(), NODE_TYPE_LITERAL_CHAR);
-  node_t *keep2 = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER);
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
+  node_t *keep0 = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC, nullptr);
+  node_t *victim = create_node(allocator(), NODE_TYPE_LITERAL_STRING, nullptr);
+  node_t *victim_child = create_node(allocator(), NODE_TYPE_LITERAL_CHAR, nullptr);
+  node_t *keep2 = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER, nullptr);
   ASSERT_NE(root, nullptr);
   ASSERT_NE(keep0, nullptr);
   ASSERT_NE(victim, nullptr);
@@ -259,8 +261,8 @@ TEST_F(TestNode, NodeRemoveChildDeletesSubtreeAndLeavesNullSlot) {
  * handles the NULL slot the vec_set returns).
  */
 TEST_F(TestNode, NodeRemoveChildOnNullSlotIsSafe) {
-  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
-  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_KEYWORD);
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
+  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_KEYWORD, nullptr);
   ASSERT_NE(root, nullptr);
   ASSERT_NE(child, nullptr);
   node_append(root, child);
@@ -283,10 +285,10 @@ TEST_F(TestNode, NodeRemoveChildOnNullSlotIsSafe) {
  * visible through node_get_child.
  */
 TEST_F(TestNode, NodeSetChildReplacesAndDeletesOldSubtree) {
-  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
-  node_t *old = create_node(allocator(), NODE_TYPE_LITERAL_STRING);
-  node_t *old_child = create_node(allocator(), NODE_TYPE_LITERAL_CHAR);
-  node_t *replacement = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC);
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
+  node_t *old = create_node(allocator(), NODE_TYPE_LITERAL_STRING, nullptr);
+  node_t *old_child = create_node(allocator(), NODE_TYPE_LITERAL_CHAR, nullptr);
+  node_t *replacement = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC, nullptr);
   ASSERT_NE(root, nullptr);
   ASSERT_NE(old, nullptr);
   ASSERT_NE(old_child, nullptr);
@@ -309,8 +311,8 @@ TEST_F(TestNode, NodeSetChildReplacesAndDeletesOldSubtree) {
  * (TearDown's zero-live assertion would catch it).
  */
 TEST_F(TestNode, NodeSetChildSamePointerDoesNotSelfDelete) {
-  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
-  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC);
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
+  node_t *child = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC, nullptr);
   ASSERT_NE(root, nullptr);
   ASSERT_NE(child, nullptr);
   node_append(root, child);
@@ -329,9 +331,9 @@ TEST_F(TestNode, NodeSetChildSamePointerDoesNotSelfDelete) {
  * a later set (and for delete_node's recursion).
  */
 TEST_F(TestNode, NodeSetChildBeyondSizeGrowsWithNullHoles) {
-  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
-  node_t *far = create_node(allocator(), NODE_TYPE_LITERAL_STRING);
-  node_t *hole_filler = create_node(allocator(), NODE_TYPE_LITERAL_CHAR);
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
+  node_t *far = create_node(allocator(), NODE_TYPE_LITERAL_STRING, nullptr);
+  node_t *hole_filler = create_node(allocator(), NODE_TYPE_LITERAL_CHAR, nullptr);
   ASSERT_NE(root, nullptr);
   ASSERT_NE(far, nullptr);
   ASSERT_NE(hole_filler, nullptr);
@@ -363,10 +365,10 @@ TEST_F(TestNode, NodeSetChildBeyondSizeGrowsWithNullHoles) {
  * pointers in order, matching node_get_child for each index.
  */
 TEST_F(TestNode, NodeAppendPreservesOrderInView) {
-  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM);
-  node_t *first = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC);
-  node_t *second = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER);
-  node_t *third = create_node(allocator(), NODE_TYPE_LITERAL_KEYWORD);
+  node_t *root = create_node(allocator(), NODE_TYPE_PROGRAM, nullptr);
+  node_t *first = create_node(allocator(), NODE_TYPE_LITERAL_NUMERIC, nullptr);
+  node_t *second = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER, nullptr);
+  node_t *third = create_node(allocator(), NODE_TYPE_LITERAL_KEYWORD, nullptr);
   ASSERT_NE(root, nullptr);
   ASSERT_NE(first, nullptr);
   ASSERT_NE(second, nullptr);
@@ -385,4 +387,64 @@ TEST_F(TestNode, NodeAppendPreservesOrderInView) {
   EXPECT_EQ(node_get_child(root, 1), second);
   EXPECT_EQ(node_get_child(root, 2), third);
   delete_node(&root);
+}
+
+// ---------------------------------------------------------------------------
+// node_get_location (create_node's loc parameter)
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies create_node with a NULL loc stores an all-zero location:
+ * node_get_location returns a non-NULL pointer whose filename, both
+ * offsets, columns, and lines are zeroed (the memset branch in
+ * create_node).
+ */
+TEST_F(TestNode, CreateNodeWithNullLocStoresZeroLocation) {
+  node_t *node = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER,
+                             nullptr);
+  ASSERT_NE(node, nullptr);
+  const location_t *loc = node_get_location(node);
+  ASSERT_NE(loc, nullptr);
+  EXPECT_EQ(loc->filename, nullptr);
+  EXPECT_EQ(loc->begin.offset, nullptr);
+  EXPECT_EQ(loc->begin.column, 0u);
+  EXPECT_EQ(loc->begin.line, 0u);
+  EXPECT_EQ(loc->end.offset, nullptr);
+  EXPECT_EQ(loc->end.column, 0u);
+  EXPECT_EQ(loc->end.line, 0u);
+  delete_node(&node);
+}
+
+/**
+ * Verifies create_node with a non-NULL loc copies it field by field:
+ * node_get_location returns the stored copy (a different address than
+ * the caller's location) with identical filename pointer and
+ * begin/end offsets, columns, and lines, and the copied span still
+ * decodes to the original text through location_is.
+ */
+TEST_F(TestNode, CreateNodeWithLocCopiesLocationFieldByField) {
+  static const char *src = "hello";
+  location_t loc;
+  loc.filename = "loc.clx";
+  loc.begin.offset = src;
+  loc.begin.column = 5u;
+  loc.begin.line = 2u;
+  loc.end.offset = src + 5;
+  loc.end.column = 10u;
+  loc.end.line = 2u;
+  node_t *node = create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER, &loc);
+  ASSERT_NE(node, nullptr);
+  const location_t *stored = node_get_location(node);
+  ASSERT_NE(stored, nullptr);
+  EXPECT_NE(stored, &loc) << "the node must store a copy, not the pointer";
+  EXPECT_EQ(stored->filename, loc.filename);
+  EXPECT_EQ(stored->begin.offset, loc.begin.offset);
+  EXPECT_EQ(stored->begin.column, loc.begin.column);
+  EXPECT_EQ(stored->begin.line, loc.begin.line);
+  EXPECT_EQ(stored->end.offset, loc.end.offset);
+  EXPECT_EQ(stored->end.column, loc.end.column);
+  EXPECT_EQ(stored->end.line, loc.end.line);
+  EXPECT_TRUE(location_is(stored, "hello"))
+      << "the copied span must still decode to the source text";
+  delete_node(&node);
 }

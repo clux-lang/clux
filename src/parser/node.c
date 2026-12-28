@@ -1,16 +1,25 @@
 #include "parser/node.h"
 #include "core/allocator.h"
+#include "core/location.h"
 #include "core/vec.h"
+#include <string.h>
 struct _node_t {
   allocator_t *allocator;
   node_type_t type;
+  location_t location;
   vec_t *children;
 };
-node_t *create_node(allocator_t *allocator, node_type_t type) {
+node_t *
+create_node(allocator_t *allocator, node_type_t type, const location_t *loc) {
   node_t *node = allocator_alloc(allocator, sizeof(struct _node_t));
   node->allocator = allocator;
   node->type = type;
   node->children = create_vec(allocator);
+  if (loc) {
+    node->location = *loc;
+  } else {
+    memset(&node->location, 0, sizeof(node->location));
+  }
   return node;
 }
 void delete_node(node_t **node) {
@@ -25,6 +34,9 @@ void delete_node(node_t **node) {
   }
   delete_vec(&self->children);
   allocator_free(self->allocator, (void **)&self);
+}
+const location_t *node_get_location(const node_t *node) {
+  return &node->location;
 }
 node_type_t node_get_type(const node_t *self) { return self->type; }
 const node_t *node_get_child(const node_t *self, size_t idx) {

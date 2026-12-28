@@ -1,6 +1,7 @@
 #ifndef _H_PARSER_NODE_
 #define _H_PARSER_NODE_
 #include "core/allocator.h"
+#include "core/location.h"
 #include "core/vec.h"
 #ifdef __cplusplus
 extern "C" {
@@ -28,8 +29,14 @@ typedef enum _node_type_t {
 
 typedef struct _node_t node_t;
 
-/** @brief Create an empty node of @p type with no children. */
-node_t *create_node(allocator_t *allocator, node_type_t type);
+/**
+ * @brief Create an empty node of @p type with no children.
+ *
+ * @p loc may be NULL for a zero location; otherwise the node stores a
+ * copy of the [begin, end) source span the node was parsed from.
+ */
+node_t *
+create_node(allocator_t *allocator, node_type_t type, const location_t *loc);
 
 /**
  * @brief Recursively delete the subtree rooted at @p node.
@@ -37,6 +44,10 @@ node_t *create_node(allocator_t *allocator, node_type_t type);
  * Idempotent and NULL-safe; clears @p *node.
  */
 void delete_node(node_t **node);
+
+/** @brief The node's stored [begin, end) source location (a copy made
+ *         at create_node() time; zeroed when created with loc NULL). */
+const location_t *node_get_location(const node_t *node);
 
 /** @brief The node's type tag. */
 node_type_t node_get_type(const node_t *self);
