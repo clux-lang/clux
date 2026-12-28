@@ -69,6 +69,13 @@ const token_t *parser_peek(const parser_t *self, size_t offset) {
 }
 const vec_t *parser_get_diags(const parser_t *self) { return self->diags; }
 
+void parser_report(parser_t *self, err_t *err) {
+  if (!err) {
+    return;
+  }
+  vec_push(self->diags, err);
+}
+
 bool parser_check(const parser_t *self,
                   size_t offset,
                   token_type_t type,

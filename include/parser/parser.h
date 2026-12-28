@@ -1,6 +1,7 @@
 #ifndef _H_PARSER_PARSER_
 #define _H_PARSER_PARSER_
 #include "core/allocator.h"
+#include "core/error.h"
 #include "core/vec.h"
 #include "parser/lexer.h"
 #include <stdbool.h>
@@ -81,6 +82,16 @@ const token_t *parser_peek(const parser_t *self, size_t offset);
  * @return Borrowed vector of `err_t *`; valid until delete_parser().
  */
 const vec_t *parser_get_diags(const parser_t *self);
+
+/**
+ * @brief Append @p err to the parser's diagnostics.
+ *
+ * The parser takes ownership of @p err (it is released by
+ * delete_parser()); passing NULL is a no-op. Rule readers use this
+ * to report tokens that lexed fine but are semantically invalid
+ * (e.g. an empty character literal).
+ */
+void parser_report(parser_t *self, err_t *err);
 
 /**
  * @brief Check the token @p offset slots ahead against an expected
