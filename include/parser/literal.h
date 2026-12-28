@@ -9,7 +9,7 @@ extern "C" {
 
 /**
  * @file literal.h
- * @brief Skeleton dispatcher for the literal grammar rules.
+ * @brief Dispatcher for the literal grammar rules.
  *
  * Tries the literal rule readers in order — char, string, bool,
  * numeric, then identifier as the catch-all — returning the first
@@ -22,13 +22,12 @@ extern "C" {
  *   untouched.
  * - match: returns the winning reader's owned node; the cursor
  *   reflects that reader's consumption (1-2 tokens).
- * - error: any reader's error state — it reported a diagnostic, so
- *   the parser's diag vector grew, consumed the offending token, and
- *   returned NULL — stops the chain immediately and bubbles up as
- *   NULL; later readers are never tried on the advanced cursor.
- *   Callers (expression/statement rules) are expected to propagate
- *   the error the same way: check the diag vector around the call,
- *   and on growth hand the error up instead of continuing.
+ * - error: a reader in its error state returns an incomplete or
+ *   mismatched node with the diagnostic already recorded in the
+ *   parser's diag vector — the dispatcher treats it like any other
+ *   match and hands it up. Parsing never aborts midway: upper layers
+ *   keep building the tree so later errors surface too, and the top
+ *   level skips semantic analysis whenever any diagnostic exists.
  * - end of input: returns NULL.
  */
 

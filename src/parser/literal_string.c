@@ -48,11 +48,11 @@ node_t *read_literal_string(allocator_t *allocator, parser_t *parser) {
   if (reason != NULL) {
     err_t *err = create_err(allocator, "error", loc, "%s", reason);
     parser_report(parser, err);
-    /* Error state: report through the parser's diags, consume the
-       bad token as the recovery point, and return NULL — mirroring
-       the lexer readers' error contract. */
     parser_next(parser, 1);
-    return NULL;
+    /* Error recovery: report and consume, but still return the node
+       so callers keep parsing and later errors surface too; the top
+       level skips semantic analysis whenever any diagnostic exists. */
+    return create_node(allocator, NODE_TYPE_LITERAL_STRING, loc);
   }
   parser_next(parser, 1);
   return create_node(allocator, NODE_TYPE_LITERAL_STRING, loc);

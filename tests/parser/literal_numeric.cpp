@@ -11,8 +11,10 @@
 //              moving the cursor; a recognized type keyword whose
 //              integer/float kind contradicts the value's lexed shape
 //              ("1.5i32", "1f32") reports exactly one diagnostic with
-//              the exact reason, consumes the mismatched keyword, and
-//              returns NULL.
+//              the exact reason, consumes the value and the mismatched
+//              keyword, and returns the NUMERIC node anyway — with the
+//              bad suffix as its slot 1 postfix child (error recovery)
+//              so parsing continues.
 // Create: 2026-12-28
 #include "core/allocator.h"
 #include "core/error.h"
@@ -222,20 +224,39 @@ TEST_F(TestReadLiteralNumeric, MatchFloatPostfixBothShapes) {
 }
 
 /**
- * Verifies the error path for a float value with an integer suffix: in
- * "1.5i32" the adjacent "i32" keyword is a recognized integer suffix
- * but the value's shape is floating, so the reader returns NULL,
+ * Verifies the error-recovery path for a float value with an integer
+ * suffix: in "1.5i32" the adjacent "i32" keyword is a recognized
+ * integer suffix but the value's shape is floating, so the reader
  * reports exactly one diagnostic with the exact message "float literal
  * with integer suffix" whose span runs from the value's begin to the
- * suffix's end (the whole "1.5i32"), and consumes both tokens — the
- * next peek is no longer the mismatched keyword.
+ * suffix's end (the whole "1.5i32"), consumes both tokens, and returns
+ * the NUMERIC node anyway (error recovery) — slot 1 holds the
+ * erroneous "i32" as a NODE_TYPE_LITERAL_NUMERIC_POSTFIX child and the
+ * combined node span covers "1.5i32".
  */
 TEST_F(TestReadLiteralNumeric, ErrorFloatValueWithIntegerSuffix) {
   parser_t *parser = make_parser("1.5i32");
   ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
       << "\"1.5i32\" must lex to NUMERIC + KEYWORD";
-  EXPECT_EQ(read_literal_numeric(_allocator, parser), nullptr)
-      << "a float value with an integer suffix must be an error";
+  node_t *node = read_literal_numeric(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the numeric node must be returned despite the "
+         "diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_NUMERIC);
+  const node_t *value = node_get_child(node, 0);
+  ASSERT_NE(value, nullptr) << "slot 0 must hold the value child";
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_NUMERIC_VALUE);
+  EXPECT_TRUE(location_is(node_get_location(value), "1.5"))
+      << "the value child's span must cover \"1.5\"";
+  const node_t *postfix = node_get_child(node, 1);
+  ASSERT_NE(postfix, nullptr)
+      << "slot 1 must hold the erroneous postfix child";
+  EXPECT_EQ(node_get_type(postfix), NODE_TYPE_LITERAL_NUMERIC_POSTFIX);
+  EXPECT_TRUE(location_is(node_get_location(postfix), "i32"))
+      << "the erroneous postfix child must span the \"i32\" keyword";
+  EXPECT_TRUE(location_is(node_get_location(node), "1.5i32"))
+      << "the combined span must run from the value's begin to the "
+         "erroneous suffix's end";
   expect_single_diag(parser, "float literal with integer suffix");
   err_t *err =
       (err_t *)vec_get(const_cast<vec_t *>(parser_get_diags(parser)), 0);
@@ -247,23 +268,43 @@ TEST_F(TestReadLiteralNumeric, ErrorFloatValueWithIntegerSuffix) {
       << "the value and the mismatched suffix must both be consumed";
   EXPECT_EQ(parser_peek(parser, 0), nullptr)
       << "the consumed suffix keyword must not still be at the cursor";
+  delete_node(&node);
   delete_parser(&parser);
 }
 
 /**
- * Verifies the error path for an integer value with a float suffix: in
- * "1f32" the adjacent "f32" keyword is a recognized float suffix but
- * the value "1" is an integer shape, so the reader returns NULL,
- * reports exactly one diagnostic "integer literal with float suffix"
- * spanning "1f32" (value begin to suffix end), and consumes both
- * tokens so peek(0) is no longer the mismatched keyword.
+ * Verifies the error-recovery path for an integer value with a float
+ * suffix: in "1f32" the adjacent "f32" keyword is a recognized float
+ * suffix but the value "1" is an integer shape, so the reader reports
+ * exactly one diagnostic "integer literal with float suffix" spanning
+ * "1f32" (value begin to suffix end), consumes both tokens, and
+ * returns the NUMERIC node anyway (error recovery) — slot 1 holds the
+ * erroneous "f32" as a NODE_TYPE_LITERAL_NUMERIC_POSTFIX child and the
+ * combined node span covers "1f32".
  */
 TEST_F(TestReadLiteralNumeric, ErrorIntegerValueWithFloatSuffix) {
   parser_t *parser = make_parser("1f32");
   ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
       << "\"1f32\" must lex to NUMERIC + KEYWORD";
-  EXPECT_EQ(read_literal_numeric(_allocator, parser), nullptr)
-      << "an integer value with a float suffix must be an error";
+  node_t *node = read_literal_numeric(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the numeric node must be returned despite the "
+         "diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_NUMERIC);
+  const node_t *value = node_get_child(node, 0);
+  ASSERT_NE(value, nullptr) << "slot 0 must hold the value child";
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_NUMERIC_VALUE);
+  EXPECT_TRUE(location_is(node_get_location(value), "1"))
+      << "the value child's span must cover \"1\"";
+  const node_t *postfix = node_get_child(node, 1);
+  ASSERT_NE(postfix, nullptr)
+      << "slot 1 must hold the erroneous postfix child";
+  EXPECT_EQ(node_get_type(postfix), NODE_TYPE_LITERAL_NUMERIC_POSTFIX);
+  EXPECT_TRUE(location_is(node_get_location(postfix), "f32"))
+      << "the erroneous postfix child must span the \"f32\" keyword";
+  EXPECT_TRUE(location_is(node_get_location(node), "1f32"))
+      << "the combined span must run from the value's begin to the "
+         "erroneous suffix's end";
   expect_single_diag(parser, "integer literal with float suffix");
   err_t *err =
       (err_t *)vec_get(const_cast<vec_t *>(parser_get_diags(parser)), 0);
@@ -275,6 +316,7 @@ TEST_F(TestReadLiteralNumeric, ErrorIntegerValueWithFloatSuffix) {
       << "the value and the mismatched suffix must both be consumed";
   EXPECT_EQ(parser_peek(parser, 0), nullptr)
       << "the consumed suffix keyword must not still be at the cursor";
+  delete_node(&node);
   delete_parser(&parser);
 }
 

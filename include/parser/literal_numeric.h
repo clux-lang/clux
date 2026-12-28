@@ -32,11 +32,13 @@ extern "C" {
  *   tokens. Slot 0 holds a NODE_TYPE_LITERAL_NUMERIC_VALUE child and
  *   slot 1 a NODE_TYPE_LITERAL_NUMERIC_POSTFIX child, or an empty
  *   (NULL) slot when the literal has no postfix.
- * - error: a recognized type keyword postfixes the value but its
- *   integer/float kind contradicts the value's lexed shape (e.g.
- *   "1.5i32" or "1f32"); reports "float literal with integer suffix"
+ * - error: a recognized glued suffix contradicts the value's shape
+ *   ("1.5i32", "1f32"); reports "float literal with integer suffix"
  *   or "integer literal with float suffix" through parser_report,
- *   consumes the mismatched keyword, and returns NULL.
+ *   consumes the value and the mismatched suffix, and returns the
+ *   node anyway — with the bad suffix as its postfix child — so
+ *   callers keep parsing. The top level skips semantic analysis
+ *   whenever any diagnostic exists.
  * - end of input: returns NULL.
  */
 

@@ -23,8 +23,11 @@ extern "C" {
  * - **Error**: the body holds a bad escape — unknown (`"\q"`), a hex
  *   escape with no digits or more than two, or an octal value above
  *   0xFF. One diagnostic with the exact reason is reported via
- *   parser_report(), the bad token is consumed as the recovery
- *   point, and NULL is returned.
+ *   parser_report(). Error recovery: the bad token is consumed and
+ *   the NODE_TYPE_LITERAL_STRING node is returned anyway (its span
+ *   still covers the literal), so callers keep parsing and later
+ *   errors surface too; the top level skips semantic analysis
+ *   whenever any diagnostic exists.
  *
  * The returned node is owned by the caller; release it with
  * delete_node().

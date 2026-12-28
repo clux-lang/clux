@@ -5,9 +5,10 @@
 //              the builtin type keywords), a no-match token (non-type
 //              keyword, symbol, exhausted stream) returns NULL with
 //              the cursor untouched, and a reader's error state (it
-//              reported a diagnostic and returned NULL) stops the
-//              chain immediately — the error bubbles up as NULL and
-//              later readers are never tried on the advanced cursor.
+//              reported a diagnostic and consumed the bad token)
+//              hands the dispatcher an error node that is returned
+//              like any other match — parsing continues so later
+//              errors surface too.
 // Create: 2026-12-28
 #include "core/allocator.h"
 #include "core/error.h"
@@ -274,18 +275,32 @@ TEST_F(TestReadLiteral, NoMatchAtEndOfStreamKeepsCursor) {
 }
 
 /**
- * Verifies the dispatcher's error-state bubbling on "1.5i32": the
- * numeric rule reports "float literal with integer suffix", consumes
- * both tokens (position 0 to 2), and returns NULL. The dispatcher
- * sees the diag vector grow and bubbles the error up immediately as
- * NULL, leaving the cursor where the failing reader advanced it.
+ * Verifies the dispatcher's error-recovery path on "1.5i32": the
+ * numeric rule consumes both tokens (position 0 to 2), reports "float
+ * literal with integer suffix", and returns its NUMERIC node anyway —
+ * with slot 1 holding the erroneous "i32" as a
+ * NODE_TYPE_LITERAL_NUMERIC_POSTFIX child and the combined span
+ * covering "1.5i32". The dispatcher returns that error node like any
+ * other match instead of bubbling up NULL.
  */
-TEST_F(TestReadLiteral, ErrorStateBubblesUpAsNull) {
+TEST_F(TestReadLiteral, ErrorRecoveryReturnsNumericNodeWithErroneousPostfix) {
   parser_t *parser = make_parser("1.5i32");
   ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
       << "\"1.5i32\" must lex to NUMERIC + KEYWORD";
-  EXPECT_EQ(read_literal(_allocator, parser), nullptr)
-      << "a reader error must bubble up as NULL";
+  node_t *node = read_literal(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the numeric node must be returned despite the "
+         "diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_TRUE(location_is(node_get_location(node), "1.5i32"))
+      << "the combined span must run from the value's begin to the "
+         "erroneous suffix's end";
+  const node_t *postfix = node_get_child(node, 1);
+  ASSERT_NE(postfix, nullptr)
+      << "slot 1 must hold the erroneous postfix child";
+  EXPECT_EQ(node_get_type(postfix), NODE_TYPE_LITERAL_NUMERIC_POSTFIX);
+  EXPECT_TRUE(location_is(node_get_location(postfix), "i32"))
+      << "the erroneous postfix child must span the \"i32\" keyword";
   EXPECT_EQ(parser_get_position(parser), 2u)
       << "the failing numeric rule's consumption (2 tokens) must be "
          "preserved";
@@ -298,27 +313,32 @@ TEST_F(TestReadLiteral, ErrorStateBubblesUpAsNull) {
   EXPECT_STREQ(err_get_message(err), "float literal with integer suffix");
   EXPECT_EQ(parser_peek(parser, 0), nullptr)
       << "both tokens are consumed, so the cursor sits at the stream's end";
+  delete_node(&node);
   delete_parser(&parser);
 }
 
 /**
- * Verifies that a bubbled-up error never falls through onto the
+ * Verifies that a recovered error node never falls through onto the
  * advanced cursor: on "1.5i32 abc" (NUMERIC, KEYWORD, WHITESPACE,
- * IDENTIFIER) the numeric rule fails on the first two tokens, and the
- * dispatcher must return NULL immediately — the identifier catch-all
- * must never run on the remaining "abc" token and produce a node. The
- * cursor stays at 2, exactly one diagnostic is reported, and "abc" is
- * left unconsumed in the stream.
+ * IDENTIFIER) the numeric rule consumes the first two tokens, reports
+ * "float literal with integer suffix", and returns its NUMERIC node —
+ * the identifier catch-all must never be retried on the remaining
+ * "abc" token and produce a second node. The cursor stays at 2,
+ * exactly one diagnostic is reported, and "abc" is left unconsumed in
+ * the stream.
  */
-TEST_F(TestReadLiteral, ErrorStateStopsChainBeforeIdentifier) {
+TEST_F(TestReadLiteral, ErrorRecoveryLeavesIdentifierUnconsumed) {
   parser_t *parser = make_parser("1.5i32 abc");
   ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 4u)
       << "\"1.5i32 abc\" must lex to NUMERIC + KEYWORD + WHITESPACE + "
          "IDENTIFIER";
-  EXPECT_EQ(read_literal(_allocator, parser), nullptr)
-      << "the error must bubble up instead of a later reader matching";
+  node_t *node = read_literal(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the numeric error node must be handed up, not "
+         "replaced by a later reader's match";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_NUMERIC);
   EXPECT_EQ(parser_get_position(parser), 2u)
-      << "the cursor must stop where the failing reader advanced it, "
+      << "the cursor must stop where the recovered reader advanced it, "
          "never reaching \"abc\"";
   const vec_t *diags = parser_get_diags(parser);
   ASSERT_NE(diags, nullptr);
@@ -339,5 +359,6 @@ TEST_F(TestReadLiteral, ErrorStateStopsChainBeforeIdentifier) {
   EXPECT_EQ(token_get_type(abc), TOKEN_TYPE_IDENTIFIER);
   EXPECT_TRUE(location_is(token_get_location(abc), "abc"))
       << "the untouched token must be the identifier \"abc\" itself";
+  delete_node(&node);
   delete_parser(&parser);
 }

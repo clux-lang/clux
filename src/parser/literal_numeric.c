@@ -70,8 +70,11 @@ node_t *read_literal_numeric(allocator_t *allocator, parser_t *parser) {
           parser_next(parser, 1);
         } else {
           /* "1.5i32" or "1f32": a recognized type suffix that
-             mismatches the value's shape — consume it, report, and
-             return NULL. */
+             mismatches the value's shape. Error recovery: report and
+             consume the suffix, but still return a node (with the
+             bad suffix as its postfix child) so callers keep parsing
+             and later errors surface too; the top level skips
+             semantic analysis whenever any diagnostic exists. */
           location_t loc = {
               .filename = parser_get_filename(parser),
               .begin = value_loc->begin,
@@ -86,7 +89,7 @@ node_t *read_literal_numeric(allocator_t *allocator, parser_t *parser) {
                                                     "float suffix");
           parser_report(parser, err);
           parser_next(parser, 1);
-          return NULL;
+          postfix_loc = candidate;
         }
       }
     }

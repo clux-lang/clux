@@ -32,8 +32,11 @@ extern "C" {
  *   parser_report() ("empty character literal", "too many characters
  *   in character literal", "invalid escape sequence", "missing hex
  *   digits", "hex escape out of range", or "octal escape out of
- *   range"), the bad token is consumed as the recovery point, and
- *   NULL is returned.
+ *   range"). Error recovery: the bad token is consumed and the
+ *   NODE_TYPE_LITERAL_CHAR node is returned anyway (its span still
+ *   covers the literal), so callers keep parsing and later errors
+ *   surface too; the top level skips semantic analysis whenever any
+ *   diagnostic exists.
  *
  * The returned node is owned by the caller; release it with
  * delete_node().

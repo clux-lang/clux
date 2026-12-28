@@ -9,7 +9,9 @@
 //              with no digits or more than two, octal value above 0xFF)
 //              reports exactly one diagnostic with the exact reason,
 //              consumes the bad token as the recovery point, and
-//              returns NULL.
+//              returns the NODE_TYPE_LITERAL_STRING node anyway (error
+//              recovery: its span still covers the literal) so parsing
+//              continues.
 // Create: 2026-12-28
 #include "core/allocator.h"
 #include "core/error.h"
@@ -317,11 +319,18 @@ TEST_F(TestReadLiteralString, ErrorUnknownEscapeReportsDiagnostic) {
     ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
         << "the lexer must consume the backslash pair inside the token: "
         << source;
-    EXPECT_EQ(read_literal_string(_allocator, parser), nullptr)
-        << "an unknown escape must be an error: " << source;
+    node_t *node = read_literal_string(_allocator, parser);
+    ASSERT_NE(node, nullptr)
+        << "error recovery: the string node must be returned despite the "
+           "diagnostic: "
+        << source;
+    EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_STRING) << source;
+    EXPECT_TRUE(location_is(node_get_location(node), source.c_str()))
+        << "the error node's span must still cover the literal: " << source;
     expect_single_diag(parser, "invalid escape sequence");
     EXPECT_EQ(parser_get_position(parser), 1u)
         << "the bad token must be consumed as the recovery point";
+    delete_node(&node);
     delete_parser(&parser);
   }
 }
@@ -342,11 +351,18 @@ TEST_F(TestReadLiteralString, ErrorHexEscapeMissingDigits) {
     ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
         << "the lexer must keep the backslash pair inside one token: "
         << source;
-    EXPECT_EQ(read_literal_string(_allocator, parser), nullptr)
-        << "'\\x' without any hex digit must be an error: " << source;
+    node_t *node = read_literal_string(_allocator, parser);
+    ASSERT_NE(node, nullptr)
+        << "error recovery: the string node must be returned despite the "
+           "diagnostic: "
+        << source;
+    EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_STRING) << source;
+    EXPECT_TRUE(location_is(node_get_location(node), source.c_str()))
+        << "the error node's span must still cover the literal: " << source;
     expect_single_diag(parser, "missing hex digits");
     EXPECT_EQ(parser_get_position(parser), 1u)
         << "the bad token must be consumed as the recovery point";
+    delete_node(&node);
     delete_parser(&parser);
   }
 }
@@ -361,11 +377,17 @@ TEST_F(TestReadLiteralString, ErrorHexEscapeMissingDigits) {
 TEST_F(TestReadLiteralString, ErrorHexEscapeOutOfRange) {
   parser_t *parser = make_parser("\"\\x414\"");
   ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
-  EXPECT_EQ(read_literal_string(_allocator, parser), nullptr)
-      << "three hex digits must exceed the one-byte value range";
+  node_t *node = read_literal_string(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the string node must be returned despite the "
+         "diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_STRING);
+  EXPECT_TRUE(location_is(node_get_location(node), "\"\\x414\""))
+      << "the error node's span must still cover the literal";
   expect_single_diag(parser, "hex escape out of range");
   EXPECT_EQ(parser_get_position(parser), 1u)
       << "the bad token must be consumed as the recovery point";
+  delete_node(&node);
   delete_parser(&parser);
 }
 
@@ -383,11 +405,18 @@ TEST_F(TestReadLiteralString, ErrorOctalEscapeOutOfRange) {
     parser_t *parser = make_parser(source.c_str());
     ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
         << "each octal literal must lex to one STRING token: " << source;
-    EXPECT_EQ(read_literal_string(_allocator, parser), nullptr)
-        << "an octal value above 0xFF must be an error: " << source;
+    node_t *node = read_literal_string(_allocator, parser);
+    ASSERT_NE(node, nullptr)
+        << "error recovery: the string node must be returned despite the "
+           "diagnostic: "
+        << source;
+    EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_STRING) << source;
+    EXPECT_TRUE(location_is(node_get_location(node), source.c_str()))
+        << "the error node's span must still cover the literal: " << source;
     expect_single_diag(parser, "octal escape out of range");
     EXPECT_EQ(parser_get_position(parser), 1u)
         << "the bad token must be consumed as the recovery point";
+    delete_node(&node);
     delete_parser(&parser);
   }
 }
@@ -403,9 +432,16 @@ TEST_F(TestReadLiteralString, ErrorOctalEscapeOutOfRange) {
 TEST_F(TestReadLiteralString, RecoveryAfterErrorLandsOnNextToken) {
   parser_t *parser = make_parser("\"\\q\" \"ok\"");
   ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u);
-  EXPECT_EQ(read_literal_string(_allocator, parser), nullptr);
+  node_t *bad = read_literal_string(_allocator, parser);
+  ASSERT_NE(bad, nullptr)
+      << "error recovery: the string node must be returned despite the "
+         "diagnostic";
+  EXPECT_EQ(node_get_type(bad), NODE_TYPE_LITERAL_STRING);
+  EXPECT_TRUE(location_is(node_get_location(bad), "\"\\q\""))
+      << "the error node's span must still cover the literal";
   expect_single_diag(parser, "invalid escape sequence");
   EXPECT_EQ(parser_get_position(parser), 1u);
+  delete_node(&bad);
   parser_next(parser, 1); // Skip the whitespace to the good literal.
   node_t *node = read_literal_string(_allocator, parser);
   ASSERT_NE(node, nullptr)
