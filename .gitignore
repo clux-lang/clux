@@ -28,3 +28,6 @@ test_all.txt
 
 # Transient commit-message files
 .git-commit-msg.tmp
+# Coverage measurement artifacts (llvm-profdata/llvm-cov runs)
+*.profraw
+*.profdata

@@ -1,23 +1,60 @@
 #include "parser/expr_prefix.h"
 #include "core/error.h"
 #include "core/location.h"
+#include "parser/expr_alignof.h"
+#include "parser/expr_logical_not.h"
 #include "parser/expr_neg.h"
+#include "parser/expr_not.h"
 #include "parser/expr_plus.h"
 #include "parser/expr_postfix.h"
+#include "parser/expr_sizeof.h"
+#include "parser/expr_typeof.h"
 #include "parser/node.h"
 #include "parser/parser.h"
 
+/* One row per prefix kind: how to read it, and how a parsed node
+   of that kind is wired (its operand slot and its operator's source
+   text). Adding a prefix kind is one row here — the trial loop, the
+   operand chaining, the chain walk, and the "missing value" name
+   all go through this table. Order matters for the trials only in
+   readability: the kinds' token sets are disjoint. */
+typedef struct {
+  node_t *(*reader)(allocator_t *, parser_t *);
+  node_type_t type;
+  size_t slot;
+  const char *name;
+} prefix_kind_t;
+
+static const prefix_kind_t kPrefixKinds[] = {
+    {read_expr_plus, NODE_TYPE_EXPR_PLUS, EXPR_PLUS_VALUE, "+"},
+    {read_expr_neg, NODE_TYPE_EXPR_NEG, EXPR_NEG_VALUE, "-"},
+    {read_expr_not, NODE_TYPE_EXPR_NOT, EXPR_NOT_VALUE, "~"},
+    {read_expr_logical_not, NODE_TYPE_EXPR_LOGICAL_NOT,
+     EXPR_LOGICAL_NOT_VALUE, "!"},
+    {read_expr_sizeof, NODE_TYPE_EXPR_SIZEOF, EXPR_SIZEOF_VALUE, "#sizeof"},
+    {read_expr_alignof, NODE_TYPE_EXPR_ALIGNOF, EXPR_ALIGNOF_VALUE,
+     "#alignof"},
+    {read_expr_typeof, NODE_TYPE_EXPR_TYPEOF, EXPR_TYPEOF_VALUE, "#typeof"},
+};
+
+#define PREFIX_KIND_COUNT (sizeof(kPrefixKinds) / sizeof(kPrefixKinds[0]))
+
+/* The table row for a node's kind, or NULL when the node is not a
+   prefix node (e.g. the operand itself). */
+static const prefix_kind_t *kind_of(const node_t *node) {
+  for (size_t idx = 0; idx < PREFIX_KIND_COUNT; idx++) {
+    if (node_get_type(node) == kPrefixKinds[idx].type) {
+      return &kPrefixKinds[idx];
+    }
+  }
+  return NULL;
+}
+
 /* Chain the operand into the prefix node's kind-specific slot. */
 static void attach_operand(node_t *prefix, node_t *operand) {
-  switch (node_get_type(prefix)) {
-  case NODE_TYPE_EXPR_PLUS:
-    node_set_child(prefix, EXPR_PLUS_VALUE, operand);
-    break;
-  case NODE_TYPE_EXPR_NEG:
-    node_set_child(prefix, EXPR_NEG_VALUE, operand);
-    break;
-  default:
-    break;
+  const prefix_kind_t *kind = kind_of(prefix);
+  if (kind) {
+    node_set_child(prefix, kind->slot, operand);
   }
 }
 
@@ -25,26 +62,11 @@ static void attach_operand(node_t *prefix, node_t *operand) {
    kinds). Construction-time navigation on a node this rule owns:
    dropping node_get_child's const is safe. */
 static node_t *operand_of(const node_t *prefix) {
-  switch (node_get_type(prefix)) {
-  case NODE_TYPE_EXPR_PLUS:
-    return (node_t *)node_get_child(prefix, EXPR_PLUS_VALUE);
-  case NODE_TYPE_EXPR_NEG:
-    return (node_t *)node_get_child(prefix, EXPR_NEG_VALUE);
-  default:
+  const prefix_kind_t *kind = kind_of(prefix);
+  if (!kind) {
     return NULL;
   }
-}
-
-/* The operator's source text, for "missing value" diagnostics. */
-static const char *name_of(const node_t *prefix) {
-  switch (node_get_type(prefix)) {
-  case NODE_TYPE_EXPR_PLUS:
-    return "+";
-  case NODE_TYPE_EXPR_NEG:
-    return "-";
-  default:
-    return "<unknown>";
-  }
+  return (node_t *)node_get_child(prefix, kind->slot);
 }
 
 /* Extend every prefix level's span down the chain to @p end: each
@@ -53,13 +75,12 @@ static const char *name_of(const node_t *prefix) {
    purpose — the prefix chain's length stays out of the C stack
    (the depth guard does not count it, so neither may the fix-up). */
 static void extend_node_location(node_t *node, const position_t *end) {
-  while (node != NULL && (node_get_type(node) == NODE_TYPE_EXPR_PLUS ||
-                          node_get_type(node) == NODE_TYPE_EXPR_NEG)) {
+  while (kind_of(node)) {
     location_t loc = *node_get_location(node);
     loc.end = *end;
     node_set_location(node, &loc);
-    /* operand_of's switch keeps the walk on prefix kinds; the
-       attached value (never NULL on this path) ends it. */
+    /* The attached value (never NULL on this path) is not a prefix
+       kind and ends the walk. */
     node = operand_of(node);
   }
 }
@@ -75,13 +96,11 @@ node_t *read_expr_prefix(allocator_t *allocator, parser_t *parser) {
        pre-trial cursor. */
     size_t pos = parser_get_position(parser);
     parser_skip_whitespace(parser);
-    /* TODO: more prefix rules (not, logical not, sizeof, alignof,
-       typeof) join here as trial reads before the value. */
-    node_t *prefix = READ_NODE(read_expr_plus);
-    if (!prefix) {
-      /* Failed trials never consume, so the neg read starts from
-         the same cursor. */
-      prefix = READ_NODE(read_expr_neg);
+    node_t *prefix = NULL;
+    for (size_t idx = 0; idx < PREFIX_KIND_COUNT && !prefix; idx++) {
+      /* Failed trials never consume, so every kind can share the
+         same probe; READ_NODE guards each call edge. */
+      prefix = READ_NODE(kPrefixKinds[idx].reader);
     }
     if (!prefix) {
       /* Trial failed: rewind the skipped whitespace so the operand
@@ -112,8 +131,10 @@ node_t *read_expr_prefix(allocator_t *allocator, parser_t *parser) {
           .begin = node_get_location(node)->begin,
           .end = node_get_location(last)->end,
       };
+      const prefix_kind_t *kind = kind_of(last);
+      const char *name = kind ? kind->name : "<unknown>";
       err_t *err = create_err(
-          allocator, "error", &loc, "missing value for '%s'", name_of(last));
+          allocator, "error", &loc, "missing value for '%s'", name);
       parser_report(parser, err);
     }
     return node;
