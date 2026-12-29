@@ -5,6 +5,7 @@
 #include "core/error.h"
 #include "core/panic.h"
 #include "core/panic_test_util.h"
+#include "core/lsan_scope_guard.h"
 #include "core/string.h"
 
 #include <cstdlib>
@@ -788,6 +789,11 @@ TEST_F(TestErrorOom, CreateErrPanicsWhenStructAllocFails) {
   allocator_t *allocator = create_allocator(counting_alloc, counting_free);
   _fail_from = 3;
   std::string msg;
+  // The panic-on-OOM path intentionally never reclaims the semi-finished
+  // message buffer (create_err never returned it to the caller), so
+  // exclude only this scope's allocations from LSan tracking; everything
+  // else in the process stays fully leak-checked.
+  clux_test::LsanDisabledScope lsan_scope;
   panic_set_hook(panic_capture_throw);
   try {
     create_err(allocator, "error", nullptr, "oom-struct");
@@ -810,6 +816,11 @@ TEST_F(TestErrorOom, CreateErrPanicsWhenFilenameAllocFails) {
   location_t loc = make_loc("oom.clx", src, 4, 5, 1, 5);
   _fail_from = 4;
   std::string msg;
+  // The panic-on-OOM path intentionally never reclaims the semi-finished
+  // message buffer and err struct (create_err never returned them to the
+  // caller), so exclude only this scope's allocations from LSan tracking;
+  // everything else in the process stays fully leak-checked.
+  clux_test::LsanDisabledScope lsan_scope;
   panic_set_hook(panic_capture_throw);
   try {
     create_err(allocator, "error", &loc, "oom-filename");

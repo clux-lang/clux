@@ -6,6 +6,7 @@
 #include "core/allocator.h"
 #include "core/panic.h"
 #include "core/panic_test_util.h"
+#include "core/lsan_scope_guard.h"
 #include "core/vec.h"
 
 #include <cstdlib>
@@ -626,6 +627,11 @@ TEST_F(TestVecOom, CreateVecPanicsWhenSlotArrayAllocFails) {
   allocator_t *allocator = create_allocator(counting_alloc, counting_free);
   _fail_from = 3;
   std::string msg;
+  // The panic-on-OOM path intentionally never reclaims the semi-finished
+  // vec struct (create_vec never returned it to the caller), so exclude
+  // only this scope's allocations from LSan tracking; everything else in
+  // the process stays fully leak-checked.
+  clux_test::LsanDisabledScope lsan_scope;
   panic_set_hook(panic_capture_throw);
   try {
     create_vec(allocator);

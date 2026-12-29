@@ -61,6 +61,27 @@ vec_t *make_owned_argv_vec(allocator_t *allocator,
   return argv;
 }
 
+// Sets an environment variable from a "NAME=value" string, with the MSVC
+// _putenv semantics that an empty value removes the variable. Uses the
+// native CRT call on Windows and the POSIX setenv/unsetenv pair elsewhere,
+// so the CC-wiring tests build and run on both platforms.
+void set_env_var(const char *name_value) {
+  ASSERT_NE(name_value, nullptr);
+#ifdef _WIN32
+  ASSERT_EQ(_putenv(name_value), 0);
+#else
+  const char *eq = std::strchr(name_value, '=');
+  ASSERT_NE(eq, nullptr) << "expected NAME=value, got: " << name_value;
+  std::string name(name_value, eq - name_value);
+  const char *value = eq + 1;
+  if (value[0] == '\0') {
+    ASSERT_EQ(unsetenv(name.c_str()), 0);
+  } else {
+    ASSERT_EQ(setenv(name.c_str(), value, 1), 0);
+  }
+#endif
+}
+
 } // namespace
 
 class TestToolchain : public ::testing::Test {
@@ -631,7 +652,7 @@ TEST_F(TestToolchain, SpawnSilencesStdoutOnSuccess) {
 TEST_F(TestToolchain, ProbeHonoursCcEnv) {
   const char *saved = std::getenv("CC");
   std::string restore = saved != nullptr ? saved : "";
-  ASSERT_EQ(_putenv("CC=cmake"), 0);
+  set_env_var("CC=cmake");
 
   toolchain_t tc;
   char *err = nullptr;
@@ -648,9 +669,9 @@ TEST_F(TestToolchain, ProbeHonoursCcEnv) {
   // Restore: re-set the original or remove the variable entirely.
   if (!restore.empty()) {
     std::string back = "CC=" + restore;
-    ASSERT_EQ(_putenv(back.c_str()), 0);
+    set_env_var(back.c_str());
   } else {
-    ASSERT_EQ(_putenv("CC="), 0);
+    set_env_var("CC=");
   }
 }
 
@@ -662,7 +683,7 @@ TEST_F(TestToolchain, ProbeHonoursCcEnv) {
 TEST_F(TestToolchain, ProbeFallsBackToDefaultsWithoutCc) {
   const char *saved = std::getenv("CC");
   std::string restore = saved != nullptr ? saved : "";
-  ASSERT_EQ(_putenv("CC="), 0); // unset
+  set_env_var("CC="); // unset
 
   toolchain_t tc;
   char *err = nullptr;
@@ -685,8 +706,8 @@ TEST_F(TestToolchain, ProbeFallsBackToDefaultsWithoutCc) {
 
   if (!restore.empty()) {
     std::string back = "CC=" + restore;
-    ASSERT_EQ(_putenv(back.c_str()), 0);
+    set_env_var(back.c_str());
   } else {
-    ASSERT_EQ(_putenv("CC="), 0);
+    set_env_var("CC=");
   }
 }
