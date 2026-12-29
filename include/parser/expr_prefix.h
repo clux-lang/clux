@@ -17,11 +17,12 @@ extern "C" {
  * @brief Read a prefix chain plus its operand.
  *
  * The rule consumes zero or more prefix operators (via READ_NODE,
- * so every call edge is depth-guarded — read_expr_plus today) and
- * then one read_expr_postfix value. Children chain through each
- * prefix kind's operand slot (EXPR_PLUS_VALUE for '+'; each future
- * prefix uses its own), and every level's span extends to the
- * operand's end.
+ * so every call edge is depth-guarded — read_expr_plus for '+' and
+ * read_expr_neg for '-' today) and then one read_expr_postfix
+ * value. Failed trials never consume, so the operators can share
+ * one probe. Children chain through each prefix kind's operand slot
+ * (EXPR_PLUS_VALUE / EXPR_NEG_VALUE; each future prefix uses its
+ * own), and every level's span extends to the operand's end.
  *
  * Contract:
  * - No-match (not even a postfix value): NULL, cursor untouched.
