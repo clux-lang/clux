@@ -112,6 +112,13 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_UNDEFINED,
       NODE_TYPE_NONE,
       NODE_TYPE_EXPR_MEMBER,
+      NODE_TYPE_EXPR_PLUS,
+      NODE_TYPE_EXPR_NEG,
+      NODE_TYPE_EXPR_NOT,
+      NODE_TYPE_EXPR_LOGICAL_NOT,
+      NODE_TYPE_EXPR_SIZEOF,
+      NODE_TYPE_EXPR_ALIGNOF,
+      NODE_TYPE_EXPR_TYPEOF,
   };
   for (node_type_t type : types) {
     node_t *node = create_node(allocator(), type, nullptr);

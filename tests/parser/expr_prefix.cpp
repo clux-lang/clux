@@ -1,0 +1,370 @@
+// Description: Unit tests for the prefix (unary) rule
+//              (src/parser/expr_prefix.c): read_expr_prefix loops
+//              guarded probe trials of read_expr_plus (each through
+//              READ_NODE, so every plus edge is depth-guarded with the
+//              probe/skip/rewind pattern), then reads one postfix
+//              value. Contract under test: a bare value passes through
+//              as the postfix node itself; a chain like "+ + a" nests
+//              PLUS nodes level by level through EXPR_PLUS_VALUE and
+//              every level's span end extends to the value's end;
+//              whitespace between prefixes and before the value is
+//              skipped; a chain with no value (the stream ends after
+//              the pluses) is an intermediate state — the chain node is
+//              returned with exactly one "missing value for '+'" and
+//              the cursor advances past the consumed pluses; no-match
+//              returns NULL with the cursor untouched; an aborted
+//              parser short-circuits at the entry and a rejected plus
+//              edge push aborts the whole rule.
+// Create: 2026-12-29
+#include "core/allocator.h"
+#include "core/error.h"
+#include "core/location.h"
+#include "core/vec.h"
+#include "parser/expr_plus.h"
+#include "parser/expr_postfix.h"
+#include "parser/expr_prefix.h"
+#include "parser/node.h"
+#include "parser/parser.h"
+#include "parser/token.h"
+#include <cstdlib>
+
+#include <gtest/gtest.h>
+
+// The counting allocation hooks mirror the TestReadExprPostfix fixture:
+// every block is tracked so TearDown can assert every parser/node/err
+// block was released (delete_node + delete_parser leak oracle).
+// Freeing the chain root proves the nested plus/value attachment
+// transfers ownership of the whole tree.
+class TestReadExprPrefix : public ::testing::Test {
+protected:
+  static size_t _live_blocks;
+
+  static void *counting_alloc(size_t size) {
+    ++_live_blocks;
+    return std::malloc(size);
+  }
+
+  static void counting_free(void *ptr) {
+    if (ptr != nullptr) {
+      --_live_blocks;
+    }
+    std::free(ptr);
+  }
+
+  allocator_t *_allocator = nullptr;
+
+  void SetUp() override {
+    _live_blocks = 0;
+    _allocator = create_allocator(counting_alloc, counting_free);
+  }
+
+  void TearDown() override {
+    delete_allocator(&_allocator);
+    EXPECT_EQ(_live_blocks, 0u)
+        << "every parser/node/err block must have been released";
+  }
+
+  // Creates a parser over @p source with a stable borrowed filename.
+  parser_t *make_parser(const char *source) {
+    parser_t *parser = create_parser(_allocator, "test.clx", source);
+    EXPECT_NE(parser, nullptr);
+    return parser;
+  }
+};
+
+size_t TestReadExprPrefix::_live_blocks = 0;
+
+/**
+ * Verifies the bare-value pass-through on "abc" (a single IDENTIFIER):
+ * with no prefix matched the rule returns the postfix node itself — a
+ * NODE_TYPE_LITERAL_IDENTIFIER spanning "abc", not wrapped in a PLUS —
+ * and the cursor consumes exactly the one token. Cross-checked against
+ * read_expr_postfix: same type, same span, so the node passes through
+ * untouched.
+ */
+TEST_F(TestReadExprPrefix, BareIdentifierPassesPostfixNodeThrough) {
+  parser_t *parser = make_parser("abc");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  node_t *postfix = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(postfix, nullptr) << "precondition: 'abc' must match postfix";
+  parser_set_position(parser, 0); // Rewind for the rule under test.
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "a bare operand must match through the prefix rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_IDENTIFIER)
+      << "no prefix: the postfix node must pass through unwrapped";
+  EXPECT_EQ(node_get_type(node), node_get_type(postfix));
+  EXPECT_TRUE(location_is(node_get_location(node), "abc"));
+  EXPECT_EQ(node_get_location(node)->begin.offset,
+            node_get_location(postfix)->begin.offset)
+      << "the pass-through node must keep the postfix node's span";
+  EXPECT_EQ(node_get_location(node)->end.offset,
+            node_get_location(postfix)->end.offset)
+      << "the pass-through node must keep the postfix node's span end";
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "only the abc token may be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&postfix);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the bare-literal pass-through on "5" (a single NUMERIC): no
+ * prefix matched, so the returned node is the numeric literal itself —
+ * same type and span as what read_expr_postfix yields, position 1, no
+ * PLUS wrapper, no diagnostics.
+ */
+TEST_F(TestReadExprPrefix, BareNumericPassesPostfixNodeThrough) {
+  parser_t *parser = make_parser("5");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_LITERAL_NUMERIC)
+      << "no prefix: the numeric literal is the whole expression";
+  EXPECT_TRUE(location_is(node_get_location(node), "5"));
+  EXPECT_EQ(parser_get_position(parser), 1u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the single-level chain on "+a" (SYMBOL + IDENTIFIER): the
+ * root is a NODE_TYPE_EXPR_PLUS whose EXPR_PLUS_VALUE holds the
+ * identifier "a", the root's span runs from the '+' to a's end ("+a"),
+ * and both tokens are consumed (position 2).
+ */
+TEST_F(TestReadExprPrefix, SinglePlusPrefixesValue) {
+  parser_t *parser = make_parser("+a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"+a\" must lex to SYMBOL + IDENTIFIER";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr) << "'+a' must match the prefix rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_PLUS);
+  const node_t *value = node_get_child(node, EXPR_PLUS_VALUE);
+  ASSERT_NE(value, nullptr) << "the value must be attached into the slot";
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(value), "a"));
+  EXPECT_TRUE(location_is(node_get_location(node), "+a"))
+      << "the level's span must extend from the '+' to the value's end";
+  EXPECT_EQ(parser_get_position(parser), 2u)
+      << "the whole '+' + operand must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the nested chain on "+ + a" (SYMBOL, WHITESPACE, SYMBOL,
+ * WHITESPACE, IDENTIFIER): the first '+' is the root PLUS and its slot
+ * holds the second PLUS, whose slot holds the identifier "a"; every
+ * level's span end is iteratively extended to the value's end, so both
+ * plus levels span "+ + a" and the cursor consumes all 5 tokens.
+ */
+TEST_F(TestReadExprPrefix, NestedPlusChainExtendsEveryLevelSpan) {
+  parser_t *parser = make_parser("+ + a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 5u)
+      << "\"+ + a\" must lex to SYMBOL, WHITESPACE, SYMBOL, WHITESPACE, "
+         "IDENTIFIER";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_PLUS)
+      << "the first '+' must be the outermost prefix level";
+  const node_t *inner = node_get_child(node, EXPR_PLUS_VALUE);
+  ASSERT_NE(inner, nullptr) << "level 1's slot must hold level 2";
+  EXPECT_EQ(node_get_type(inner), NODE_TYPE_EXPR_PLUS);
+  const node_t *value = node_get_child(inner, EXPR_PLUS_VALUE);
+  ASSERT_NE(value, nullptr) << "level 2's slot must hold the value";
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(value), "a"));
+  EXPECT_TRUE(location_is(node_get_location(node), "+ + a"))
+      << "the outer level's span must reach the value's end";
+  EXPECT_TRUE(location_is(node_get_location(inner), "+ a"))
+      << "the inner level's span must reach the value's end too";
+  EXPECT_EQ(parser_get_position(parser), 5u)
+      << "both pluses, the whitespace, and the value must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies whitespace between the prefix and the value is skipped: on
+ * "+  5" (SYMBOL, WHITESPACE, NUMERIC — the lexer collapses the two
+ * spaces into one whitespace token) the value arm skips the whitespace
+ * token, the PLUS node slots the numeric literal
+ * "5", and the level's span covers the whole "+  5" (the skipped
+ * whitespace lies inside the extended span).
+ */
+TEST_F(TestReadExprPrefix, WhitespaceBeforeValueIsSkipped) {
+  parser_t *parser = make_parser("+  5");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"+  5\" must lex to SYMBOL, WHITESPACE(collapsed run), NUMERIC";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_PLUS);
+  const node_t *value = node_get_child(node, EXPR_PLUS_VALUE);
+  ASSERT_NE(value, nullptr);
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_TRUE(location_is(node_get_location(value), "5"));
+  EXPECT_TRUE(location_is(node_get_location(node), "+  5"))
+      << "the extended span must include the skipped whitespace";
+  EXPECT_EQ(parser_get_position(parser), 3u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the chain-without-value intermediate state at the end of the
+ * stream: on "+" (a single SYMBOL) the plus is consumed and the PLUS
+ * node is still returned so parsing keeps stepping, with exactly one
+ * "missing value for '+'" diagnostic spanning the consumed '+'; the
+ * cursor advances past the plus (position 1), and the value slot stays
+ * empty.
+ */
+TEST_F(TestReadExprPrefix, TrailingPlusReportsMissingValue) {
+  parser_t *parser = make_parser("+");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "intermediate state: the chain node must be returned";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_PLUS);
+  EXPECT_EQ(node_get_child(node, EXPR_PLUS_VALUE), nullptr)
+      << "no value followed the plus: the slot stays empty";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly one missing-value diagnostic must be reported";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "missing value for '+'");
+  EXPECT_TRUE(location_is(err_get_location(err), "+"))
+      << "the diagnostic's span must cover the consumed '+'";
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the '+' is consumed: the cursor advances past it";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the two-level chain without a value: on "+ +" (SYMBOL,
+ * WHITESPACE, SYMBOL) both pluses are consumed and chained (level 1's
+ * slot holds level 2, level 2's slot stays empty), and the single
+ * "missing value for '+'" diagnostic spans from the head plus to the
+ * tail plus's end ("+ +"), proving the chain-head-to-tail span; the
+ * cursor advances past both pluses (position 3).
+ */
+TEST_F(TestReadExprPrefix, DoubleTrailingPlusChainsAndReportsOnce) {
+  parser_t *parser = make_parser("+ +");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"+ +\" must lex to SYMBOL, WHITESPACE, SYMBOL";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "intermediate state: the chain node must be returned";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_PLUS);
+  const node_t *inner = node_get_child(node, EXPR_PLUS_VALUE);
+  ASSERT_NE(inner, nullptr) << "the two pluses must be chained";
+  EXPECT_EQ(node_get_type(inner), NODE_TYPE_EXPR_PLUS);
+  EXPECT_EQ(node_get_child(inner, EXPR_PLUS_VALUE), nullptr)
+      << "no value: the innermost slot stays empty";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "the whole chain reports one missing value, not one per level";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "missing value for '+'");
+  EXPECT_TRUE(location_is(err_get_location(err), "+ +"))
+      << "the diagnostic's span must run from the head '+' to the tail "
+         "'+' end";
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "both pluses and the whitespace are consumed";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the no-match on "-a" (SYMBOL + IDENTIFIER): the plus probe
+ * fails ('-' is not a prefix) and the value read fails too ('-' is not
+ * a legal postfix operand start), so read_expr_prefix returns NULL with
+ * the cursor untouched and no diagnostics — the whole rule is a
+ * no-match the caller must step over.
+ */
+TEST_F(TestReadExprPrefix, NoMatchOnMinusReturnsNullZeroConsume) {
+  parser_t *parser = make_parser("-a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"-a\" must lex to SYMBOL + IDENTIFIER";
+  EXPECT_EQ(read_expr_prefix(_allocator, parser), nullptr)
+      << "'-' is neither a prefix nor a value start: a full no-match";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "a no-match must not move the cursor";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
+      << "a no-match is not an error and must not report";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the aborted entry short-circuit: after a rejected push sets
+ * the abort flag, read_expr_prefix on "+a" (which would otherwise
+ * match the plus and the operand) returns NULL without consuming any
+ * token and without adding any diagnostic — the entry probe must bail
+ * out before the plus trial or the value read ever run.
+ */
+TEST_F(TestReadExprPrefix, AbortedEntryShortCircuitsSilently) {
+  parser_t *parser = make_parser("+a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u);
+  parser_set_max_depth(parser, 1);
+  const token_t *token = parser_peek(parser, 0);
+  ASSERT_NE(token, nullptr);
+  const location_t *loc = token_get_location(token);
+  ASSERT_FALSE(parser_push_stack(parser, loc))  // depth 0: 0 + 1 >= 1
+      << "the first push at max_depth 1 must trip the guard";
+  ASSERT_TRUE(parser_is_aborted(parser));
+  EXPECT_EQ(read_expr_prefix(_allocator, parser), nullptr)
+      << "an aborted parser must short-circuit at the prefix entry, "
+         "even though '+a' would otherwise match";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the aborted short-circuit must not consume any token";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "no secondary diagnostic may join the guard's own";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "expression nesting is too deep (limit is 1)")
+      << "the sole diagnostic must be the depth one, proving no "
+         "\"missing value for '+'\" was reported";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the depth guard on the plus probe edge itself: with
+ * max_depth 1 and a fresh (not aborted) parser over "+ a", the first
+ * READ_NODE(read_expr_plus) push fails (depth 0 + 1 >= 1), which
+ * returns NULL from the rule immediately and aborts the parser — the
+ * sole diagnostic is the depth guard's, no token is consumed, and the
+ * missing-value recovery never runs.
+ */
+TEST_F(TestReadExprPrefix, DepthGuardAbortsOnPlusEdge) {
+  parser_t *parser = make_parser("+ a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"+ a\" must lex to SYMBOL, WHITESPACE, IDENTIFIER";
+  parser_set_max_depth(parser, 1);
+  EXPECT_EQ(read_expr_prefix(_allocator, parser), nullptr)
+      << "the rejected plus-edge push must return NULL from the rule";
+  EXPECT_TRUE(parser_is_aborted(parser))
+      << "the rejected push must abort the parser";
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the aborted edge must not consume any token";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the depth diagnostic may exist";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "expression nesting is too deep (limit is 1)");
+  delete_parser(&parser);
+}
