@@ -1599,15 +1599,18 @@ TEST_F(TestLexer, SuccessMirrorsAdvancedPositionInLocationEnd) {
 // lexer_read_symbol
 // ---------------------------------------------------------------------------
 
-// The production symbol table, mirrored verbatim (41 entries; the ':'
-// entry genuinely appears twice in src/parser/lexer.c — the duplicate
-// is unreachable/harmless but is kept here so the exhaustive test walks
-// every real entry).
+// The production symbol table, mirrored verbatim (46 entries; the
+// compound comparators "==", "!=", "<=", ">=" and the compound logical
+// assignments "&&=", "||=" were added in the same order as
+// src/parser/lexer.c — 3-char entries first, then 2-char, then
+// 1-char — so the exhaustive test below walks every real entry,
+// including the six newest ones).
 static const char *const kSymbolTable[] = {
-    ">>=", "<<=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
-    "^=",  "~=",  "::", "&&", "||", "+",  "-",  "*",  "/",  "%",  ":",
-    "=",   ";",   ":",  "(",  ")",  "[",  "]",  "{",  "}",  ".",  ",",
-    "&",   "|",   "^",  "!",  "?",  "~",  ">",  "<",
+    ">>=", "<<=", "&&=", "||=", ">>", "<<", "+=", "-=", "*=", "/=", "%=",
+    "&=",  "|=",  "^=",  "~=",  "==", "!=", "<=", ">=", "::", "&&", "||",
+    "+",   "-",   "*",   "/",   "%",  ":",  "=",  ";",  "(",  ")",  "[",
+    "]",   "{",   "}",   ".",   ",",  "&",  "|",  "^",  "!",  "?",  "~",
+    ">",   "<",
 };
 
 /**
@@ -1785,23 +1788,107 @@ TEST_F(TestLexer, SymbolAmpersandAndPipeFamiliesLongestMatch) {
 }
 
 /**
- * Verifies "==" is NOT a table entry: the input lexes as two separate
- * "=" tokens, each advancing one byte. Pins longest-match against the
- * single "=" entry and the success write-back between the two reads.
+ * Verifies "==" is a table entry that wins longest-match against the
+ * single "=" entry: the input lexes as ONE two-byte token, and the
+ * next read at the stream end returns NULL (no phantom remainder).
  */
-TEST_F(TestLexer, SymbolDoubleEqualsYieldsTwoSingleEquals) {
+TEST_F(TestLexer, SymbolDoubleEqualsLexesAsOneToken) {
   const char *src = "==";
   position_t pos = make_position(src);
-  token_t *token = expect_symbol(_allocator, _diags, &pos, "=", 1);
+  token_t *token = expect_symbol(_allocator, _diags, &pos, "==", 2);
   ASSERT_NE(token, nullptr);
-  EXPECT_EQ(pos.offset, src + 1);
-  delete_token(&token);
-
-  token_t *token2 = expect_symbol(_allocator, _diags, &pos, "=", 1);
-  ASSERT_NE(token2, nullptr);
   EXPECT_EQ(pos.offset, src + 2);
   EXPECT_EQ(*pos.offset, '\0');
-  delete_token(&token2);
+  delete_token(&token);
+
+  EXPECT_EQ(lexer_read_symbol(_allocator, &pos, "f", _diags), nullptr)
+      << "no phantom remainder past the stream end";
+}
+
+/**
+ * Verifies the four comparator entries ("==", "!=", "<=", ">=") win
+ * longest-match over their 1-char prefixes: each parses alone at EOF
+ * as ONE token of its exact length, each still wins with a trailing
+ * operand byte ("==x", "<=x", ... — the 'x' stays unconsumed), and
+ * the 1-char fallback fires only when the second byte breaks the
+ * compound ("=x" -> "=", "<x" -> "<", ">x" -> ">", "!x" -> "!").
+ */
+TEST_F(TestLexer, SymbolEqualityOrderingComparatorsLexLongestMatch) {
+  struct {
+    const char *src;
+    const char *text;
+    size_t len;
+    char trailing; // The byte that must remain unconsumed ('\0' at EOF).
+  } cases[] = {
+      {"==", "==", 2, '\0'},
+      {"!=", "!=", 2, '\0'},
+      {"<=", "<=", 2, '\0'},
+      {">=", ">=", 2, '\0'},
+      {"==x", "==", 2, 'x'},
+      {"!=x", "!=", 2, 'x'},
+      {"<=x", "<=", 2, 'x'},
+      {">=x", ">=", 2, 'x'},
+      {"=x", "=", 1, 'x'},
+      {"<x", "<", 1, 'x'},
+      {">x", ">", 1, 'x'},
+      {"!x", "!", 1, 'x'},
+  };
+  for (const auto &item : cases) {
+    position_t pos = make_position(item.src);
+    token_t *token =
+        expect_symbol(_allocator, _diags, &pos, item.text, item.len);
+    ASSERT_NE(token, nullptr) << "input: " << item.src;
+    EXPECT_EQ(*pos.offset, item.trailing)
+        << "input: " << item.src << " — exactly the token may be consumed";
+    delete_token(&token);
+  }
+}
+
+/**
+ * Verifies the compound logical assignments "&&=" and "||=" lex as
+ * ONE three-byte token each (never "&&" + "=" or "||" + "=") and that
+ * the 2- and 1-char fallbacks fire only when the third byte breaks
+ * the compound: "&&x" -> "&&", "&&=x" -> "&&=" with 'x' unconsumed,
+ * "||x" -> "||", "||=x" -> "||=", "&=x" -> "&=", "|=x" -> "|=",
+ * "&x" -> "&", "|x" -> "|".
+ */
+TEST_F(TestLexer, SymbolLogicalCompoundAssignLexesAsSingleToken) {
+  struct {
+    const char *src;
+    const char *text;
+    size_t len;
+    char trailing; // The byte that must remain unconsumed ('\0' at EOF).
+  } cases[] = {
+      {"&&=", "&&=", 3, '\0'},
+      {"||=", "||=", 3, '\0'},
+      {"&&=x", "&&=", 3, 'x'},
+      {"||=x", "||=", 3, 'x'},
+      {"&&x", "&&", 2, 'x'},
+      {"||x", "||", 2, 'x'},
+      {"&=x", "&=", 2, 'x'},
+      {"|=x", "|=", 2, 'x'},
+      {"&x", "&", 1, 'x'},
+      {"|x", "|", 1, 'x'},
+  };
+  for (const auto &item : cases) {
+    position_t pos = make_position(item.src);
+    token_t *token =
+        expect_symbol(_allocator, _diags, &pos, item.text, item.len);
+    ASSERT_NE(token, nullptr) << "input: " << item.src;
+    EXPECT_EQ(*pos.offset, item.trailing)
+        << "input: " << item.src << " — exactly the token may be consumed";
+    delete_token(&token);
+  }
+
+  // "&&=" at EOF must leave no phantom remainder: the next read at the
+  // stream end is a no-match.
+  position_t pos = make_position("&&=");
+  token_t *fused = expect_symbol(_allocator, _diags, &pos, "&&=", 3);
+  ASSERT_NE(fused, nullptr);
+  EXPECT_EQ(*pos.offset, '\0');
+  delete_token(&fused);
+  EXPECT_EQ(lexer_read_symbol(_allocator, &pos, "f", _diags), nullptr)
+      << "no phantom remainder past the fused '&&=' token";
 }
 
 /**

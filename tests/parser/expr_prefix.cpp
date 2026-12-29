@@ -15,8 +15,12 @@
 //              returned with exactly one "missing value for '+'" and
 //              the cursor advances past the consumed pluses; no-match
 //              returns NULL with the cursor untouched; an aborted
-//              parser short-circuits at the entry and a rejected plus
-//              edge push aborts the whole rule.
+//              parser short-circuits at the entry and a rejected
+//              edge push aborts the whole rule — on the abort path
+//              the value edge's READ_NODE_KEEP releases both the
+//              callee's half tree and the local chain root, so the
+//              reject side leaks nothing and reports only the depth
+//              overflow (no missing-value recovery runs).
 // Create: 2026-12-29
 #include "core/allocator.h"
 #include "core/error.h"
@@ -829,5 +833,70 @@ TEST_F(TestReadExprPrefix, TrailingSizeofReportsMissingValue) {
   EXPECT_EQ(parser_get_position(parser), 1u)
       << "the '#sizeof' is consumed: the cursor advances past it";
   delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the depth-abort reject on the value edge with a chain
+ * attached (the READ_NODE_KEEP keep path): on "~~a" with max_depth 2
+ * the two '~' trials fit their single-level pushes, so the NOT chain
+ * is built, but the value edge's postfix descent trips the guard one
+ * level deeper — the value edge's READ_NODE_KEEP releases BOTH the
+ * callee's half-built tree and the keep (the two-level NOT chain)
+ * before returning NULL, read_expr_prefix bubbles NULL without any
+ * "missing value" recovery, and the ONLY diagnostic is the depth
+ * guard's own. The leak sentinel in TearDown proves the chain was
+ * released, not orphaned.
+ */
+TEST_F(TestReadExprPrefix, DepthRejectOnValueEdgeReleasesBuiltChain) {
+  parser_t *parser = make_parser("~~a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"~~a\" must lex to SYMBOL, SYMBOL, IDENTIFIER";
+  parser_set_max_depth(parser, 2);
+  EXPECT_EQ(read_expr_prefix(_allocator, parser), nullptr)
+      << "the rejected value descent must bubble NULL";
+  EXPECT_TRUE(parser_is_aborted(parser))
+      << "the guard trip inside the value edge must abort the parser";
+  EXPECT_EQ(parser_get_position(parser), 2u)
+      << "the two '~' were legitimately consumed while the chain built; "
+         "the abort inside the value descent may not rewind them";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "only the depth diagnostic may exist, no missing-value "
+         "recovery may report";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "expression nesting is too deep (limit is 2)");
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the depth-abort reject on the very first trial push (the
+ * READ_NODE_KEEP keep path with keep still NULL): on "a" with
+ * max_depth 1 the first trial probe's push is rejected before any
+ * prefix matches, so every remaining trial short-circuits on the
+ * already-aborted parser with keep=NULL throughout (deleting NULL
+ * must stay safe) — read_expr_prefix returns NULL with the cursor
+ * untouched, one depth diagnostic, and no missing-value report.
+ */
+TEST_F(TestReadExprPrefix, DepthRejectOnFirstTrialWithNullKeepIsSafe) {
+  parser_t *parser = make_parser("a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  parser_set_max_depth(parser, 1);
+  EXPECT_EQ(read_expr_prefix(_allocator, parser), nullptr)
+      << "the rejected first-trial push must bubble NULL";
+  EXPECT_TRUE(parser_is_aborted(parser));
+  EXPECT_EQ(parser_get_position(parser), 0u)
+      << "the abort must not consume any token";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "only the depth diagnostic may exist";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "expression nesting is too deep (limit is 1)");
   delete_parser(&parser);
 }

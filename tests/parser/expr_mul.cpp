@@ -2,7 +2,7 @@
 //              (src/parser/expr_mul.c): read_expr_mul matches only a
 //              '*' SYMBOL token — on match exactly the '*' token is
 //              consumed and a NODE_TYPE_EXPR_MUL node with both
-//              operand slots (EXPR_MUL_LEFT / EXPR_MUL_RIGHT) present
+//              operand slots (EXPR_BINARY_LEFT / EXPR_BINARY_RIGHT) present
 //              but empty is returned (the operands around the operator
 //              belong to the caller, read_expr_binary's precedence
 //              loop, to chain in); anything else (another symbol, an
@@ -15,6 +15,7 @@
 #include "core/error.h"
 #include "core/location.h"
 #include "core/vec.h"
+#include "parser/expr_binary.h"
 #include "parser/expr_mul.h"
 #include "parser/node.h"
 #include "parser/parser.h"
@@ -84,10 +85,10 @@ TEST_F(TestReadExprMul, MatchConsumesOnlyStarToken) {
       << "the node's span must cover exactly the '*' token";
   EXPECT_EQ(vec_get_size(node_get_children(node)), 2u)
       << "both operand slots must exist (created as NULL holes)";
-  EXPECT_EQ(node_get_child(node, EXPR_MUL_LEFT), nullptr)
+  EXPECT_EQ(node_get_child(node, EXPR_BINARY_LEFT), nullptr)
       << "the left slot must stay empty: the operand belongs to the "
          "caller's fold";
-  EXPECT_EQ(node_get_child(node, EXPR_MUL_RIGHT), nullptr)
+  EXPECT_EQ(node_get_child(node, EXPR_BINARY_RIGHT), nullptr)
       << "the right slot must stay empty: the operand belongs to the "
          "caller's fold";
   EXPECT_EQ(parser_get_position(parser), 1u)
