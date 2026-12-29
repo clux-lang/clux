@@ -22,8 +22,13 @@
 #include "core/error.h"
 #include "core/location.h"
 #include "core/vec.h"
+#include "parser/expr_alignof.h"
+#include "parser/expr_logical_not.h"
 #include "parser/expr_neg.h"
+#include "parser/expr_not.h"
 #include "parser/expr_plus.h"
+#include "parser/expr_sizeof.h"
+#include "parser/expr_typeof.h"
 #include "parser/expr_postfix.h"
 #include "parser/expr_prefix.h"
 #include "parser/node.h"
@@ -599,6 +604,230 @@ TEST_F(TestReadExprPrefix, MixedTrailingChainNamesTailOperator) {
          "'-' end";
   EXPECT_EQ(parser_get_position(parser), 3u)
       << "both operators and the whitespace are consumed";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the single-level NOT chain on "~a" (SYMBOL + IDENTIFIER):
+ * the bitwise-not trial in the kind table matches the '~', so the root
+ * is a NODE_TYPE_EXPR_NOT whose EXPR_NOT_VALUE holds the identifier
+ * "a", the root's span runs from the '~' to a's end ("~a"), and both
+ * tokens are consumed (position 2).
+ */
+TEST_F(TestReadExprPrefix, TildeSinglePrefixesValue) {
+  parser_t *parser = make_parser("~a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"~a\" must lex to SYMBOL + IDENTIFIER";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr) << "'~a' must match the prefix rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_NOT);
+  const node_t *value = node_get_child(node, EXPR_NOT_VALUE);
+  ASSERT_NE(value, nullptr) << "the value must be attached into the slot";
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(value), "a"));
+  EXPECT_TRUE(location_is(node_get_location(node), "~a"))
+      << "the level's span must extend from the '~' to the value's end";
+  EXPECT_EQ(parser_get_position(parser), 2u)
+      << "the whole '~' + operand must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the single-level LOGICAL_NOT chain on "!b" (SYMBOL +
+ * IDENTIFIER): the logical-not trial in the kind table matches the
+ * '!', so the root is a NODE_TYPE_EXPR_LOGICAL_NOT whose
+ * EXPR_LOGICAL_NOT_VALUE holds the identifier "b", the root's span
+ * runs from the '!' to b's end ("!b"), and both tokens are consumed
+ * (position 2).
+ */
+TEST_F(TestReadExprPrefix, BangSinglePrefixesValue) {
+  parser_t *parser = make_parser("!b");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"!b\" must lex to SYMBOL + IDENTIFIER";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr) << "'!b' must match the prefix rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_LOGICAL_NOT);
+  const node_t *value = node_get_child(node, EXPR_LOGICAL_NOT_VALUE);
+  ASSERT_NE(value, nullptr) << "the value must be attached into the slot";
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(value), "b"));
+  EXPECT_TRUE(location_is(node_get_location(node), "!b"))
+      << "the level's span must extend from the '!' to the value's end";
+  EXPECT_EQ(parser_get_position(parser), 2u)
+      << "the whole '!' + operand must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the single-level SIZEOF chain on "#sizeof 5" (BUILTIN,
+ * WHITESPACE, NUMERIC): the sizeof trial in the kind table matches the
+ * '#sizeof' builtin, the value arm skips the whitespace, and the root
+ * is a NODE_TYPE_EXPR_SIZEOF whose EXPR_SIZEOF_VALUE holds the numeric
+ * literal "5"; the root's span covers the whole "#sizeof 5" (the
+ * skipped whitespace lies inside the extended span) and all 3 tokens
+ * are consumed.
+ */
+TEST_F(TestReadExprPrefix, SizeofSinglePrefixesNumericValue) {
+  parser_t *parser = make_parser("#sizeof 5");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"#sizeof 5\" must lex to BUILTIN, WHITESPACE, NUMERIC";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr) << "'#sizeof 5' must match the prefix rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_SIZEOF);
+  const node_t *value = node_get_child(node, EXPR_SIZEOF_VALUE);
+  ASSERT_NE(value, nullptr) << "the value must be attached into the slot";
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_TRUE(location_is(node_get_location(value), "5"));
+  EXPECT_TRUE(location_is(node_get_location(node), "#sizeof 5"))
+      << "the level's span must extend from the '#sizeof' to the "
+         "value's end";
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "the builtin, the whitespace, and the value must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the single-level ALIGNOF chain on "#alignof x" (BUILTIN,
+ * WHITESPACE, IDENTIFIER): the alignof trial in the kind table matches
+ * the '#alignof' builtin, the value arm skips the whitespace, and the
+ * root is a NODE_TYPE_EXPR_ALIGNOF whose EXPR_ALIGNOF_VALUE holds the
+ * identifier "x"; the root's span covers the whole "#alignof x" and
+ * all 3 tokens are consumed.
+ */
+TEST_F(TestReadExprPrefix, AlignofSinglePrefixesIdentifierValue) {
+  parser_t *parser = make_parser("#alignof x");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"#alignof x\" must lex to BUILTIN, WHITESPACE, IDENTIFIER";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr) << "'#alignof x' must match the prefix rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_ALIGNOF);
+  const node_t *value = node_get_child(node, EXPR_ALIGNOF_VALUE);
+  ASSERT_NE(value, nullptr) << "the value must be attached into the slot";
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(value), "x"));
+  EXPECT_TRUE(location_is(node_get_location(node), "#alignof x"))
+      << "the level's span must extend from the '#alignof' to the "
+         "value's end";
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "the builtin, the whitespace, and the value must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the single-level TYPEOF chain on "#typeof y" (BUILTIN,
+ * WHITESPACE, IDENTIFIER): the typeof trial in the kind table matches
+ * the '#typeof' builtin, the value arm skips the whitespace, and the
+ * root is a NODE_TYPE_EXPR_TYPEOF whose EXPR_TYPEOF_VALUE holds the
+ * identifier "y"; the root's span covers the whole "#typeof y" and all
+ * 3 tokens are consumed.
+ */
+TEST_F(TestReadExprPrefix, TypeofSinglePrefixesIdentifierValue) {
+  parser_t *parser = make_parser("#typeof y");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"#typeof y\" must lex to BUILTIN, WHITESPACE, IDENTIFIER";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr) << "'#typeof y' must match the prefix rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_TYPEOF);
+  const node_t *value = node_get_child(node, EXPR_TYPEOF_VALUE);
+  ASSERT_NE(value, nullptr) << "the value must be attached into the slot";
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(value), "y"));
+  EXPECT_TRUE(location_is(node_get_location(node), "#typeof y"))
+      << "the level's span must extend from the '#typeof' to the "
+         "value's end";
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "the builtin, the whitespace, and the value must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the cross-table mixed chain on "!~#typeof a" (SYMBOL,
+ * SYMBOL, BUILTIN, WHITESPACE, IDENTIFIER): the logical-not, not, and
+ * typeof trials match in sequence, so the root is a
+ * NODE_TYPE_EXPR_LOGICAL_NOT whose EXPR_LOGICAL_NOT_VALUE holds a
+ * NODE_TYPE_EXPR_NOT whose EXPR_NOT_VALUE holds a
+ * NODE_TYPE_EXPR_TYPEOF whose EXPR_TYPEOF_VALUE holds the identifier
+ * "a" — each level slots into its own kind's slot, and every level's
+ * span end extends to the value's end (the LOGICAL_NOT spans
+ * "!~#typeof a", the NOT spans "~#typeof a", the TYPEOF spans
+ * "#typeof a"); all 5 tokens are consumed.
+ */
+TEST_F(TestReadExprPrefix, MixedBangTildeTypeofChainSlotsEachKind) {
+  parser_t *parser = make_parser("!~#typeof a");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 5u)
+      << "\"!~#typeof a\" must lex to SYMBOL, SYMBOL, BUILTIN, "
+         "WHITESPACE, IDENTIFIER";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr) << "'!~#typeof a' must match the prefix rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_LOGICAL_NOT)
+      << "the '!' must be the outermost prefix level";
+  const node_t *not_node = node_get_child(node, EXPR_LOGICAL_NOT_VALUE);
+  ASSERT_NE(not_node, nullptr)
+      << "the LOGICAL_NOT level's slot must hold the NOT";
+  EXPECT_EQ(node_get_type(not_node), NODE_TYPE_EXPR_NOT);
+  const node_t *typeof_node = node_get_child(not_node, EXPR_NOT_VALUE);
+  ASSERT_NE(typeof_node, nullptr)
+      << "the NOT level's slot must hold the TYPEOF";
+  EXPECT_EQ(node_get_type(typeof_node), NODE_TYPE_EXPR_TYPEOF);
+  const node_t *value = node_get_child(typeof_node, EXPR_TYPEOF_VALUE);
+  ASSERT_NE(value, nullptr)
+      << "the TYPEOF level's slot must hold the value";
+  EXPECT_EQ(node_get_type(value), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(value), "a"));
+  EXPECT_TRUE(location_is(node_get_location(typeof_node), "#typeof a"))
+      << "the TYPEOF span must reach the value's end";
+  EXPECT_TRUE(location_is(node_get_location(not_node), "~#typeof a"))
+      << "the NOT span must reach the value's end";
+  EXPECT_TRUE(location_is(node_get_location(node), "!~#typeof a"))
+      << "the LOGICAL_NOT span must reach the value's end";
+  EXPECT_EQ(parser_get_position(parser), 5u)
+      << "both symbols, the builtin, the whitespace, and the value must "
+         "be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the trailing-#sizeof intermediate state at the end of the
+ * stream: on "#sizeof" (a single BUILTIN) the builtin is consumed and
+ * the SIZEOF node is still returned so parsing keeps stepping, with
+ * exactly one "missing value for '#sizeof'" diagnostic (the kind
+ * table's name for the chain tail) spanning the consumed builtin; the
+ * cursor advances past it (position 1), and the value slot stays
+ * empty.
+ */
+TEST_F(TestReadExprPrefix, TrailingSizeofReportsMissingValue) {
+  parser_t *parser = make_parser("#sizeof");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u);
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "intermediate state: the chain node must be returned";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_SIZEOF);
+  EXPECT_EQ(node_get_child(node, EXPR_SIZEOF_VALUE), nullptr)
+      << "no value followed the builtin: the slot stays empty";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly one missing-value diagnostic must be reported";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "missing value for '#sizeof'");
+  EXPECT_TRUE(location_is(err_get_location(err), "#sizeof"))
+      << "the diagnostic's span must cover the consumed '#sizeof'";
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the '#sizeof' is consumed: the cursor advances past it";
   delete_node(&node);
   delete_parser(&parser);
 }
