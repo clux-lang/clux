@@ -211,6 +211,43 @@ bool parser_check(const parser_t *self,
  * stream (the cursor may land exactly on token_count).
  */
 void parser_skip_whitespace(parser_t *self);
+
+/** @brief Call a read_xxx rule as one guarded descent-tree edge.
+ *
+ * Expands to the guarded call pattern every rule must use when it
+ * invokes another reader: push the depth guard (a point location at
+ * the cursor via parser_point_here()), call, pop, then the abort
+ * bubble check. Yields the callee's node, so it reads as an
+ * expression: `node_t *n = READ_NODE(read_literal);`.
+ *
+ * Caveats, all stemming from being a macro:
+ * - It **returns NULL from the calling rule** on push failure or
+ *   abort — one READ_NODE line can exit the enclosing function.
+ * - The call site's scope must see `parser` and `allocator` (every
+ *   reader's parameter names; keep them).
+ * - Declares internal variables named read_node_here / read_node —
+ *   avoid those names around call sites.
+ * - Uses the GNU statement-expression `({ ... })`: clang/gcc only,
+ *   not portable to MSVC's cl. Prefixed with __extension__ so
+ *   -Wgnu-statement-expression (and clangd) stay quiet about the
+ *   deliberate extension use.
+ *
+ * @param reader  The reader to call, as a call expression (a
+ *                function name or a compatible function pointer).
+ */
+#define READ_NODE(reader)                                                      \
+  __extension__({                                                              \
+    location_t read_node_here = parser_point_here(parser);                     \
+    if (!parser_push_stack(parser, &read_node_here)) {                         \
+      return NULL;                                                             \
+    }                                                                          \
+    node_t *read_node = reader(allocator, parser);                             \
+    parser_pop_stack(parser);                                                  \
+    if (parser_is_aborted(parser)) {                                           \
+      return NULL;                                                             \
+    }                                                                          \
+    read_node;                                                                 \
+  })
 #ifdef __cplusplus
 }
 #endif
