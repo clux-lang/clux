@@ -54,6 +54,33 @@ aux_source_directory(src/module MODULE_SOURCE)
 # ---------------------------------------------------------------------------
 option(CLUX_COVERAGE "Enable LLVM source-based coverage instrumentation" OFF)
 
+# ---------------------------------------------------------------------------
+# AddressSanitizer (opt-in)
+#
+#   cmake -B build-asan -DCLUX_ASAN=ON   (run from WSL/linux; the MSVC
+#   clang-cl driver is not wired for -fsanitize in this build)
+#   cmake --build build-asan --target clux_test && cd build-asan && ctest
+#
+# Only the project's own targets are instrumented; third_party (ICU, gtest)
+# keeps its own flags and links fine next to ASan objects.
+# ---------------------------------------------------------------------------
+option(CLUX_ASAN "Enable AddressSanitizer instrumentation" OFF)
+
+function(clux_enable_asan target)
+  if(NOT CLUX_ASAN)
+    return()
+  endif()
+  if(MSVC)
+    message(WARNING "CLUX_ASAN targets GNU-style drivers (WSL/linux clang/gcc); ignored for ${target}")
+    return()
+  endif()
+  target_compile_options(${target} PRIVATE
+    -fsanitize=address
+    -fno-omit-frame-pointer
+    -g)
+  target_link_options(${target} PRIVATE -fsanitize=address)
+endfunction()
+
 function(clux_enable_coverage target)
   if(NOT CLUX_COVERAGE)
     return()
@@ -71,6 +98,7 @@ endfunction()
 add_executable(clux src/main.c ${CORE_SOURCE} ${PARSER_SOURCE} ${CMD_SOURCE} ${ENGINE_SOURCE} ${EXEC_SOURCE} ${SEMA_SOURCE} ${CBE_SOURCE} ${MODULE_SOURCE})
 clux_target_warnings(clux)
 clux_enable_coverage(clux)
+clux_enable_asan(clux)
 
 # ICU 库编译时禁用了版本后缀重命名 (U_DISABLE_VERSION_SUFFIX=1)，
 # 消费方必须同步定义，否则头文件将 u_isIDStart 重命名为 u_isIDStart_74 导致链接失败。
@@ -137,6 +165,7 @@ if(BUILD_TESTS)
   target_link_libraries(clux_test PRIVATE icu_data_init ICU::data ICU::uc GTest::gtest)
   clux_target_warnings(clux_test)
   clux_enable_coverage(clux_test)
+  clux_enable_asan(clux_test)
   # 少数端到端用例要断言程序**自己打印的输出**（tests/foreach_test.cpp）：clux 的
   # `libc::printf` 由 FFI 解析到系统 CRT，与测试进程自身 CRT 不是同一实例，进程内
   # fd 重定向抓不到 → 改为子进程跑 CLI（`<同目录>/clux.exe run …`）。因此 CLI 必须
