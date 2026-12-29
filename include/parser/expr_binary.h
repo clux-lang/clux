@@ -7,6 +7,9 @@
 extern "C" {
 #endif
 
+#define EXPR_BINARY_LEFT 0
+#define EXPR_BINARY_RIGHT 1
+
 /** @file expr_binary.h
  * @brief The binary operator expression rules (precedence climb). */
 

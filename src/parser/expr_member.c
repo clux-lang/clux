@@ -28,9 +28,9 @@ node_t *read_expr_member(allocator_t *allocator, parser_t *parser) {
   node_set_child(node, NODE_EXPR_MEMBER_HOST, NULL);
   token = parser_peek(parser, 0);
   if (token && token_get_type(token) == TOKEN_TYPE_IDENTIFIER) {
-    /* Call edge into the identifier rule: READ_NODE guards it
-       (see parser_push_stack). */
-    node_t *field = READ_NODE(read_literal_identifier);
+    /* Call edge into the identifier rule: READ_NODE_KEEP guards it
+       and releases the member node on abort (see parser_push_stack). */
+    node_t *field = READ_NODE_KEEP(read_literal_identifier, node);
     node_set_child(node, NODE_EXPR_MEMBER_FIELD, field);
     loc.end = node_get_location(field)->end;
     node_set_location(node, &loc);

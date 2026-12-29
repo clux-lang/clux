@@ -99,8 +99,9 @@ node_t *read_expr_prefix(allocator_t *allocator, parser_t *parser) {
     node_t *prefix = NULL;
     for (size_t idx = 0; idx < PREFIX_KIND_COUNT && !prefix; idx++) {
       /* Failed trials never consume, so every kind can share the
-         same probe; READ_NODE guards each call edge. */
-      prefix = READ_NODE(kPrefixKinds[idx].reader);
+         same probe; READ_NODE_KEEP guards each call edge and
+         releases the partial chain below on abort. */
+      prefix = READ_NODE_KEEP(kPrefixKinds[idx].reader, node);
     }
     if (!prefix) {
       /* Trial failed: rewind the skipped whitespace so the operand
@@ -117,7 +118,7 @@ node_t *read_expr_prefix(allocator_t *allocator, parser_t *parser) {
   }
   size_t pos = parser_get_position(parser);
   parser_skip_whitespace(parser);
-  node_t *value = READ_NODE(read_expr_postfix);
+  node_t *value = READ_NODE_KEEP(read_expr_postfix, node);
   if (!value) {
     parser_set_position(parser, pos);
     if (node) {

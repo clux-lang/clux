@@ -24,10 +24,11 @@ node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
        pre-trial cursor. */
     size_t probe = parser_get_position(parser);
     parser_skip_whitespace(parser);
-    /* The member trial is a call edge too: READ_NODE guards it per
-       round; the iterative chain never accumulates depth, matching
-       the C stack (one frame per active call, not one per round). */
-    node_t *postfix = READ_NODE(read_expr_member);
+    /* The member trial is a call edge too: READ_NODE_KEEP guards it
+       per round and releases the chain so far on abort; the
+       iterative chain never accumulates depth, matching the C
+       stack (one frame per active call, not one per round). */
+    node_t *postfix = READ_NODE_KEEP(read_expr_member, node);
     if (!postfix) {
       /* Trial failed: rewind the skipped whitespace so only the
          operand is consumed — in "a +b" the caller gets back a

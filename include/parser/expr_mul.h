@@ -10,14 +10,6 @@ extern "C" {
 /** @file expr_mul.h
  * @brief The multiplication binary operator rule. */
 
-/** @brief Child slot of NODE_TYPE_EXPR_MUL holding the left
- *         operand. */
-#define EXPR_MUL_LEFT 0
-
-/** @brief Child slot of NODE_TYPE_EXPR_MUL holding the right
- *         operand. */
-#define EXPR_MUL_RIGHT 1
-
 /**
  * @brief Read one '*' binary operator — the token only.
  *

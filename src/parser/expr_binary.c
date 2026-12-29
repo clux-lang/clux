@@ -2,8 +2,39 @@
 #include "core/allocator.h"
 #include "core/error.h"
 #include "core/location.h"
+#include "parser/expr_add.h"
+#include "parser/expr_add_assign.h"
+#include "parser/expr_and.h"
+#include "parser/expr_and_assign.h"
+#include "parser/expr_assign.h"
+#include "parser/expr_div.h"
+#include "parser/expr_div_assign.h"
+#include "parser/expr_eq.h"
+#include "parser/expr_ge.h"
+#include "parser/expr_gt.h"
+#include "parser/expr_le.h"
+#include "parser/expr_logical_and.h"
+#include "parser/expr_logical_and_assign.h"
+#include "parser/expr_logical_or.h"
+#include "parser/expr_logical_or_assign.h"
+#include "parser/expr_lt.h"
+#include "parser/expr_mod.h"
+#include "parser/expr_mod_assign.h"
 #include "parser/expr_mul.h"
+#include "parser/expr_mul_assign.h"
+#include "parser/expr_ne.h"
+#include "parser/expr_not_assign.h"
+#include "parser/expr_or.h"
+#include "parser/expr_or_assign.h"
 #include "parser/expr_prefix.h"
+#include "parser/expr_shl.h"
+#include "parser/expr_shl_assign.h"
+#include "parser/expr_shr.h"
+#include "parser/expr_shr_assign.h"
+#include "parser/expr_sub.h"
+#include "parser/expr_sub_assign.h"
+#include "parser/expr_xor.h"
+#include "parser/expr_xor_assign.h"
 #include "parser/node.h"
 #include "parser/parser.h"
 
@@ -24,21 +55,39 @@ typedef enum {
 /** @brief One precedence level: its operator readers and folding
  *         direction. */
 typedef struct {
-  reader_fn_t *ops;      /**< Operator readers, NULL-terminated. */
-  binary_assoc_t assoc;  /**< Folding direction of operator runs. */
+  reader_fn_t *ops;     /**< Operator readers, NULL-terminated. */
+  binary_assoc_t assoc; /**< Folding direction of operator runs. */
 } binary_level_t;
 
-static reader_fn_t mul_div_mod[] = {read_expr_mul, NULL};
-static reader_fn_t add_sub[] = {NULL};
-static reader_fn_t shl_shr[] = {NULL};
-static reader_fn_t lt_le_gt_ge[] = {NULL};
-static reader_fn_t eq_ne[] = {NULL};
-static reader_fn_t and[] = {NULL};
-static reader_fn_t xor[] = {NULL};
-static reader_fn_t or[] = {NULL};
-static reader_fn_t logical_and[] = {NULL};
-static reader_fn_t logical_or[] = {NULL};
-static reader_fn_t assign[] = {NULL};
+static reader_fn_t mul_div_mod[] = {
+    read_expr_mul, read_expr_div, read_expr_mod, NULL};
+static reader_fn_t add_sub[] = {read_expr_add, read_expr_sub, NULL};
+static reader_fn_t shl_shr[] = {read_expr_shl, read_expr_shr, NULL};
+static reader_fn_t lt_le_gt_ge[] = {
+    read_expr_gt, read_expr_ge, read_expr_lt, read_expr_le, NULL};
+static reader_fn_t eq_ne[] = {read_expr_eq, read_expr_ne, NULL};
+static reader_fn_t and[] = {read_expr_and, NULL};
+static reader_fn_t xor[] = {read_expr_xor, NULL};
+static reader_fn_t or[] = {read_expr_or, NULL};
+static reader_fn_t logical_and[] = {read_expr_logical_and, NULL};
+static reader_fn_t logical_or[] = {read_expr_logical_or, NULL};
+static reader_fn_t assign[] = {
+    read_expr_assign,
+    read_expr_add_assign,
+    read_expr_sub_assign,
+    read_expr_mul_assign,
+    read_expr_div_assign,
+    read_expr_mod_assign,
+    read_expr_and_assign,
+    read_expr_xor_assign,
+    read_expr_or_assign,
+    read_expr_not_assign,
+    read_expr_logical_and_assign,
+    read_expr_logical_or_assign,
+    read_expr_shr_assign,
+    read_expr_shl_assign,
+    NULL,
+};
 
 static binary_level_t levels[] = {
     {assign, BINARY_ASSOC_RIGHT},
@@ -78,12 +127,57 @@ eval_readers(allocator_t *allocator, parser_t *parser, reader_fn_t *ops) {
   return node;
 }
 
+/** @brief One row linking an operator node type to its source text. */
+typedef struct {
+  node_type_t type; /**< The operator node's type. */
+  const char *name; /**< The operator's source text, for diagnostics. */
+} binary_op_name_t;
+
+/** Operator node types to source text, one row per binary reader.
+ * Extend by adding a row alongside the new reader. */
+static const binary_op_name_t op_names[] = {
+    {NODE_TYPE_EXPR_MUL, "*"},
+    {NODE_TYPE_EXPR_DIV, "/"},
+    {NODE_TYPE_EXPR_MOD, "%"},
+    {NODE_TYPE_EXPR_ADD, "+"},
+    {NODE_TYPE_EXPR_SUB, "-"},
+    {NODE_TYPE_EXPR_SHL, "<<"},
+    {NODE_TYPE_EXPR_SHR, ">>"},
+    {NODE_TYPE_EXPR_LT, "<"},
+    {NODE_TYPE_EXPR_LE, "<="},
+    {NODE_TYPE_EXPR_GT, ">"},
+    {NODE_TYPE_EXPR_GE, ">="},
+    {NODE_TYPE_EXPR_EQ, "=="},
+    {NODE_TYPE_EXPR_NE, "!="},
+    {NODE_TYPE_EXPR_AND, "&"},
+    {NODE_TYPE_EXPR_XOR, "^"},
+    {NODE_TYPE_EXPR_OR, "|"},
+    {NODE_TYPE_EXPR_LOGICAL_AND, "&&"},
+    {NODE_TYPE_EXPR_LOGICAL_OR, "||"},
+    {NODE_TYPE_EXPR_ASSIGN, "="},
+    {NODE_TYPE_EXPR_MUL_ASSIGN, "*="},
+    {NODE_TYPE_EXPR_DIV_ASSIGN, "/="},
+    {NODE_TYPE_EXPR_MOD_ASSIGN, "%="},
+    {NODE_TYPE_EXPR_ADD_ASSIGN, "+="},
+    {NODE_TYPE_EXPR_SUB_ASSIGN, "-="},
+    {NODE_TYPE_EXPR_AND_ASSIGN, "&="},
+    {NODE_TYPE_EXPR_XOR_ASSIGN, "^="},
+    {NODE_TYPE_EXPR_OR_ASSIGN, "|="},
+    {NODE_TYPE_EXPR_NOT_ASSIGN, "~="},
+    {NODE_TYPE_EXPR_LOGICAL_AND_ASSIGN, "&&="},
+    {NODE_TYPE_EXPR_LOGICAL_OR_ASSIGN, "||="},
+    {NODE_TYPE_EXPR_SHL_ASSIGN, "<<="},
+    {NODE_TYPE_EXPR_SHR_ASSIGN, ">>="},
+};
+
 /** @brief The source text of @p node's operator, for diagnostics. */
 static const char *binary_op_name(const node_t *node) {
-  /* TODO: drive from a node_type -> name table once more operator
-   * readers land; one hardcoded case does not scale past the first. */
-  if (node_get_type(node) == NODE_TYPE_EXPR_MUL) {
-    return "*";
+  node_type_t type = node_get_type(node);
+  for (size_t idx = 0; idx < sizeof(op_names) / sizeof(op_names[0]);
+       idx++) {
+    if (op_names[idx].type == type) {
+      return op_names[idx].name;
+    }
   }
   return "<unknown>";
 }
@@ -131,6 +225,9 @@ eval_level(allocator_t *allocator, parser_t *parser, size_t idx) {
   node_t *node = read_expr_binary_index(allocator, parser, idx);
   parser_pop_stack(parser);
   if (parser_is_aborted(parser)) {
+    /* The level owns everything it returns; release the half-built
+     * tree instead of orphaning it in the NULL bubble. */
+    delete_node(&node);
     return NULL;
   }
   return node;
@@ -160,19 +257,26 @@ read_expr_binary_index(allocator_t *allocator, parser_t *parser, size_t idx) {
     }
     /* Chain the left operand in before attempting the right one, so
      * a missing or aborted right operand never orphans it. */
-    node_set_child(binary, EXPR_MUL_LEFT, node);
+    node_set_child(binary, EXPR_BINARY_LEFT, node);
     node = binary;
     pos = parser_get_position(parser);
     parser_skip_whitespace(parser);
     node_t *right = eval_level(allocator, parser, idx);
     if (!right) {
+      if (parser_is_aborted(parser)) {
+        /* Depth abort: bubble without a mid-state diagnostic — the
+         * levels above release their partial trees on the way up. */
+        return node;
+      }
       parser_set_position(parser, pos);
       location_t loc = {
           .filename = parser_get_filename(parser),
           .begin = node_get_location(node)->begin,
           .end = node_get_location(node)->end,
       };
-      err_t *err = create_err(allocator, "error", &loc,
+      err_t *err = create_err(allocator,
+                              "error",
+                              &loc,
                               "missing right expression for '%s'",
                               binary_op_name(node));
       /* Mid-state recovery: the diagnostic is reported and the
@@ -184,7 +288,7 @@ read_expr_binary_index(allocator_t *allocator, parser_t *parser, size_t idx) {
     location_t loc = *node_get_location(node);
     loc.end = node_get_location(right)->end;
     node_set_location(node, &loc);
-    node_set_child(node, EXPR_MUL_RIGHT, right);
+    node_set_child(node, EXPR_BINARY_RIGHT, right);
     return node;
   }
   for (;;) {
@@ -195,21 +299,26 @@ read_expr_binary_index(allocator_t *allocator, parser_t *parser, size_t idx) {
       parser_set_position(parser, pos);
       break;
     }
-    /* Chain the left operand in before attempting the right one, so
-     * a missing or aborted right operand never orphans it. */
-    node_set_child(binary, EXPR_MUL_LEFT, node);
+    node_set_child(binary, EXPR_BINARY_LEFT, node);
     node = binary;
     pos = parser_get_position(parser);
     parser_skip_whitespace(parser);
     node_t *right = eval_level(allocator, parser, idx + 1);
     if (!right) {
+      if (parser_is_aborted(parser)) {
+        /* Depth abort: bubble without a mid-state diagnostic — the
+         * levels above release their partial trees on the way up. */
+        break;
+      }
       parser_set_position(parser, pos);
       location_t loc = {
           .filename = parser_get_filename(parser),
           .begin = node_get_location(node)->begin,
           .end = node_get_location(node)->end,
       };
-      err_t *err = create_err(allocator, "error", &loc,
+      err_t *err = create_err(allocator,
+                              "error",
+                              &loc,
                               "missing right expression for '%s'",
                               binary_op_name(node));
       /* Mid-state recovery: the diagnostic is reported and the
@@ -221,7 +330,7 @@ read_expr_binary_index(allocator_t *allocator, parser_t *parser, size_t idx) {
     location_t loc = *node_get_location(node);
     loc.end = node_get_location(right)->end;
     node_set_location(node, &loc);
-    node_set_child(node, EXPR_MUL_RIGHT, right);
+    node_set_child(node, EXPR_BINARY_RIGHT, right);
   }
   return node;
 }

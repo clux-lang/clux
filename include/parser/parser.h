@@ -221,6 +221,13 @@ void parser_skip_whitespace(parser_t *self);
  * bubble check. Yields the callee's node, so it reads as an
  * expression: `node_t *n = READ_NODE(read_literal);`.
  *
+ * On abort the callee's half-built tree is released here (the
+ * callee owns everything it returns): the bubble carries NULL, not
+ * an orphaned allocation. The macro does not — cannot — release
+ * anything the *calling rule* holds in its own locals; rules that
+ * own partially built nodes around a READ_NODE call must catch the
+ * abort explicitly (see read_expr_prefix's guarded edges).
+ *
  * Caveats, all stemming from being a macro:
  * - It **returns NULL from the calling rule** on push failure or
  *   abort — one READ_NODE line can exit the enclosing function.
@@ -245,6 +252,38 @@ void parser_skip_whitespace(parser_t *self);
     node_t *read_node = reader(allocator, parser);                             \
     parser_pop_stack(parser);                                                  \
     if (parser_is_aborted(parser)) {                                           \
+      delete_node(&read_node);                                                 \
+      return NULL;                                                             \
+    }                                                                          \
+    read_node;                                                                 \
+  })
+
+/** @brief READ_NODE for rules that own a partially built node across
+ *         the call.
+ *
+ * Same guarded edge as READ_NODE, plus abort-path ownership: when
+ * the edge ends in a depth abort (or push failure), @p keep — an
+ * lvalue the calling rule owns, e.g. its half-built chain root — is
+ * released before returning NULL from the calling rule. Use this
+ * wherever a caller-held node would otherwise be orphaned by
+ * READ_NODE's early return.
+ *
+ * @param reader  The reader to call, as for READ_NODE.
+ * @param keep    A node_t * lvalue owned by the caller; released
+ *                (and nulled) only on the abort path.
+ */
+#define READ_NODE_KEEP(reader, keep)                                           \
+  __extension__({                                                              \
+    location_t read_node_here = parser_point_here(parser);                     \
+    if (!parser_push_stack(parser, &read_node_here)) {                         \
+      delete_node(&(keep));                                                    \
+      return NULL;                                                             \
+    }                                                                          \
+    node_t *read_node = reader(allocator, parser);                             \
+    parser_pop_stack(parser);                                                  \
+    if (parser_is_aborted(parser)) {                                           \
+      delete_node(&read_node);                                                 \
+      delete_node(&(keep));                                                    \
       return NULL;                                                             \
     }                                                                          \
     read_node;                                                                 \
