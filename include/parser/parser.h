@@ -5,6 +5,7 @@
 #include "core/location.h"
 #include "core/vec.h"
 #include "parser/lexer.h"
+#include "parser/node.h"
 #include <stdbool.h>
 #ifdef __cplusplus
 extern "C" {
@@ -248,6 +249,8 @@ void parser_skip_whitespace(parser_t *self);
     }                                                                          \
     read_node;                                                                 \
   })
+
+typedef node_t* (*reader_fn_t)(allocator_t *allocator, parser_t *parser);
 #ifdef __cplusplus
 }
 #endif

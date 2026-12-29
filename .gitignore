@@ -31,3 +31,6 @@ test_all.txt
 # Coverage measurement artifacts (llvm-profdata/llvm-cov runs)
 *.profraw
 *.profdata
+
+# Test agent caches and reports
+.dtagent/
