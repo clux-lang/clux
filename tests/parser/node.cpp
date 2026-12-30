@@ -127,8 +127,8 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       // The aggregate-form enums round out the table: FIELD is the
       // member rule's node; the other four (STRUCT_DECLAR,
       // CUNION_DECLAR, STRUCT_IMPL, CUNION_IMPL) exist as enum values
-      // ahead of their parser rules (only CUNION_IMPL has a reader
-      // today), and every enum value must round-trip through
+      // ahead of their parser rules (STRUCT_IMPL and CUNION_IMPL have
+      // readers today), and every enum value must round-trip through
       // create_node/node_get_type regardless.
       NODE_TYPE_FIELD,
       NODE_TYPE_STRUCT_DECLAR,

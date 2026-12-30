@@ -17,6 +17,7 @@
 #include "core/vec.h"
 #include "parser/cunion_impl.h"
 #include "parser/expr.h"
+#include "parser/struct_impl.h"
 #include "parser/expr_binary.h"
 #include "parser/expr_group.h"
 #include "parser/node.h"
@@ -703,6 +704,149 @@ TEST_F(TestReadExprValue, CunionValueContinuesIntoBinaryExpr) {
   EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
   delete_node(&node);
   delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer routes the "struct" keyword into the
+ * struct rule: on "struct { a: i32; }" the group disjunct refuses
+ * (no "("), the cunion disjunct refuses (wrong keyword text), the
+ * struct disjunct claims the keyword, and read_expr_value returns the
+ * struct reader's NODE_TYPE_STRUCT_IMPL node with the member field
+ * attached in slot STRUCT_IMPL_FIELD0, the span covering the whole
+ * declaration through the "}", everything consumed, and no
+ * diagnostics — the keyword nature must not leak into the literal
+ * fallback.
+ */
+TEST_F(TestReadExprValue, StructKeywordRoutesToStructRule) {
+  parser_t *parser = make_parser("struct { a: i32; }");
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the struct keyword at the cursor must be claimed by the "
+         "struct disjunct";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_STRUCT_IMPL);
+  const node_t *field = node_get_child(node, STRUCT_IMPL_FIELD0);
+  ASSERT_NE(field, nullptr) << "the member field must stay attached";
+  EXPECT_TRUE(location_is(node_get_location(node), "struct { a: i32; }"))
+      << "the node's span must cover the whole struct declaration";
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the whole struct including the '}' must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer forwards the struct rule's error recovery
+ * untouched: on "struct x y" (a name but a missing "{") the struct
+ * disjunct reports its "missing '{' for struct" diagnostic and still
+ * returns the NODE_TYPE_STRUCT_IMPL recovery node with the name "x"
+ * attached in STRUCT_IMPL_NAME — the delegation must hand that node
+ * up (with its preserved consumption) instead of swallowing it,
+ * falling through to the literal rules, or returning NULL.
+ */
+TEST_F(TestReadExprValue, ForwardsStructRecoveryNodeAndDiagnostic) {
+  parser_t *parser = make_parser("struct x y");
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the struct recovery node must be handed up "
+         "despite the diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_STRUCT_IMPL);
+  const node_t *name = node_get_child(node, STRUCT_IMPL_NAME);
+  ASSERT_NE(name, nullptr) << "the struct's name must stay attached";
+  EXPECT_TRUE(location_is(node_get_location(name), "x"));
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "the struct rule's rewound cursor (just after the name) must "
+         "be preserved by the delegation";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the struct rule's diagnostic must be forwarded";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "missing '{' for struct");
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies a struct value continues into the binary layer: on
+ * "struct { a: i32; } + 1" the full read_expr entry parses the struct
+ * as the left value and the "+" keeps the scan going, so the result
+ * is a NODE_TYPE_EXPR_ADD whose EXPR_BINARY_LEFT holds the whole
+ * NODE_TYPE_STRUCT_IMPL node (spanning the struct text) and whose
+ * EXPR_BINARY_RIGHT holds the numeric "1" — the struct value arm must
+ * not swallow or stop the surrounding expression grammar.
+ */
+TEST_F(TestReadExprValue, StructValueContinuesIntoBinaryExpr) {
+  parser_t *parser = make_parser("struct { a: i32; } + 1");
+  node_t *node = read_expr(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the struct must parse as a value and the '+' must keep the "
+         "expression going";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_ADD)
+      << "the binary layer must build an add over the struct value";
+  const node_t *left = node_get_child(node, EXPR_BINARY_LEFT);
+  ASSERT_NE(left, nullptr) << "the struct must land in the left slot";
+  EXPECT_EQ(node_get_type(left), NODE_TYPE_STRUCT_IMPL);
+  EXPECT_TRUE(location_is(node_get_location(left), "struct { a: i32; }"))
+      << "the left slot must hold the whole struct, span and all";
+  const node_t *right = node_get_child(node, EXPR_BINARY_RIGHT);
+  ASSERT_NE(right, nullptr);
+  EXPECT_EQ(node_get_type(right), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_TRUE(location_is(node_get_location(right), "1"));
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the whole binary expression must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the "struct" and "cunion" keywords disambiguate cleanly in
+ * the value layer: an identifier-shaped source "struct x" parses to a
+ * NODE_TYPE_STRUCT_IMPL node and the same-shaped "cunion x" to a
+ * NODE_TYPE_CUNION_IMPL node — the struct disjunct must refuse the
+ * cunion keyword (and vice versa) so each keyword yields its own node
+ * type, never the sibling's.
+ */
+TEST_F(TestReadExprValue, StructAndCunionKeywordsProduceDistinctTypes) {
+  parser_t *struct_parser = make_parser("struct x");
+  node_t *struct_node = read_expr_value(_allocator, struct_parser);
+  ASSERT_NE(struct_node, nullptr)
+      << "the struct keyword must be claimed by the struct rule";
+  EXPECT_EQ(node_get_type(struct_node), NODE_TYPE_STRUCT_IMPL)
+      << "a struct declaration must never parse as its cunion sibling";
+  const vec_t *struct_diags = parser_get_diags(struct_parser);
+  ASSERT_EQ(vec_get_size(struct_diags), 1u)
+      << "the struct recovery must report exactly one diagnostic";
+  EXPECT_STREQ(
+      err_get_message(
+          (err_t *)vec_get(const_cast<vec_t *>(struct_diags), 0)),
+      "missing '{' for struct")
+      << "the struct arm must report its own (struct-worded) recovery "
+         "message, not the cunion one";
+  delete_node(&struct_node);
+  delete_parser(&struct_parser);
+
+  parser_t *cunion_parser = make_parser("cunion x");
+  node_t *cunion_node = read_expr_value(_allocator, cunion_parser);
+  ASSERT_NE(cunion_node, nullptr)
+      << "the cunion keyword must stay claimed by the cunion rule";
+  EXPECT_EQ(node_get_type(cunion_node), NODE_TYPE_CUNION_IMPL)
+      << "a cunion declaration must never parse as its struct sibling";
+  const vec_t *cunion_diags = parser_get_diags(cunion_parser);
+  ASSERT_EQ(vec_get_size(cunion_diags), 1u)
+      << "the cunion recovery must report exactly one diagnostic";
+  EXPECT_STREQ(
+      err_get_message(
+          (err_t *)vec_get(const_cast<vec_t *>(cunion_diags), 0)),
+      "missing '{' for cunion")
+      << "the cunion arm must keep its own (cunion-worded) recovery "
+         "message, not the struct one";
+  delete_node(&cunion_node);
+  delete_parser(&cunion_parser);
 }
 
 TEST_F(TestReadExprValue, MidCallDepthAbortBubblesFromLiteralEdge) {

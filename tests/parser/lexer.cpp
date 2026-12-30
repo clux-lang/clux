@@ -720,6 +720,27 @@ TEST_F(TestLexer, IdentifierExactKeywordTaggedKeyword) {
 }
 
 /**
+ * Verifies the "struct" keyword is registered in the keyword table:
+ * through the real token stream (lexer_read_tokens) "struct x" must
+ * lex to KEYWORD("struct"), WHITESPACE, IDENTIFIER("x") — the
+ * regression nail for the cunion-round bug class where a new keyword
+ * missed its keywords[] entry and lexed as an IDENTIFIER, leaving the
+ * parser rule that matches on it unreachable.
+ */
+TEST_F(TestLexer, StructKeywordRegisteredTaggedKeywordInStream) {
+  const char *src = "struct x";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 3u)
+      << "\"struct x\" must lex to KEYWORD, WHITESPACE, IDENTIFIER";
+  expect_token(tokens, 0, TOKEN_TYPE_KEYWORD, "struct");
+  expect_token(tokens, 1, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 2, TOKEN_TYPE_IDENTIFIER, "x");
+  delete_all_tokens(&tokens);
+}
+
+/**
  * Verifies a keyword consumed entirely at EOF still resolves via the
  * keyword table ("while" with no trailing character).
  */

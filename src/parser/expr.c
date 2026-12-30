@@ -6,6 +6,7 @@
 #include "parser/node.h"
 #include "parser/none.h"
 #include "parser/parser.h"
+#include "parser/struct_impl.h"
 #include "parser/undefined.h"
 
 node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
@@ -50,6 +51,9 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
   node = READ_NODE(read_expr_group);
   if (!node) {
     node = READ_NODE(read_cunion_impl);
+  }
+  if (!node) {
+    node = READ_NODE(read_struct_impl);
   }
   if (!node) {
     node = READ_NODE(read_literal);
