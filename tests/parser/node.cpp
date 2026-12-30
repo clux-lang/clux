@@ -135,6 +135,7 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_CUNION_DECLAR,
       NODE_TYPE_STRUCT_IMPL,
       NODE_TYPE_CUNION_IMPL,
+      NODE_TYPE_ARRAY,
   };
   for (node_type_t type : types) {
     node_t *node = create_node(allocator(), type, nullptr);

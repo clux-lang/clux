@@ -15,11 +15,13 @@
 #include "core/error.h"
 #include "core/location.h"
 #include "core/vec.h"
+#include "parser/array.h"
 #include "parser/cunion_impl.h"
 #include "parser/expr.h"
 #include "parser/struct_impl.h"
 #include "parser/expr_binary.h"
 #include "parser/expr_group.h"
+#include "parser/expr_subscript.h"
 #include "parser/node.h"
 #include "parser/parser.h"
 #include <cstdlib>
@@ -868,5 +870,169 @@ TEST_F(TestReadExprValue, MidCallDepthAbortBubblesFromLiteralEdge) {
   EXPECT_STREQ(err_get_message(err),
                "expression nesting is too deep (limit is 2)")
       << "the sole diagnostic must be the depth one";
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer routes "[" into the array rule: on "[3]i32"
+ * the earlier disjuncts (undefined, none, group, cunion, struct) all
+ * refuse the bracket, the array disjunct claims it, and read_expr_value
+ * returns the array reader's NODE_TYPE_ARRAY node with the length "3"
+ * in ARRAY_LEN (slot 0), the type "i32" in ARRAY_TYPE (slot 1), the
+ * span covering the whole "[3]i32", everything consumed, and no
+ * diagnostics — the bracket must not fall through to the literal
+ * fallback (a NULL would lose the array form entirely).
+ */
+TEST_F(TestReadExprValue, OpenBracketRoutesToArrayRule) {
+  parser_t *parser = make_parser("[3]i32");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 4u)
+      << "\"[3]i32\" must lex to SYMBOL, NUMERIC, SYMBOL, KEYWORD";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the '[' at the cursor must be claimed by the array disjunct";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_ARRAY)
+      << "pin: a value-position bracket must build an array node, never "
+         "fall through to the literal fallback";
+  const node_t *len = node_get_child(node, ARRAY_LEN);
+  ASSERT_NE(len, nullptr) << "the length must be attached in slot 0";
+  EXPECT_EQ(node_get_type(len), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_TRUE(location_is(node_get_location(len), "3"));
+  const node_t *type = node_get_child(node, ARRAY_TYPE);
+  ASSERT_NE(type, nullptr) << "the element type must be attached in slot 1";
+  EXPECT_TRUE(location_is(node_get_location(type), "i32"));
+  EXPECT_TRUE(location_is(node_get_location(node), "[3]i32"))
+      << "the node's span must cover the whole array type";
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the whole array including the type must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the positional disambiguation of "[": a bracket in operand
+ * position opens an array, a bracket after a parsed host opens a
+ * subscript — the same source text decides by position alone. Via the
+ * full read_expr entry "a[3]" parses as NODE_TYPE_EXPR_SUBSCRIPT (host
+ * "a" in EXPR_SUBSCRIPT_HOST, index "3" in EXPR_SUBSCRIPT_ARG, never
+ * an array), while the same entry on "[1]i32" parses as
+ * NODE_TYPE_ARRAY with length "1" and type "i32" — the array arm must
+ * only fire where no host was parsed first.
+ */
+TEST_F(TestReadExprValue, BracketPositionDecidesArrayOrSubscript) {
+  parser_t *sub_parser = make_parser("a[3]");
+  node_t *sub_node = read_expr(_allocator, sub_parser);
+  ASSERT_NE(sub_node, nullptr)
+      << "the host-attached bracket must parse as a subscript";
+  EXPECT_EQ(node_get_type(sub_node), NODE_TYPE_EXPR_SUBSCRIPT)
+      << "a bracket after a parsed host must never build an array node";
+  const node_t *host = node_get_child(sub_node, EXPR_SUBSCRIPT_HOST);
+  ASSERT_NE(host, nullptr) << "the postfix loop must attach the host";
+  EXPECT_EQ(node_get_type(host), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host), "a"));
+  const node_t *index = node_get_child(sub_node, EXPR_SUBSCRIPT_ARG);
+  ASSERT_NE(index, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(index), "3"));
+  EXPECT_EQ(parser_get_position(sub_parser),
+            vec_get_size(parser_get_tokens(sub_parser)))
+      << "the whole subscript must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(sub_parser)), 0u);
+  delete_node(&sub_node);
+  delete_parser(&sub_parser);
+
+  parser_t *arr_parser = make_parser("[1]i32");
+  node_t *arr_node = read_expr(_allocator, arr_parser);
+  ASSERT_NE(arr_node, nullptr)
+      << "the operand-position bracket must parse as an array";
+  EXPECT_EQ(node_get_type(arr_node), NODE_TYPE_ARRAY)
+      << "a bracket in operand position must never build a subscript";
+  const node_t *arr_len = node_get_child(arr_node, ARRAY_LEN);
+  ASSERT_NE(arr_len, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(arr_len), "1"));
+  const node_t *arr_type = node_get_child(arr_node, ARRAY_TYPE);
+  ASSERT_NE(arr_type, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(arr_type), "i32"));
+  EXPECT_EQ(vec_get_size(parser_get_diags(arr_parser)), 0u);
+  delete_node(&arr_node);
+  delete_parser(&arr_parser);
+}
+
+/**
+ * Verifies an array value continues into the binary layer: on
+ * "[3]i32 + 1" the full read_expr entry parses the array as the left
+ * value and the "+" keeps the scan going, so the result is a
+ * NODE_TYPE_EXPR_ADD whose EXPR_BINARY_LEFT holds the whole
+ * NODE_TYPE_ARRAY node (spanning "[3]i32") and whose EXPR_BINARY_RIGHT
+ * holds the numeric "1" — the array value arm must not swallow or stop
+ * the surrounding expression grammar.
+ */
+TEST_F(TestReadExprValue, ArrayValueContinuesIntoBinaryExpr) {
+  parser_t *parser = make_parser("[3]i32 + 1");
+  node_t *node = read_expr(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the array must parse as a value and the '+' must keep the "
+         "expression going";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_ADD)
+      << "the binary layer must build an add over the array value";
+  const node_t *left = node_get_child(node, EXPR_BINARY_LEFT);
+  ASSERT_NE(left, nullptr) << "the array must land in the left slot";
+  EXPECT_EQ(node_get_type(left), NODE_TYPE_ARRAY);
+  EXPECT_TRUE(location_is(node_get_location(left), "[3]i32"))
+      << "the left slot must hold the whole array, span and all";
+  const node_t *array_len = node_get_child(left, ARRAY_LEN);
+  ASSERT_NE(array_len, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(array_len), "3"));
+  const node_t *right = node_get_child(node, EXPR_BINARY_RIGHT);
+  ASSERT_NE(right, nullptr);
+  EXPECT_EQ(node_get_type(right), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_TRUE(location_is(node_get_location(right), "1"));
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the whole binary expression must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer forwards the array rule's error recovery
+ * untouched: on "[3]" (end of stream right after the closer) the array
+ * disjunct reports its "missing type for array" diagnostic and still
+ * returns the NODE_TYPE_ARRAY recovery node with the length "3"
+ * attached in ARRAY_LEN and no type slot — the delegation must hand
+ * that node up (with its preserved consumption and the recovery span
+ * ending exactly on the "]") instead of swallowing it, falling through
+ * to the literal rules, or returning NULL. The end-of-stream peek past
+ * the closer stays guarded (crash regression through the value layer).
+ */
+TEST_F(TestReadExprValue, ForwardsArrayRecoveryNodeAndDiagnostic) {
+  parser_t *parser = make_parser("[3]");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"[3]\" must lex to SYMBOL, NUMERIC, SYMBOL";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the array recovery node must be handed up "
+         "despite the diagnostic — and the EOF peek past the \"]\" must "
+         "stay guarded through the value layer";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_ARRAY);
+  const node_t *len = node_get_child(node, ARRAY_LEN);
+  ASSERT_NE(len, nullptr) << "the array's length must stay attached";
+  EXPECT_TRUE(location_is(node_get_location(len), "3"));
+  EXPECT_EQ(node_get_child(node, ARRAY_TYPE), nullptr)
+      << "no type follows the closer, so the type slot must stay empty";
+  EXPECT_TRUE(location_is(node_get_location(node), "[3]"))
+      << "the recovery span must end exactly on the \"]\"";
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "the array rule's rewound cursor (just after the \"]\") must "
+         "be preserved by the delegation";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the array rule's diagnostic must be forwarded";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "missing type for array");
+  delete_node(&node);
   delete_parser(&parser);
 }
