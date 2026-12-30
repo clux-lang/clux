@@ -5,6 +5,7 @@
 #include "parser/expr_call.h"
 #include "parser/expr_deref.h"
 #include "parser/expr_member.h"
+#include "parser/expr_subscript.h"
 #include "parser/node.h"
 #include "parser/parser.h"
 
@@ -19,9 +20,6 @@ node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
   if (!node) {
     return NULL;
   }
-  /* Greedy postfix chain: each round trials the next postfix rule.
-     TODO: more postfix forms join this trial loop — subscript
-     ([value]), slice ([start:end]), call ((args)). */
   for (;;) {
     /* Trial guard: skip inter-postfix whitespace, remembering the
        pre-trial cursor. */
@@ -29,12 +27,13 @@ node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
     parser_skip_whitespace(parser);
     /* Every trial is a call edge: READ_NODE_KEEP guards each one per
        round and releases the chain so far on abort. The trials are
-       ordered addrof, deref, then member — disjoint lookahead (".&",
-       ".*", "." + identifier), each a zero-consume no-match, so the
-       order only decides which arm wins on overlap. Failing trials
-       push/pop the depth guard without nesting, and the iterative
-       chain never accumulates depth, matching the C stack (one frame
-       per active call, not one per round). */
+       ordered addrof, deref, member, call, then subscript — disjoint
+       lookahead (".&", ".*", "." + identifier, "(", "["), each a
+       zero-consume no-match, so the order only decides which arm
+       wins on overlap. Failing trials push/pop the depth guard
+       without nesting, and the iterative chain never accumulates
+       depth, matching the C stack (one frame per active call, not
+       one per round). */
     node_t *postfix = READ_NODE_KEEP(read_expr_addrof, node);
     if (!postfix) {
       postfix = READ_NODE_KEEP(read_expr_deref, node);
@@ -44,6 +43,9 @@ node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
     }
     if (!postfix) {
       postfix = READ_NODE_KEEP(read_expr_call, node);
+    }
+    if (!postfix) {
+      postfix = READ_NODE_KEEP(read_expr_subscript, node);
     }
     if (!postfix) {
       /* Trial failed: rewind the skipped whitespace so only the
@@ -68,6 +70,9 @@ node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
     }
     if (node_get_type(postfix) == NODE_TYPE_EXPR_CALL) {
       node_set_child(postfix, EXPR_CALL_HOST, node);
+    }
+    if (node_get_type(postfix) == NODE_TYPE_EXPR_SUBSCRIPT) {
+      node_set_child(postfix, EXPR_SUBSCRIPT_HOST, node);
     }
     node = postfix;
   }

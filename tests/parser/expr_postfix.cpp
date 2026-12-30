@@ -23,6 +23,7 @@
 #include "parser/expr_group.h"
 #include "parser/expr_member.h"
 #include "parser/expr_postfix.h"
+#include "parser/expr_subscript.h"
 #include "parser/node.h"
 #include "parser/parser.h"
 #include "parser/token.h"
@@ -837,6 +838,290 @@ TEST_F(TestReadExprPostfix, TwoArgCallSurvivesHostBackfill) {
       << "the root's span must cover the whole call";
   EXPECT_EQ(parser_get_position(parser), 7u);
   EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the subscript arm on "a[i]" (IDENTIFIER, SYMBOL, IDENTIFIER,
+ * SYMBOL): the subscript trial matches the "[" after the operand, so
+ * the chain root is a NODE_TYPE_EXPR_SUBSCRIPT (pin for the node-type
+ * fix: the root must never be a NODE_TYPE_EXPR_CALL) whose
+ * EXPR_SUBSCRIPT_HOST (slot 0) holds the identifier "a" (attached by
+ * this postfix loop, not by the subscript rule) and whose
+ * EXPR_SUBSCRIPT_ARG (slot 1) holds the index "i"; the root's span is
+ * extended back to the host's begin, so it decodes to the whole
+ * "a[i]"; all four tokens are consumed with no diagnostics.
+ */
+TEST_F(TestReadExprPostfix, SubscriptTrialAttachesHostAndExtendsSpan) {
+  parser_t *parser = make_parser("a[i]");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 4u)
+      << "\"a[i]\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_SUBSCRIPT)
+      << "pin: the subscript trial must build NODE_TYPE_EXPR_SUBSCRIPT, "
+         "never NODE_TYPE_EXPR_CALL";
+  const node_t *host = node_get_child(node, EXPR_SUBSCRIPT_HOST);
+  ASSERT_NE(host, nullptr) << "the postfix loop must attach the host";
+  EXPECT_EQ(node_get_type(host), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host), "a"));
+  const node_t *arg = node_get_child(node, EXPR_SUBSCRIPT_ARG);
+  ASSERT_NE(arg, nullptr);
+  EXPECT_EQ(node_get_type(arg), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(arg), "i"));
+  EXPECT_EQ(node_get_child(node, EXPR_SUBSCRIPT_ARG + 1), nullptr)
+      << "the C-subset subscript has exactly one index slot";
+  EXPECT_TRUE(location_is(node_get_location(node), "a[i]"))
+      << "the root's span must run from a.begin to the ']' end";
+  EXPECT_EQ(parser_get_position(parser), 4u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies consecutive subscripts chain per round on "a[i][j]"
+ * (IDENTIFIER, SYMBOL, IDENTIFIER, SYMBOL, SYMBOL, IDENTIFIER,
+ * SYMBOL): the first subscript round builds SUBSCRIPT(a, i), the second
+ * nests that whole node as the host of SUBSCRIPT(..., j) — the root is
+ * a NODE_TYPE_EXPR_SUBSCRIPT whose EXPR_SUBSCRIPT_HOST is another
+ * NODE_TYPE_EXPR_SUBSCRIPT (host "a", index "i") and whose own index is
+ * "j". This pins the "]" consumption fix: only with the closer consumed
+ * can the next round's "[" trial match. The root's span covers the
+ * whole "a[i][j]" and the cursor consumes all seven tokens.
+ */
+TEST_F(TestReadExprPostfix, ConsecutiveSubscriptsNestPerRound) {
+  parser_t *parser = make_parser("a[i][j]");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 7u)
+      << "\"a[i][j]\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER, "
+         "SYMBOL, SYMBOL, IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_SUBSCRIPT);
+  const node_t *inner = node_get_child(node, EXPR_SUBSCRIPT_HOST);
+  ASSERT_NE(inner, nullptr)
+      << "the first subscript must nest as the second one's host "
+         "(pin: this chaining only works when each round consumes its "
+         "\"]\")";
+  EXPECT_EQ(node_get_type(inner), NODE_TYPE_EXPR_SUBSCRIPT);
+  const node_t *a = node_get_child(inner, EXPR_SUBSCRIPT_HOST);
+  ASSERT_NE(a, nullptr);
+  EXPECT_EQ(node_get_type(a), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(a), "a"));
+  const node_t *i = node_get_child(inner, EXPR_SUBSCRIPT_ARG);
+  ASSERT_NE(i, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(i), "i"));
+  EXPECT_TRUE(location_is(node_get_location(inner), "a[i]"))
+      << "the inner subscript's span must cover its own brackets";
+  const node_t *j = node_get_child(node, EXPR_SUBSCRIPT_ARG);
+  ASSERT_NE(j, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(j), "j"));
+  EXPECT_TRUE(location_is(node_get_location(node), "a[i][j]"))
+      << "the root's span must cover both subscript rounds";
+  EXPECT_EQ(parser_get_position(parser), 7u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the mixed chain "a.b[i]" (IDENTIFIER, SYMBOL, IDENTIFIER,
+ * SYMBOL, IDENTIFIER, SYMBOL): the member round builds the member node
+ * over host "a" (field "b"), then the subscript round nests that whole
+ * member node as ITS host — the root is a NODE_TYPE_EXPR_SUBSCRIPT
+ * whose EXPR_SUBSCRIPT_HOST is NODE_TYPE_EXPR_MEMBER and whose index is
+ * "i". The root's span covers the whole "a.b[i]" and the cursor
+ * consumes all six tokens.
+ */
+TEST_F(TestReadExprPostfix, SubscriptChainsOnMemberHost) {
+  parser_t *parser = make_parser("a.b[i]");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 6u)
+      << "\"a.b[i]\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER, "
+         "SYMBOL, IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_SUBSCRIPT)
+      << "the outermost arm is the subscript";
+  const node_t *member = node_get_child(node, EXPR_SUBSCRIPT_HOST);
+  ASSERT_NE(member, nullptr)
+      << "the member node must nest as the subscript host";
+  EXPECT_EQ(node_get_type(member), NODE_TYPE_EXPR_MEMBER);
+  const node_t *field_b = node_get_child(member, EXPR_MEMBER_FIELD);
+  ASSERT_NE(field_b, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(field_b), "b"));
+  const node_t *host_a = node_get_child(member, EXPR_MEMBER_HOST);
+  ASSERT_NE(host_a, nullptr);
+  EXPECT_EQ(node_get_type(host_a), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host_a), "a"));
+  const node_t *index_i = node_get_child(node, EXPR_SUBSCRIPT_ARG);
+  ASSERT_NE(index_i, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(index_i), "i"));
+  EXPECT_TRUE(location_is(node_get_location(node), "a.b[i]"))
+      << "the root's span must cover the whole mixed chain";
+  EXPECT_EQ(parser_get_position(parser), 6u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the mixed chain "f(x)[i]" (IDENTIFIER, SYMBOL, IDENTIFIER,
+ * SYMBOL, SYMBOL, IDENTIFIER, SYMBOL): the call round builds the call
+ * node CALL(f, x), then the subscript round nests that whole call node
+ * as ITS host — the root is a NODE_TYPE_EXPR_SUBSCRIPT whose
+ * EXPR_SUBSCRIPT_HOST is NODE_TYPE_EXPR_CALL (host "f", argument "x")
+ * and whose index is "i". The root's span covers the whole "f(x)[i]"
+ * and the cursor consumes all seven tokens.
+ */
+TEST_F(TestReadExprPostfix, SubscriptChainsOnCallHost) {
+  parser_t *parser = make_parser("f(x)[i]");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 7u)
+      << "\"f(x)[i]\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER, "
+         "SYMBOL, SYMBOL, IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_SUBSCRIPT)
+      << "the outermost arm is the subscript";
+  const node_t *call = node_get_child(node, EXPR_SUBSCRIPT_HOST);
+  ASSERT_NE(call, nullptr) << "the call node must nest as the subscript host";
+  EXPECT_EQ(node_get_type(call), NODE_TYPE_EXPR_CALL);
+  const node_t *f = node_get_child(call, EXPR_CALL_HOST);
+  ASSERT_NE(f, nullptr);
+  EXPECT_EQ(node_get_type(f), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(f), "f"));
+  const node_t *x = node_get_child(call, EXPR_CALL_ARG0);
+  ASSERT_NE(x, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(x), "x"));
+  EXPECT_TRUE(location_is(node_get_location(call), "f(x)"))
+      << "the nested call keeps its own span";
+  const node_t *index_i = node_get_child(node, EXPR_SUBSCRIPT_ARG);
+  ASSERT_NE(index_i, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(index_i), "i"));
+  EXPECT_TRUE(location_is(node_get_location(node), "f(x)[i]"))
+      << "the root's span must cover the whole mixed chain";
+  EXPECT_EQ(parser_get_position(parser), 7u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies a parenthesized group serves as the indexed expression: on
+ * "(a)[i]" (SYMBOL, IDENTIFIER, SYMBOL, SYMBOL, IDENTIFIER, SYMBOL)
+ * the value layer parses "(a)" as a NODE_TYPE_EXPR_GROUP (body "a"),
+ * and the subscript round nests that group node as the subscript host
+ * — the root is a NODE_TYPE_EXPR_SUBSCRIPT whose EXPR_SUBSCRIPT_HOST
+ * is the group spanning "(a)". The root's span covers the whole
+ * "(a)[i]" and all six tokens are consumed.
+ */
+TEST_F(TestReadExprPostfix, GroupValueServesAsSubscriptHost) {
+  parser_t *parser = make_parser("(a)[i]");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 6u)
+      << "\"(a)[i]\" must lex to SYMBOL, IDENTIFIER, SYMBOL, SYMBOL, "
+         "IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_SUBSCRIPT);
+  const node_t *group = node_get_child(node, EXPR_SUBSCRIPT_HOST);
+  ASSERT_NE(group, nullptr) << "the group must nest as the subscript host";
+  EXPECT_EQ(node_get_type(group), NODE_TYPE_EXPR_GROUP);
+  EXPECT_TRUE(location_is(node_get_location(group), "(a)"))
+      << "the indexed group keeps its own span";
+  const node_t *body = node_get_child(group, EXPR_GROUP_BODY);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(node_get_type(body), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(body), "a"));
+  const node_t *index_i = node_get_child(node, EXPR_SUBSCRIPT_ARG);
+  ASSERT_NE(index_i, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(index_i), "i"));
+  EXPECT_TRUE(location_is(node_get_location(node), "(a)[i]"));
+  EXPECT_EQ(parser_get_position(parser), 6u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the mixed chain "a[i](x)" (IDENTIFIER, SYMBOL, IDENTIFIER,
+ * SYMBOL, SYMBOL, IDENTIFIER, SYMBOL): the subscript round builds
+ * SUBSCRIPT(a, i), then the call round nests that whole subscript node
+ * as ITS host — the root is a NODE_TYPE_EXPR_CALL whose EXPR_CALL_HOST
+ * is NODE_TYPE_EXPR_SUBSCRIPT (host "a", index "i") and whose argument
+ * is "x". The root's span covers the whole "a[i](x)" and the cursor
+ * consumes all seven tokens.
+ */
+TEST_F(TestReadExprPostfix, CallChainsOnSubscriptHost) {
+  parser_t *parser = make_parser("a[i](x)");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 7u)
+      << "\"a[i](x)\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER, "
+         "SYMBOL, SYMBOL, IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_CALL)
+      << "the outermost arm is the call";
+  const node_t *subscript = node_get_child(node, EXPR_CALL_HOST);
+  ASSERT_NE(subscript, nullptr)
+      << "the subscript node must nest as the call host";
+  EXPECT_EQ(node_get_type(subscript), NODE_TYPE_EXPR_SUBSCRIPT);
+  const node_t *a = node_get_child(subscript, EXPR_SUBSCRIPT_HOST);
+  ASSERT_NE(a, nullptr);
+  EXPECT_EQ(node_get_type(a), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(a), "a"));
+  const node_t *i = node_get_child(subscript, EXPR_SUBSCRIPT_ARG);
+  ASSERT_NE(i, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(i), "i"));
+  EXPECT_TRUE(location_is(node_get_location(subscript), "a[i]"))
+      << "the nested subscript keeps its own span";
+  const node_t *x = node_get_child(node, EXPR_CALL_ARG0);
+  ASSERT_NE(x, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(x), "x"));
+  EXPECT_TRUE(location_is(node_get_location(node), "a[i](x)"))
+      << "the root's span must cover the whole mixed chain";
+  EXPECT_EQ(parser_get_position(parser), 7u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies a subscript arm's error state bubbles up through the chain:
+ * on "a[i" (IDENTIFIER, SYMBOL, IDENTIFIER) the subscript trial
+ * consumes the "[" and the index "i" but the end of stream denies the
+ * "]", so the rule reports "missing ']'" and still returns its node —
+ * the chain root is the error NODE_TYPE_EXPR_SUBSCRIPT with the host
+ * "a" backfilled into slot 0 and the index "i" attached in slot 1,
+ * exactly one diagnostic is recorded, both the span (extended back to
+ * a.begin) and the cursor cover the whole "a[i", and the three tokens
+ * are consumed.
+ */
+TEST_F(TestReadExprPostfix, SubscriptErrorStateBubblesUpThroughChain) {
+  parser_t *parser = make_parser("a[i");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"a[i\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the chain must still be returned";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_SUBSCRIPT);
+  const node_t *host = node_get_child(node, EXPR_SUBSCRIPT_HOST);
+  ASSERT_NE(host, nullptr) << "the postfix loop must backfill the host";
+  EXPECT_EQ(node_get_type(host), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host), "a"));
+  const node_t *index_i = node_get_child(node, EXPR_SUBSCRIPT_ARG);
+  ASSERT_NE(index_i, nullptr) << "the index parsed before the failure must "
+                                 "stay attached";
+  EXPECT_TRUE(location_is(node_get_location(index_i), "i"));
+  EXPECT_TRUE(location_is(node_get_location(node), "a[i"))
+      << "the root's span must cover the host plus the consumed '[' and "
+         "the index";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the subscript rule's diagnostic must be forwarded";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "missing ']'");
+  EXPECT_EQ(parser_get_position(parser), 3u);
   delete_node(&node);
   delete_parser(&parser);
 }
