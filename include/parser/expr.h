@@ -1,6 +1,7 @@
 #ifndef _H_PARSER_EXPR_
 #define _H_PARSER_EXPR_
 #include "core/allocator.h"
+#include "parser/expr_binary.h"
 #include "parser/node.h"
 #include "parser/parser.h"
 #ifdef __cplusplus
@@ -42,6 +43,20 @@ extern "C" {
  *         @ref file contract above).
  *  @return The owned operand node, NULL when nothing matches. */
 node_t *read_expr_value(allocator_t *allocator, parser_t *parser);
+
+/**
+ * @brief The full expression entry: the binary precedence ladder.
+ *
+ * A thin named alias so recursion points (the group rule reparses a
+ * whole expression between its parentheses) read as "an expression"
+ * rather than coupling to the binary implementation; adding statement
+ * or assignment layers later re-targets this single alias.
+ *
+ *  @return The owned expression node, NULL when nothing matches.
+ */
+static inline node_t *read_expr(allocator_t *allocator, parser_t *parser) {
+  return read_expr_binary(allocator, parser);
+}
 
 #ifdef __cplusplus
 }

@@ -1,5 +1,6 @@
 #include "parser/expr.h"
 #include "core/error.h"
+#include "parser/expr_group.h"
 #include "parser/literal.h"
 #include "parser/node.h"
 #include "parser/none.h"
@@ -45,6 +46,9 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
     parser_report(parser, err);
     return node;
   }
-  node = READ_NODE(read_literal);
+  node = READ_NODE(read_expr_group);
+  if (!node) {
+    node = READ_NODE(read_literal);
+  }
   return node;
 }

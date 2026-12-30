@@ -6,17 +6,17 @@
 //              as its own node with the cursor advanced, a reader's
 //              error state must be handed up untouched (node +
 //              diagnostic + preserved consumption), a no-match token
-//              must leave the cursor alone, and "(" (the future group
-//              rule's prefix) must not match while the skeleton has no
-//              group rule. These forwarding assertions stay valid after
-//              the group rule lands, because the group rule only adds a
-//              disjunct ahead of the same literal fallback.
+//              must leave the cursor alone, and "(" now routes into the
+//              group rule (the disjunct ahead of the same literal
+//              fallback), so a bare "(" surfaces the group's missing-
+//              body recovery.
 // Create: 2026-12-28
 #include "core/allocator.h"
 #include "core/error.h"
 #include "core/location.h"
 #include "core/vec.h"
 #include "parser/expr.h"
+#include "parser/expr_group.h"
 #include "parser/node.h"
 #include "parser/parser.h"
 #include <cstdlib>
@@ -293,14 +293,19 @@ TEST_F(TestReadExprValue, NoMatchAtEndOfStreamKeepsCursor) {
 }
 
 /**
- * Verifies the value layer's behavior on the group rule's future prefix:
- * on "(" (a single SYMBOL token) read_expr_value returns NULL with the
- * cursor untouched — the current skeleton delegates to the literal rule
- * only, update when the group rule lands. The group rule will add this
- * disjunct ahead of the same literal fallback, so the position-untouched
- * expectation is the only part that will change then.
+ * Verifies the value layer's routing of "(" into the group rule.
+ * Historical note: before the group rule landed this test was
+ * NoMatchOnOpenParenBeforeGroupRule and asserted NULL with an
+ * untouched cursor ("update when the group rule lands" — that
+ * precondition is now intentionally overturned). Today read_expr_value
+ * tries the group disjunct ahead of the literal fallback, so on a
+ * bare "(" (a single SYMBOL token, end of stream after it) the group
+ * consumes the "(", finds no body, and takes its missing-body
+ * recovery: exactly one "missing expression for group" diagnostic, a
+ * returned NODE_TYPE_EXPR_GROUP node with an empty BODY slot, and the
+ * cursor just after the consumed "(" (position 1 == token count).
  */
-TEST_F(TestReadExprValue, NoMatchOnOpenParenBeforeGroupRule) {
+TEST_F(TestReadExprValue, OpenParenRoutesToGroupMissingBody) {
   parser_t *parser = make_parser("(");
   ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
       << "\"(\" must lex to a single SYMBOL token";
@@ -308,13 +313,25 @@ TEST_F(TestReadExprValue, NoMatchOnOpenParenBeforeGroupRule) {
   ASSERT_NE(token, nullptr);
   EXPECT_EQ(token_get_type(token), TOKEN_TYPE_SYMBOL)
       << "precondition: \"(\" must lex as a SYMBOL token";
-  EXPECT_EQ(read_expr_value(_allocator, parser), nullptr)
-      << "current skeleton delegates to the literal rule only, so \"(\" "
-         "must not match";
-  EXPECT_EQ(parser_get_position(parser), 0u)
-      << "the cursor must not move while no group rule exists";
-  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
-      << "an unmatched \"(\" is not an error and must not report";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the group disjunct must claim the \"(\" and return its "
+         "error-recovery node";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_GROUP);
+  EXPECT_EQ(node_get_child(node, EXPR_GROUP_BODY), nullptr)
+      << "the missing body must leave the BODY slot empty";
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the \"(\" is consumed and the cursor rewinds to just after it";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the group's missing-body diagnostic must be reported";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "missing expression for group");
+  EXPECT_TRUE(location_is(err_get_location(err), "("))
+      << "the diagnostic's span must cover the \"(\"";
+  delete_node(&node);
   delete_parser(&parser);
 }
 
