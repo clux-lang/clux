@@ -2,6 +2,7 @@
 #include "core/location.h"
 #include "parser/expr.h"
 #include "parser/expr_addrof.h"
+#include "parser/expr_call.h"
 #include "parser/expr_deref.h"
 #include "parser/expr_member.h"
 #include "parser/node.h"
@@ -42,6 +43,9 @@ node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
       postfix = READ_NODE_KEEP(read_expr_member, node);
     }
     if (!postfix) {
+      postfix = READ_NODE_KEEP(read_expr_call, node);
+    }
+    if (!postfix) {
       /* Trial failed: rewind the skipped whitespace so only the
          operand is consumed — in "a +b" the caller gets back a
          cursor right after "a", with the space and '+' untouched. */
@@ -61,6 +65,9 @@ node_t *read_expr_postfix(allocator_t *allocator, parser_t *parser) {
     }
     if (node_get_type(postfix) == NODE_TYPE_EXPR_DEREF) {
       node_set_child(postfix, EXPR_DEREF_HOST, node);
+    }
+    if (node_get_type(postfix) == NODE_TYPE_EXPR_CALL) {
+      node_set_child(postfix, EXPR_CALL_HOST, node);
     }
     node = postfix;
   }

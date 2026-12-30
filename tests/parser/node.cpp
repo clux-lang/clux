@@ -115,6 +115,7 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_EXPR_ADDROF,
       NODE_TYPE_EXPR_DEREF,
       NODE_TYPE_EXPR_GROUP,
+      NODE_TYPE_EXPR_CALL,
       NODE_TYPE_EXPR_PLUS,
       NODE_TYPE_EXPR_NEG,
       NODE_TYPE_EXPR_NOT,

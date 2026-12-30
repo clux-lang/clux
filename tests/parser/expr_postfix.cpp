@@ -18,7 +18,9 @@
 #include "core/location.h"
 #include "core/vec.h"
 #include "parser/expr_addrof.h"
+#include "parser/expr_call.h"
 #include "parser/expr_deref.h"
+#include "parser/expr_group.h"
 #include "parser/expr_member.h"
 #include "parser/expr_postfix.h"
 #include "parser/node.h"
@@ -641,6 +643,200 @@ TEST_F(TestReadExprPostfix, WhitespaceSplitMarkerFallsToMemberError) {
   ASSERT_NE(amp, nullptr);
   EXPECT_EQ(token_get_type(amp), TOKEN_TYPE_SYMBOL);
   EXPECT_TRUE(location_is(token_get_location(amp), "&"));
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the call arm on "f(a)" (IDENTIFIER, SYMBOL, IDENTIFIER,
+ * SYMBOL): the call trial matches the "(" after the operand, so the
+ * chain root is a NODE_TYPE_EXPR_CALL whose EXPR_CALL_HOST (slot 0)
+ * holds the identifier "f" (attached by this postfix loop, not by the
+ * call rule) and whose EXPR_CALL_ARG0 (slot 1) holds the argument "a";
+ * the root's span is extended back to the host's begin, so it decodes
+ * to the whole "f(a)"; all four tokens are consumed with no
+ * diagnostics.
+ */
+TEST_F(TestReadExprPostfix, CallTrialAttachesHostAndConsumesArgs) {
+  parser_t *parser = make_parser("f(a)");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 4u)
+      << "\"f(a)\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_CALL)
+      << "the call trial must win on the '(' lookahead";
+  const node_t *host = node_get_child(node, EXPR_CALL_HOST);
+  ASSERT_NE(host, nullptr) << "the postfix loop must attach the callee";
+  EXPECT_EQ(node_get_type(host), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host), "f"));
+  const node_t *arg0 = node_get_child(node, EXPR_CALL_ARG0);
+  ASSERT_NE(arg0, nullptr);
+  EXPECT_EQ(node_get_type(arg0), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(arg0), "a"));
+  EXPECT_TRUE(location_is(node_get_location(node), "f(a)"))
+      << "the root's span must run from f.begin to the ')' end";
+  EXPECT_EQ(parser_get_position(parser), 4u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the mixed chain "a.b(c)" (IDENTIFIER, SYMBOL, IDENTIFIER,
+ * SYMBOL, IDENTIFIER, SYMBOL): the member round builds the member node
+ * over host "a" (field "b"), then the call round nests that whole
+ * member node as ITS host — the root is a NODE_TYPE_EXPR_CALL whose
+ * EXPR_CALL_HOST is NODE_TYPE_EXPR_MEMBER and whose argument is "c".
+ * The root's span covers the whole "a.b(c)" and the cursor consumes
+ * all six tokens.
+ */
+TEST_F(TestReadExprPostfix, CallChainsOnMemberHost) {
+  parser_t *parser = make_parser("a.b(c)");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 6u)
+      << "\"a.b(c)\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER, "
+         "SYMBOL, IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_CALL)
+      << "the outermost arm is the call";
+  const node_t *member = node_get_child(node, EXPR_CALL_HOST);
+  ASSERT_NE(member, nullptr)
+      << "the member node must nest as the call host";
+  EXPECT_EQ(node_get_type(member), NODE_TYPE_EXPR_MEMBER);
+  const node_t *field_b = node_get_child(member, EXPR_MEMBER_FIELD);
+  ASSERT_NE(field_b, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(field_b), "b"));
+  const node_t *host_a = node_get_child(member, EXPR_MEMBER_HOST);
+  ASSERT_NE(host_a, nullptr);
+  EXPECT_EQ(node_get_type(host_a), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host_a), "a"));
+  const node_t *arg0 = node_get_child(node, EXPR_CALL_ARG0);
+  ASSERT_NE(arg0, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(arg0), "c"));
+  EXPECT_TRUE(location_is(node_get_location(node), "a.b(c)"))
+      << "the root's span must cover the whole mixed chain";
+  EXPECT_EQ(parser_get_position(parser), 6u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies consecutive calls chain per round on "f(a)(b)" (IDENTIFIER,
+ * SYMBOL, IDENTIFIER, SYMBOL, SYMBOL, IDENTIFIER, SYMBOL): the first
+ * call round builds CALL(f, a), the second nests that whole node as
+ * the host of CALL(..., b) — the root is a NODE_TYPE_EXPR_CALL whose
+ * EXPR_CALL_HOST is another NODE_TYPE_EXPR_CALL (host "f", argument
+ * "a") and whose own argument is "b". The root's span covers the whole
+ * "f(a)(b)" and the cursor consumes all seven tokens.
+ */
+TEST_F(TestReadExprPostfix, ConsecutiveCallsNestPerRound) {
+  parser_t *parser = make_parser("f(a)(b)");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 7u)
+      << "\"f(a)(b)\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER, "
+         "SYMBOL, SYMBOL, IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_CALL);
+  const node_t *inner = node_get_child(node, EXPR_CALL_HOST);
+  ASSERT_NE(inner, nullptr)
+      << "the first call must nest as the second one's host";
+  EXPECT_EQ(node_get_type(inner), NODE_TYPE_EXPR_CALL);
+  const node_t *f = node_get_child(inner, EXPR_CALL_HOST);
+  ASSERT_NE(f, nullptr);
+  EXPECT_EQ(node_get_type(f), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(f), "f"));
+  const node_t *a = node_get_child(inner, EXPR_CALL_ARG0);
+  ASSERT_NE(a, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(a), "a"));
+  EXPECT_TRUE(location_is(node_get_location(inner), "f(a)"))
+      << "the inner call's span must cover its own list";
+  const node_t *b = node_get_child(node, EXPR_CALL_ARG0);
+  ASSERT_NE(b, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(b), "b"));
+  EXPECT_TRUE(location_is(node_get_location(node), "f(a)(b)"))
+      << "the root's span must cover both call rounds";
+  EXPECT_EQ(parser_get_position(parser), 7u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies a parenthesized group serves as the callee: on "(f)(a)"
+ * (SYMBOL, IDENTIFIER, SYMBOL, SYMBOL, IDENTIFIER, SYMBOL) the value
+ * layer parses "(f)" as a NODE_TYPE_EXPR_GROUP (body "f"), and the
+ * call round nests that group node as the call host — the root is a
+ * NODE_TYPE_EXPR_CALL whose EXPR_CALL_HOST is the group spanning
+ * "(f)". The root's span covers the whole "(f)(a)" and all six tokens
+ * are consumed.
+ */
+TEST_F(TestReadExprPostfix, GroupValueServesAsCallHost) {
+  parser_t *parser = make_parser("(f)(a)");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 6u)
+      << "\"(f)(a)\" must lex to SYMBOL, IDENTIFIER, SYMBOL, SYMBOL, "
+         "IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_CALL);
+  const node_t *group = node_get_child(node, EXPR_CALL_HOST);
+  ASSERT_NE(group, nullptr) << "the group must nest as the call host";
+  EXPECT_EQ(node_get_type(group), NODE_TYPE_EXPR_GROUP);
+  EXPECT_TRUE(location_is(node_get_location(group), "(f)"))
+      << "the callee group keeps its own span";
+  const node_t *body = node_get_child(group, EXPR_GROUP_BODY);
+  ASSERT_NE(body, nullptr);
+  EXPECT_EQ(node_get_type(body), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(body), "f"));
+  const node_t *arg0 = node_get_child(node, EXPR_CALL_ARG0);
+  ASSERT_NE(arg0, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(arg0), "a"));
+  EXPECT_TRUE(location_is(node_get_location(node), "(f)(a)"));
+  EXPECT_EQ(parser_get_position(parser), 6u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the two-argument call "f(a, b)" survives the postfix host
+ * backfill — the pin for the EXPR_CALL_ARG0 slot-layout fix: the call
+ * rule must place argument i in slot EXPR_CALL_ARG0 + i = 1 + i, so
+ * when this loop backfills the host "f" into slot 0 both arguments are
+ * still intact ("a" in slot 1, "b" in slot 2). In the regressed layout
+ * (EXPR_CALL_ARG0 a bare macro, arguments starting at slot 0) the
+ * first argument collided with the host slot and the backfill's
+ * node_set_child replace semantics deleted the whole "a" subtree,
+ * leaving slot 1 empty — every assertion below fails on that
+ * regression.
+ */
+TEST_F(TestReadExprPostfix, TwoArgCallSurvivesHostBackfill) {
+  parser_t *parser = make_parser("f(a, b)");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 7u)
+      << "\"f(a, b)\" must lex to IDENTIFIER, SYMBOL, IDENTIFIER, "
+         "SYMBOL, WHITESPACE, IDENTIFIER, SYMBOL";
+  node_t *node = read_expr_postfix(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_CALL);
+  const node_t *host = node_get_child(node, EXPR_CALL_HOST);
+  ASSERT_NE(host, nullptr) << "the postfix loop must backfill the host";
+  EXPECT_EQ(node_get_type(host), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host), "f"));
+  const node_t *arg0 = node_get_child(node, EXPR_CALL_ARG0);
+  ASSERT_NE(arg0, nullptr)
+      << "the first argument must survive the host backfill into slot 0 "
+         "— it lives in slot 1, above the host";
+  EXPECT_EQ(node_get_type(arg0), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(arg0), "a"))
+      << "the surviving first argument must be the whole \"a\" subtree";
+  const node_t *arg1 = node_get_child(node, EXPR_CALL_ARG0 + 1);
+  ASSERT_NE(arg1, nullptr);
+  EXPECT_EQ(node_get_type(arg1), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(arg1), "b"));
+  EXPECT_TRUE(location_is(node_get_location(node), "f(a, b)"))
+      << "the root's span must cover the whole call";
+  EXPECT_EQ(parser_get_position(parser), 7u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
   delete_node(&node);
   delete_parser(&parser);
 }
