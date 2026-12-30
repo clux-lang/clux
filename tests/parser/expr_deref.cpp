@@ -165,6 +165,44 @@ TEST_F(TestReadExprDeref, NoMatchOnIdentifierKeepsCursor) {
 }
 
 /**
+ * Verifies the NEW honest lexer behavior on ".*=b" after the
+ * dot-context split fix: the dispatch loop sees the previous
+ * significant token is "." and the source starts with "*=", so it
+ * peels only the "*" — the stream is ".", "*", "=", "b" (4 tokens) and
+ * peek(1) decodes to "*" exactly. The exact marker test therefore
+ * SUCCEEDS: read_expr_deref consumes the "." and the split "*"
+ * (position advances to 2, the "=" stays for the caller) and returns
+ * a deref node with no diagnostics. (Before the fix the "*=" lexed as
+ * one compound token and this rule returned NULL; that reading is no
+ * longer reachable by design — "*=" directly after a "." can only be
+ * a deref marker plus assignment.)
+ */
+TEST_F(TestReadExprDeref, StarEqualsAfterDotSplitsAndMatchesMarker) {
+  parser_t *parser = make_parser(".*=b");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 4u)
+      << "\".*=b\" must lex to SYMBOL('.') + SYMBOL('*') + SYMBOL('=') + "
+         "IDENTIFIER after the dot-context split";
+  const token_t *star = parser_peek(parser, 1);
+  ASSERT_NE(star, nullptr);
+  EXPECT_EQ(token_get_type(star), TOKEN_TYPE_SYMBOL);
+  EXPECT_TRUE(location_is(token_get_location(star), "*"))
+      << "precondition: the split must emit \"*\" as ONE single-char "
+         "token";
+  node_t *node = read_expr_deref(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "peek(1) is \"*\": the exact \".*\" marker test must match";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_DEREF);
+  EXPECT_TRUE(location_is(node_get_location(node), ".*"))
+      << "the rule node spans its two marker tokens";
+  EXPECT_EQ(parser_get_position(parser), 2u)
+      << "only the \".*\" marker is consumed: the '=' stays for the "
+         "caller";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
  * Verifies the no-match on the addrof marker look-alike: on ".&" the
  * first token is "." but peek(1) decodes to "&" — not "*" — so
  * read_expr_deref returns NULL with the cursor unmoved. The two

@@ -2310,3 +2310,292 @@ TEST_F(TestLexer, ReadTokenList) {
   }
   delete_vec(&tokens);
 }
+
+// ---------------------------------------------------------------------------
+// lexer_read_tokens: dot-context "*/&" split
+//
+// After a "." only the dot-introduced postfixes may follow, so a
+// "*/"/"&="/"&&=" right after a "." is always a deref/addrof marker tail
+// ("*" or "&") followed by "=" (or "&="), never a compound assignment.
+// The loop emits just the first character and the next rounds lex the
+// rest. Bare "&&" after a "." is NOT split, and an identifier (or no
+// token at all) before "*=" leaves the compound merged.
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies "a.*=b" splits into 5 tokens — IDENTIFIER "a", SYMBOL ".",
+ * SYMBOL "*", SYMBOL "=", IDENTIFIER "b" — so the deref-assign reading
+ * "(a.*) = b" is reachable: the "*=" must not be swallowed as a
+ * mul-assign. Also pins the split token's exact location span by
+ * offset: the "*" covers exactly [src+2, src+3) and the "=" exactly
+ * [src+3, src+4).
+ */
+TEST_F(TestLexer, ReadTokensDotStarEqualsSplitsIntoDerefMarkerAndAssign) {
+  const char *src = "a.*=b";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 5u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "a");
+  expect_token(tokens, 1, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 2, TOKEN_TYPE_SYMBOL, "*");
+  expect_token(tokens, 3, TOKEN_TYPE_SYMBOL, "=");
+  expect_token(tokens, 4, TOKEN_TYPE_IDENTIFIER, "b");
+  const location_t *star =
+      token_get_location((token_t *)vec_get(tokens, 2));
+  EXPECT_EQ(star->begin.offset, src + 2) << "the split '*' starts at 2";
+  EXPECT_EQ(star->end.offset, src + 3) << "the split '*' spans one char";
+  const location_t *eq = token_get_location((token_t *)vec_get(tokens, 3));
+  EXPECT_EQ(eq->begin.offset, src + 3) << "the '=' starts right after '*'";
+  EXPECT_EQ(eq->end.offset, src + 4) << "the '=' spans one char";
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies "a.&=b" splits into 5 tokens — IDENTIFIER "a", SYMBOL ".",
+ * SYMBOL "&", SYMBOL "=", IDENTIFIER "b" — so the addrof-assign reading
+ * "(a.&) = b" is reachable: the "&=" must not be swallowed as an
+ * and-assign. Pins the split marker's exact span: the "&" covers [src+2,
+ * src+3), the "=" covers [src+3, src+4).
+ */
+TEST_F(TestLexer, ReadTokensDotAmpEqualsSplitsIntoAddrofMarkerAndAssign) {
+  const char *src = "a.&=b";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 5u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "a");
+  expect_token(tokens, 1, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 2, TOKEN_TYPE_SYMBOL, "&");
+  expect_token(tokens, 3, TOKEN_TYPE_SYMBOL, "=");
+  expect_token(tokens, 4, TOKEN_TYPE_IDENTIFIER, "b");
+  const location_t *amp = token_get_location((token_t *)vec_get(tokens, 2));
+  EXPECT_EQ(amp->begin.offset, src + 2) << "the split '&' starts at 2";
+  EXPECT_EQ(amp->end.offset, src + 3) << "the split '&' spans one char";
+  const location_t *eq = token_get_location((token_t *)vec_get(tokens, 3));
+  EXPECT_EQ(eq->begin.offset, src + 3);
+  EXPECT_EQ(eq->end.offset, src + 4);
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies "a.&&=b" splits into 5 tokens — IDENTIFIER "a", SYMBOL ".",
+ * SYMBOL "&", SYMBOL "&=", IDENTIFIER "b" — the addrof marker plus a
+ * merged and-assign: only the FIRST "&" is peeled off the "&&=" run,
+ * and the remaining "&=" lexes as one compound symbol. Pins both spans
+ * by offset: the "&" covers [src+2, src+3), the "&=" covers [src+3,
+ * src+5).
+ */
+TEST_F(TestLexer, ReadTokensDotAmpAmpEqualsSplitsIntoAddrofMarkerAndAndAssign) {
+  const char *src = "a.&&=b";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 5u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "a");
+  expect_token(tokens, 1, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 2, TOKEN_TYPE_SYMBOL, "&");
+  expect_token(tokens, 3, TOKEN_TYPE_SYMBOL, "&=");
+  expect_token(tokens, 4, TOKEN_TYPE_IDENTIFIER, "b");
+  const location_t *amp = token_get_location((token_t *)vec_get(tokens, 2));
+  EXPECT_EQ(amp->begin.offset, src + 2) << "the split '&' starts at 2";
+  EXPECT_EQ(amp->end.offset, src + 3) << "the split '&' spans one char";
+  const location_t *amp_eq =
+      token_get_location((token_t *)vec_get(tokens, 3));
+  EXPECT_EQ(amp_eq->begin.offset, src + 3) << "the '&=' starts right after";
+  EXPECT_EQ(amp_eq->end.offset, src + 5) << "the '&=' spans two chars";
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies a bare "&&" after a "." is NOT split: "a.&&b" lexes to
+ * IDENTIFIER "a", SYMBOL ".", SYMBOL "&&", IDENTIFIER "b" — the "&&"
+ * stays one merged token because no split prefix ("*=", "&=", "&&=")
+ * matches, keeping the member-rule error path (see
+ * DoubleAmpersandFallsToMemberError) exactly as before the split
+ * landed.
+ */
+TEST_F(TestLexer, ReadTokensBareAmpAmpAfterDotStaysMerged) {
+  const char *src = "a.&&b";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 4u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "a");
+  expect_token(tokens, 1, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 2, TOKEN_TYPE_SYMBOL, "&&");
+  expect_token(tokens, 3, TOKEN_TYPE_IDENTIFIER, "b");
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies an identifier before "*=" blocks the split: "a.b*=c" lexes
+ * to IDENTIFIER "a", SYMBOL ".", IDENTIFIER "b", SYMBOL "*=",
+ * IDENTIFIER "c" — inside a member chain a following "*=" is a real
+ * mul-assign, so the compound must stay merged.
+ */
+TEST_F(TestLexer, ReadTokensStarEqualsAfterMemberFieldStaysMerged) {
+  const char *src = "a.b*=c";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 5u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "a");
+  expect_token(tokens, 1, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 2, TOKEN_TYPE_IDENTIFIER, "b");
+  expect_token(tokens, 3, TOKEN_TYPE_SYMBOL, "*=");
+  expect_token(tokens, 4, TOKEN_TYPE_IDENTIFIER, "c");
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies the split decision skips whitespace back to the ".":
+ * "a . *= b" lexes to IDENTIFIER "a", WHITESPACE, SYMBOL ".", WHITESPACE,
+ * SYMBOL "*", SYMBOL "=", WHITESPACE, IDENTIFIER "b" (8 tokens) — the
+ * "*=" still splits even though a space sits between the "." and the
+ * marker tail. Pins the split "*" span by offset: [src+4, src+5).
+ */
+TEST_F(TestLexer, ReadTokensDotWhitespaceStarEqualsStillSplits) {
+  const char *src = "a . *= b";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 8u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "a");
+  expect_token(tokens, 1, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 2, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 3, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 4, TOKEN_TYPE_SYMBOL, "*");
+  expect_token(tokens, 5, TOKEN_TYPE_SYMBOL, "=");
+  expect_token(tokens, 6, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 7, TOKEN_TYPE_IDENTIFIER, "b");
+  const location_t *star =
+      token_get_location((token_t *)vec_get(tokens, 4));
+  EXPECT_EQ(star->begin.offset, src + 4) << "the split '*' starts at 4";
+  EXPECT_EQ(star->end.offset, src + 5) << "the split '*' spans one char";
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies the split decision skips comments back to the ".":
+ * "a.//c\n*=b" lexes to IDENTIFIER "a", SYMBOL ".", COMMENT "//c",
+ * WHITESPACE "\n", SYMBOL "*", SYMBOL "=", IDENTIFIER "b" (7 tokens) —
+ * a line comment (and its trailing newline) between the "." and the
+ * "*=" does not turn the compound back on.
+ */
+TEST_F(TestLexer, ReadTokensDotCommentStarEqualsStillSplits) {
+  const char *src = "a.//c\n*=b";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 7u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "a");
+  expect_token(tokens, 1, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 2, TOKEN_TYPE_COMMENT, "//c");
+  expect_token(tokens, 3, TOKEN_TYPE_WHITESPACE, "\n");
+  expect_token(tokens, 4, TOKEN_TYPE_SYMBOL, "*");
+  expect_token(tokens, 5, TOKEN_TYPE_SYMBOL, "=");
+  expect_token(tokens, 6, TOKEN_TYPE_IDENTIFIER, "b");
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies "*=" at the very start of the file is NOT split: with no
+ * preceding token at all there is no dot context, so "*=b" lexes to
+ * SYMBOL "*=", IDENTIFIER "b" — a plain mul-assign, exactly as before.
+ */
+TEST_F(TestLexer, ReadTokensStarEqualsAtFileStartStaysMerged) {
+  const char *src = "*=b";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 2u);
+  expect_token(tokens, 0, TOKEN_TYPE_SYMBOL, "*=");
+  expect_token(tokens, 1, TOKEN_TYPE_IDENTIFIER, "b");
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies consecutive dots do not break the dot context: "..*=" lexes
+ * to four single SYMBOL tokens ".", ".", "*", "=" — when the loop
+ * reaches the "*=" the last significant token is the SECOND ".", so
+ * the split still fires (the rule keys on the immediately preceding
+ * ".", whatever came before it).
+ */
+TEST_F(TestLexer, ReadTokensDotDotStarEqualsSplitsAfterSecondDot) {
+  const char *src = "..*=";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 4u);
+  expect_token(tokens, 0, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 1, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 2, TOKEN_TYPE_SYMBOL, "*");
+  expect_token(tokens, 3, TOKEN_TYPE_SYMBOL, "=");
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies a leading "." opens the dot context by itself: ".&&=" lexes
+ * to SYMBOL ".", SYMBOL "&", SYMBOL "&=" — after the lone "." the
+ * "&&=" run still peels just its first "&", leaving a merged "&=".
+ */
+TEST_F(TestLexer, ReadTokensLeadingDotAmpAmpEqualsSplitsAfterTheDot) {
+  const char *src = ".&&=";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 3u);
+  expect_token(tokens, 0, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 1, TOKEN_TYPE_SYMBOL, "&");
+  expect_token(tokens, 2, TOKEN_TYPE_SYMBOL, "&=");
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies "&=" after a member field stays merged: "a.b &= c" lexes to
+ * IDENTIFIER "a", SYMBOL ".", IDENTIFIER "b", WHITESPACE, SYMBOL "&=",
+ * WHITESPACE, IDENTIFIER "c" (7 tokens) — the and-assign compound is
+ * untouched because the last significant token before it is the
+ * identifier "b", not a ".".
+ */
+TEST_F(TestLexer, ReadTokensAmpEqualsAfterMemberFieldStaysMerged) {
+  const char *src = "a.b &= c";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 7u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "a");
+  expect_token(tokens, 1, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 2, TOKEN_TYPE_IDENTIFIER, "b");
+  expect_token(tokens, 3, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 4, TOKEN_TYPE_SYMBOL, "&=");
+  expect_token(tokens, 5, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 6, TOKEN_TYPE_IDENTIFIER, "c");
+  delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies whitespace INSIDE the marker tail yields the same stream
+ * shape as the split: "a .& = b" lexes to IDENTIFIER "a", WHITESPACE,
+ * SYMBOL ".", SYMBOL "&", WHITESPACE, SYMBOL "=", WHITESPACE,
+ * IDENTIFIER "b" (8 tokens) — with a space between the "." and the "&"
+ * no compound ever forms, so the deref/addrof-then-assign reading
+ * stays reachable even when the marker is spelled apart.
+ */
+TEST_F(TestLexer, ReadTokensDotAmpWhitespaceEqualsLexesAsSeparateSymbols) {
+  const char *src = "a .& = b";
+  position_t pos = make_position(src);
+  vec_t *tokens = lexer_read_tokens(_allocator, &pos, "f", _diags);
+  ASSERT_EQ(vec_get_size(_diags), 0u);
+  ASSERT_EQ(vec_get_size(tokens), 8u);
+  expect_token(tokens, 0, TOKEN_TYPE_IDENTIFIER, "a");
+  expect_token(tokens, 1, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 2, TOKEN_TYPE_SYMBOL, ".");
+  expect_token(tokens, 3, TOKEN_TYPE_SYMBOL, "&");
+  expect_token(tokens, 4, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 5, TOKEN_TYPE_SYMBOL, "=");
+  expect_token(tokens, 6, TOKEN_TYPE_WHITESPACE, " ");
+  expect_token(tokens, 7, TOKEN_TYPE_IDENTIFIER, "b");
+  delete_all_tokens(&tokens);
+}

@@ -394,6 +394,23 @@ token_t *lexer_read_symbol(allocator_t *allocator,
   }
   return NULL;
 }
+/* Returns the last token that is neither whitespace nor a comment, so
+   the lexer can reason about the syntactic left neighbor when solving
+   the ". *=" merge ambiguity. Returns NULL when no significant token
+   has been emitted yet. */
+static const token_t *last_significant(const vec_t *tokens) {
+  for (size_t idx = vec_get_size(tokens); idx > 0; idx--) {
+    const token_t *token = vec_get_const(tokens, idx - 1);
+    token_type_t type = token_get_type(token);
+    if (type == TOKEN_TYPE_WHITESPACE || type == TOKEN_TYPE_COMMENT ||
+        type == TOKEN_TYPE_MULTILINE_COMMENT) {
+      continue;
+    }
+    return token;
+  }
+  return NULL;
+}
+
 vec_t *lexer_read_tokens(allocator_t *allocator,
                          position_t *position,
                          const char *filename,
@@ -427,6 +444,29 @@ vec_t *lexer_read_tokens(allocator_t *allocator,
     }
     if (!token) {
       token = lexer_read_identifier(allocator, position, filename, diags);
+    }
+    if (!token) {
+      /* Dot-introduced postfixes (".*" deref, ".&" addrof, "."
+         member) are the only grammar that may follow a "." token, so
+         a "*="/">="&&=" directly after a "." can never be a real
+         compound assignment: it can only be the marker tail ("*" or
+         "&") followed by "=" (or "&="). Emit just the first character
+         and let the next rounds lex what remains, so "a.*=b" reaches
+         the parser as "." "*" "=" and the assignment ladder sees its
+         "=". Bare "&&" after "." keeps its merged (unmatched) shape. */
+      const token_t *last = last_significant(tokens);
+      if (last != NULL && token_get_type(last) == TOKEN_TYPE_SYMBOL &&
+          location_is(token_get_location(last), ".") &&
+          (strncmp(position->offset, "*=", 2) == 0 ||
+           strncmp(position->offset, "&=", 2) == 0 ||
+           strncmp(position->offset, "&&=", 3) == 0)) {
+        location_t loc = location_point(filename, position);
+        (void)position_next(&loc.end); /* one ASCII symbol character */
+        token_t *marker = create_token(allocator, TOKEN_TYPE_SYMBOL, &loc);
+        *position = loc.end;
+        vec_push(tokens, marker);
+        continue;
+      }
     }
     if (!token) {
       token = lexer_read_symbol(allocator, position, filename, diags);

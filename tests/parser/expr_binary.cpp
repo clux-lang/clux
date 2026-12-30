@@ -27,7 +27,9 @@
 #include "core/error.h"
 #include "core/location.h"
 #include "core/vec.h"
+#include "parser/expr_addrof.h"
 #include "parser/expr_binary.h"
+#include "parser/expr_deref.h"
 #include "parser/expr_mul.h"
 #include "parser/node.h"
 #include "parser/parser.h"
@@ -1023,5 +1025,83 @@ TEST_F(TestReadExprBinary, PrefixChainDepthRejectReleasesChainSilently) {
                ("expression nesting is too deep (limit is " +
                 std::to_string(minimal - 1u) + ")")
                    .c_str());
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the dot-split deref-assign reaches the binary ladder whole:
+ * "a.*=b" (5 tokens: IDENTIFIER "a", SYMBOL ".", SYMBOL "*", SYMBOL
+ * "=", IDENTIFIER "b" — the lexer splits the "*=" after the ".") parses
+ * via read_expr_binary into a NODE_TYPE_EXPR_ASSIGN whose
+ * EXPR_BINARY_LEFT is a NODE_TYPE_EXPR_DEREF holding host "a" in
+ * EXPR_DEREF_HOST, and whose EXPR_BINARY_RIGHT is the identifier "b" —
+ * (a.*) = b — with all 5 tokens consumed and no diagnostics.
+ */
+TEST_F(TestReadExprBinary, DotStarEqualsParsesAsDerefAssign) {
+  parser_t *parser = make_parser("a.*=b");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 5u)
+      << "\"a.*=b\" must lex to a, '.', '*', '=', b (the '*=' is split)";
+  node_t *node = read_expr_binary(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_ASSIGN)
+      << "the '=' after the split deref marker must fold as the assign";
+  const node_t *deref = node_get_child(node, EXPR_BINARY_LEFT);
+  ASSERT_NE(deref, nullptr) << "the deref must fold into the assign's left";
+  EXPECT_EQ(node_get_type(deref), NODE_TYPE_EXPR_DEREF);
+  EXPECT_TRUE(location_is(node_get_location(deref), "a.*"))
+      << "the postfix loop extends the deref span back to the host's "
+         "begin";
+  const node_t *host = node_get_child(deref, EXPR_DEREF_HOST);
+  ASSERT_NE(host, nullptr) << "the postfix loop attaches the host 'a'";
+  EXPECT_EQ(node_get_type(host), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host), "a"));
+  const node_t *right = node_get_child(node, EXPR_BINARY_RIGHT);
+  ASSERT_NE(right, nullptr);
+  EXPECT_EQ(node_get_type(right), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(right), "b"));
+  EXPECT_EQ(parser_get_position(parser), 5u)
+      << "all five tokens are consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the dot-split addrof plus merged and-assign reaches the
+ * ladder whole: "a.&&=b" (5 tokens: IDENTIFIER "a", SYMBOL ".", SYMBOL
+ * "&", SYMBOL "&=", IDENTIFIER "b" — the lexer peels one "&" off the
+ * "&&=" and keeps "&=" merged) parses via read_expr_binary into a
+ * NODE_TYPE_EXPR_AND_ASSIGN ("&=" row of the assign table) whose
+ * EXPR_BINARY_LEFT is a NODE_TYPE_EXPR_ADDROF holding host "a" in
+ * EXPR_ADDROF_HOST, and whose EXPR_BINARY_RIGHT is the identifier "b"
+ * — (a.&) &= b — with all 5 tokens consumed and no diagnostics.
+ */
+TEST_F(TestReadExprBinary, DotAmpAmpEqualsParsesAsAddrofAndAssign) {
+  parser_t *parser = make_parser("a.&&=b");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 5u)
+      << "\"a.&&=b\" must lex to a, '.', '&', '&=', b (one '&' peeled, "
+         "'&=' merged)";
+  node_t *node = read_expr_binary(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_AND_ASSIGN)
+      << "the merged '&=' must fold as the and-assign table row";
+  const node_t *addrof = node_get_child(node, EXPR_BINARY_LEFT);
+  ASSERT_NE(addrof, nullptr) << "the addrof must fold into the left slot";
+  EXPECT_EQ(node_get_type(addrof), NODE_TYPE_EXPR_ADDROF);
+  EXPECT_TRUE(location_is(node_get_location(addrof), "a.&"))
+      << "the postfix loop extends the addrof span back to the host's "
+         "begin";
+  const node_t *host = node_get_child(addrof, EXPR_ADDROF_HOST);
+  ASSERT_NE(host, nullptr) << "the postfix loop attaches the host 'a'";
+  EXPECT_EQ(node_get_type(host), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host), "a"));
+  const node_t *right = node_get_child(node, EXPR_BINARY_RIGHT);
+  ASSERT_NE(right, nullptr);
+  EXPECT_EQ(node_get_type(right), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(right), "b"));
+  EXPECT_EQ(parser_get_position(parser), 5u)
+      << "all five tokens are consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
   delete_parser(&parser);
 }
