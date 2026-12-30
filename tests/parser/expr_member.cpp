@@ -77,9 +77,9 @@ TEST_F(TestReadExprMember, DotAndFieldBuildsMemberNode) {
   node_t *node = read_expr_member(_allocator, parser);
   ASSERT_NE(node, nullptr) << "'.' at the cursor must match the member rule";
   EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_MEMBER);
-  EXPECT_EQ(node_get_child(node, NODE_EXPR_MEMBER_HOST), nullptr)
+  EXPECT_EQ(node_get_child(node, EXPR_MEMBER_HOST), nullptr)
       << "the host slot must stay NULL: the postfix loop attaches it";
-  const node_t *field = node_get_child(node, NODE_EXPR_MEMBER_FIELD);
+  const node_t *field = node_get_child(node, EXPR_MEMBER_FIELD);
   ASSERT_NE(field, nullptr) << "the field slot must hold the identifier";
   EXPECT_EQ(node_get_type(field), NODE_TYPE_LITERAL_IDENTIFIER);
   EXPECT_TRUE(location_is(node_get_location(field), "b"))
@@ -108,7 +108,7 @@ TEST_F(TestReadExprMember, WhitespaceBeforeFieldIsSkipped) {
   node_t *node = read_expr_member(_allocator, parser);
   ASSERT_NE(node, nullptr);
   EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_MEMBER);
-  const node_t *field = node_get_child(node, NODE_EXPR_MEMBER_FIELD);
+  const node_t *field = node_get_child(node, EXPR_MEMBER_FIELD);
   ASSERT_NE(field, nullptr);
   EXPECT_EQ(node_get_type(field), NODE_TYPE_LITERAL_IDENTIFIER);
   EXPECT_TRUE(location_is(node_get_location(field), "b"))
@@ -204,8 +204,8 @@ TEST_F(TestReadExprMember, MissingFieldReportsAndRewindsSkippedWhitespace) {
       << "error recovery: the member node must be returned despite the "
          "missing field";
   EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_MEMBER);
-  EXPECT_EQ(node_get_child(node, NODE_EXPR_MEMBER_HOST), nullptr);
-  EXPECT_EQ(node_get_child(node, NODE_EXPR_MEMBER_FIELD), nullptr)
+  EXPECT_EQ(node_get_child(node, EXPR_MEMBER_HOST), nullptr);
+  EXPECT_EQ(node_get_child(node, EXPR_MEMBER_FIELD), nullptr)
       << "the field slot must stay empty when the field is missing";
   const vec_t *diags = parser_get_diags(parser);
   ASSERT_NE(diags, nullptr);
@@ -248,8 +248,8 @@ TEST_F(TestReadExprMember, MissingFieldAtEndOfStreamStillReturnsNode) {
       << "error recovery: the member node must be returned at the end of "
          "the stream";
   EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_MEMBER);
-  EXPECT_EQ(node_get_child(node, NODE_EXPR_MEMBER_HOST), nullptr);
-  EXPECT_EQ(node_get_child(node, NODE_EXPR_MEMBER_FIELD), nullptr);
+  EXPECT_EQ(node_get_child(node, EXPR_MEMBER_HOST), nullptr);
+  EXPECT_EQ(node_get_child(node, EXPR_MEMBER_FIELD), nullptr);
   const vec_t *diags = parser_get_diags(parser);
   ASSERT_NE(diags, nullptr);
   ASSERT_EQ(vec_get_size(diags), 1u);
@@ -281,7 +281,7 @@ TEST_F(TestReadExprMember, KeywordFieldTakesMissingBranch) {
       << "error recovery: the node must be returned despite the keyword "
          "field";
   EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_MEMBER);
-  EXPECT_EQ(node_get_child(node, NODE_EXPR_MEMBER_FIELD), nullptr)
+  EXPECT_EQ(node_get_child(node, EXPR_MEMBER_FIELD), nullptr)
       << "a KEYWORD must not be accepted as the field";
   const vec_t *diags = parser_get_diags(parser);
   ASSERT_NE(diags, nullptr);
@@ -318,7 +318,7 @@ TEST_F(TestReadExprMember, AbortedEntryShortCircuitsWithoutDiagnostic) {
   const token_t *token = parser_peek(parser, 0);
   ASSERT_NE(token, nullptr);
   const location_t *loc = token_get_location(token);
-  ASSERT_FALSE(parser_push_stack(parser, loc))  // depth 0: 0 + 1 >= 1
+  ASSERT_FALSE(parser_push_stack(parser, loc)) // depth 0: 0 + 1 >= 1
       << "the first push at max_depth 1 must trip the guard";
   ASSERT_TRUE(parser_is_aborted(parser));
   EXPECT_EQ(read_expr_member(_allocator, parser), nullptr)
@@ -331,7 +331,8 @@ TEST_F(TestReadExprMember, AbortedEntryShortCircuitsWithoutDiagnostic) {
       << "no secondary diagnostic may join the guard's own";
   err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
   ASSERT_NE(err, nullptr);
-  EXPECT_STREQ(err_get_message(err), "expression nesting is too deep (limit is 1)")
+  EXPECT_STREQ(err_get_message(err),
+               "expression nesting is too deep (limit is 1)")
       << "the sole diagnostic must be the depth one, proving no "
          "\"missing member name\" was reported";
   delete_parser(&parser);

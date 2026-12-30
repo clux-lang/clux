@@ -9,10 +9,10 @@ extern "C" {
 
 /** @brief Child slot of the member node holding the host (filled in
  *         by the postfix loop, not by read_expr_member itself). */
-#define NODE_EXPR_MEMBER_HOST 0
+#define EXPR_MEMBER_HOST 0
 /** @brief Child slot of the member node holding the field
  *         identifier (empty/NULL when the field is missing). */
-#define NODE_EXPR_MEMBER_FIELD 1
+#define EXPR_MEMBER_FIELD 1
 
 /**
  * @file expr_member.h
@@ -24,9 +24,9 @@ extern "C" {
  * rules greedily and attaches the host afterwards.
  *
  * Slot layout of the NODE_TYPE_EXPR_MEMBER node:
- * - NODE_EXPR_MEMBER_HOST (0): the host expression, left NULL here
+ * - EXPR_MEMBER_HOST (0): the host expression, left NULL here
  *   and filled in by the postfix loop.
- * - NODE_EXPR_MEMBER_FIELD (1): the field identifier node, or an
+ * - EXPR_MEMBER_FIELD (1): the field identifier node, or an
  *   empty (NULL) slot when the field is missing.
  *
  * Contract:
