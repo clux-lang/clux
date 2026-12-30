@@ -124,6 +124,17 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_EXPR_SIZEOF,
       NODE_TYPE_EXPR_ALIGNOF,
       NODE_TYPE_EXPR_TYPEOF,
+      // The aggregate-form enums round out the table: FIELD is the
+      // member rule's node; the other four (STRUCT_DECLAR,
+      // CUNION_DECLAR, STRUCT_IMPL, CUNION_IMPL) exist as enum values
+      // ahead of their parser rules (only CUNION_IMPL has a reader
+      // today), and every enum value must round-trip through
+      // create_node/node_get_type regardless.
+      NODE_TYPE_FIELD,
+      NODE_TYPE_STRUCT_DECLAR,
+      NODE_TYPE_CUNION_DECLAR,
+      NODE_TYPE_STRUCT_IMPL,
+      NODE_TYPE_CUNION_IMPL,
   };
   for (node_type_t type : types) {
     node_t *node = create_node(allocator(), type, nullptr);

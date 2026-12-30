@@ -1,5 +1,6 @@
 #include "parser/expr.h"
 #include "core/error.h"
+#include "parser/cunion_impl.h"
 #include "parser/expr_group.h"
 #include "parser/literal.h"
 #include "parser/node.h"
@@ -47,6 +48,9 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
     return node;
   }
   node = READ_NODE(read_expr_group);
+  if (!node) {
+    node = READ_NODE(read_cunion_impl);
+  }
   if (!node) {
     node = READ_NODE(read_literal);
   }

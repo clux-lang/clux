@@ -15,7 +15,9 @@
 #include "core/error.h"
 #include "core/location.h"
 #include "core/vec.h"
+#include "parser/cunion_impl.h"
 #include "parser/expr.h"
+#include "parser/expr_binary.h"
 #include "parser/expr_group.h"
 #include "parser/node.h"
 #include "parser/parser.h"
@@ -609,6 +611,100 @@ TEST_F(TestReadExprValue, NoneKeepsTrailingTokenAfterDiagnostic) {
  * reported. Under the old recursion-only guard this mid-call branch
  * was unreachable through the public API.
  */
+/**
+ * Verifies the value layer routes the "cunion" keyword into the
+ * cunion rule: on "cunion { a: i32; }" the group disjunct refuses
+ * (no "("), the cunion disjunct claims the keyword, and read_expr_value
+ * returns the cunion reader's NODE_TYPE_CUNION_IMPL node with the
+ * member field attached in slot CUNION_IMPL_FIELD0, the span covering
+ * the whole declaration through the "}", everything consumed, and no
+ * diagnostics — the keyword nature must not leak into the literal
+ * fallback.
+ */
+TEST_F(TestReadExprValue, CunionKeywordRoutesToCunionRule) {
+  parser_t *parser = make_parser("cunion { a: i32; }");
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the cunion keyword at the cursor must be claimed by the "
+         "cunion disjunct";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CUNION_IMPL);
+  EXPECT_TRUE(location_is(node_get_location(node), "cunion { a: i32; }"))
+      << "the node's span must cover the whole cunion declaration";
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the whole cunion including the '}' must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer forwards the cunion rule's error recovery
+ * untouched: on "cunion x y" (a name but a missing "{") the cunion
+ * disjunct reports its "missing '{' for cunion" diagnostic and still
+ * returns the NODE_TYPE_CUNION_IMPL recovery node with the name "x"
+ * attached in CUNION_IMPL_NAME — the delegation must hand that node
+ * up (with its preserved consumption) instead of swallowing it,
+ * falling through to the literal rules, or returning NULL.
+ */
+TEST_F(TestReadExprValue, ForwardsCunionRecoveryNodeAndDiagnostic) {
+  parser_t *parser = make_parser("cunion x y");
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the cunion recovery node must be handed up "
+         "despite the diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CUNION_IMPL);
+  const node_t *name = node_get_child(node, CUNION_IMPL_NAME);
+  ASSERT_NE(name, nullptr) << "the cunion's name must stay attached";
+  EXPECT_TRUE(location_is(node_get_location(name), "x"));
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "the cunion rule's rewound cursor (just after the name) must "
+         "be preserved by the delegation";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the cunion rule's diagnostic must be forwarded";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "missing '{' for cunion");
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies a cunion value continues into the binary layer: on
+ * "cunion { a: i32; } + 1" the full read_expr entry parses the cunion
+ * as the left value and the "+" keeps the scan going, so the result
+ * is a NODE_TYPE_EXPR_ADD whose EXPR_BINARY_LEFT holds the whole
+ * NODE_TYPE_CUNION_IMPL node (spanning the cunion text) and whose
+ * EXPR_BINARY_RIGHT holds the numeric "1" — the cunion value arm must
+ * not swallow or stop the surrounding expression grammar.
+ */
+TEST_F(TestReadExprValue, CunionValueContinuesIntoBinaryExpr) {
+  parser_t *parser = make_parser("cunion { a: i32; } + 1");
+  node_t *node = read_expr(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the cunion must parse as a value and the '+' must keep the "
+         "expression going";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_ADD)
+      << "the binary layer must build an add over the cunion value";
+  const node_t *left = node_get_child(node, EXPR_BINARY_LEFT);
+  ASSERT_NE(left, nullptr) << "the cunion must land in the left slot";
+  EXPECT_EQ(node_get_type(left), NODE_TYPE_CUNION_IMPL);
+  EXPECT_TRUE(location_is(node_get_location(left), "cunion { a: i32; }"))
+      << "the left slot must hold the whole cunion, span and all";
+  const node_t *right = node_get_child(node, EXPR_BINARY_RIGHT);
+  ASSERT_NE(right, nullptr);
+  EXPECT_EQ(node_get_type(right), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_TRUE(location_is(node_get_location(right), "1"));
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the whole binary expression must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
 TEST_F(TestReadExprValue, MidCallDepthAbortBubblesFromLiteralEdge) {
   parser_t *parser = make_parser("true");
   parser_set_max_depth(parser, 2);
