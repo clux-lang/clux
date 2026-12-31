@@ -1,6 +1,7 @@
 #include "parser/expr.h"
 #include "core/error.h"
 #include "parser/array.h"
+#include "parser/const.h"
 #include "parser/cunion_impl.h"
 #include "parser/expr_group.h"
 #include "parser/literal.h"
@@ -10,6 +11,7 @@
 #include "parser/pointer.h"
 #include "parser/struct_impl.h"
 #include "parser/undefined.h"
+#include "parser/volatile.h"
 
 node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
   if (parser_is_aborted(parser)) {
@@ -62,6 +64,12 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
   }
   if (!node) {
     node = READ_NODE(read_pointer);
+  }
+  if (!node) {
+    node = READ_NODE(read_const);
+  }
+  if (!node) {
+    node = READ_NODE(read_volatile);
   }
   if (!node) {
     node = READ_NODE(read_literal);

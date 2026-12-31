@@ -9,16 +9,25 @@
 //              must leave the cursor alone, and "(" now routes into the
 //              group rule (the disjunct ahead of the same literal
 //              fallback), so a bare "(" surfaces the group's missing-
-//              body recovery.
+//              body recovery. The array, pointer, const and volatile
+//              arms sit between the aggregate forms and the literal
+//              fallback (in that order); the qualifier cases pin that
+//              a leading "const"/"volatile" keyword is claimed by its
+//              qualifier rule — never lost as NULL before the literal
+//              fallback (a KEYWORD matches no literal rule) — and that
+//              the two qualifiers chain in both orders, plus the const
+//              recovery hand-up.
 // Create: 2026-12-28
 #include "core/allocator.h"
 #include "core/error.h"
 #include "core/location.h"
 #include "core/vec.h"
 #include "parser/array.h"
+#include "parser/const.h"
 #include "parser/cunion_impl.h"
 #include "parser/expr.h"
 #include "parser/struct_impl.h"
+#include "parser/volatile.h"
 #include "parser/expr_binary.h"
 #include "parser/expr_deref.h"
 #include "parser/expr_group.h"
@@ -1242,6 +1251,177 @@ TEST_F(TestReadExprValue, ForwardsPointerRecoveryNodeAndDiagnostic) {
   err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
   ASSERT_NE(err, nullptr);
   EXPECT_STREQ(err_get_message(err), "missing type for pointer");
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer routes a leading "const" keyword into the
+ * const rule: on "const i32" every earlier disjunct (undefined, none,
+ * group, cunion, struct, array, pointer) refuses a KEYWORD lookahead,
+ * the const disjunct claims it, and read_expr_value returns the const
+ * reader's NODE_TYPE_CONST node with the qualified type "i32" attached
+ * in CONST_TYPE (slot 0), the span covering the whole "const i32",
+ * everything consumed, and no diagnostics — the keyword must not fall
+ * through to the literal fallback (a KEYWORD matches no literal rule,
+ * so a dead const disjunct would lose the qualified form entirely as
+ * NULL). This is the const rule's reachability pin through the value
+ * wiring.
+ */
+TEST_F(TestReadExprValue, ConstKeywordRoutesToConstRule) {
+  parser_t *parser = make_parser("const i32");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"const i32\" must lex to KEYWORD, WHITESPACE, KEYWORD";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the 'const' at the cursor must be claimed by the const "
+         "disjunct";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CONST)
+      << "pin: a value-position 'const' keyword must build a const "
+         "node, never fall through to the literal fallback";
+  const node_t *type = node_get_child(node, CONST_TYPE);
+  ASSERT_NE(type, nullptr) << "the qualified type must be attached in slot 0";
+  EXPECT_EQ(node_get_type(type), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(type), "i32"));
+  EXPECT_TRUE(location_is(node_get_location(node), "const i32"))
+      << "the node's span must cover the whole qualified type";
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "the whole qualified type must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer routes a leading "volatile" keyword into
+ * the volatile rule: on "volatile i32" the volatile disjunct (behind
+ * const, still ahead of the literal fallback) claims the keyword and
+ * read_expr_value returns the volatile reader's NODE_TYPE_VOLATILE
+ * node with the qualified type "i32" attached in VOLATILE_TYPE (slot
+ * 0), the span covering the whole "volatile i32", everything
+ * consumed, and no diagnostics — the arm order must not leave the
+ * volatile form to the literal fallback (a KEYWORD matches no literal
+ * rule, so the form would be lost as NULL).
+ */
+TEST_F(TestReadExprValue, VolatileKeywordRoutesToVolatileRule) {
+  parser_t *parser = make_parser("volatile i32");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 3u)
+      << "\"volatile i32\" must lex to KEYWORD, WHITESPACE, KEYWORD";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the 'volatile' at the cursor must be claimed by the volatile "
+         "disjunct";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_VOLATILE)
+      << "pin: a value-position 'volatile' keyword must build a "
+         "volatile node, never fall through to the literal fallback";
+  const node_t *type = node_get_child(node, VOLATILE_TYPE);
+  ASSERT_NE(type, nullptr) << "the qualified type must be attached in slot 0";
+  EXPECT_EQ(node_get_type(type), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(type), "i32"));
+  EXPECT_TRUE(location_is(node_get_location(node), "volatile i32"))
+      << "the node's span must cover the whole qualified type";
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "the whole qualified type must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the two qualifier arms chain in BOTH source orders: on
+ * "const volatile i32" the const disjunct claims the first keyword
+ * and the qualified type read (prefix -> postfix -> value) reaches
+ * the volatile disjunct for the second, so the tree is
+ * CONST(VOLATILE(i32)); on "volatile const i32" the same mechanism
+ * runs in mirror, giving VOLATILE(CONST(i32)). The outer node's type
+ * must follow the FIRST keyword in each order — the value layer must
+ * not flatten, reorder, or collapse the double qualifier.
+ */
+TEST_F(TestReadExprValue, QualifierChainCombinesConstAndVolatile) {
+  parser_t *cv_parser = make_parser("const volatile i32");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(cv_parser)), 5u)
+      << "\"const volatile i32\" must lex to KEYWORD, WHITESPACE, "
+         "KEYWORD, WHITESPACE, KEYWORD";
+  node_t *cv_node = read_expr_value(_allocator, cv_parser);
+  ASSERT_NE(cv_node, nullptr)
+      << "the leading 'const' must be claimed and the inner 'volatile' "
+         "parsed as its qualified type";
+  EXPECT_EQ(node_get_type(cv_node), NODE_TYPE_CONST)
+      << "the outer qualifier follows the first keyword";
+  const node_t *inner_volatile = node_get_child(cv_node, CONST_TYPE);
+  ASSERT_NE(inner_volatile, nullptr);
+  EXPECT_EQ(node_get_type(inner_volatile), NODE_TYPE_VOLATILE)
+      << "the inner qualifier must parse through the value layer";
+  const node_t *inner_type =
+      node_get_child(inner_volatile, VOLATILE_TYPE);
+  ASSERT_NE(inner_type, nullptr);
+  EXPECT_EQ(node_get_type(inner_type), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(inner_type), "i32"));
+  EXPECT_TRUE(location_is(node_get_location(inner_volatile), "volatile i32"));
+  EXPECT_TRUE(location_is(node_get_location(cv_node), "const volatile i32"));
+  EXPECT_EQ(parser_get_position(cv_parser), 5u)
+      << "both qualifier keywords and the type must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(cv_parser)), 0u);
+  delete_node(&cv_node);
+  delete_parser(&cv_parser);
+
+  parser_t *vc_parser = make_parser("volatile const i32");
+  node_t *vc_node = read_expr_value(_allocator, vc_parser);
+  ASSERT_NE(vc_node, nullptr)
+      << "the leading 'volatile' must be claimed and the inner 'const' "
+         "parsed as its qualified type";
+  EXPECT_EQ(node_get_type(vc_node), NODE_TYPE_VOLATILE)
+      << "the outer qualifier follows the first keyword";
+  const node_t *inner_const = node_get_child(vc_node, VOLATILE_TYPE);
+  ASSERT_NE(inner_const, nullptr);
+  EXPECT_EQ(node_get_type(inner_const), NODE_TYPE_CONST)
+      << "the inner qualifier must parse through the value layer";
+  const node_t *inner_const_type = node_get_child(inner_const, CONST_TYPE);
+  ASSERT_NE(inner_const_type, nullptr);
+  EXPECT_EQ(node_get_type(inner_const_type), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(inner_const_type), "i32"));
+  EXPECT_TRUE(location_is(node_get_location(inner_const), "const i32"));
+  EXPECT_TRUE(location_is(node_get_location(vc_node), "volatile const i32"));
+  EXPECT_EQ(parser_get_position(vc_parser), 5u);
+  EXPECT_EQ(vec_get_size(parser_get_diags(vc_parser)), 0u);
+  delete_node(&vc_node);
+  delete_parser(&vc_parser);
+}
+
+/**
+ * Verifies the value layer forwards the const rule's error recovery
+ * untouched: on "const" (a single KEYWORD, end of stream right after
+ * it) the const disjunct reports its "missing type for 'const'
+ * declaration" diagnostic and still returns the NODE_TYPE_CONST
+ * recovery node with no child slot — the delegation must hand that
+ * node up (with its preserved consumption and the recovery span
+ * covering the keyword) instead of swallowing it, falling through to
+ * the literal rules, or returning NULL.
+ */
+TEST_F(TestReadExprValue, ForwardsConstRecoveryNodeAndDiagnostic) {
+  parser_t *parser = make_parser("const");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"const\" must lex to a single KEYWORD";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the const recovery node must be handed up "
+         "despite the diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CONST);
+  EXPECT_EQ(node_get_child(node, CONST_TYPE), nullptr)
+      << "no type follows the keyword, so the type slot must stay empty";
+  EXPECT_TRUE(location_is(node_get_location(node), "const"))
+      << "the recovery span must cover the consumed keyword";
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the const rule's rewound cursor (just after the keyword) must "
+         "be preserved by the delegation";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the const rule's diagnostic must be forwarded";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "missing type for 'const' declaration");
   delete_node(&node);
   delete_parser(&parser);
 }

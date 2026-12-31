@@ -139,6 +139,12 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       // The pointer type rule's node ("*type", src/parser/pointer.c):
       // holds the pointee type expression in POINTER_TYPE (slot 0).
       NODE_TYPE_POINTER,
+      // The const/volatile type qualifier rules' nodes
+      // ("const type" / "volatile type", src/parser/const.c and
+      // src/parser/volatile.c): each holds the qualified type
+      // expression in CONST_TYPE / VOLATILE_TYPE (slot 0).
+      NODE_TYPE_CONST,
+      NODE_TYPE_VOLATILE,
   };
   for (node_type_t type : types) {
     node_t *node = create_node(allocator(), type, nullptr);

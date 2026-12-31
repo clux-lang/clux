@@ -79,6 +79,8 @@ typedef enum _node_type_t {
   NODE_TYPE_CUNION_IMPL,
   NODE_TYPE_ARRAY,
   NODE_TYPE_POINTER,
+  NODE_TYPE_CONST,
+  NODE_TYPE_VOLATILE,
 } node_type_t;
 
 typedef struct _node_t node_t;

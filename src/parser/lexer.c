@@ -129,13 +129,13 @@ onerror:
 }
 
 static const char *keywords[] = {
-    "bool",    "break",  "cfunc",  "comptime", "continue",  "default", "do",
-    "cunion",  "else",   "export", "extern",   "f32",       "f64",     "false",
-    "for",     "foreach","from",   "func",     "lib",       "i8",      "i16",
-    "i32",     "i64",    "if",     "import",   "return",    "str",     "struct",
-    "switch",
-    "true",    "u8",     "u16",    "u32",      "u64",       "undefined", "var",
-    "void",    "while",  NULL,
+    "bool",    "break",  "cfunc",    "comptime", "const",   "continue",
+    "default", "do",     "cunion",   "else",     "export",  "extern",
+    "f32",     "f64",    "false",    "for",      "foreach", "from",
+    "func",    "lib",    "i8",       "i16",      "i32",     "i64",
+    "if",      "import", "return",   "str",      "struct",  "switch",
+    "true",    "u8",     "u16",      "u32",      "u64",     "undefined",
+    "var",     "void",   "volatile", "while",    NULL,
 };
 
 token_t *lexer_read_identifier(allocator_t *allocator,
@@ -357,11 +357,10 @@ onerror:
   return NULL;
 }
 static const char *symbols[] = {
-    ">>=", "<<=", "&&=", "||=", ">>", "<<", "+=", "-=", "*=", "/=", "%=",
-    "&=",  "|=",  "^=",  "~=",  "==", "!=", "<=", ">=", "::", "&&", "||",
-    "+",   "-",   "*",   "/",   "%",  ":",  "=",  ";",  "(",  ")",  "[",
-    "]",   "{",   "}",   ".",   ",",  "&",  "|",  "^",  "!",  "?",  "~",
-    ">",   "<",   NULL,
+    ">>=", "<<=", "&&=", "||=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "&=",
+    "|=",  "^=",  "~=",  "==",  "!=", "<=", ">=", "::", "&&", "||", "+",  "-",
+    "*",   "/",   "%",   ":",   "=",  ";",  "(",  ")",  "[",  "]",  "{",  "}",
+    ".",   ",",   "&",   "|",   "^",  "!",  "?",  "~",  ">",  "<",  NULL,
 };
 token_t *lexer_read_symbol(allocator_t *allocator,
                            position_t *position,
