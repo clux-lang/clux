@@ -1,8 +1,9 @@
 // Description: Unit tests for the statement layer dispatcher
 //              (src/parser/stmt.c): read_stmt trials the statement
-//              readers in order (empty first, then expression) and
-//              returns the first match. Statement kinds are
-//              distinguished by their first token, so the trial order
+//              readers in order (empty first, then block, then
+//              expression) and returns the first match. Statement
+//              kinds are distinguished by their first token, so the
+//              trial order
 //              only decides which arm wins on lookahead overlap. The
 //              dispatcher's own contract: a no-match from every arm
 //              (end of stream, or a token no statement starts with)
@@ -411,5 +412,112 @@ TEST_F(TestReadStmt, SequentialStatementsParseViaCallerLoop) {
   EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
   delete_node(&second);
   delete_node(&first);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the block arm (the dispatcher's third trial,
+ * READ_NODE(read_stmt_block), between the empty and expression arms):
+ * on "{ }" the empty arm refuses the "{" (not a ";"), the block arm
+ * matches, and read_stmt returns the NODE_TYPE_STMT_BLOCK node
+ * spanning "{ }" with zero item slots, both braces consumed, and
+ * nothing reported — the "{" lookahead belongs to the block arm and
+ * to no other.
+ */
+TEST_F(TestReadStmt, BlockArmTakesBracedBlock) {
+  parser_t *parser = make_parser("{ }");
+  node_t *node = read_stmt(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the '{' must be statement-shaped via the block arm";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_STMT_BLOCK);
+  EXPECT_TRUE(location_is(node_get_location(node), "{ }"));
+  EXPECT_EQ(vec_get_size(node_get_children(node)), 0u);
+  EXPECT_EQ(parser_get_position(parser), 3u)
+      << "the '{', the whitespace and the '}' must be consumed by the "
+         "winning arm";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the three arms' lookaheads are orthogonal through a
+ * caller-side loop over "; { }; f(x);": the first read_stmt returns
+ * the STMT_EMPTY node for ";", the second (after the caller's
+ * whitespace skip) returns the STMT_BLOCK node for "{ }", and the
+ * third and fourth return the STMT_EMPTY and STMT_EXPR nodes for ";"
+ * and "f(x);" — four statements of three kinds, everything consumed,
+ * zero diagnostics. The arm order (";" then "{" then expressions)
+ * never actually arbitrates: each statement kind's first token
+ * belongs to exactly one arm.
+ */
+TEST_F(TestReadStmt, ThreeArmsOrthogonalComposeInCallerLoop) {
+  parser_t *parser = make_parser("; { }; f(x);");
+  node_t *first = read_stmt(_allocator, parser);
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(node_get_type(first), NODE_TYPE_STMT_EMPTY);
+  EXPECT_TRUE(location_is(node_get_location(first), ";"));
+  parser_skip_whitespace(parser); // The caller's loop owns whitespace.
+  node_t *second = read_stmt(_allocator, parser);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(node_get_type(second), NODE_TYPE_STMT_BLOCK);
+  EXPECT_TRUE(location_is(node_get_location(second), "{ }"));
+  EXPECT_EQ(vec_get_size(node_get_children(second)), 0u);
+  node_t *third = read_stmt(_allocator, parser);
+  ASSERT_NE(third, nullptr);
+  EXPECT_EQ(node_get_type(third), NODE_TYPE_STMT_EMPTY);
+  EXPECT_TRUE(location_is(node_get_location(third), ";"));
+  node_t *fourth = read_stmt(_allocator, parser);
+  ASSERT_NE(fourth, nullptr);
+  EXPECT_EQ(node_get_type(fourth), NODE_TYPE_STMT_EXPR);
+  const node_t *call = node_get_child(fourth, 0);
+  ASSERT_NE(call, nullptr);
+  EXPECT_EQ(node_get_type(call), NODE_TYPE_EXPR_CALL);
+  EXPECT_TRUE(location_is(node_get_location(fourth), "f(x);"));
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the loop must consume everything";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&fourth);
+  delete_node(&third);
+  delete_node(&second);
+  delete_node(&first);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the dispatcher hangs exactly the wrapper edges over the
+ * block arm: "{ }"'s measured minimal budget through read_stmt is
+ * exactly 2 — the same as ";"'s — because both arms' rules push
+ * nothing of their own (the empty rule matches ";"; the block rule
+ * matches the empty body without ever entering its item loop), so
+ * only the dispatcher's wrapper edges are paid. "{ { } }"'s minimal
+ * budget is strictly larger, since the nested block hangs the item
+ * edge plus the inner dispatcher's block-arm edge below the outer
+ * one. This pins nesting depth growth per block level through the
+ * dispatcher.
+ */
+TEST_F(TestReadStmt, BlockArmWrapperCostAndNestingGrowDepth) {
+  const size_t minimal_empty = minimal_stmt_depth(";");
+  ASSERT_EQ(minimal_empty, 2u)
+      << "precondition: the empty arm's wrapper cost stays one level";
+  const size_t minimal_block = minimal_stmt_depth("{ }");
+  ASSERT_NE(minimal_block, 0u) << "\"{ }\" must parse at some budget";
+  EXPECT_EQ(minimal_block, minimal_empty)
+      << "the pushless empty-body block must cost the same wrapper "
+         "edges as the pushless empty statement";
+  const size_t minimal_nested = minimal_stmt_depth("{ { } }");
+  ASSERT_NE(minimal_nested, 0u) << "\"{ { } }\" must parse at some budget";
+  EXPECT_GT(minimal_nested, minimal_block)
+      << "each nested block level must add guarded edges below the "
+         "dispatcher";
+  // End-to-end at the measured budget: "{ }" parses cleanly at depth
+  // 2 through the dispatcher.
+  parser_t *parser = make_parser("{ }");
+  parser_set_max_depth(parser, minimal_block);
+  node_t *node = read_stmt(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_STMT_BLOCK);
+  delete_node(&node);
   delete_parser(&parser);
 }

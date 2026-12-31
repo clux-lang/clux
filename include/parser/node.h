@@ -83,6 +83,7 @@ typedef enum _node_type_t {
   NODE_TYPE_VOLATILE,
   NODE_TYPE_STMT_EMPTY,
   NODE_TYPE_STMT_EXPR,
+  NODE_TYPE_STMT_BLOCK,
 } node_type_t;
 
 typedef struct _node_t node_t;
