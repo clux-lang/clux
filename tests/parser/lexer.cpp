@@ -1628,10 +1628,10 @@ TEST_F(TestLexer, SuccessMirrorsAdvancedPositionInLocationEnd) {
 // including the six newest ones).
 static const char *const kSymbolTable[] = {
     ">>=", "<<=", "&&=", "||=", ">>", "<<", "+=", "-=", "*=", "/=", "%=",
-    "&=",  "|=",  "^=",  "~=",  "==", "!=", "<=", ">=", "::", "&&", "||",
-    "+",   "-",   "*",   "/",   "%",  ":",  "=",  ";",  "(",  ")",  "[",
-    "]",   "{",   "}",   ".",   ",",  "&",  "|",  "^",  "!",  "?",  "~",
-    ">",   "<",
+    "&=",  "|=",  "^=",  "~=",  "==", "!=", "<=", ">=", "::", "->", "&&",
+    "||",  "+",   "-",   "*",   "/",  "%",  ":",  "=",  ";",  "(",  ")",
+    "[",   "]",   "{",   "}",   ".",   ",",  "&",  "|",  "^",  "!",  "?",
+    "~",   ">",   "<",
 };
 
 /**
@@ -2619,4 +2619,21 @@ TEST_F(TestLexer, ReadTokensDotAmpWhitespaceEqualsLexesAsSeparateSymbols) {
   expect_token(tokens, 6, TOKEN_TYPE_WHITESPACE, " ");
   expect_token(tokens, 7, TOKEN_TYPE_IDENTIFIER, "b");
   delete_all_tokens(&tokens);
+}
+
+/**
+ * Verifies the "->" symbol regression nail: on "->x" the lexer must
+ * produce the single two-char TOKEN_TYPE_SYMBOL "->" (not "-" followed
+ * by ">"), span exactly the two bytes, advance the cursor and column
+ * by exactly 2 with the line unchanged, leave the trailing 'x'
+ * unconsumed, and push no diagnostic.
+ */
+TEST_F(TestLexer, SymbolArrowLexesAsSingleTwoCharToken) {
+  const char *src = "->x";
+  position_t pos = make_position(src);
+  token_t *token = expect_symbol(_allocator, _diags, &pos, "->", 2);
+  ASSERT_NE(token, nullptr);
+  EXPECT_EQ(*pos.offset, 'x')
+      << "the 'x' must stay unconsumed after the two-char symbol";
+  delete_token(&token);
 }

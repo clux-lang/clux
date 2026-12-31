@@ -27,6 +27,10 @@ typedef enum _node_type_t {
   NODE_TYPE_LITERAL_BOOL,
   NODE_TYPE_UNDEFINED,
   NODE_TYPE_NONE,
+  NODE_TYPE_CFUNC_IMPL,
+  NODE_TYPE_CFUNC_DECLAR,
+  NODE_TYPE_CFUNC_TYPE,
+  NODE_TYPE_ARGUMENT,
   NODE_TYPE_EXPR_MEMBER,
   NODE_TYPE_EXPR_SUBSCRIPT,
   NODE_TYPE_EXPR_ADDROF,
@@ -141,6 +145,13 @@ const vec_t *node_get_children(const node_t *self);
  *
  * @p loc may be NULL to reset the location to zero. */
 void node_set_location(node_t *self, const location_t *loc);
+
+/** @brief Overwrite the node's type in place.
+ *
+ * Used by unified readers (e.g. read_cfunc) that read a shared prefix
+ * permissively and only decide the concrete node type after the fact.
+ * Children and location are left untouched. */
+void node_set_type(node_t *self, node_type_t type);
 
 #ifdef __cplusplus
 }

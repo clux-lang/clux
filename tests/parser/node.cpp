@@ -4,6 +4,7 @@
 // Create: 2026-12-26
 #include "core/allocator.h"
 #include "core/vec.h"
+#include "parser/cfunc.h"
 #include "parser/node.h"
 #include <cstdlib>
 #include <gtest/gtest.h>
@@ -111,6 +112,15 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_LITERAL_BOOL,
       NODE_TYPE_UNDEFINED,
       NODE_TYPE_NONE,
+      // The unified cfunc rule's three node kinds plus the named-
+      // parameter node (src/parser/cfunc.c and src/parser/argument.c):
+      // read_cfunc creates the node as CFUNC_TYPE and retargets it to
+      // DECLAR/IMPL after the fact via node_set_type; read_argument
+      // produces the ARGUMENT node for "name: type" parameters.
+      NODE_TYPE_CFUNC_IMPL,
+      NODE_TYPE_CFUNC_DECLAR,
+      NODE_TYPE_CFUNC_TYPE,
+      NODE_TYPE_ARGUMENT,
       NODE_TYPE_EXPR_MEMBER,
       NODE_TYPE_EXPR_ADDROF,
       NODE_TYPE_EXPR_DEREF,
@@ -605,5 +615,52 @@ TEST_F(TestNode, NodeSetLocationOverwritesExistingLocation) {
       << "the overwritten span must not decode to the old text";
   EXPECT_TRUE(location_is(stored, "second!"))
       << "the node must report the second span's text";
+  delete_node(&node);
+}
+
+// ---------------------------------------------------------------------------
+// node_set_type
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifies node_set_type retargets the node's reported type while
+ * leaving everything else untouched: a node created as
+ * NODE_TYPE_CFUNC_TYPE (read_cfunc's permissive creation type) with a
+ * child in slot CFUNC_NAME and a stored location is retargeted to
+ * NODE_TYPE_CFUNC_IMPL; afterwards node_get_type reports the new
+ * value, the child is still the exact same pointer in the same slot,
+ * and the location still decodes to the original span — the retarget
+ * used by the unified cfunc reader must not disturb the gathered
+ * children or the recorded span.
+ */
+TEST_F(TestNode, NodeSetTypeRetargetsKeepsChildrenAndLocation) {
+  static const char *src = "cfunc f ()";
+  location_t loc;
+  loc.filename = "set.clx";
+  loc.begin.offset = src;
+  loc.begin.column = 1u;
+  loc.begin.line = 1u;
+  loc.end.offset = src + 10;
+  loc.end.column = 11u;
+  loc.end.line = 1u;
+  node_t *node = create_node(allocator(), NODE_TYPE_CFUNC_TYPE, &loc);
+  ASSERT_NE(node, nullptr);
+  node_t *child =
+      create_node(allocator(), NODE_TYPE_LITERAL_IDENTIFIER, nullptr);
+  ASSERT_NE(child, nullptr);
+  node_set_child(node, CFUNC_NAME, child);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CFUNC_TYPE)
+      << "precondition: the node starts as the permissive creation type";
+  node_set_type(node, NODE_TYPE_CFUNC_IMPL);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CFUNC_IMPL)
+      << "node_get_type must report the retargeted value";
+  EXPECT_EQ(node_get_child(node, CFUNC_NAME), child)
+      << "the gathered child must be the exact same pointer, same slot";
+  EXPECT_TRUE(location_is(node_get_location(node), "cfunc f ()"))
+      << "the recorded span must survive the retarget untouched";
+  node_set_type(node, NODE_TYPE_CFUNC_DECLAR);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CFUNC_DECLAR)
+      << "a second retarget must take effect the same way";
+  EXPECT_EQ(node_get_child(node, CFUNC_NAME), child);
   delete_node(&node);
 }

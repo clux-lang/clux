@@ -73,3 +73,7 @@ void node_set_location(node_t *self, const location_t *loc) {
     memset(&self->location, 0, sizeof(self->location));
   }
 }
+
+void node_set_type(node_t *self, node_type_t type) {
+  self->type = type;
+}

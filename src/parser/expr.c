@@ -1,6 +1,7 @@
 #include "parser/expr.h"
 #include "core/error.h"
 #include "parser/array.h"
+#include "parser/cfunc.h"
 #include "parser/const.h"
 #include "parser/cunion_impl.h"
 #include "parser/expr_group.h"
@@ -70,6 +71,23 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
   }
   if (!node) {
     node = READ_NODE(read_volatile);
+  }
+  if (!node) {
+    node = READ_NODE(read_cfunc);
+    if (node && node_get_type(node) == NODE_TYPE_CFUNC_DECLAR) {
+      /* The unified cfunc rule yields TYPE, DECLAR, and IMPL, but only
+         TYPE and IMPL are legal on the generic value path — a DECLAR
+         form ("cfunc name(...): type;") is a statement. Error
+         recovery: the node is still returned so parsing continues; the
+         top level skips semantic analysis whenever any diagnostic
+         exists. */
+      err_t *err = create_err(allocator,
+                              "error",
+                              node_get_location(node),
+                              "'cfunc' declaration is not allowed in an expression");
+      parser_report(parser, err);
+      return node;
+    }
   }
   if (!node) {
     node = READ_NODE(read_literal);

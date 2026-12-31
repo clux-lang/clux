@@ -24,6 +24,7 @@
 #include "core/vec.h"
 #include "parser/array.h"
 #include "parser/const.h"
+#include "parser/cfunc.h"
 #include "parser/cunion_impl.h"
 #include "parser/expr.h"
 #include "parser/struct_impl.h"
@@ -1422,6 +1423,95 @@ TEST_F(TestReadExprValue, ForwardsConstRecoveryNodeAndDiagnostic) {
   ASSERT_NE(err, nullptr);
   EXPECT_STREQ(err_get_message(err),
                "missing type for 'const' declaration");
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the cfunc TYPE form is legal in expression position: on
+ * "cfunc ()->s32" the value layer routes the keyword into read_cfunc,
+ * which yields a NODE_TYPE_CFUNC_TYPE node (return type "s32" in the
+ * CFUNC_TYPE slot) WITHOUT the expression-position diagnostic — the
+ * whole text is consumed and nothing is reported.
+ */
+TEST_F(TestReadExprValue, CfuncTypeInExpressionIsLegal) {
+  parser_t *parser = make_parser("cfunc ()->s32");
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the 'cfunc' keyword must be claimed by the cfunc rule";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CFUNC_TYPE)
+      << "the \"-> return type\" form dispatches to the TYPE node";
+  const node_t *type = node_get_child(node, CFUNC_TYPE);
+  ASSERT_NE(type, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(type), "s32"));
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the whole function type must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
+      << "a function TYPE is a legal expression value and must not "
+         "report";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the cfunc IMPL form is legal in expression position: on
+ * "cfunc f (): s32 { }" the value layer hands up the
+ * NODE_TYPE_CFUNC_IMPL node (body block attached in the CFUNC_BODY
+ * slot) with the whole text consumed and no diagnostic — the
+ * expression-position report is reserved for the DECLAR form.
+ */
+TEST_F(TestReadExprValue, CfuncImplInExpressionIsLegal) {
+  parser_t *parser = make_parser("cfunc f (): s32 { }");
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CFUNC_IMPL)
+      << "the \": type { body }\" form dispatches to the IMPL node";
+  const node_t *body = node_get_child(node, CFUNC_BODY);
+  ASSERT_NE(body, nullptr) << "the implementation body must be attached";
+  EXPECT_EQ(node_get_type(body), NODE_TYPE_STMT_BLOCK);
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)));
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
+      << "an implementation is a legal expression value and must not "
+         "report";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the cfunc DECLAR form is reported in expression position
+ * but still returned: on "cfunc f (x: i32): s32;" read_expr_value
+ * routes into read_cfunc, which builds the NODE_TYPE_CFUNC_DECLAR
+ * node (the \";\" left for the statement layer); the value layer then
+ * reports exactly one "'cfunc' declaration is not allowed in an
+ * expression" diagnostic located at the node and STILL returns that
+ * node (error recovery: parsing keeps stepping, never NULL) with the
+ * cursor stopped right before the \";\".
+ */
+TEST_F(TestReadExprValue, CfuncDeclarInExpressionReportedButReturned) {
+  parser_t *parser = make_parser("cfunc f (x: i32): s32;");
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "a DECLAR in expression position must be reported, not "
+         "swallowed — the node is still handed up";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CFUNC_DECLAR);
+  const node_t *name = node_get_child(node, CFUNC_NAME);
+  ASSERT_NE(name, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(name), "f"));
+  const token_t *next = parser_peek(parser, 0);
+  ASSERT_NE(next, nullptr);
+  EXPECT_TRUE(location_is(token_get_location(next), ";"))
+      << "the ';' must stay unconsumed for the statement layer";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the expression-position diagnostic must be reported "
+         "(the DECLAR form itself is well-formed)";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "'cfunc' declaration is not allowed in an expression");
   delete_node(&node);
   delete_parser(&parser);
 }
