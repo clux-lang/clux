@@ -112,6 +112,13 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_LITERAL_BOOL,
       NODE_TYPE_UNDEFINED,
       NODE_TYPE_NONE,
+      // The initializer-list rules' nodes (src/parser/init_list.c and
+      // src/parser/init_field.c): the named field ".name = expr"
+      // (INIT_FIELD, slots INIT_FIELD_NAME/INIT_FIELD_VALUE) and the
+      // initializer list itself "." [type] "{" elements "}"
+      // (INIT_LIST, slots INIT_LIST_TYPE / INIT_LIST_FIELD0 + i).
+      NODE_TYPE_INIT_FIELD,
+      NODE_TYPE_INIT_LIST,
       // The unified cfunc rule's three node kinds plus the named-
       // parameter node (src/parser/cfunc.c and src/parser/argument.c):
       // read_cfunc creates the node as CFUNC_TYPE and retargets it to

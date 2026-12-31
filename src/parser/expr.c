@@ -5,6 +5,7 @@
 #include "parser/const.h"
 #include "parser/cunion.h"
 #include "parser/expr_group.h"
+#include "parser/init_list.h"
 #include "parser/literal.h"
 #include "parser/node.h"
 #include "parser/none.h"
@@ -62,10 +63,11 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
          ("cunion name;") is a statement. Error recovery: the node is
          still returned so parsing continues; the top level skips
          semantic analysis whenever any diagnostic exists. */
-      err_t *err = create_err(allocator,
-                              "error",
-                              node_get_location(node),
-                              "'cunion' declaration is not allowed in an expression");
+      err_t *err =
+          create_err(allocator,
+                     "error",
+                     node_get_location(node),
+                     "'cunion' declaration is not allowed in an expression");
       parser_report(parser, err);
       return node;
     }
@@ -77,13 +79,17 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
          value; a declaration ("struct name;") is a statement. Error
          recovery: report, still return the node so parsing
          continues. */
-      err_t *err = create_err(allocator,
-                              "error",
-                              node_get_location(node),
-                              "'struct' declaration is not allowed in an expression");
+      err_t *err =
+          create_err(allocator,
+                     "error",
+                     node_get_location(node),
+                     "'struct' declaration is not allowed in an expression");
       parser_report(parser, err);
       return node;
     }
+  }
+  if (!node) {
+    node = READ_NODE(read_init_list);
   }
   if (!node) {
     node = READ_NODE(read_array);
@@ -106,10 +112,11 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
          recovery: the node is still returned so parsing continues; the
          top level skips semantic analysis whenever any diagnostic
          exists. */
-      err_t *err = create_err(allocator,
-                              "error",
-                              node_get_location(node),
-                              "'cfunc' declaration is not allowed in an expression");
+      err_t *err =
+          create_err(allocator,
+                     "error",
+                     node_get_location(node),
+                     "'cfunc' declaration is not allowed in an expression");
       parser_report(parser, err);
       return node;
     }

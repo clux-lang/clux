@@ -27,6 +27,8 @@
 #include "parser/cfunc.h"
 #include "parser/cunion.h"
 #include "parser/expr.h"
+#include "parser/init_field.h"
+#include "parser/init_list.h"
 #include "parser/struct.h"
 #include "parser/volatile.h"
 #include "parser/expr_binary.h"
@@ -1591,6 +1593,86 @@ TEST_F(TestReadExprValue, CunionDeclarInExpressionReportedButReturned) {
   ASSERT_NE(err, nullptr);
   EXPECT_STREQ(err_get_message(err),
                "'cunion' declaration is not allowed in an expression");
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer routes "." into the initializer-list rule
+ * (the arm ahead of read_array): on ".{ 1 }" the '.' matches no
+ * literal and only the init-list disjunct claims it, so read_expr_value
+ * returns the NODE_TYPE_INIT_LIST node with the positional element
+ * "1" in INIT_LIST_FIELD0, the null type hole in INIT_LIST_TYPE, a
+ * span covering the whole list, everything consumed, and no
+ * diagnostics — a NULL from the arm would lose the designated form
+ * entirely.
+ */
+TEST_F(TestReadExprValue, DotOpenBraceRoutesToInitListRule) {
+  parser_t *parser = make_parser(".{ 1 }");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 6u)
+      << "\".{ 1 }\" must lex to SYMBOL, SYMBOL, WHITESPACE, NUMERIC, "
+         "WHITESPACE, SYMBOL";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the '.' at the cursor must be claimed by the init-list "
+         "disjunct";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_INIT_LIST)
+      << "pin: a value-position '.' must build an init-list node, never "
+         "be lost as NULL before the literal fallback";
+  EXPECT_EQ(node_get_child(node, INIT_LIST_TYPE), nullptr)
+      << "the untyped form leaves the type slot empty";
+  const node_t *element = node_get_child(node, INIT_LIST_FIELD0);
+  ASSERT_NE(element, nullptr);
+  EXPECT_EQ(node_get_type(element), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_TRUE(location_is(node_get_location(element), "1"));
+  EXPECT_TRUE(location_is(node_get_location(node), ".{ 1 }"))
+      << "the node's span must cover the whole list";
+  EXPECT_EQ(parser_get_position(parser), 6u)
+      << "the whole list including the '}' must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the wiring composes: on ".{ .a = .{ .b = 1 } }" the
+ * full expression chain reaches the init-list rule from the value
+ * layer, and the nested ".{ .b = 1 }" parses as the outer element's
+ * value through the field rule's read_expr edge — the outer node is
+ * an INIT_LIST whose element 0 is an INIT_FIELD ("a") whose value is
+ * another INIT_LIST holding the INIT_FIELD ("b" = 1). Everything is
+ * consumed in one call with no diagnostics.
+ */
+TEST_F(TestReadExprValue, NestedInitListParsesThroughExprChain) {
+  parser_t *parser = make_parser(".{ .a = .{ .b = 1 } }");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 21u);
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the nested designated list must parse whole";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_INIT_LIST);
+  const node_t *outer_field = node_get_child(node, INIT_LIST_FIELD0);
+  ASSERT_NE(outer_field, nullptr);
+  EXPECT_EQ(node_get_type(outer_field), NODE_TYPE_INIT_FIELD);
+  const node_t *outer_name =
+      node_get_child(outer_field, INIT_FIELD_NAME);
+  ASSERT_NE(outer_name, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(outer_name), "a"));
+  const node_t *outer_value =
+      node_get_child(outer_field, INIT_FIELD_VALUE);
+  ASSERT_NE(outer_value, nullptr);
+  EXPECT_EQ(node_get_type(outer_value), NODE_TYPE_INIT_LIST)
+      << "the inner '.{ .b = 1 }' must parse through the expr edge";
+  const node_t *inner_field =
+      node_get_child(outer_value, INIT_LIST_FIELD0);
+  ASSERT_NE(inner_field, nullptr);
+  EXPECT_EQ(node_get_type(inner_field), NODE_TYPE_INIT_FIELD);
+  const node_t *inner_name =
+      node_get_child(inner_field, INIT_FIELD_NAME);
+  ASSERT_NE(inner_name, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(inner_name), "b"));
+  EXPECT_EQ(parser_get_position(parser), 21u)
+      << "the whole nested structure must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
   delete_node(&node);
   delete_parser(&parser);
 }
