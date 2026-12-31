@@ -25,9 +25,9 @@
 #include "parser/array.h"
 #include "parser/const.h"
 #include "parser/cfunc.h"
-#include "parser/cunion_impl.h"
+#include "parser/cunion.h"
 #include "parser/expr.h"
-#include "parser/struct_impl.h"
+#include "parser/struct.h"
 #include "parser/volatile.h"
 #include "parser/expr_binary.h"
 #include "parser/expr_deref.h"
@@ -631,7 +631,7 @@ TEST_F(TestReadExprValue, NoneKeepsTrailingTokenAfterDiagnostic) {
  * cunion rule: on "cunion { a: i32; }" the group disjunct refuses
  * (no "("), the cunion disjunct claims the keyword, and read_expr_value
  * returns the cunion reader's NODE_TYPE_CUNION_IMPL node with the
- * member field attached in slot CUNION_IMPL_FIELD0, the span covering
+ * member field attached in slot CUNION_FIELD0, the span covering
  * the whole declaration through the "}", everything consumed, and no
  * diagnostics — the keyword nature must not leak into the literal
  * fallback.
@@ -658,7 +658,7 @@ TEST_F(TestReadExprValue, CunionKeywordRoutesToCunionRule) {
  * untouched: on "cunion x y" (a name but a missing "{") the cunion
  * disjunct reports its "missing '{' for cunion" diagnostic and still
  * returns the NODE_TYPE_CUNION_IMPL recovery node with the name "x"
- * attached in CUNION_IMPL_NAME — the delegation must hand that node
+ * attached in CUNION_NAME — the delegation must hand that node
  * up (with its preserved consumption) instead of swallowing it,
  * falling through to the literal rules, or returning NULL.
  */
@@ -669,7 +669,7 @@ TEST_F(TestReadExprValue, ForwardsCunionRecoveryNodeAndDiagnostic) {
       << "error recovery: the cunion recovery node must be handed up "
          "despite the diagnostic";
   EXPECT_EQ(node_get_type(node), NODE_TYPE_CUNION_IMPL);
-  const node_t *name = node_get_child(node, CUNION_IMPL_NAME);
+  const node_t *name = node_get_child(node, CUNION_NAME);
   ASSERT_NE(name, nullptr) << "the cunion's name must stay attached";
   EXPECT_TRUE(location_is(node_get_location(name), "x"));
   EXPECT_EQ(parser_get_position(parser), 3u)
@@ -726,7 +726,7 @@ TEST_F(TestReadExprValue, CunionValueContinuesIntoBinaryExpr) {
  * (no "("), the cunion disjunct refuses (wrong keyword text), the
  * struct disjunct claims the keyword, and read_expr_value returns the
  * struct reader's NODE_TYPE_STRUCT_IMPL node with the member field
- * attached in slot STRUCT_IMPL_FIELD0, the span covering the whole
+ * attached in slot STRUCT_FIELD0, the span covering the whole
  * declaration through the "}", everything consumed, and no
  * diagnostics — the keyword nature must not leak into the literal
  * fallback.
@@ -738,7 +738,7 @@ TEST_F(TestReadExprValue, StructKeywordRoutesToStructRule) {
       << "the struct keyword at the cursor must be claimed by the "
          "struct disjunct";
   EXPECT_EQ(node_get_type(node), NODE_TYPE_STRUCT_IMPL);
-  const node_t *field = node_get_child(node, STRUCT_IMPL_FIELD0);
+  const node_t *field = node_get_child(node, STRUCT_FIELD0);
   ASSERT_NE(field, nullptr) << "the member field must stay attached";
   EXPECT_TRUE(location_is(node_get_location(node), "struct { a: i32; }"))
       << "the node's span must cover the whole struct declaration";
@@ -755,7 +755,7 @@ TEST_F(TestReadExprValue, StructKeywordRoutesToStructRule) {
  * untouched: on "struct x y" (a name but a missing "{") the struct
  * disjunct reports its "missing '{' for struct" diagnostic and still
  * returns the NODE_TYPE_STRUCT_IMPL recovery node with the name "x"
- * attached in STRUCT_IMPL_NAME — the delegation must hand that node
+ * attached in STRUCT_NAME — the delegation must hand that node
  * up (with its preserved consumption) instead of swallowing it,
  * falling through to the literal rules, or returning NULL.
  */
@@ -766,7 +766,7 @@ TEST_F(TestReadExprValue, ForwardsStructRecoveryNodeAndDiagnostic) {
       << "error recovery: the struct recovery node must be handed up "
          "despite the diagnostic";
   EXPECT_EQ(node_get_type(node), NODE_TYPE_STRUCT_IMPL);
-  const node_t *name = node_get_child(node, STRUCT_IMPL_NAME);
+  const node_t *name = node_get_child(node, STRUCT_NAME);
   ASSERT_NE(name, nullptr) << "the struct's name must stay attached";
   EXPECT_TRUE(location_is(node_get_location(name), "x"));
   EXPECT_EQ(parser_get_position(parser), 3u)
@@ -1512,6 +1512,85 @@ TEST_F(TestReadExprValue, CfuncDeclarInExpressionReportedButReturned) {
   ASSERT_NE(err, nullptr);
   EXPECT_STREQ(err_get_message(err),
                "'cfunc' declaration is not allowed in an expression");
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the struct DECLAR form is reported in expression position
+ * but still returned: on "struct point;" read_expr_value routes into
+ * read_struct, whose unified dispatch relabels the node to
+ * NODE_TYPE_STRUCT_DECLAR (the ";" left for the statement layer); the
+ * value layer then reports exactly one "'struct' declaration is not
+ * allowed in an expression" diagnostic — the scenario check that
+ * mirrors the cfunc/undefined/#none precedent — and STILL hands the
+ * node up (error recovery: parsing keeps stepping, never NULL) with
+ * the name attached and the cursor stopped right before the ";".
+ * The IMPL form's legality in expression position is pinned by
+ * StructKeywordRoutesToStructRule above.
+ */
+TEST_F(TestReadExprValue, StructDeclarInExpressionReportedButReturned) {
+  parser_t *parser = make_parser("struct point;");
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "a DECLAR in expression position must be reported, not "
+         "swallowed — the node is still handed up";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_STRUCT_DECLAR);
+  const node_t *name = node_get_child(node, STRUCT_NAME);
+  ASSERT_NE(name, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(name), "point"));
+  const token_t *next = parser_peek(parser, 0);
+  ASSERT_NE(next, nullptr);
+  EXPECT_TRUE(location_is(token_get_location(next), ";"))
+      << "the ';' must stay unconsumed for the statement layer";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the expression-position diagnostic must be reported "
+         "(the DECLAR form itself is well-formed)";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "'struct' declaration is not allowed in an expression");
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the cunion DECLAR form is reported in expression position
+ * but still returned: on "cunion tag;" read_expr_value routes into
+ * read_cunion, whose unified dispatch relabels the node to
+ * NODE_TYPE_CUNION_DECLAR (the ";" left for the statement layer); the
+ * value layer then reports exactly one "'cunion' declaration is not
+ * allowed in an expression" diagnostic and STILL hands the node up
+ * (the cfunc/struct report-then-return-node precedent) with the name
+ * attached and the cursor stopped right before the ";". The IMPL
+ * form's legality in expression position is pinned by
+ * CunionKeywordRoutesToCunionRule above.
+ */
+TEST_F(TestReadExprValue, CunionDeclarInExpressionReportedButReturned) {
+  parser_t *parser = make_parser("cunion tag;");
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "a DECLAR in expression position must be reported, not "
+         "swallowed — the node is still handed up";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_CUNION_DECLAR);
+  const node_t *name = node_get_child(node, CUNION_NAME);
+  ASSERT_NE(name, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(name), "tag"));
+  const token_t *next = parser_peek(parser, 0);
+  ASSERT_NE(next, nullptr);
+  EXPECT_TRUE(location_is(token_get_location(next), ";"))
+      << "the ';' must stay unconsumed for the statement layer";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the expression-position diagnostic must be reported "
+         "(the DECLAR form itself is well-formed)";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err),
+               "'cunion' declaration is not allowed in an expression");
   delete_node(&node);
   delete_parser(&parser);
 }

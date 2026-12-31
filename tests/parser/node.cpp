@@ -135,11 +135,13 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_EXPR_ALIGNOF,
       NODE_TYPE_EXPR_TYPEOF,
       // The aggregate-form enums round out the table: FIELD is the
-      // member rule's node; the other four (STRUCT_DECLAR,
-      // CUNION_DECLAR, STRUCT_IMPL, CUNION_IMPL) exist as enum values
-      // ahead of their parser rules (STRUCT_IMPL and CUNION_IMPL have
-      // readers today), and every enum value must round-trip through
-      // create_node/node_get_type regardless.
+      // member rule's node; STRUCT_IMPL/CUNION_IMPL are the unified
+      // struct/cunion rules' implementation forms and
+      // STRUCT_DECLAR/CUNION_DECLAR their declaration forms
+      // ("struct name;" / "cunion name;", relabeled via node_set_type
+      // after the ";" dispatch check — src/parser/struct.c and
+      // src/parser/cunion.c), and every enum value must round-trip
+      // through create_node/node_get_type regardless.
       NODE_TYPE_FIELD,
       NODE_TYPE_STRUCT_DECLAR,
       NODE_TYPE_CUNION_DECLAR,
@@ -163,6 +165,16 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_STMT_EMPTY,
       NODE_TYPE_STMT_EXPR,
       NODE_TYPE_STMT_BLOCK,
+      // The declaration statements (src/parser/stmt_func_declar.c,
+      // src/parser/stmt_struct_declar.c and
+      // src/parser/stmt_cunion_declar.c): each wraps the unified
+      // rule's DECLAR node in its single STMT_*_DECLAR_DECLAR slot
+      // (slot 0) and consumes the ";" the rule left behind. The
+      // CFUNC wrapper predates this round; the struct/cunion pair was
+      // missing from this table and joins now with the new enums.
+      NODE_TYPE_STMT_CFUNC_DECLAR,
+      NODE_TYPE_STMT_STRUCT_DECLAR,
+      NODE_TYPE_STMT_CUNION_DECLAR,
   };
   for (node_type_t type : types) {
     node_t *node = create_node(allocator(), type, nullptr);

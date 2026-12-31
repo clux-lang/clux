@@ -3,14 +3,14 @@
 #include "parser/array.h"
 #include "parser/cfunc.h"
 #include "parser/const.h"
-#include "parser/cunion_impl.h"
+#include "parser/cunion.h"
 #include "parser/expr_group.h"
 #include "parser/literal.h"
 #include "parser/node.h"
 #include "parser/none.h"
 #include "parser/parser.h"
 #include "parser/pointer.h"
-#include "parser/struct_impl.h"
+#include "parser/struct.h"
 #include "parser/undefined.h"
 #include "parser/volatile.h"
 
@@ -55,10 +55,35 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
   }
   node = READ_NODE(read_expr_group);
   if (!node) {
-    node = READ_NODE(read_cunion_impl);
+    node = READ_NODE(read_cunion);
+    if (node && node_get_type(node) == NODE_TYPE_CUNION_DECLAR) {
+      /* The unified cunion rule yields IMPL and DECLAR, but only IMPL
+         is legal on the generic value path — a DECLAR form
+         ("cunion name;") is a statement. Error recovery: the node is
+         still returned so parsing continues; the top level skips
+         semantic analysis whenever any diagnostic exists. */
+      err_t *err = create_err(allocator,
+                              "error",
+                              node_get_location(node),
+                              "'cunion' declaration is not allowed in an expression");
+      parser_report(parser, err);
+      return node;
+    }
   }
   if (!node) {
-    node = READ_NODE(read_struct_impl);
+    node = READ_NODE(read_struct);
+    if (node && node_get_type(node) == NODE_TYPE_STRUCT_DECLAR) {
+      /* Like the cunion arm above: only the implementation is a
+         value; a declaration ("struct name;") is a statement. Error
+         recovery: report, still return the node so parsing
+         continues. */
+      err_t *err = create_err(allocator,
+                              "error",
+                              node_get_location(node),
+                              "'struct' declaration is not allowed in an expression");
+      parser_report(parser, err);
+      return node;
+    }
   }
   if (!node) {
     node = READ_NODE(read_array);

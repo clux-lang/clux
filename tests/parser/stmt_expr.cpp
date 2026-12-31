@@ -181,7 +181,7 @@ TEST_F(TestReadStmtExpr, CallExprComposesWholeExprLayer) {
  * Verifies the aggregate declaration is statable through the value
  * layer: on "cunion { a: i32; };" the STMT_EXPR_EXPR slot holds a
  * complete NODE_TYPE_CUNION_IMPL node (read via read_expr -> value
- * arm -> read_cunion_impl), the statement span covers the whole
+ * arm -> read_cunion), the statement span covers the whole
  * input, all tokens are consumed, and no diagnostic is reported.
  */
 TEST_F(TestReadStmtExpr, CunionDeclarStmtWrapsAggregate) {

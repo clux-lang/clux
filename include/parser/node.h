@@ -88,6 +88,9 @@ typedef enum _node_type_t {
   NODE_TYPE_STMT_EMPTY,
   NODE_TYPE_STMT_EXPR,
   NODE_TYPE_STMT_BLOCK,
+  NODE_TYPE_STMT_CFUNC_DECLAR,
+  NODE_TYPE_STMT_STRUCT_DECLAR,
+  NODE_TYPE_STMT_CUNION_DECLAR,
 } node_type_t;
 
 typedef struct _node_t node_t;

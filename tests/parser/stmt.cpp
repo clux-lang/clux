@@ -23,7 +23,9 @@
 #include "core/error.h"
 #include "core/location.h"
 #include "core/vec.h"
+#include "parser/cunion.h"
 #include "parser/node.h"
+#include "parser/struct.h"
 #include "parser/parser.h"
 #include "parser/stmt.h"
 #include "parser/token.h"
@@ -486,38 +488,191 @@ TEST_F(TestReadStmt, ThreeArmsOrthogonalComposeInCallerLoop) {
 }
 
 /**
- * Verifies the dispatcher hangs exactly the wrapper edges over the
- * block arm: "{ }"'s measured minimal budget through read_stmt is
- * exactly 2 — the same as ";"'s — because both arms' rules push
- * nothing of their own (the empty rule matches ";"; the block rule
- * matches the empty body without ever entering its item loop), so
- * only the dispatcher's wrapper edges are paid. "{ { } }"'s minimal
- * budget is strictly larger, since the nested block hangs the item
- * edge plus the inner dispatcher's block-arm edge below the outer
- * one. This pins nesting depth growth per block level through the
- * dispatcher.
+ * Verifies the cost model change the three declaration arms brought
+ * to the dispatcher: every declaration arm (func/struct/cunion) is a
+ * TWO-layer probe — the dispatcher's READ_NODE(read_stmt_*_declar)
+ * wrapper edge plus the wrapper's own READ_NODE(read_cfunc /
+ * read_struct / read_cunion) edge into the unified rule — so the
+ * deepest no-match chain now pushes two levels before refusing. A
+ * rejected parser_push_stack sets the aborted flag, and an abort is
+ * unrecoverable (it poisons every later arm), so the dispatcher's
+ * minimal budget for ANY input is decided by the deepest no-match
+ * arm it must fully try before the winning arm runs — not by the
+ * winner's own cost. Hence "{ }" now measures 3, not 2 like ";": at
+ * budget 2 the func_declar arm's second-layer push (into read_cfunc)
+ * is rejected and aborts before the block arm can run; budget 3 lets
+ * every declar arm probe and refuse cleanly so the scan falls through
+ * to the block arm. ";" still measures 2 (the empty arm wins before
+ * any declar arm is tried), and "{ { } }" stays strictly above "{ }"
+ * (each nested block level adds the item edge plus the inner
+ * dispatcher's own two-layer probes below the outer wrapper).
  */
 TEST_F(TestReadStmt, BlockArmWrapperCostAndNestingGrowDepth) {
   const size_t minimal_empty = minimal_stmt_depth(";");
   ASSERT_EQ(minimal_empty, 2u)
-      << "precondition: the empty arm's wrapper cost stays one level";
+      << "the empty arm's wrapper cost stays one level: the empty arm "
+         "wins the ';' lookahead before any declaration arm is tried, "
+         "so the declar arms' two-layer probes must not tax it";
   const size_t minimal_block = minimal_stmt_depth("{ }");
   ASSERT_NE(minimal_block, 0u) << "\"{ }\" must parse at some budget";
-  EXPECT_EQ(minimal_block, minimal_empty)
-      << "the pushless empty-body block must cost the same wrapper "
-         "edges as the pushless empty statement";
+  EXPECT_EQ(minimal_block, 3u)
+      << "the deepest no-match arm (a declaration arm's two-layer "
+         "probe) decides the dispatcher's minimal budget: at budget 2 "
+         "the probe's second push aborts the parser before the block "
+         "arm runs";
   const size_t minimal_nested = minimal_stmt_depth("{ { } }");
   ASSERT_NE(minimal_nested, 0u) << "\"{ { } }\" must parse at some budget";
   EXPECT_GT(minimal_nested, minimal_block)
       << "each nested block level must add guarded edges below the "
          "dispatcher";
   // End-to-end at the measured budget: "{ }" parses cleanly at depth
-  // 2 through the dispatcher.
+  // 3 through the dispatcher.
   parser_t *parser = make_parser("{ }");
   parser_set_max_depth(parser, minimal_block);
   node_t *node = read_stmt(_allocator, parser);
   ASSERT_NE(node, nullptr);
   EXPECT_EQ(node_get_type(node), NODE_TYPE_STMT_BLOCK);
   delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the struct declaration arm of the dispatcher: on
+ * "struct point;" the empty arm refuses, the func_declar arm refuses
+ * (wrong keyword), and the struct_declar arm matches — read_stmt
+ * returns the NODE_TYPE_STMT_STRUCT_DECLAR node whose slot 0 holds
+ * the wrapped NODE_TYPE_STRUCT_DECLAR (name "point" attached), the
+ * ";" the unified rule left behind is consumed by the wrapper (the
+ * whole statement is eaten), the span covers "struct point;" — the
+ * wrapper's span ends on the ";" — and nothing is reported.
+ */
+TEST_F(TestReadStmt, StructDeclarArmTakesStructDeclaration) {
+  parser_t *parser = make_parser("struct point;");
+  node_t *node = read_stmt(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "'struct point;' must be statement-shaped via the struct "
+         "declaration arm";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_STMT_STRUCT_DECLAR);
+  const node_t *declar = node_get_child(node, 0);
+  ASSERT_NE(declar, nullptr) << "the wrapped DECLAR node must be in slot 0";
+  EXPECT_EQ(node_get_type(declar), NODE_TYPE_STRUCT_DECLAR);
+  const node_t *name = node_get_child(declar, STRUCT_NAME);
+  ASSERT_NE(name, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(name), "point"));
+  EXPECT_EQ(vec_get_size(node_get_children(node)), 1u);
+  EXPECT_TRUE(location_is(node_get_location(node), "struct point;"))
+      << "the statement's span must run from 'struct' to the ';'";
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the wrapper must consume the ';' the rule left behind";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the cunion declaration arm of the dispatcher: on
+ * "cunion u;" the earlier arms all refuse and the cunion_declar arm
+ * matches — read_stmt returns the NODE_TYPE_STMT_CUNION_DECLAR node
+ * wrapping the NODE_TYPE_CUNION_DECLAR node (name "u" attached) in
+ * slot 0, the whole statement including the ";" is consumed, the
+ * span covers "cunion u;", and nothing is reported — the mirror of
+ * the struct arm.
+ */
+TEST_F(TestReadStmt, CunionDeclarArmTakesCunionDeclaration) {
+  parser_t *parser = make_parser("cunion u;");
+  node_t *node = read_stmt(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "'cunion u;' must be statement-shaped via the cunion "
+         "declaration arm";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_STMT_CUNION_DECLAR);
+  const node_t *declar = node_get_child(node, 0);
+  ASSERT_NE(declar, nullptr);
+  EXPECT_EQ(node_get_type(declar), NODE_TYPE_CUNION_DECLAR);
+  const node_t *name = node_get_child(declar, CUNION_NAME);
+  ASSERT_NE(name, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(name), "u"));
+  EXPECT_EQ(vec_get_size(node_get_children(node)), 1u);
+  EXPECT_TRUE(location_is(node_get_location(node), "cunion u;"));
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the wrapper must consume the ';' the rule left behind";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the declaration arms' fall-through leaves no cursor trace:
+ * on "struct { x: i32; };" the struct_declar arm reads the full
+ * STRUCT_IMPL node (a value, not a declaration), rewinds the cursor
+ * to the entry position and deletes the node — and the block arm
+ * then refuses the "struct", so the expr arm takes over and parses
+ * the implementation as an expression statement. The result is a
+ * NODE_TYPE_STMT_EXPR whose slot 0 holds the whole
+ * NODE_TYPE_STRUCT_IMPL, the entire source including the ";" is
+ * consumed, and nothing is reported — the refused arm's internal
+ * consumption must be fully invisible (no net cursor shift, no
+ * diagnostic, no leaked node; the counting allocator proves the
+ * deleted IMPL subtree below).
+ */
+TEST_F(TestReadStmt, DeclarArmImplFallThroughReachesExprArm) {
+  parser_t *parser = make_parser("struct { x: i32; };");
+  node_t *node = read_stmt(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "an IMPL form must fall through the declaration arm to the "
+         "expression arm and still parse as a statement";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_STMT_EXPR)
+      << "the implementation is a value, so the expr arm must own it";
+  const node_t *impl = node_get_child(node, 0);
+  ASSERT_NE(impl, nullptr);
+  EXPECT_EQ(node_get_type(impl), NODE_TYPE_STRUCT_IMPL);
+  EXPECT_TRUE(location_is(node_get_location(impl), "struct { x: i32; }"))
+      << "the refused struct arm's consumption must be rewound so the "
+         "expr arm re-reads the same span";
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the expression statement must consume everything including "
+         "the ';'";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
+      << "the refused declar arm must leave no diagnostic behind";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies all three declaration arms compose behind the dispatcher
+ * through a caller-side loop over "cfunc f (x: i32): s32; struct
+ * point; cunion u;": the first read_stmt returns the
+ * STMT_CFUNC_DECLAR node, and after each caller-owned whitespace
+ * skip the next call returns the STMT_STRUCT_DECLAR and
+ * STMT_CUNION_DECLAR nodes in source order — three declaration kinds,
+ * three dedicated wrapper types, everything consumed with zero
+ * diagnostics, and no arm's probe disturbing the next statement's
+ * first token.
+ */
+TEST_F(TestReadStmt, ThreeDeclarArmsComposeInCallerLoop) {
+  parser_t *parser =
+      make_parser("cfunc f (x: i32): s32; struct point; cunion u;");
+  node_t *first = read_stmt(_allocator, parser);
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(node_get_type(first), NODE_TYPE_STMT_CFUNC_DECLAR);
+  parser_skip_whitespace(parser); // The caller's loop owns whitespace.
+  node_t *second = read_stmt(_allocator, parser);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(node_get_type(second), NODE_TYPE_STMT_STRUCT_DECLAR);
+  EXPECT_TRUE(location_is(node_get_location(second), "struct point;"));
+  parser_skip_whitespace(parser);
+  node_t *third = read_stmt(_allocator, parser);
+  ASSERT_NE(third, nullptr);
+  EXPECT_EQ(node_get_type(third), NODE_TYPE_STMT_CUNION_DECLAR);
+  EXPECT_TRUE(location_is(node_get_location(third), "cunion u;"));
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the loop must consume all three declarations";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&third);
+  delete_node(&second);
+  delete_node(&first);
   delete_parser(&parser);
 }
