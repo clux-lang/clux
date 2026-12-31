@@ -81,6 +81,8 @@ typedef enum _node_type_t {
   NODE_TYPE_POINTER,
   NODE_TYPE_CONST,
   NODE_TYPE_VOLATILE,
+  NODE_TYPE_STMT_EMPTY,
+  NODE_TYPE_STMT_EXPR,
 } node_type_t;
 
 typedef struct _node_t node_t;

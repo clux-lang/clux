@@ -145,6 +145,12 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       // expression in CONST_TYPE / VOLATILE_TYPE (slot 0).
       NODE_TYPE_CONST,
       NODE_TYPE_VOLATILE,
+      // The statement layer's nodes (src/parser/stmt_empty.c and
+      // src/parser/stmt_expr.c): the empty statement holds no slot;
+      // the expression statement holds its expression in
+      // STMT_EXPR_EXPR (slot 0).
+      NODE_TYPE_STMT_EMPTY,
+      NODE_TYPE_STMT_EXPR,
   };
   for (node_type_t type : types) {
     node_t *node = create_node(allocator(), type, nullptr);
