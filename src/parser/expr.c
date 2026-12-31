@@ -7,6 +7,7 @@
 #include "parser/node.h"
 #include "parser/none.h"
 #include "parser/parser.h"
+#include "parser/pointer.h"
 #include "parser/struct_impl.h"
 #include "parser/undefined.h"
 
@@ -58,6 +59,9 @@ node_t *read_expr_value(allocator_t *allocator, parser_t *parser) {
   }
   if (!node) {
     node = READ_NODE(read_array);
+  }
+  if (!node) {
+    node = READ_NODE(read_pointer);
   }
   if (!node) {
     node = READ_NODE(read_literal);

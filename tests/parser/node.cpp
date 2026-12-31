@@ -136,6 +136,9 @@ TEST_F(TestNode, CreateNodeRoundTripsEveryEnumValue) {
       NODE_TYPE_STRUCT_IMPL,
       NODE_TYPE_CUNION_IMPL,
       NODE_TYPE_ARRAY,
+      // The pointer type rule's node ("*type", src/parser/pointer.c):
+      // holds the pointee type expression in POINTER_TYPE (slot 0).
+      NODE_TYPE_POINTER,
   };
   for (node_type_t type : types) {
     node_t *node = create_node(allocator(), type, nullptr);

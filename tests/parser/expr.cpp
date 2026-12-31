@@ -20,9 +20,11 @@
 #include "parser/expr.h"
 #include "parser/struct_impl.h"
 #include "parser/expr_binary.h"
+#include "parser/expr_deref.h"
 #include "parser/expr_group.h"
 #include "parser/expr_subscript.h"
 #include "parser/node.h"
+#include "parser/pointer.h"
 #include "parser/parser.h"
 #include <cstdlib>
 
@@ -1033,6 +1035,213 @@ TEST_F(TestReadExprValue, ForwardsArrayRecoveryNodeAndDiagnostic) {
   err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
   ASSERT_NE(err, nullptr);
   EXPECT_STREQ(err_get_message(err), "missing type for array");
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer routes a leading "*" into the pointer
+ * rule: on "*i32" the earlier disjuncts (undefined, none, group,
+ * cunion, struct, array) all refuse the asterisk, the pointer
+ * disjunct claims it, and read_expr_value returns the pointer
+ * reader's NODE_TYPE_POINTER node with the pointee "i32" attached in
+ * POINTER_TYPE (slot 0), the span covering the whole "*i32",
+ * everything consumed, and no diagnostics — the "*" must not fall
+ * through to the literal fallback (a NULL would lose the pointer form
+ * entirely). This is also the rule's reachability pin through the
+ * value wiring (regression: an inverted entry check in read_pointer
+ * used to make the disjunct dead).
+ */
+TEST_F(TestReadExprValue, StarRoutesToPointerRule) {
+  parser_t *parser = make_parser("*i32");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
+      << "\"*i32\" must lex to SYMBOL, KEYWORD";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the '*' at the cursor must be claimed by the pointer "
+         "disjunct";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_POINTER)
+      << "pin: a value-position '*' must build a pointer node, never "
+         "fall through to the literal fallback";
+  const node_t *type = node_get_child(node, POINTER_TYPE);
+  ASSERT_NE(type, nullptr) << "the pointee type must be attached in slot 0";
+  EXPECT_EQ(node_get_type(type), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(type), "i32"));
+  EXPECT_TRUE(location_is(node_get_location(node), "*i32"))
+      << "the node's span must cover the whole pointer type";
+  EXPECT_EQ(parser_get_position(parser), 2u)
+      << "the whole pointer including the pointee must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the positional disambiguation of "*": an asterisk in
+ * operand position opens a pointer type, an asterisk after a parsed
+ * left operand is the binary mul — the same source character decides
+ * by position alone. Via the full read_expr entry "a*b" parses as
+ * NODE_TYPE_EXPR_MUL (left "a" in EXPR_BINARY_LEFT, right "b" in
+ * EXPR_BINARY_RIGHT, never a pointer), while the same entry on
+ * "*i32" parses as NODE_TYPE_POINTER with pointee "i32" — the pointer
+ * arm must only fire where no left operand was parsed first.
+ */
+TEST_F(TestReadExprValue, StarPositionDecidesPointerOrMul) {
+  parser_t *mul_parser = make_parser("a*b");
+  node_t *mul_node = read_expr(_allocator, mul_parser);
+  ASSERT_NE(mul_node, nullptr)
+      << "the host-attached '*' must parse as a binary mul";
+  EXPECT_EQ(node_get_type(mul_node), NODE_TYPE_EXPR_MUL)
+      << "an '*' after a parsed left operand must never build a "
+         "pointer node";
+  const node_t *left = node_get_child(mul_node, EXPR_BINARY_LEFT);
+  ASSERT_NE(left, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(left), "a"));
+  const node_t *right = node_get_child(mul_node, EXPR_BINARY_RIGHT);
+  ASSERT_NE(right, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(right), "b"));
+  EXPECT_EQ(parser_get_position(mul_parser),
+            vec_get_size(parser_get_tokens(mul_parser)))
+      << "the whole mul must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(mul_parser)), 0u);
+  delete_node(&mul_node);
+  delete_parser(&mul_parser);
+
+  parser_t *ptr_parser = make_parser("*i32");
+  node_t *ptr_node = read_expr(_allocator, ptr_parser);
+  ASSERT_NE(ptr_node, nullptr)
+      << "the operand-position '*' must parse as a pointer";
+  EXPECT_EQ(node_get_type(ptr_node), NODE_TYPE_POINTER)
+      << "an '*' in operand position must never build a mul";
+  const node_t *pointee = node_get_child(ptr_node, POINTER_TYPE);
+  ASSERT_NE(pointee, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(pointee), "i32"));
+  EXPECT_TRUE(location_is(node_get_location(ptr_node), "*i32"))
+      << "the pointer's span must run from the '*' to the type's end";
+  EXPECT_EQ(vec_get_size(parser_get_diags(ptr_parser)), 0u);
+  delete_node(&ptr_node);
+  delete_parser(&ptr_parser);
+}
+
+/**
+ * Verifies the semantic split between the "*" type marker and the
+ * ".*" postfix dereference marker: on "a.*b" the value layer reads
+ * the host "a" and the postfix layer consumes the two-symbol ".*" as
+ * one dereference marker, so the result is a NODE_TYPE_EXPR_DEREF
+ * with the host "a" in EXPR_DEREF_HOST and the cursor stopping after
+ * the ".*" ("b" stays for the caller) — the postfix "*" never reaches
+ * the pointer rule; while on "*a" the value layer's pointer disjunct
+ * claims the bare "*" and builds the NODE_TYPE_POINTER type node.
+ * The two spellings must never cross: a bare "*" is a type, an ".*"
+ * is a dereference.
+ */
+TEST_F(TestReadExprValue, StarTypeAndPostfixDerefSplitBySpelling) {
+  parser_t *deref_parser = make_parser("a.*b");
+  node_t *deref_node = read_expr(_allocator, deref_parser);
+  ASSERT_NE(deref_node, nullptr)
+      << "the \".*\" marker must parse as a postfix dereference";
+  EXPECT_EQ(node_get_type(deref_node), NODE_TYPE_EXPR_DEREF)
+      << "the two-symbol \".*\" marker belongs to the deref arm, never "
+         "to the pointer rule";
+  const node_t *host = node_get_child(deref_node, EXPR_DEREF_HOST);
+  ASSERT_NE(host, nullptr) << "the postfix loop must attach the host";
+  EXPECT_EQ(node_get_type(host), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(host), "a"));
+  EXPECT_TRUE(location_is(node_get_location(deref_node), "a.*"))
+      << "the deref's span must cover the host and both marker tokens";
+  EXPECT_EQ(parser_get_position(deref_parser), 3u)
+      << "only the host and the \".*\" marker are consumed; the 'b' "
+         "stays for the caller";
+  delete_node(&deref_node);
+  delete_parser(&deref_parser);
+
+  parser_t *ptr_parser = make_parser("*a");
+  node_t *ptr_node = read_expr(_allocator, ptr_parser);
+  ASSERT_NE(ptr_node, nullptr)
+      << "the bare '*' must parse as a pointer type";
+  EXPECT_EQ(node_get_type(ptr_node), NODE_TYPE_POINTER)
+      << "a bare '*' in operand position belongs to the pointer rule, "
+         "never to the deref arm";
+  const node_t *pointee = node_get_child(ptr_node, POINTER_TYPE);
+  ASSERT_NE(pointee, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(pointee), "a"));
+  EXPECT_EQ(vec_get_size(parser_get_diags(ptr_parser)), 0u);
+  delete_node(&ptr_node);
+  delete_parser(&ptr_parser);
+}
+
+/**
+ * Verifies a pointer value continues into the binary layer: on
+ * "*i32 + 1" the full read_expr entry parses the pointer as the left
+ * value and the "+" keeps the scan going, so the result is a
+ * NODE_TYPE_EXPR_ADD whose EXPR_BINARY_LEFT holds the whole
+ * NODE_TYPE_POINTER node (spanning "*i32") and whose
+ * EXPR_BINARY_RIGHT holds the numeric "1" — the pointer value arm
+ * must not swallow or stop the surrounding expression grammar
+ * (though pointer arithmetic is not a semantic feature of this
+ * subset, the syntax layer must still compose).
+ */
+TEST_F(TestReadExprValue, PointerValueContinuesIntoBinaryExpr) {
+  parser_t *parser = make_parser("*i32 + 1");
+  node_t *node = read_expr(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the pointer must parse as a value and the '+' must keep the "
+         "expression going";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_EXPR_ADD)
+      << "the binary layer must build an add over the pointer value";
+  const node_t *left = node_get_child(node, EXPR_BINARY_LEFT);
+  ASSERT_NE(left, nullptr) << "the pointer must land in the left slot";
+  EXPECT_EQ(node_get_type(left), NODE_TYPE_POINTER);
+  EXPECT_TRUE(location_is(node_get_location(left), "*i32"))
+      << "the left slot must hold the whole pointer, span and all";
+  const node_t *pointee = node_get_child(left, POINTER_TYPE);
+  ASSERT_NE(pointee, nullptr);
+  EXPECT_TRUE(location_is(node_get_location(pointee), "i32"));
+  const node_t *right = node_get_child(node, EXPR_BINARY_RIGHT);
+  ASSERT_NE(right, nullptr);
+  EXPECT_EQ(node_get_type(right), NODE_TYPE_LITERAL_NUMERIC);
+  EXPECT_TRUE(location_is(node_get_location(right), "1"));
+  EXPECT_EQ(parser_get_position(parser),
+            vec_get_size(parser_get_tokens(parser)))
+      << "the whole binary expression must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u);
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the value layer forwards the pointer rule's error recovery
+ * untouched: on "*" (a single SYMBOL, end of stream right after it)
+ * the pointer disjunct reports its "missing type for pointer"
+ * diagnostic and still returns the NODE_TYPE_POINTER recovery node
+ * with no child slot — the delegation must hand that node up (with
+ * its preserved consumption and the recovery span covering the "*")
+ * instead of swallowing it, falling through to the literal rules, or
+ * returning NULL.
+ */
+TEST_F(TestReadExprValue, ForwardsPointerRecoveryNodeAndDiagnostic) {
+  parser_t *parser = make_parser("*");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 1u)
+      << "\"*\" must lex to a single SYMBOL";
+  node_t *node = read_expr_value(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the pointer recovery node must be handed up "
+         "despite the diagnostic";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_POINTER);
+  EXPECT_EQ(node_get_child(node, POINTER_TYPE), nullptr)
+      << "no pointee follows the '*', so the type slot must stay empty";
+  EXPECT_TRUE(location_is(node_get_location(node), "*"))
+      << "the recovery span must cover the consumed asterisk";
+  EXPECT_EQ(parser_get_position(parser), 1u)
+      << "the pointer rule's rewound cursor (just after the '*') must "
+         "be preserved by the delegation";
+  const vec_t *diags = parser_get_diags(parser);
+  ASSERT_NE(diags, nullptr);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly the pointer rule's diagnostic must be forwarded";
+  err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
+  ASSERT_NE(err, nullptr);
+  EXPECT_STREQ(err_get_message(err), "missing type for pointer");
   delete_node(&node);
   delete_parser(&parser);
 }

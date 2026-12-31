@@ -8,9 +8,12 @@
 //              the postfix layer runs inside a type (a call type
 //              "f(a)" parses whole) while binary operators never
 //              drag the scan past the member ("x: i32; y: i32;"
-//              yields two independent fields). "*" is NOT a prefix
-//              kind in this subset, so "x: *i32;" takes the
-//              missing-type recovery. Error recovery: a missing ":"
+//              yields two independent fields). The type layer also
+//              reaches the pointer rule through the value arm, so
+//              "x: *i32;" parses the pointer type whole and
+//              "x: *;" takes the pointer rule's own missing-type
+//              recovery (the field layer stays silent: the diagnosis
+//              transfers to the pointer). Error recovery: a missing ":"
 //              rewinds to just after the name, a missing type
 //              rewinds to just after the ":", and a missing ";"
 //              rewinds to just after the type (the token that
@@ -29,6 +32,7 @@
 #include "parser/expr_call.h"
 #include "parser/field.h"
 #include "parser/node.h"
+#include "parser/pointer.h"
 #include "parser/parser.h"
 #include "parser/token.h"
 #include <cstdlib>
@@ -209,40 +213,100 @@ TEST_F(TestReadField, CallTypeParsesThroughPostfixLayer) {
 }
 
 /**
- * Verifies "*" is not a prefix kind in this C subset: on "x: *i32;"
- * the prefix trial and the value read both refuse the "*" SYMBOL, so
- * the type read yields nothing and the rule takes the missing-type
- * recovery — exactly one "missing type for field declaration"
- * diagnostic, the name stays attached, the type slot stays empty, the
- * span ends on the ":" ("x:"), and the cursor rewinds to just after
- * the ":" so the "*" stays visible to the caller.
+ * Verifies the field type layer reaches the pointer rule: on
+ * "x: *i32;" the type read (read_expr_prefix -> postfix -> value)
+ * claims the "*" through the pointer arm, so the FIELD_TYPE slot
+ * holds a whole NODE_TYPE_POINTER node (spanning "*i32", its
+ * POINTER_TYPE child holding "i32"), the trailing ";" still closes
+ * the field, the span covers "x: *i32;", everything is consumed, and
+ * nothing is reported — a pointer-typed field is exactly the target
+ * scenario of this rule.
  */
-TEST_F(TestReadField, StarIsNotAPrefixKindAndTakesMissingTypeRecovery) {
+TEST_F(TestReadField, PointerFieldTypeBuildsPointerNode) {
   parser_t *parser = make_parser("x: *i32;");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 6u)
+      << "\"x: *i32;\" must lex to IDENTIFIER, SYMBOL, WHITESPACE, "
+         "SYMBOL, KEYWORD, SYMBOL";
   node_t *node = read_field(_allocator, parser);
-  ASSERT_NE(node, nullptr)
-      << "error recovery: the field node must be returned despite the "
-         "unreadable type";
+  ASSERT_NE(node, nullptr);
   EXPECT_EQ(node_get_type(node), NODE_TYPE_FIELD);
   const node_t *name = node_get_child(node, FIELD_NAME);
   ASSERT_NE(name, nullptr);
   EXPECT_TRUE(location_is(node_get_location(name), "x"));
-  EXPECT_EQ(node_get_child(node, FIELD_TYPE), nullptr)
-      << "the unreadable '*' must leave the type slot empty";
-  EXPECT_TRUE(location_is(node_get_location(node), "x:"))
-      << "the recovery span must stop at the consumed ':'";
+  const node_t *pointer = node_get_child(node, FIELD_TYPE);
+  ASSERT_NE(pointer, nullptr) << "the pointer type must be attached";
+  EXPECT_EQ(node_get_type(pointer), NODE_TYPE_POINTER)
+      << "the '*' in a field type must parse as a pointer, never hit "
+         "the missing-type recovery";
+  EXPECT_TRUE(location_is(node_get_location(pointer), "*i32"))
+      << "the pointer's span must cover the whole \"*i32\"";
+  const node_t *pointee = node_get_child(pointer, POINTER_TYPE);
+  ASSERT_NE(pointee, nullptr) << "the pointee type must be attached";
+  EXPECT_EQ(node_get_type(pointee), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(pointee), "i32"));
+  EXPECT_TRUE(location_is(node_get_location(node), "x: *i32;"))
+      << "the span must cover the whole pointer-typed field";
+  EXPECT_EQ(parser_get_position(parser), 6u)
+      << "the ';' after the pointer type must be consumed";
+  EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
+      << "a well-formed pointer field must not report anything";
+  delete_node(&node);
+  delete_parser(&parser);
+}
+
+/**
+ * Verifies the two-level recovery chain on "x: *;": the field's type
+ * read reaches the pointer arm (prefix -> value), which consumes the
+ * "*" but then fails to read the pointee (the ";" starts no prefix
+ * expression) — so the pointer rule reports its own "missing type for
+ * pointer" and returns its recovery node, and the field type read
+ * SUCCEEDS with that node (the diagnosis transfers to the pointer
+ * layer: the field itself reports nothing). Historical note: before
+ * the pointer rule landed this test was
+ * StarIsNotAPrefixKindAndTakesMissingTypeRecovery and asserted the
+ * field-layer "missing type for field declaration" with an empty type
+ * slot; that premise is now intentionally overturned. Now FIELD_TYPE
+ * holds the recovery-state NODE_TYPE_POINTER node with an empty
+ * POINTER_TYPE slot, the pointer's rewind leaves the ";" visible so
+ * the field still consumes it and ends its span on it, and the whole
+ * input is consumed with exactly one diagnostic.
+ */
+TEST_F(TestReadField, StarfieldDiagnosisFlowsFromPointerLayer) {
+  parser_t *parser = make_parser("x: *;");
+  ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 5u)
+      << "\"x: *;\" must lex to IDENTIFIER, SYMBOL, WHITESPACE, "
+         "SYMBOL, SYMBOL";
+  node_t *node = read_field(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "error recovery: the field node must be returned, carrying "
+         "the pointer layer's recovery node in its type slot";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_FIELD);
+  const node_t *pointer = node_get_child(node, FIELD_TYPE);
+  ASSERT_NE(pointer, nullptr)
+      << "the pointer recovery node must land in the field's type slot";
+  EXPECT_EQ(node_get_type(pointer), NODE_TYPE_POINTER)
+      << "the '*' in the type position must have been claimed by the "
+         "pointer rule, which then took its own missing-type recovery";
+  EXPECT_TRUE(location_is(node_get_location(pointer), "*"))
+      << "the pointer recovery span must cover the consumed '*' only";
+  EXPECT_EQ(node_get_child(pointer, POINTER_TYPE), nullptr)
+      << "no pointee followed the '*': the pointer's type slot stays "
+         "empty";
+  EXPECT_TRUE(location_is(node_get_location(node), "x: *;"))
+      << "the field's span must still end on the consumed ';'";
+  EXPECT_EQ(parser_get_position(parser), 5u)
+      << "the ';' after the pointer's rewound cursor must still be "
+         "consumed by the field";
   const vec_t *diags = parser_get_diags(parser);
   ASSERT_NE(diags, nullptr);
-  ASSERT_EQ(vec_get_size(diags), 1u);
+  ASSERT_EQ(vec_get_size(diags), 1u)
+      << "exactly one diagnostic: the pointer layer's own — the field "
+         "layer must not add its missing-type message on top";
   err_t *err = (err_t *)vec_get(const_cast<vec_t *>(diags), 0);
   ASSERT_NE(err, nullptr);
-  EXPECT_STREQ(err_get_message(err), "missing type for field declaration");
-  EXPECT_EQ(parser_get_position(parser), 2u)
-      << "the cursor must rewind to just after the ':'";
-  const token_t *star = parser_peek(parser, 1);
-  ASSERT_NE(star, nullptr);
-  EXPECT_TRUE(location_is(token_get_location(star), "*"))
-      << "the '*' must stay visible to the caller";
+  EXPECT_STREQ(err_get_message(err), "missing type for pointer")
+      << "the sole diagnostic must be the pointer rule's, proving the "
+         "diagnosis transferred from the field layer";
   delete_node(&node);
   delete_parser(&parser);
 }

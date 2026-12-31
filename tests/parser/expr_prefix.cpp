@@ -36,6 +36,7 @@
 #include "parser/expr_postfix.h"
 #include "parser/expr_prefix.h"
 #include "parser/node.h"
+#include "parser/pointer.h"
 #include "parser/parser.h"
 #include "parser/token.h"
 #include <cstdlib>
@@ -325,23 +326,41 @@ TEST_F(TestReadExprPrefix, NegSinglePrefixesValue) {
 }
 
 /**
- * Verifies the no-match on "*a" (SYMBOL + IDENTIFIER): the plus probe
- * fails, the neg probe fails ('*' is not a prefix) and the value read
- * fails too ('*' is not a legal postfix operand start), so
- * read_expr_prefix returns NULL with the cursor untouched and no
- * diagnostics — the whole rule is a no-match the caller must step
- * over.
+ * Verifies the "*" at the value start routes through the pointer arm
+ * (historical note: this test was NoMatchOnStarReturnsNullZeroConsume
+ * and asserted a full no-match on "*a" — that premise is now
+ * intentionally overturned by the "*type" pointer rule): on "*a"
+ * (SYMBOL + IDENTIFIER) the plus probe fails, the neg probe fails
+ * ('*' is not a prefix), but the postfix value read now claims the
+ * "*" through read_expr_value's pointer disjunct and finishes the "a"
+ * as the pointee, so read_expr_prefix returns the pass-through
+ * NODE_TYPE_POINTER node (unwrapped: no PLUS/NEG level) whose
+ * POINTER_TYPE slot holds the identifier "a", spanning the whole
+ * "*a", with both tokens consumed and no diagnostics.
  */
-TEST_F(TestReadExprPrefix, NoMatchOnStarReturnsNullZeroConsume) {
+TEST_F(TestReadExprPrefix, LeadingStarBuildsPointerThroughValueArm) {
   parser_t *parser = make_parser("*a");
   ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
       << "\"*a\" must lex to SYMBOL + IDENTIFIER";
-  EXPECT_EQ(read_expr_prefix(_allocator, parser), nullptr)
-      << "'*' is neither a prefix nor a value start: a full no-match";
-  EXPECT_EQ(parser_get_position(parser), 0u)
-      << "a no-match must not move the cursor";
+  node_t *node = read_expr_prefix(_allocator, parser);
+  ASSERT_NE(node, nullptr)
+      << "the '*' must be claimed by the value layer's pointer arm, no "
+         "longer a no-match";
+  EXPECT_EQ(node_get_type(node), NODE_TYPE_POINTER)
+      << "no prefix matched: the pointer node must pass through "
+         "unwrapped";
+  const node_t *type = node_get_child(node, POINTER_TYPE);
+  ASSERT_NE(type, nullptr) << "the pointee identifier must be attached";
+  EXPECT_EQ(node_get_type(type), NODE_TYPE_LITERAL_IDENTIFIER);
+  EXPECT_TRUE(location_is(node_get_location(type), "a"));
+  EXPECT_TRUE(location_is(node_get_location(node), "*a"))
+      << "the pointer's span must run from the '*' to the type's end";
+  EXPECT_EQ(parser_get_position(parser), 2u)
+      << "the whole '*a' must be consumed";
   EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
-      << "a no-match is not an error and must not report";
+      << "a well-formed pointer start is not an error and must not "
+         "report";
+  delete_node(&node);
   delete_parser(&parser);
 }
 

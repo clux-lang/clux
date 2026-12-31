@@ -304,18 +304,22 @@ TEST_F(TestReadExprBinary, MissingRightOperandMidState) {
 }
 
 /**
- * Verifies the full no-match on "*a" (SYMBOL, IDENTIFIER): the operand
- * descent reaches the prefix fallback, which cannot start on a '*',
- * so read_expr_binary returns NULL with the cursor untouched and no
+ * Verifies the full no-match on a leading operator that no operand
+ * rule accepts: on "/a" (SYMBOL, IDENTIFIER) the operand descent
+ * reaches the prefix fallback, which cannot start on a '/', so
+ * read_expr_binary returns NULL with the cursor untouched and no
  * diagnostics — the whole rule is a no-match the caller must step
- * over.
+ * over. Historical note: this test sampled a leading '*' before the
+ * "*type" pointer rule landed; that sample is now intentionally
+ * replaced by '/' because a leading '*' is claimed by the value
+ * layer's pointer disjunct and parses as a pointer instead.
  */
 TEST_F(TestReadExprBinary, NoMatchOnLeadingOperatorConsumesNothing) {
-  parser_t *parser = make_parser("*a");
+  parser_t *parser = make_parser("/a");
   ASSERT_EQ(vec_get_size(parser_get_tokens(parser)), 2u)
-      << "\"*a\" must lex to SYMBOL, IDENTIFIER";
+      << "\"/a\" must lex to SYMBOL, IDENTIFIER";
   EXPECT_EQ(read_expr_binary(_allocator, parser), nullptr)
-      << "a leading '*' is not an operand start: a full no-match";
+      << "a leading '/' is not an operand start: a full no-match";
   EXPECT_EQ(parser_get_position(parser), 0u)
       << "a no-match must not move the cursor";
   EXPECT_EQ(vec_get_size(parser_get_diags(parser)), 0u)
